@@ -70,6 +70,13 @@ FIELD_INTERVAL = 0.12  # s
 FIELD_FRAMES = 500
 BACKUP_INTERVAL = 1.0  # s
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
+# GPU memory of the slab image field, so that several runs share the card: the field is split into
+# blocks that fit, at the same resolution and image-tail tolerance
+SLAB_IMAGE_MEMORY = vpm.GaussianSlabSettings(
+    max_scratch_bytes=512 * 1024**2,
+    max_correction_bytes=256 * 1024**2,
+    max_total_bytes=768 * 1024**2,
+)
 
 
 def structure(reduced_velocity, span):
@@ -226,7 +233,12 @@ def build_case(reynolds_number, reduced_velocity, end_time=None, compute_device=
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=vpm.RK2(),
             # Full 3D induction of the particle layer and all its images in the span planes
-            induction=vpm.SlipSlabInduction(vpm.FMMInduction(), z_min=-half_span, z_max=half_span),
+            induction=vpm.SlipSlabInduction(
+                vpm.FMMInduction(),
+                z_min=-half_span,
+                z_max=half_span,
+                gaussian_mesh_settings=SLAB_IMAGE_MEMORY,
+            ),
             # Laminar grid-based diffusion on the particle lattice
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=CELL_SIZE,
