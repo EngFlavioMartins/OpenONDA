@@ -27,7 +27,7 @@ Run commands from this directory.
 ./allrun.sh
 ```
 
-`./allrun.sh` runs the fixed cylinders from $t=0$ into `solution/fixed/` and `samples/fixed/`; `python setup.py --heave-frequency f` runs the heaving downstream cylinder into `solution/heaving/`. `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.12 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU.
+`./allrun.sh` runs the fixed cylinders from $t=0$ into `solution/fixed/` and `samples/fixed/`; `python setup.py --heave-frequency f` runs the heaving downstream cylinder into `solution/heaving/`. `--reynolds-number 100` runs the fixed cylinders at $\mathrm{Re}=100$ into `solution/fixed_re100/`, the spacing and Reynolds number of the published two-dimensional tandem simulations of Sharman et al. (2005) and Didier (2007); `(cd reference_flow && python setup.py --name fixed_re100 --reynolds-number 100)` is its FVM-only run. `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.12 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU.
 
 ## Results
 

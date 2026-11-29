@@ -69,9 +69,9 @@ def initial_velocity(position):
     return velocity
 
 
-def build_case(name, end_time=END_TIME) -> fvm.FVMCase:
+def build_case(name, end_time=END_TIME, reynolds_number=REYNOLDS_NUMBER) -> fvm.FVMCase:
     """Return the FVM case of the tandem cylinders, written under ``solution/<name>``."""
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
     half_span = 0.5 * SPAN
     margin = FINE_BOX_MARGIN * DIAMETER
     downstream_x = CYLINDERS[-1][1][0]
@@ -190,9 +190,12 @@ if __name__ == "__main__":
         "--name", default="fixed", help="case name: solution/<name>, samples/<name>"
     )
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser.add_argument(
+        "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Re = U D / nu"
+    )
     arguments = parser.parse_args()
 
-    case = build_case(arguments.name, arguments.end_time)
+    case = build_case(arguments.name, arguments.end_time, arguments.reynolds_number)
     with fvm.FVMSolver(case) as solver:
         cell_centres = solver.geo_data["cell_centre"][: solver.mesh_data["n_cells"]]
         solver.set_initial_velocity(initial_velocity(cell_centres))

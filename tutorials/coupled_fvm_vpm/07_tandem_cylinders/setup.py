@@ -106,10 +106,11 @@ def build_cylinder(
     heave_frequency=None,
     box_margin=BOX_MARGIN,
     directory=CASE_DIR,
+    reynolds_number=REYNOLDS_NUMBER,
 ):
     """Return the FVM case and the coupling settings of the cylinder at ``centre`` (x, y) in m."""
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
     half_span = 0.5 * CELL_SIZE  # one FVM cell and one particle layer across the span
 
     def on_coupling_times(interval):
@@ -259,9 +260,10 @@ def build_particles(
     vpm_domain=VPM_DOMAIN,
     compute_device="auto",
     directory=CASE_DIR,
+    reynolds_number=REYNOLDS_NUMBER,
 ):
     """Return the particle case of the outer wake of ``cylinders``, (name, centre) pairs."""
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
     half_span = 0.5 * CELL_SIZE
 
@@ -333,17 +335,36 @@ def build_particles(
     )
 
 
-def build_case(end_time=END_TIME, heave_frequency=None, compute_device="auto"):
-    """Return the FVM cases and coupling settings of both cylinders and the particle case."""
+def build_case(
+    end_time=END_TIME, heave_frequency=None, compute_device="auto", reynolds_number=REYNOLDS_NUMBER
+):
+    """Return the FVM cases and coupling settings of both cylinders and the particle case.
+
+    The output goes to ``fixed`` or ``heaving``, with ``_re<Re>`` appended at another Reynolds
+    number than 150.
+    """
     run_name = "fixed" if heave_frequency is None else "heaving"
+    if reynolds_number != REYNOLDS_NUMBER:
+        run_name += f"_re{reynolds_number:g}"
     domains = [
         build_cylinder(
-            name, centre, run_name, end_time, heave_frequency if name == "downstream" else None
+            name,
+            centre,
+            run_name,
+            end_time,
+            heave_frequency if name == "downstream" else None,
+            reynolds_number=reynolds_number,
         )
         for name, centre in CYLINDERS
     ]
     flows, couplings = zip(*domains, strict=True)
-    particles = build_particles(run_name, CYLINDERS, end_time, compute_device=compute_device)
+    particles = build_particles(
+        run_name,
+        CYLINDERS,
+        end_time,
+        compute_device=compute_device,
+        reynolds_number=reynolds_number,
+    )
     return flows, particles, couplings
 
 
@@ -356,6 +377,9 @@ if __name__ == "__main__":
         help="heave frequency of the downstream cylinder [Hz]; fixed cylinders without it",
     )
     parser.add_argument(
+        "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Re = U D / nu"
+    )
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
@@ -363,7 +387,10 @@ if __name__ == "__main__":
     )
     arguments = parser.parse_args()
     flows, particles, couplings = build_case(
-        arguments.end_time, arguments.heave_frequency, arguments.compute_device
+        arguments.end_time,
+        arguments.heave_frequency,
+        arguments.compute_device,
+        arguments.reynolds_number,
     )
     with coupler.CoupledSolver(flows, particles, couplings) as solver:
         # The startup vortex behind each cylinder; a restart replaces it with the backup

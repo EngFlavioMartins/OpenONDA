@@ -48,6 +48,8 @@ WAKE_SAMPLE_INTERVAL = 0.018  # s, wake planes and lines, 43 per revolution
 WAKE_SAMPLE_START = 7.5  # s, the second half of the run
 BACKUP_INTERVAL = 0.12  # s, every 20 coupling intervals; every backup is kept
 FVM_SUBSTEPS = 12  # per coupling interval; the tip cells see Courant numbers near one
+# MPI workers of the FVM, for its 797,383 cells and 36 pressure solves per coupling interval
+FVM_CORES = 8
 
 # FVM disk and mesh
 CELL_SIZE = 0.2  # m, at the coupling interface; also the particle spacing
@@ -201,6 +203,7 @@ def build_case(end_time=END_TIME, compute_device="auto"):
         ),
         # The whole disk turns with the rotor, spinning up over one revolution as the VLM rotor
         mesh_motion=fvm.MeshMotion(rotor_motion),
+        cores=FVM_CORES,
     )
 
     plane_half_width = 0.65 * (2.0 * ROTOR_RADIUS)
