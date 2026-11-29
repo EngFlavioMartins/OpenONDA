@@ -125,6 +125,9 @@ log.*
 !tutorials/vpm/03_vortex_interactions/assets/references/*.csv
 !tutorials/coupled_fvm_vpm/04_oscillating_cylinder/assets/references/*.csv
 
+# Published values of the Part II validation figures
+!tutorials/coupled_fvm_vpm/*/assets/published_values.csv
+
 # VPM JSON outputs
 vpm*.json
 

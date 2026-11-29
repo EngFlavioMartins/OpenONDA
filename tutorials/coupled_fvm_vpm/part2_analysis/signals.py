@@ -22,7 +22,8 @@ HARMONICS = 5
 
 
 class NoWholeCycle(ValueError):
-    """The span holds no whole cycle, as in a run that stopped before its first."""
+    """The record holds no whole statistics window: no whole cycle, as in a run that stopped
+    before its first, or fewer periods than the window of the last periods asks for."""
 
 
 @dataclass(frozen=True)

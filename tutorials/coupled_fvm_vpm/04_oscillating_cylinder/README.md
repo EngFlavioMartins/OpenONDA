@@ -34,8 +34,24 @@ Run commands from this directory. Each line of `allrun.sh` runs one point, `pyth
 
 ## Results
 
+`./allplot.sh` writes PNG figures to `figures/<run>/` for B1, B2 and the laminar point of Dorogi and Baranyi, and the comparison with published values to `figures/`. The statistics come from the analysis of each run in `analysis/S2_B1/`, `analysis/S2_B2/` or `analysis/<run>/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py); the figures that need them wait for it. `python -m assets.plot_results --run <run>` plots one run, and `--case-dir` and `--comparison-dir` read runs kept elsewhere.
+
 | File | Content |
 | --- | --- |
+| `figures/<run>/forces`, `figures/<run>/displacement` | Drag and lift coefficients and the streamwise and cross-flow displacement against time, coupled against FVM-only, the statistics window shaded |
+| `figures/<run>/path` | Path of the cylinder axis in the $x$–$y$ plane over the statistics window |
+| `figures/<run>/response` | $A_x^*$ and $A_y^*$, the mean of the highest 20 % of the peaks, and the frequency ratios $f_x/f_n$ and $f_y/f_n$, with their standard errors |
+| `figures/<run>/phase_average` | Displacements, lift and drag over the cycle of the cross-flow displacement in 64 bins, with the cycle-to-cycle standard deviation as a band |
+| `figures/<run>/spectra` | Power spectral densities of the same over the window, against $f/f_n$ |
+| `figures/<run>/wake_profiles` | Mean and rms of $u$ and $\omega_z$ on the lines 2 D and 4 D behind the axis |
+| `figures/<run>/circulation_budget` | Net circulation of the particle set (with the strength the outflow fringe removed), and with the FVM regions added, against its expected value, zero; and its residual over the total absolute strength of the particles |
+| `figures/<run>/coupling_diagnostics` | Per coupling interval: residuals of the last coupling iteration against the tolerance, coupling iterations, near-wall circulation ratio of the vorticity transfer within its bounds, rms velocity mismatch at the FVM boundary per box side with the maximum |
+| `figures/validation` | The laminar point against Table 1 of Dorogi and Baranyi (2018): rms of the displacements and force coefficients about their means |
+| `figures/validation_b1_b2` | B1 and B2 in context: $A_y^*=[(y/D)_\max+\lvert(y/D)_\min\rvert]/2$ and $f_y/f_n$ against $U^*$, with the experiment of Jauvtis and Williamson (2004) and the 2D and 3D simulations at $\mathrm{Re}=1000$ of Verma and De (2022), read from Fig. 11 of Verma and De; our $U^*$ uses $f_n$ in water, theirs a natural frequency not checked here |
+| `assets/published_values.csv` | The published values with their uncertainty, conditions, source, table or figure, and how they were read |
+| `assets/oscillating_cylinder.gif` | B1 over its last two natural periods: FVM vorticity in the moving box and particle vorticity outside it, with the lift and cross-flow displacement |
 | `solution/re_*/fvm.pvd`, `solution/re_*/vpm.pvd` | Moving FVM fields and particle states, the particles relative to the box |
+
+`python -m assets.render_oscillating_cylinder_animation presentation` writes `docs/assets/presentation/oscillating_cylinder.mp4`, a 1920 × 1080 video of every saved state of B1 (`--run` names another point), as the [presentation videos](../../../docs/visualization.md#presentation-videos) of the other cases.
 
 Each run writes `samples/re_*/forces_history.csv`, the force, the drag and lift coefficients and the power of the fluid on the cylinder, and `samples/re_*/motion_history.csv`, the position, displacement and velocity of the cylinder axis, both every 0.04 s. The reduced amplitude $A^*$ is the mean of the highest 20 % of the oscillation peaks in the statistics window, the paper's definition.

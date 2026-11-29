@@ -323,7 +323,10 @@ def sha256(path: Path) -> str:
 
 
 def statistics_window(run: Run, time, reference, motion_frequency) -> signals.Window:
-    """Whole cycles of the statistics window of ``run``."""
+    """Whole cycles of the statistics window of ``run``.
+
+    Raises ``signals.NoWholeCycle`` when the record, which starts at t = 0, is shorter than
+    the last ``run.window_periods`` periods."""
     end = min(run.end_time, float(time[-1]))
     if run.kind in ("pitching", "rotor", "heaving") and motion_frequency:
         period = 1.0 / motion_frequency
@@ -331,15 +334,25 @@ def statistics_window(run: Run, time, reference, motion_frequency) -> signals.Wi
             # The last whole periods (from t = 0) that end by the end time
             last_edge = math.floor(end / period + 1.0e-9) * period
             start = last_edge - run.window_periods * period
+            _check_window_start(start, end, run.window_periods, period)
         else:
             start = run.start_after
         return signals.motion_window(period, start - 1.0e-9, end + 1.0e-9)
     if run.window_periods:
         period = run.natural_period
         start = end - run.window_periods * period
+        _check_window_start(start, end, run.window_periods, period)
     else:
         start = run.start_after
     return signals.upcrossing_window(time, reference, start, end + 1.0e-9)
+
+
+def _check_window_start(start, end, periods, period) -> None:
+    """Raise ``signals.NoWholeCycle`` for a window of the last periods that starts before t = 0."""
+    if start < -1.0e-9:
+        raise signals.NoWholeCycle(
+            f"the record ends at {end:g} s, before {periods:g} periods of {period:g} s"
+        )
 
 
 # Analysis of one body
@@ -1171,6 +1184,7 @@ def coupler_warnings(paths: list[Path]) -> list[dict]:
             else:
                 entry["largest_magnitudes"] = [max(a, b) for a, b in zip(largest, values)]
     return sorted(kinds.values(), key=lambda entry: -entry["count"])
+
 
 def hardware() -> dict:
     """CPU model and GPU names of this machine, where the runs were made."""

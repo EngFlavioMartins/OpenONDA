@@ -33,8 +33,22 @@ Run commands from this directory.
 
 ## Results
 
+`./allplot.sh` writes PNG figures to `figures/` for the default motion and to `figures/<run>/` for the two points of Zaman et al., and the comparison with published values to `figures/validation`. The statistics come from the analysis of each run in `analysis/S1/` or `analysis/<run>/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py); the figures that need them wait for it. `python -m assets.plot_results --run <run>` plots another motion, and `--case-dir` and `--comparison-dir` read runs kept elsewhere.
+
 | File | Content |
 | --- | --- |
+| `figures/forces` | Pitch angle and drag, lift and quarter-chord moment coefficients against time, coupled against FVM-only, the statistics window shaded |
+| `figures/phase_average` | The same over the pitch cycle in 64 bins, with the cycle-to-cycle standard deviation as a band |
+| `figures/harmonics` | Amplitude and phase of harmonics 1 to 5 of the pitch frequency in drag, lift and moment, relative to $\sin(2\pi ft)$, with the standard errors of the amplitudes |
+| `figures/spectra` | Power spectral densities of drag, lift and moment over the window, against $f/f_\mathrm{pitch}$ |
+| `figures/wake_profiles` | Mean and rms of $u$ and $\omega_z$ on the lines $x=2c$ and $4c$ |
+| `figures/circulation_budget` | Net circulation of the particle set (with the strength the outflow fringe removed), and with the FVM regions added, against its expected value, $-2\Omega A$ of the turning section times the span; and its residual over the total absolute strength of the particles |
+| `figures/coupling_diagnostics` | Per coupling interval: residuals of the last coupling iteration against the tolerance, coupling iterations, near-wall circulation ratio of the vorticity transfer within its bounds, rms velocity mismatch at the FVM boundary per side of the turning box with the maximum |
+| `figures/validation` | Mean thrust coefficient $C_T=-\overline{C_D}$ at $\mathrm{Re}=500$, 13.5° and $\omega c/U_\infty=4$ and 6 against Table 2 of Zaman et al. (2012), and the mean drag of the default motion beside that of the airfoil at rest at $\mathrm{Re}=1000$ (Kurtulus 2015) |
+| `assets/published_values.csv` | The published values with their conditions, source, table or section, and how they were read |
+| `assets/pitching_airfoil.gif` | The last two pitch periods: FVM vorticity in the turning box and particle vorticity outside it, with the lift and drag |
 | `solution/fvm.pvd`, `solution/vpm.pvd` | Turning FVM fields and particle states |
+
+`python -m assets.render_pitching_airfoil_animation presentation` writes `docs/assets/presentation/pitching_airfoil.mp4`, a 1920 × 1080 video of every saved state, as the [presentation videos](../../../docs/visualization.md#presentation-videos) of the other cases.
 
 A run writes `samples/forces_history.csv`, the drag, lift and quarter-chord moment coefficients every 0.025 s, and `samples/vpm_transverse_x2.csv` and `samples/vpm_transverse_x4.csv`, the particle velocity and vorticity on the transverse lines $x=2$ and 4 m every 0.2 s.

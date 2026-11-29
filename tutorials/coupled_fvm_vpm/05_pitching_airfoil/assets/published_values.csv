@@ -1,0 +1,4 @@
+quantity,value,uncertainty,conditions,source,location,access
+mean thrust coefficient,0.055,,"Re = 500; theta_max = 13.5; k = 4; k = omega c/U; NACA 0012 pitching about c/4, theta = arctan(k h cos(omega t)); 2D laminar; mean over the last 20 of 25 cycles; flow periodic",Zaman et al. (2012),"18th Australasian Fluid Mechanics Conference, Launceston 2012, Table 2, p. 4",read-directly (table)
+mean thrust coefficient,0.272,,"Re = 500; theta_max = 13.5; k = 6; k = omega c/U; NACA 0012 pitching about c/4, theta = arctan(k h cos(omega t)); 2D laminar; mean over the last 20 of 25 cycles; flow periodic",Zaman et al. (2012),"18th Australasian Fluid Mechanics Conference, Launceston 2012, Table 2, p. 4",read-directly (table)
+"mean drag coefficient, fixed airfoil",0.12,,Re = 1000; alpha = 0; NACA 0012 at rest; 2D laminar finite volume; 'about 0.12',Kurtulus (2015),"Int. J. Micro Air Vehicles 7(3), doi:10.1260/1756-8293.7.3.301, section 3.1",read-directly

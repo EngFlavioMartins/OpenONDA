@@ -35,10 +35,24 @@ Run commands from this directory.
 
 ## Results
 
+`./allplot.sh` writes PNG figures to `figures/`, the coupled rotor against the VLM rotor. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py); the figures that need them wait for it. `--case-dir` and `--comparison-dir` read runs kept elsewhere.
+
 | File | Content |
 | --- | --- |
+| `figures/forces` | Thrust and power coefficients of the rotor against revolutions, coupled against VLM, the statistics window shaded |
+| `figures/blade_forces` | Thrust and power coefficients of each blade against revolutions |
+| `figures/phase_average` | Rotor thrust and power over one revolution in 64 bins, with the cycle-to-cycle standard deviation as a band |
+| `figures/blade_azimuth` | Thrust and power of each blade against its azimuth over the window, in the sense of rotation from the starting position of blade 0 |
+| `figures/spectra` | Power spectral densities of rotor thrust and power over the window, against the rotation frequency |
+| `figures/wake_profiles` | Mean and rms of the axial and swirl velocity on the streamwise lines at $r/R=0.25$ and 0.65 |
+| `figures/circulation_budget` | Net circulation of the particle set (with the strength the outflow fringe removed), and with the FVM regions added, against its expected value, zero; and its residual over the total absolute strength of the particles |
+| `figures/coupling_diagnostics` | Per coupling interval: residuals of the last coupling iteration against the tolerance, coupling iterations, near-wall circulation ratio of the vorticity transfer within its bounds, rms velocity mismatch at the FVM boundary per side of the turning disk with the maximum |
+| `figures/validation` | Mean $C_T$ and $C_P$ of both rotors against the Betz limit and Glauert's optimum rotor at $\lambda=7$ without the hub annuli, theoretical bounds for infinitely many blades without drag; this rotor has no measurements |
+| `assets/rotor_flow.gif` | The last two revolutions: FVM vorticity on the plane $z=0$ through the axis, particle vorticity outside the turning disk, the blades, with the thrust and power |
 | `samples/blade_forces.csv` | Pressure, viscous and total force, moment about the rotor centre and `rotational_power`, `translational_power`, `power` of each blade patch every 0.006 s, as the VLM `vlm_surface_forces.csv` |
 | `samples/flow_integrals.csv`, `samples/wake_*D.pvd`, `samples/streamwise_r*.csv` | Particle invariants, wake planes at 0, 1 and 2 diameters and streamwise lines at $r/R=0.25$ and 0.65, as the VLM case |
 | `solution/fvm.pvd`, `solution/vpm.pvd` | Turning FVM fields and particle states |
+
+`python -m assets.render_rotor_flow_animation presentation` writes `docs/assets/presentation/coupled_rotor_flow.mp4`, a 1920 × 1080 video of every saved state with the FVM cells and particles as vorticity discs, as the [presentation videos](../../../docs/visualization.md#presentation-videos) of the other cases.
 
 The coefficients use $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$ with $P=\mathbf{M}\cdot\boldsymbol{\Omega}$ the shaft power the fluid delivers, the definitions of the VLM case.

@@ -108,7 +108,9 @@ def check_velocity_force():
     peak = int(np.argmax(np.abs(cross)))
     # The phase of the cross-spectrum S_xF is that of F relative to x.
     spectral_phase = float(np.degrees(np.angle(cross[peak])))
-    passed = abs(phase - 90.0) < 0.5 and np.all(work > 0.0) and abs(abs(spectral_phase) - 90.0) < 2.0
+    passed = (
+        abs(phase - 90.0) < 0.5 and np.all(work > 0.0) and abs(abs(spectral_phase) - 90.0) < 2.0
+    )
     return {
         "phase_from_harmonics_deg": phase,
         "phase_from_cross_spectrum_deg": spectral_phase,
