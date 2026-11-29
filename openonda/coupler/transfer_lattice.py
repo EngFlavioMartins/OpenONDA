@@ -736,7 +736,10 @@ def redistribute_removed_strength(
     """Move the removed strength to retained face neighbours, never across a wall.
 
     Neighbours belong to the same fluid-connected component and are not joined by
-    a wall-crossing link; the lattice edges are not periodic.
+    a wall-crossing link; the lattice edges are not periodic. A removed strength
+    with no such neighbour stays on its node when its component holds retained
+    strength, so the component keeps its total where the removal found it; a
+    component without retained strength is removed as a whole by the caller.
     """
     removed = _vectors("removed_vortex_strength", removed_vortex_strength).reshape(*shape, 3)
     retained = _vectors("retained_vortex_strength", retained_vortex_strength)
@@ -768,6 +771,14 @@ def redistribute_removed_strength(
     for neighbour, (axis, step) in zip(neighbours, shifts, strict=True):
         contribution = np.where(neighbour[..., None], share, 0.0)
         output += np.roll(contribution, step, axis=axis)
+    # Dropping it instead would leave the moment correction to restore the total as a
+    # smooth field over the whole component, wall layer included.
+    if labels is None:
+        holds_strength = np.full(shape, bool(np.any(alive)))
+    else:
+        holds_strength = (labels >= 0) & np.isin(labels, labels[alive & (labels >= 0)])
+    stays = ~has_neighbour & holds_strength
+    output[stays] += removed[stays]
     return output.reshape(-1, 3)
 
 
