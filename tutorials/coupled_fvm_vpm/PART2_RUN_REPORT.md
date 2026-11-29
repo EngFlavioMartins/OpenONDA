@@ -2,6 +2,8 @@
 
 Status: in progress. This file is filled in as the runs finish; every number in it is copied from a named field of a delivered file.
 
+**29 Nov: the coupled runs below are superseded.** S2 B1 stopped on the near-wall circulation check because of a fault in the vorticity transfer, fixed in e6a2692c. The weak-strength removal dropped the strength of nodes that had no retained face neighbour. The per-component moment correction then restored it as a smooth field over the whole fluid region, wall layer included. Replayed from its 7.0 s backup without the fix, S2 B1 stops exactly as before: near-wall circulation ratio 1.0319 at 7.72 s, net near-wall FVM circulation 7.092e-03 of L1 1.343e-01 m³/s. With the fix the near-wall circulation differs from the FVM by at most 5.1e-5 of its L1 norm up to 7.84 s, and the ratio is 0.9998 at 7.72 s (`campaign/b1_replay/` and `campaign/b1_replay_fix/`, `transfers.jsonl`). The fault acts in every coupled run, so S1, S2 B1 and S2 B2 run again from t = 0, with S3, S4a and S4b, on 57589987. That commit holds the fix, 9511a286 (MPI ranks keep the CPU affinity of their launcher) and eight FVM workers for case 06. A VPM backup of 82eaf968 does not load at 57589987 (the numerical configuration of the backup differs), so no run continues across the two commits. The FVM-only references are unaffected: the FVM code is the same. The sections below keep the 82eaf968 results as they were until the new rows replace them.
+
 ## Acceptance tests of Task A
 
 `tests/coupler/test_multi_domain_acceptance.py` (local `tests/` repository), each check followed by its planted fault. Runs: short coupled cylinder flows of 0.4 s (ten coupling intervals) with the particle solver on CUDA, from exports of the frozen commits named below.
