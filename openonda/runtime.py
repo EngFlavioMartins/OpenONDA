@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from typing import Literal
 
@@ -91,6 +92,31 @@ def _mpi_vendor() -> str:
         return str(MPI.get_vendor()[0])
     except (ImportError, RuntimeError):
         return ""
+
+
+def _launcher_is_open_mpi(launcher: str) -> bool:
+    """Whether ``launcher --version`` names Open MPI."""
+    try:
+        completed = subprocess.run(
+            [launcher, "--version"], capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "Open MPI" in completed.stdout + completed.stderr
+
+
+def _affinity_options(launcher: str) -> list[str]:
+    """Launcher options that keep the ranks on the CPUs this process may use.
+
+    Open MPI binds its ranks to the first cores of the machine whatever CPU affinity
+    the launching process has (``taskset``, a cgroup), so ranks of a run restricted to
+    some cores would share others with other jobs. Unbound, the ranks inherit that
+    affinity. A process that may use every CPU keeps the launcher's default binding.
+    """
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is None or len(affinity(0)) >= (os.cpu_count() or 1):
+        return []
+    return ["--bind-to", "none"] if _launcher_is_open_mpi(launcher) else []
 
 
 def _mpi_executable() -> str:
@@ -232,10 +258,12 @@ class RunConfig:
             entry_point = sys.orig_argv[1:]
         else:
             entry_point = [str(Path(script).resolve()), *sys.argv[1:]]
+        launcher = _mpi_executable()
         command = [
-            _mpi_executable(),
+            launcher,
             "-n",
             str(self.cpu_cores),
+            *_affinity_options(launcher),
             sys.executable,
             *entry_point,
         ]
