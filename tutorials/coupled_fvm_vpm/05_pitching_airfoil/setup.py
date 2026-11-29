@@ -30,7 +30,6 @@ AIRFOIL_STL = CASE_DIR / "assets/naca0012_long.stl"
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s
 REYNOLDS_NUMBER = 1000.0
 DENSITY = 1.0  # kg/m^3
-KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
 
 # Prescribed pitch, nose up for positive angles
 PITCH_AMPLITUDE = 10.0  # degrees
@@ -71,8 +70,31 @@ SLAB_IMAGE_MEMORY = vpm.GaussianSlabSettings(
 )
 
 
-def build_case(end_time=END_TIME, compute_device="auto"):
-    """Return the FVM case, the particle case and the coupling settings."""
+def variant_name(reynolds_number, pitch_amplitude, frequency):
+    """Output folder of a motion other than the default, ``re_<Re>_pitch_<deg>_f_<Hz>``; ``None``
+    (the case folders themselves) for the default."""
+    if (reynolds_number, pitch_amplitude, frequency) == (
+        REYNOLDS_NUMBER,
+        PITCH_AMPLITUDE,
+        FREQUENCY,
+    ):
+        return None
+    return f"re_{reynolds_number:g}_pitch_{pitch_amplitude:g}_f_{frequency:g}"
+
+
+def build_case(
+    end_time=END_TIME,
+    compute_device="auto",
+    reynolds_number=REYNOLDS_NUMBER,
+    pitch_amplitude=PITCH_AMPLITUDE,
+    frequency=FREQUENCY,
+):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    ``pitch_amplitude`` is in degrees and ``frequency`` in Hz.
+    """
+    variant = variant_name(reynolds_number, pitch_amplitude, frequency)
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * CHORD / reynolds_number  # m^2/s
     # One FVM cell and one particle layer across the span make the flow planar.
     span = CELL_SIZE
     half_span = 0.5 * span
@@ -87,7 +109,7 @@ def build_case(end_time=END_TIME, compute_device="auto"):
     )
     coupling_time_step_size = FVM_SUBSTEPS * FVM_TIME_STEP
     # Choose enough diffusion stages for the particle spacing and time step.
-    fourier_number = KINEMATIC_VISCOSITY * coupling_time_step_size / CELL_SIZE**2
+    fourier_number = kinematic_viscosity * coupling_time_step_size / CELL_SIZE**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
 
     # Mesh a slab that the airfoil crosses, then retain one periodic spanwise cell.
@@ -122,9 +144,10 @@ def build_case(end_time=END_TIME, compute_device="auto"):
     flow = fvm.FVMCase(
         name="coupled_pitching_airfoil",
         directory=CASE_DIR,
+        variant=variant,
         numerics=fvm.Numerics(
             time_step_size=FVM_TIME_STEP,
-            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
             schemes=fvm.DiscretizationConfig(time_scheme="backward"),
             linear=fvm.LinearSolverConfig(
                 pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
@@ -174,8 +197,8 @@ def build_case(end_time=END_TIME, compute_device="auto"):
         # The whole FVM box turns with the airfoil; a positive angle about -z lifts the nose
         mesh_motion=fvm.MeshMotion(
             fvm.PitchingMotion(
-                PITCH_AMPLITUDE,
-                FREQUENCY,
+                pitch_amplitude,
+                frequency,
                 rotation_axis=(0.0, 0.0, -1.0),
                 rotation_centre=PITCH_AXIS,
             )
@@ -185,6 +208,7 @@ def build_case(end_time=END_TIME, compute_device="auto"):
     particles = vpm.VPMCase(
         name="coupled_pitching_airfoil",
         directory=CASE_DIR,
+        variant=variant,
         numerics=vpm.Numerics(
             time_step_size=coupling_time_step_size,
             compute_device=compute_device,
@@ -201,7 +225,7 @@ def build_case(end_time=END_TIME, compute_device="auto"):
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=CELL_SIZE,
                 padding=max(5.0, diffusion_stages + 1.0),
-                kinematic_viscosity=KINEMATIC_VISCOSITY,
+                kinematic_viscosity=kinematic_viscosity,
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * CELL_SIZE**3,
                 core_radius_ratio=1.0,
@@ -252,12 +276,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
     parser.add_argument(
+        "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Re = U c / nu"
+    )
+    parser.add_argument(
+        "--pitch-amplitude", type=float, default=PITCH_AMPLITUDE, help="pitch amplitude [deg]"
+    )
+    parser.add_argument("--frequency", type=float, default=FREQUENCY, help="pitch frequency [Hz]")
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
     arguments = parser.parse_args()
-    flow, particles, coupling = build_case(arguments.end_time, arguments.compute_device)
+    flow, particles, coupling = build_case(
+        arguments.end_time,
+        arguments.compute_device,
+        arguments.reynolds_number,
+        arguments.pitch_amplitude,
+        arguments.frequency,
+    )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")

@@ -28,7 +28,6 @@ AIRFOIL_STL = CASE_DIR / "assets/naca0012_long.stl"
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s
 REYNOLDS_NUMBER = 1000.0
 DENSITY = 1.0  # kg/m^3
-KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
 
 # Prescribed pitch, nose up for positive angles
 PITCH_AMPLITUDE = 10.0  # degrees
@@ -58,8 +57,26 @@ FIELD_START = 40.0  # s, the last two pitch periods
 BACKUP_INTERVAL = 1.0  # s
 
 
-def build_case(end_time: float = END_TIME) -> fvm.FVMCase:
-    """Return the FVM case of the pitching-airfoil flow."""
+def variant_name(reynolds_number, pitch_amplitude, frequency):
+    """Output folder of a motion other than the default, ``re_<Re>_pitch_<deg>_f_<Hz>``; ``None``
+    (the case folders themselves) for the default."""
+    if (reynolds_number, pitch_amplitude, frequency) == (
+        REYNOLDS_NUMBER,
+        PITCH_AMPLITUDE,
+        FREQUENCY,
+    ):
+        return None
+    return f"re_{reynolds_number:g}_pitch_{pitch_amplitude:g}_f_{frequency:g}"
+
+
+def build_case(
+    end_time: float = END_TIME,
+    reynolds_number: float = REYNOLDS_NUMBER,
+    pitch_amplitude: float = PITCH_AMPLITUDE,
+    frequency: float = FREQUENCY,
+) -> fvm.FVMCase:
+    """Return the FVM case of the pitching-airfoil flow; the amplitude in degrees, the frequency in Hz."""
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * CHORD / reynolds_number  # m^2/s
     half_span = 0.5 * SPAN
 
     # Requested sizes select octree levels of one, two and four cell widths.
@@ -116,7 +133,7 @@ def build_case(end_time: float = END_TIME) -> fvm.FVMCase:
     )
     numerics = fvm.Numerics(
         time_step_size=TIME_STEP,
-        transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
+        transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
         schemes=fvm.DiscretizationConfig(time_scheme="backward"),
         linear=fvm.LinearSolverConfig(pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005),
         # Three outer passes converge the steps of the accelerating mesh
@@ -128,6 +145,7 @@ def build_case(end_time: float = END_TIME) -> fvm.FVMCase:
     return fvm.FVMCase(
         name="reference_pitching_airfoil",
         directory=CASE_DIR,
+        variant=variant_name(reynolds_number, pitch_amplitude, frequency),
         numerics=numerics,
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
@@ -150,8 +168,8 @@ def build_case(end_time: float = END_TIME) -> fvm.FVMCase:
         # A positive angle about -z lifts the nose
         mesh_motion=fvm.MeshMotion(
             fvm.PitchingMotion(
-                PITCH_AMPLITUDE,
-                FREQUENCY,
+                pitch_amplitude,
+                frequency,
                 rotation_axis=(0.0, 0.0, -1.0),
                 rotation_centre=PITCH_AXIS,
             )
@@ -162,6 +180,19 @@ def build_case(end_time: float = END_TIME) -> fvm.FVMCase:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser.add_argument(
+        "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Re = U c / nu"
+    )
+    parser.add_argument(
+        "--pitch-amplitude", type=float, default=PITCH_AMPLITUDE, help="pitch amplitude [deg]"
+    )
+    parser.add_argument("--frequency", type=float, default=FREQUENCY, help="pitch frequency [Hz]")
     arguments = parser.parse_args()
-    with fvm.FVMSolver(build_case(arguments.end_time)) as solver:
+    case = build_case(
+        arguments.end_time,
+        arguments.reynolds_number,
+        arguments.pitch_amplitude,
+        arguments.frequency,
+    )
+    with fvm.FVMSolver(case) as solver:
         solver.run(start_from="latest")

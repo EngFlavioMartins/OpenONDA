@@ -79,16 +79,42 @@ SLAB_IMAGE_MEMORY = vpm.GaussianSlabSettings(
 )
 
 
-def structure(reduced_velocity, span):
-    """Mass, stiffness and damping in kg, N/m and N s/m of the modelled span."""
+def structure(
+    reduced_velocity,
+    span,
+    mass_ratio=MASS_RATIO,
+    damping_ratio=DAMPING_RATIO,
+    frequency_in_vacuum=False,
+):
+    """Mass, stiffness and damping in kg, N/m and N s/m of the modelled span.
+
+    The natural frequency in ``reduced_velocity`` is that in water, with the added mass of
+    ``ADDED_MASS_COEFFICIENT``, or that in vacuum with ``frequency_in_vacuum``.
+    """
     displaced_mass = DENSITY * math.pi * DIAMETER**2 / 4.0 * span
-    mass = MASS_RATIO * displaced_mass
-    natural_frequency = FREESTREAM_VELOCITY[0] / (reduced_velocity * DIAMETER)  # Hz, in water
-    stiffness = (2.0 * math.pi * natural_frequency) ** 2 * (
-        mass + ADDED_MASS_COEFFICIENT * displaced_mass
-    )
-    damping = 2.0 * DAMPING_RATIO * math.sqrt(stiffness * mass)
+    mass = mass_ratio * displaced_mass
+    natural_frequency = FREESTREAM_VELOCITY[0] / (reduced_velocity * DIAMETER)  # Hz
+    added_mass = 0.0 if frequency_in_vacuum else ADDED_MASS_COEFFICIENT * displaced_mass
+    stiffness = (2.0 * math.pi * natural_frequency) ** 2 * (mass + added_mass)
+    damping = 2.0 * damping_ratio * math.sqrt(stiffness * mass)
     return mass, stiffness, damping
+
+
+def variant_name(
+    reynolds_number,
+    reduced_velocity,
+    mass_ratio=MASS_RATIO,
+    damping_ratio=DAMPING_RATIO,
+    frequency_in_vacuum=False,
+):
+    """Output folder of one operating point: ``re_<Re>_vstar_<V*>``, with the structure if it
+    differs from the default and ``_vacuum`` for a natural frequency in vacuum."""
+    name = f"re_{reynolds_number:g}_vstar_{reduced_velocity:g}"
+    if mass_ratio != MASS_RATIO or damping_ratio != DAMPING_RATIO:
+        name += f"_mstar_{mass_ratio:g}_zeta_{damping_ratio:g}"
+    if frequency_in_vacuum:
+        name += "_vacuum"
+    return name
 
 
 def initial_velocity(position):
@@ -104,11 +130,21 @@ def initial_velocity(position):
     return velocity
 
 
-def build_case(reynolds_number, reduced_velocity, end_time=None, compute_device="auto"):
+def build_case(
+    reynolds_number,
+    reduced_velocity,
+    end_time=None,
+    compute_device="auto",
+    mass_ratio=MASS_RATIO,
+    damping_ratio=DAMPING_RATIO,
+    frequency_in_vacuum=False,
+):
     """Return the FVM case, the particle case and the coupling settings of one (Re, V*)."""
-    variant = f"re_{reynolds_number:g}_vstar_{reduced_velocity:g}"
+    variant = variant_name(
+        reynolds_number, reduced_velocity, mass_ratio, damping_ratio, frequency_in_vacuum
+    )
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
-    natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s, in water
+    natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
     if end_time is None:
         end_time = END_PERIODS * natural_period
     field_start = max(0.0, end_time - FIELD_FRAMES * FIELD_INTERVAL)
@@ -116,7 +152,9 @@ def build_case(reynolds_number, reduced_velocity, end_time=None, compute_device=
     # One FVM cell and one particle layer across the span make the flow planar.
     span = CELL_SIZE
     half_span = 0.5 * span
-    mass, stiffness, damping = structure(reduced_velocity, span)
+    mass, stiffness, damping = structure(
+        reduced_velocity, span, mass_ratio, damping_ratio, frequency_in_vacuum
+    )
 
     # FVM domain, transfer region and coupling interval.
     margin = BOX_MARGIN * DIAMETER
@@ -300,6 +338,17 @@ if __name__ == "__main__":
         "--end-time", type=float, default=None, help="end time [s]; default 25 natural periods"
     )
     parser.add_argument(
+        "--mass-ratio", type=float, default=MASS_RATIO, help="m* = 4 m / (rho pi D^2 L)"
+    )
+    parser.add_argument(
+        "--damping-ratio", type=float, default=DAMPING_RATIO, help="zeta = b / (2 sqrt(k m))"
+    )
+    parser.add_argument(
+        "--frequency-in-vacuum",
+        action="store_true",
+        help="the natural frequency of V* in vacuum; in water with C_A = 1 without it",
+    )
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
@@ -311,6 +360,9 @@ if __name__ == "__main__":
         arguments.reduced_velocity,
         arguments.end_time,
         arguments.compute_device,
+        arguments.mass_ratio,
+        arguments.damping_ratio,
+        arguments.frequency_in_vacuum,
     )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup

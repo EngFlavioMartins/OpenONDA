@@ -29,6 +29,8 @@ Run commands from this directory.
 
 `./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.5 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU.
 
+`--reynolds-number`, `--pitch-amplitude` (degrees) and `--frequency` (Hz) run another motion, in `solution/re_<Re>_pitch_<deg>_f_<Hz>`; the FVM-only run takes the same options. `--reynolds-number 500 --pitch-amplitude 13.5 --frequency 0.6366197723675814` and `--frequency 0.954929658551372` are the points $\omega c/U=4$ and 6 of Zaman et al. (2012), 18th Australasian Fluid Mechanics Conference, whose mean thrust coefficients serve as a check.
+
 ## Results
 
 | File | Content |

@@ -30,6 +30,8 @@ Run commands from this directory. Each line of `allrun.sh` runs one point, `pyth
 
 `./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup of each run. `python setup.py --reynolds-number 8300 --reduced-velocity 9.96 --end-time 2 --compute-device cpu` runs one short check on the CPU; the particle solver otherwise takes the GPU.
 
+`--mass-ratio`, `--damping-ratio` and `--frequency-in-vacuum` (a natural frequency of $V^*$ without the added mass) run other structures, in `solution/re_<Re>_vstar_<V*>_mstar_<m*>_zeta_<ζ>[_vacuum]`; the FVM-only run takes the same options. `--reynolds-number 150 --reduced-velocity 5.8837 --mass-ratio 10 --damping-ratio 0 --frequency-in-vacuum --end-time 147.12` is the laminar point of Dorogi and Baranyi (2018), *Ocean Engineering*, which tabulates its displacements and force coefficients.
+
 ## Results
 
 | File | Content |
