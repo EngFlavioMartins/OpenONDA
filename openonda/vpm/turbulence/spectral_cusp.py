@@ -87,6 +87,7 @@ class SpectralCuspClosure:
             import cupyx.scipy.fft as cufft
 
             self._xp, self._fft = cupy, cufft
+            self._fft_plan_cache = cupy.fft.config.get_plan_cache()
         else:
             self._xp, self._fft = np, scipy_fft
         self.statistics = SpectralCuspStatistics()
@@ -113,6 +114,18 @@ class SpectralCuspClosure:
         self, grid: np.ndarray, spacing: float, time_step_size: float
     ) -> SpectralCuspStatistics:
         """Damp ``grid``, the vortex strength per node in m³/s, shape (nx, ny, nz, 3), in place."""
+        statistics = self._damp(grid, spacing, time_step_size)
+        if self.use_cuda:
+            # The transform box changes size from step to step, so CuPy's pool and cuFFT's plan
+            # cache would keep the blocks of every earlier size. The leapfrogging rings of
+            # tutorial 08 grew to 3.2 GB at 412,000 particles that way; one step needs 0.25 GB.
+            self._fft_plan_cache.clear()
+            self._xp.get_default_memory_pool().free_all_blocks()
+        return statistics
+
+    def _damp(
+        self, grid: np.ndarray, spacing: float, time_step_size: float
+    ) -> SpectralCuspStatistics:
         xp, fft = self._xp, self._fft
         h = float(spacing)
         cutoff = math.pi / h if self.cutoff_wavenumber is None else float(self.cutoff_wavenumber)
