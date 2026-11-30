@@ -398,8 +398,10 @@ class SolidBoundary:
     def signed_distance_near(self, points, margin):
         """Return the signed distance where it is below ``margin`` (m), and +inf elsewhere.
 
-        Points farther than ``margin`` from the bounding box of a closed body are not
-        queried; their distance is known to exceed ``margin``.
+        Points known to lie farther than ``margin`` on the fluid side are not queried:
+        those outside the margin of the bounding box of a closed body, those in a
+        clear cell of the clearance grid, and those beyond the margin from the triangle
+        face nearest to them.
         """
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         result = np.full(len(points), np.inf)
