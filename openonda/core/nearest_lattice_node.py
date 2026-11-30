@@ -148,7 +148,8 @@ def nearest_marked_node(marked: np.ndarray) -> np.ndarray:
     marked = np.ascontiguousarray(marked, dtype=np.bool_)
     if marked.ndim != 3:
         raise ValueError("the marked nodes must form a three-dimensional array")
-    flat = np.empty(marked.shape, dtype=np.int64)
+    # Four bytes per node hold the index on every lattice below 2**31 nodes.
+    flat = np.empty(marked.shape, dtype=np.int32 if marked.size < 2**31 else np.int64)
     if marked.size == 0:
         return flat
     nearest_k = np.empty(marked.shape, dtype=np.int32)

@@ -1434,8 +1434,8 @@ class VorticityTransfer:
         has_solid = self.solid_boundary is not None
 
         def fluid_weight(points: np.ndarray) -> np.ndarray:
-            # The weight is one at d >= 0, so only points near a wall need their distance.
-            distance = self.solid_boundary.signed_distance_near(points, self.particle_spacing)
+            # The weight is one at d >= 0, so only points in the solid need their distance.
+            distance = self.solid_boundary.signed_distance_near(points, 0.0)
             return _smoothstep(distance, -self.particle_spacing, 0.0)
 
         def in_solid(points: np.ndarray) -> np.ndarray:
