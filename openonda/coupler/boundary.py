@@ -131,7 +131,6 @@ def report_coupling_patch_quality(
         "max_normal_tilt": float(tilt.max()),
         "normal_distance_ratio": float(distance.min() / distance.max()),
     }
-    coupler._coupling_patch_quality = quality
     logger.info(
         format_coupler_log(
             "outer boundary cells",
@@ -581,7 +580,8 @@ def update_boundary_history_after_replacement(
             )
         )
         corrected_boundary = coupler.inertial_boundary_velocity(corrected_boundary)
-        freestream_speed = float(np.linalg.norm(coupler.freestream_velocity)) + 1e-30
+        # The reference speed keeps its scale without a free stream.
+        speed = reference_speed(coupler, corrected_boundary)
         drift = (
             float(
                 np.max(
@@ -590,7 +590,7 @@ def update_boundary_history_after_replacement(
                     )
                 )
             )
-            / freestream_speed
+            / speed
             if coupler._velocity_boundary_condition_old is not None and len(face_centre)
             else 0.0
         )
@@ -603,7 +603,7 @@ def update_boundary_history_after_replacement(
         logger.info(
             format_coupler_log(
                 "boundary update, post transfer",
-                ("velocity difference, max", f"{drift:.3e}", "U_inf"),
+                ("velocity difference, max", f"{drift:.3e}", "U_ref"),
             )
         )
 
