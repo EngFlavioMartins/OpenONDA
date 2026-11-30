@@ -1,10 +1,11 @@
-"""First entry of line segments into a triangulated surface, with a uniform grid of triangles.
+"""Segment entries and nearest faces of a triangulated surface, with a uniform grid of triangles.
 
 The triangles are sorted into the cells of a uniform grid that their bounding boxes
 overlap. A segment is tested against the triangles of the cells it passes through,
 found by walking the grid along the segment (Amanatides and Woo, 1987). Each test is
 the intersection of the segment with the plane of the triangle followed by a
-barycentric test, in float64.
+barycentric test, in float64. A point finds its nearest triangle in the rings of
+cells around it.
 
 An entry is a crossing against the triangle normal, which points into the fluid.
 Tangent segments and crossings along the normal (exits from the solid) do not count.
@@ -363,7 +364,7 @@ def _face_distances(  # pragma: no cover - compiled
 
 
 class TriangleGrid:
-    """Triangles of a surface sorted into a uniform grid, for segment queries.
+    """Triangles of a surface sorted into a uniform grid, for segment and nearest-face queries.
 
     Parameters
     ----------

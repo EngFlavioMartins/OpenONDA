@@ -25,6 +25,7 @@ The [Lamb–Oseen tutorial](../../tutorials/vpm/01_lamb_oseen_vortex/README.md) 
 - **[Degond1989]** Degond, P. & Mas-Gallic, S. (1989). The weighted particle method for convection-diffusion equations. *Mathematics of Computation* 53(188), 485–526. Particle-strength exchange background.
 - **[Durante2024]** Durante, D. et al. (2024). [Numerical simulation of 3D vorticity dynamics with the Diffused Vortex Hydrodynamics method](https://doi.org/10.1016/j.matcom.2024.06.003). *Mathematics and Computers in Simulation* 225, 528–544. DVH heat transfer. The reference relation $\Delta t_d=\beta R_d^2/(4\nu)$, with $\beta\approx0.077$, assumes matched steps; OpenONDA uses the accepted physical diffusion interval.
 - **[Rossi2005]** Rossi, L. F. (2005). Achieving high-order convergence rates with deforming basis functions. *SIAM Journal on Scientific Computing* 26(3), 885–906. Particle regeneration background.
+- **[FH2012]** Felzenszwalb, P. F. & Huttenlocher, D. P. (2012). Distance transforms of sampled functions. *Theory of Computing* 8, 415–428. Exact nearest lattice node in linear time, by the lower envelope of parabolas along each axis; used where the regeneration fills empty nodes and moves removed strength to the nearest retained node.
 
 ## LES
 
