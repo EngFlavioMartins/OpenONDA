@@ -21,7 +21,7 @@ The disk is a coupling box with all six faces on the particle interface, meshed 
 
 ## Status
 
-The mesh of 797,383 cells and the short check below complete; the case has not yet been run to its end. The flat trailing-edge bases, 7.4 mm wide at the tip and 12.7 mm at the root, are narrower than the 0.025 m blade cells first chosen, which left inverted wall-layer cells on them; the blades now take 0.0125 m cells and boxes of 0.00625 m cells follow each base from 1.5 m radius. Inboard the base is one blade cell wide, and boxes that cut the root cap leave the octree surface non-manifold.
+The case does not run as set up. Its disk is 4.8 m thick along the wind, but with the default transfer layout the blending weight reaches one only 2.95 m inside each face, so no particle is ever replaced by FVM vorticity. The coupler now refuses this layout when the case starts. A run on 29 Nov, from before that check, stopped at t = 0.522 s, when the FVM and particle velocities on the downstream face differed by 0.1 U_inf rms. The disk must be made thicker along x, or the transfer layout narrower, before the case can run. The mesh of 797,383 cells is complete. The flat trailing-edge bases, 7.4 mm wide at the tip and 12.7 mm at the root, are narrower than the 0.025 m blade cells first chosen, which left inverted wall-layer cells on them; the blades now take 0.0125 m cells and boxes of 0.00625 m cells follow each base from 1.5 m radius. Inboard the base is one blade cell wide, and boxes that cut the root cap leave the octree surface non-manifold.
 
 ## Run
 

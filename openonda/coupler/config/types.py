@@ -351,13 +351,36 @@ class CouplerConfig:
     def validate_transfer_region(
         self, fvm_domain_bounds: tuple | np.ndarray, particle_spacing: float, slip_planes: bool
     ) -> None:
-        """Require the transfer region to lie inside the FVM domain."""
+        """Require the transfer region to lie inside the FVM domain and to hold a replacement region.
+
+        The replacement region, where the blending weight is one, lies deeper than ``δ_1`` below
+        the transfer surface (deeper than the band and its ramp with ``band_blending_weight``).
+        Without it no transfer replaces particle vorticity by FVM vorticity, and the circulation
+        budget of the replacement region checks nothing. Slip planes do not bound it.
+        """
         outer = np.asarray(fvm_domain_bounds, dtype=np.float64)
         inner = self.transfer_region(outer, particle_spacing, slip_planes)
         if np.any(inner[::2] < outer[::2]) or np.any(inner[1::2] > outer[1::2]):
             raise ValueError("transfer_region_bounds must be contained within the FVM domain")
         if np.any(inner[1::2] <= inner[::2]):
             raise ValueError("the transfer inset leaves no transfer region inside the FVM domain")
+        start, end = self.blend_depths(particle_spacing)
+        if end == 0.0:
+            return
+        depth = end if self.band_blending_weight == 0.0 else self.band_depth(particle_spacing) + (
+            end - start
+        )
+        half_extent = 0.5 * (inner[1::2] - inner[::2])
+        for axis in range(2 if slip_planes else 3):
+            if half_extent[axis] <= depth:
+                name = "xyz"[axis]
+                raise ValueError(
+                    f"the transfer layout leaves no replacement region: along {name} the transfer "
+                    f"region reaches {half_extent[axis]:.4g} m below its surface, and the blending "
+                    f"weight reaches one only {depth:.4g} m below it. No particle is replaced by "
+                    f"FVM vorticity. Enlarge the FVM domain along {name}, or reduce "
+                    "transfer_inset_spacings or the blending depths, or set transfer_region_bounds"
+                )
 
     def to_dict(self) -> dict[str, object]:
         """Return the settings that change the solution, for restart validation.
