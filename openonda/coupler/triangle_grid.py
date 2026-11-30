@@ -223,6 +223,145 @@ def _first_entries(  # pragma: no cover - compiled
             hit[segment] = best_triangle
 
 
+@njit(cache=True)
+def _face_distances(  # pragma: no cover - compiled
+    points,
+    triangles,
+    normals,
+    centres,
+    radii,
+    origin,
+    inverse_size,
+    shape,
+    start,
+    members,
+    rings,
+    distance,
+    found,
+):
+    """Signed distance of the points whose nearest surface point lies inside one triangle.
+
+    The cells around a point are searched ring by ring, up to ``rings`` rings. A point
+    is found when the nearest triangle holds its orthogonal projection strictly inside
+    and no other triangle comes as close; its distance is then the plane distance,
+    positive on the fluid side. Points nearest to an edge or a vertex, where the side
+    needs the neighbouring triangles, are left to the caller.
+    """
+    cell = np.zeros(3, dtype=np.int64)
+    for point in range(points.shape[0]):
+        found[point] = False
+        distance[point] = np.inf
+        px = points[point, 0]
+        py = points[point, 1]
+        pz = points[point, 2]
+        # A point outside the grid starts from the nearest cell: the cells not yet
+        # seen are then farther from it than from that cell.
+        for axis in range(3):
+            index = np.floor((points[point, axis] - origin[axis]) * inverse_size[axis])
+            cell[axis] = int(min(max(index, 0.0), shape[axis] - 1.0))
+        best = np.inf
+        second = np.inf
+        best_signed = 0.0
+        best_inside = False
+        best_triangle = -1
+        finished = False
+        for ring in range(rings + 1):
+            for i in range(max(cell[0] - ring, 0), min(cell[0] + ring, shape[0] - 1) + 1):
+                on_i = abs(i - cell[0]) == ring
+                for j in range(max(cell[1] - ring, 0), min(cell[1] + ring, shape[1] - 1) + 1):
+                    on_j = abs(j - cell[1]) == ring
+                    for k in range(max(cell[2] - ring, 0), min(cell[2] + ring, shape[2] - 1) + 1):
+                        if not (on_i or on_j or abs(k - cell[2]) == ring):
+                            continue
+                        index = (i * shape[1] + j) * shape[2] + k
+                        for item in range(start[index], start[index + 1]):
+                            triangle = members[item]
+                            if triangle == best_triangle:
+                                continue
+                            # A triangle whose bounding sphere is farther than the two
+                            # nearest triangles changes neither of them.
+                            cx = px - centres[triangle, 0]
+                            cy = py - centres[triangle, 1]
+                            cz = pz - centres[triangle, 2]
+                            if np.sqrt(cx * cx + cy * cy + cz * cz) - radii[triangle] >= second:
+                                continue
+                            ax = triangles[triangle, 0, 0]
+                            ay = triangles[triangle, 0, 1]
+                            az = triangles[triangle, 0, 2]
+                            ux = triangles[triangle, 1, 0] - ax
+                            uy = triangles[triangle, 1, 1] - ay
+                            uz = triangles[triangle, 1, 2] - az
+                            vx = triangles[triangle, 2, 0] - ax
+                            vy = triangles[triangle, 2, 1] - ay
+                            vz = triangles[triangle, 2, 2] - az
+                            wx = px - ax
+                            wy = py - ay
+                            wz = pz - az
+                            height = (
+                                wx * normals[triangle, 0]
+                                + wy * normals[triangle, 1]
+                                + wz * normals[triangle, 2]
+                            )
+                            uu = ux * ux + uy * uy + uz * uz
+                            uv = ux * vx + uy * vy + uz * vz
+                            vv = vx * vx + vy * vy + vz * vz
+                            wu = wx * ux + wy * uy + wz * uz
+                            wv = wx * vx + wy * vy + wz * vz
+                            # Barycentric coordinates times the positive determinant.
+                            determinant = uu * vv - uv * uv
+                            first = vv * wu - uv * wv
+                            second_coordinate = uu * wv - uv * wu
+                            slack = _BARYCENTRIC_SLACK * determinant
+                            inside = (
+                                first > slack
+                                and second_coordinate > slack
+                                and first + second_coordinate < determinant - slack
+                            )
+                            if inside:
+                                separation = abs(height)
+                            else:
+                                # Nearest point of the three edges.
+                                separation_squared = np.inf
+                                for edge in range(3):
+                                    bx = triangles[triangle, edge, 0]
+                                    by = triangles[triangle, edge, 1]
+                                    bz = triangles[triangle, edge, 2]
+                                    ex = triangles[triangle, (edge + 1) % 3, 0] - bx
+                                    ey = triangles[triangle, (edge + 1) % 3, 1] - by
+                                    ez = triangles[triangle, (edge + 1) % 3, 2] - bz
+                                    along = ((px - bx) * ex + (py - by) * ey + (pz - bz) * ez) / (
+                                        ex * ex + ey * ey + ez * ez
+                                    )
+                                    along = min(max(along, 0.0), 1.0)
+                                    dx = px - bx - along * ex
+                                    dy = py - by - along * ey
+                                    dz = pz - bz - along * ez
+                                    separation_squared = min(
+                                        separation_squared, dx * dx + dy * dy + dz * dz
+                                    )
+                                separation = np.sqrt(separation_squared)
+                            if separation < best:
+                                second = best
+                                best = separation
+                                best_signed = height
+                                best_inside = inside
+                                best_triangle = triangle
+                            elif separation < second:
+                                second = separation
+            # Triangles not seen yet lie beyond this ring of cells, along the axes
+            # on which the ring has not reached both ends of the grid.
+            reach = np.inf
+            for axis in range(3):
+                if cell[axis] - ring > 0 or cell[axis] + ring < shape[axis] - 1:
+                    reach = min(reach, ring / inverse_size[axis])
+            if best <= reach:
+                finished = True
+                break
+        if finished and best_inside and second > best * (1.0 + 1.0e-9):
+            found[point] = True
+            distance[point] = best_signed
+
+
 class TriangleGrid:
     """Triangles of a surface sorted into a uniform grid, for segment queries.
 
@@ -240,6 +379,9 @@ class TriangleGrid:
         self.normals = np.array(normals, dtype=np.float64).reshape(-1, 3)
         self.triangles.flags.writeable = False
         self.normals.flags.writeable = False
+        # Bounding sphere of each triangle about its centroid.
+        self._centres = self.triangles.mean(axis=1)
+        self._radii = np.linalg.norm(self.triangles - self._centres[:, None, :], axis=2).max(axis=1)
         lower = self.triangles.min(axis=(0, 1))
         upper = self.triangles.max(axis=(0, 1))
         extent = upper - lower
@@ -261,6 +403,46 @@ class TriangleGrid:
         self._start, self._members = _build(
             self.triangles, self._origin, self._inverse_size, self._shape, margin
         )
+
+    def face_distances(self, points: np.ndarray, rings: int = 4) -> tuple[np.ndarray, np.ndarray]:
+        """Return the signed distance of the points nearest to the inside of one triangle.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Points of shape ``(N, 3)`` in m.
+        rings : int, default=4
+            Rings of grid cells searched around each point; a point farther from the
+            surface is not found.
+
+        Returns
+        -------
+        distance : numpy.ndarray
+            Distance in m to the surface, positive in the fluid, for the found points.
+        found : numpy.ndarray
+            Flags of the points whose nearest surface point lies strictly inside a
+            triangle, nearer than any other triangle. The side of the other points
+            depends on the triangles around an edge or a vertex and is not decided here.
+        """
+        points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
+        distance = np.empty(len(points), dtype=np.float64)
+        found = np.empty(len(points), dtype=np.bool_)
+        _face_distances(
+            points,
+            self.triangles,
+            self.normals,
+            self._centres,
+            self._radii,
+            self._origin,
+            self._inverse_size,
+            self._shape,
+            self._start,
+            self._members,
+            int(rings),
+            distance,
+            found,
+        )
+        return distance, found
 
     def first_entries(self, starts: np.ndarray, ends: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return the first entry of each segment into the solid.

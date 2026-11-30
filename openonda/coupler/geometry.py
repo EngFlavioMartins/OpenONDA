@@ -298,6 +298,17 @@ class TriangulatedWall:
             solid[inside[clear & (distance < 0.0)]] = True
         return fluid, solid
 
+    def _face_side(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Plane distance of the points whose nearest wall point lies inside one triangle.
+
+        Returns the distance, positive in the fluid, and the flags of the points it
+        decides: those nearest to the inside of one triangle and farther from it than
+        a margin far above the rounding of the distance. The other points, nearest to
+        an edge or a vertex or on the wall, need the surface query.
+        """
+        distance, found = self._segments.face_distances(points)
+        return distance, found & (np.abs(distance) > 1.0e6 * self.interior_tolerance)
+
     def signed_distance(self, points: np.ndarray) -> np.ndarray:
         query = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
         if not np.all(np.isfinite(query)):
@@ -343,6 +354,11 @@ class TriangulatedWall:
             fluid, solid = self._clear_of_wall(query[near], self.interior_tolerance)
             result[near[solid]] = True
             close = near[~(fluid | solid)]
+            if len(close):
+                # Next to a triangle face the side is the side of its plane.
+                distance, decided = self._face_side(query[close])
+                result[close[decided]] = distance[decided] < 0.0
+                close = close[~decided]
             if len(close):
                 distance = self.signed_distance(query[close])
                 result[close] = (
@@ -393,6 +409,10 @@ class SolidBoundary:
                 # A point in the fluid, clear of the wall by the margin, keeps +inf.
                 fluid, _ = body._clear_of_wall(points[near], margin)
                 close = near[~fluid]
+                if len(close):
+                    # So does a point beyond the margin from the triangle face nearest to it.
+                    distance, decided = body._face_side(points[close])
+                    close = close[~(decided & (distance >= margin * (1.0 + 1.0e-9)))]
                 result[close] = np.minimum(result[close], body.signed_distance(points[close]))
         result[result >= margin] = np.inf
         return result
