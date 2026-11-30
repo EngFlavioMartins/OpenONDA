@@ -81,6 +81,11 @@ class InterpolationStencil:
         return sampled
 
 
+# Target rows per batch of the wall-aware stencil search, which holds a few arrays of
+# rows by candidate cells at a time.
+_STENCIL_ROW_CHUNK = 131072
+
+
 class FVMVelocityInterpolator:
     """Second-order local Taylor interpolation on arbitrary cell centres.
 
@@ -172,48 +177,61 @@ class FVMVelocityInterpolator:
         crossing the wall."""
         search_positions = self._distance_position(positions)
         rows = np.arange(len(positions))
-        selected = [None] * len(rows)
         count = self.neighbour_count
         query_count = min(max(2 * count, 8), len(self.cell_centre))
+        # Kept stencil entries of all rows: the row, the place in its stencil, the cell
+        # and its distance.
+        kept: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
         while len(rows):
-            distance, cells = self.tree.query(search_positions[rows], k=query_count, workers=-1)
-            distance = np.asarray(distance).reshape(len(rows), query_count)
-            cells = np.asarray(cells).reshape(len(rows), query_count)
-            targets = np.broadcast_to(positions[rows, None, :], (*cells.shape, 3))
-            reachable = self._fluid_cells[cells].copy()
-            reachable[reachable] &= ~self.solid_boundary.segments_cross_wall(
-                self.cell_centre[cells[reachable]],
-                targets[reachable],
-            )
+            complete = query_count == len(self.cell_centre)
             pending = []
-            for local, row in enumerate(rows):
-                valid = np.flatnonzero(reachable[local])
-                complete = query_count == len(self.cell_centre)
-                if not len(valid):
-                    if complete:
-                        raise RuntimeError(
-                            "the interpolation stencil has no fluid cell reachable without "
-                            "crossing the wall"
-                        )
-                    pending.append(row)
-                    continue
-                stencil_radius = distance[local, valid[min(count, len(valid)) - 1]]
-                tolerance = 64 * np.finfo(float).eps * max(1.0, stencil_radius)
-                if not complete and (
-                    len(valid) < count or distance[local, -1] <= stencil_radius + tolerance
-                ):
-                    pending.append(row)
-                    continue
-                valid = valid[distance[local, valid] <= stencil_radius + tolerance]
-                selected[row] = (cells[local, valid], distance[local, valid])
-            rows = np.asarray(pending, dtype=np.int64)
+            for start in range(0, len(rows), _STENCIL_ROW_CHUNK):
+                chunk = rows[start : start + _STENCIL_ROW_CHUNK]
+                distance, cells = self.tree.query(
+                    search_positions[chunk], k=query_count, workers=-1
+                )
+                distance = np.asarray(distance).reshape(len(chunk), query_count)
+                cells = np.asarray(cells).reshape(len(chunk), query_count)
+                targets = np.broadcast_to(positions[chunk, None, :], (*cells.shape, 3))
+                reachable = self._fluid_cells[cells].copy()
+                reachable[reachable] &= ~self.solid_boundary.segments_cross_wall(
+                    self.cell_centre[cells[reachable]],
+                    targets[reachable],
+                )
+                order = np.cumsum(reachable, axis=1, dtype=np.int32)
+                reachable_count = order[:, -1]
+                if complete and np.any(reachable_count == 0):
+                    raise RuntimeError(
+                        "the interpolation stencil has no fluid cell reachable without "
+                        "crossing the wall"
+                    )
+                # The stencil reaches to the last of the first ``count`` reachable cells
+                # and takes every reachable cell at that distance.
+                last = np.argmax(
+                    reachable & (order == np.minimum(count, reachable_count)[:, None]), axis=1
+                )
+                stencil_radius = distance[np.arange(len(chunk)), last]
+                tolerance = 64 * np.finfo(float).eps * np.maximum(1.0, stencil_radius)
+                widen = reachable_count == 0
+                if not complete:
+                    # The shell may continue beyond the cells asked for.
+                    widen |= (reachable_count < count) | (
+                        distance[:, -1] <= stencil_radius + tolerance
+                    )
+                pending.append(chunk[widen])
+                keep = reachable & (distance <= (stencil_radius + tolerance)[:, None])
+                keep[widen] = False
+                local, column = np.nonzero(keep)
+                place = np.cumsum(keep, axis=1, dtype=np.int32)[local, column] - 1
+                kept.append((chunk[local], place, cells[local, column], distance[local, column]))
+            rows = np.concatenate(pending)
             query_count = min(2 * query_count, len(self.cell_centre))
-        width = max((len(item[0]) for item in selected), default=count)
+        width = max((int(place.max()) + 1 for _, place, _, _ in kept if len(place)), default=count)
         indices = np.zeros((len(positions), width), dtype=np.int32)
         distances = np.full(indices.shape, np.inf)
-        for row, (cells, distance) in enumerate(selected):
-            indices[row, : len(cells)] = cells
-            distances[row, : len(cells)] = distance
+        for row, place, cells, distance in kept:
+            indices[row, place] = cells
+            distances[row, place] = distance
         return distances, indices
 
     def prepare(self, evaluation_position: np.ndarray) -> InterpolationStencil:
