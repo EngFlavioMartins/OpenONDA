@@ -42,6 +42,10 @@ _BACKEND_SOLVER_LOCK = threading.RLock()
 # Size the Vulkan pool from its reported usable budget.
 
 
+# Loop iterations of one dispatch on a backend without a driver watchdog.
+_UNBOUNDED_DISPATCH = 1 << 30
+
+
 def _query_vulkan_budget() -> tuple[int, int] | None:
     """Return (heap_size, heap_budget) in bytes for the first device-local heap.
 
@@ -320,6 +324,19 @@ def _active_backend_name() -> str:
         if active_arch == arch:
             return name
     raise RuntimeError(f"The running Taichi runtime uses the unsupported arch {active_arch}")
+
+
+def dispatch_size(watchdog_size: int) -> int:
+    """Return the largest number of loop iterations to give one device dispatch.
+
+    The Vulkan and Metal drivers of integrated GPUs reset a device whose dispatch
+    runs too long, so long loops go there in batches of ``watchdog_size``
+    iterations. CUDA and the CPU have no such limit, and one dispatch of the whole
+    loop spares them a launch and a wait per batch.
+    """
+    if _active_backend_name() in {"vulkan", "metal"}:
+        return int(watchdog_size)
+    return _UNBOUNDED_DISPATCH
 
 
 def active_precision() -> str:

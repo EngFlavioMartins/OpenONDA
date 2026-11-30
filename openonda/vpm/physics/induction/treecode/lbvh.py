@@ -32,6 +32,7 @@ from ....kernels.base import make_vortex_kernel
 from ....kernels.gaussian import create_gaussian_kernels
 from ....kernels.registry import kernel_definition, treecode_kernel_names
 from ....kernels.winckelmans import create_winckelmans_kernels
+from ....runtime.backend import dispatch_size
 from ....runtime.host_staging import HostStagingBuffers
 from ..base import TaichiDataType, TaichiField
 
@@ -807,8 +808,9 @@ class TaichiTreecode:
         self._max_depth[None] = 0
         self._topology_error[None] = 0
         n_nodes = 2 * N - 1
-        for start in range(0, n_nodes, _TOPOLOGY_BATCH_SIZE):
-            count = min(_TOPOLOGY_BATCH_SIZE, n_nodes - start)
+        topology_batch = dispatch_size(_TOPOLOGY_BATCH_SIZE)
+        for start in range(0, n_nodes, topology_batch):
+            count = min(topology_batch, n_nodes - start)
             self._compute_depths_kernel(N, start, count)
             ti.sync()
         if self._topology_error[None] != 0:

@@ -18,6 +18,7 @@ from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.m4_kernel import m4_prime_ti
 from openonda.core.slip_slab_images import even_slab_field, slab_image_lattice
 
+from ...runtime.backend import dispatch_size
 from .lattice import empty_gbd_moment_correction, empty_gbd_wall_transfer
 from .moment_correction import (
     GBDMomentCorrectionError,
@@ -39,7 +40,8 @@ if TYPE_CHECKING:
     from .lattice import DiffusionLattice
     from .solenoidal_projection import SolenoidalLatticeProjection
 
-# Bound the 64 atomic deposits per particle to keep GPU dispatches short.
+# Particles per scatter dispatch where a driver watchdog bounds its duration: each
+# particle makes 64 atomic deposits.
 _M4_SCATTER_BATCH_SIZE = 4096
 
 
@@ -308,7 +310,9 @@ def gbd_diffusion(
             if remeshing_kernel == "m4_prime"
             else lagrange6_scatter_gpu_kernel
         )
-        batch_size = _M4_SCATTER_BATCH_SIZE if remeshing_kernel == "m4_prime" else 1024
+        batch_size = dispatch_size(
+            _M4_SCATTER_BATCH_SIZE if remeshing_kernel == "m4_prime" else 1024
+        )
         for start in range(0, N, batch_size):
             count = min(batch_size, N - start)
             scatter(
