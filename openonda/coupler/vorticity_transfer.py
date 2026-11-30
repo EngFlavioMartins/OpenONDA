@@ -23,6 +23,7 @@ from openonda.coupler.transfer_lattice import (
     build_transfer_lattice,
     check_dropped_particle_strength,
     check_fvm_budget,
+    cross,
     transfer_on_lattice,
     vortex_moment_residual,
 )
@@ -270,10 +271,10 @@ def _reduce_transfer_particles(
                 "the vorticity transfer overflows the VPM strength storage precision"
             )
         transfer_position = position_storage_chunk.astype(np.float64, copy=False)
-        position_cross_strength = np.cross(transfer_position, strength_chunk)
+        position_cross_strength = cross(transfer_position, strength_chunk)
         total += strength_chunk.sum(axis=0, dtype=np.float64)
         linear_impulse += 0.5 * position_cross_strength.sum(axis=0, dtype=np.float64)
-        angular_impulse += (1.0 / 3.0) * np.cross(
+        angular_impulse += (1.0 / 3.0) * cross(
             transfer_position,
             position_cross_strength,
         ).sum(axis=0, dtype=np.float64)
@@ -1500,9 +1501,7 @@ class VorticityTransfer:
                     velocities.append(velocity)
                 normal = np.zeros(3)
                 normal[axis] = 1.0
-                strength += self.particle_spacing**2 * np.cross(
-                    normal, velocities[0] - velocities[1]
-                )
+                strength += self.particle_spacing**2 * cross(normal, velocities[0] - velocities[1])
             target = np.zeros_like(points)
             target[needed] = strength
             return target

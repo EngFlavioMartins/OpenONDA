@@ -152,12 +152,12 @@ def vortex_moments(
     if len(position) == 0:
         zero = np.zeros(3, dtype=np.float64)
         return VortexMoments(zero.copy(), zero.copy(), zero.copy())
-    position_cross_strength = np.cross(position, strength)
+    position_cross_strength = cross(position, strength)
     return VortexMoments(
         total_vortex_strength=strength.sum(axis=0, dtype=np.float64),
         linear_impulse=0.5 * position_cross_strength.sum(axis=0, dtype=np.float64),
         angular_impulse=(1.0 / 3.0)
-        * np.cross(position, position_cross_strength).sum(axis=0, dtype=np.float64),
+        * cross(position, position_cross_strength).sum(axis=0, dtype=np.float64),
     )
 
 
@@ -194,8 +194,8 @@ def correct_vortex_moments(
     reference = np.average(position, weights=volume, axis=0)
     relative = position - reference
     current_strength = strength.sum(axis=0, dtype=np.float64)
-    current_impulse = 0.5 * np.cross(relative, strength).sum(axis=0, dtype=np.float64)
-    relative_target_impulse = target_impulse - 0.5 * np.cross(reference, target_strength)
+    current_impulse = 0.5 * cross(relative, strength).sum(axis=0, dtype=np.float64)
+    relative_target_impulse = target_impulse - 0.5 * cross(reference, target_strength)
     residual = np.concatenate(
         (target_strength - current_strength, relative_target_impulse - current_impulse)
     )
@@ -215,9 +215,9 @@ def correct_vortex_moments(
 
     matrix = np.zeros((6, 6), dtype=np.float64)
     for column, probe in enumerate(np.eye(6)):
-        delta = volume[:, None] * (probe[:3] + 0.5 * np.cross(relative, probe[3:]))
+        delta = volume[:, None] * (probe[:3] + 0.5 * cross(relative, probe[3:]))
         matrix[:3, column] = delta.sum(axis=0, dtype=np.float64)
-        matrix[3:, column] = 0.5 * np.cross(relative, delta).sum(axis=0, dtype=np.float64)
+        matrix[3:, column] = 0.5 * cross(relative, delta).sum(axis=0, dtype=np.float64)
     condition = float(np.linalg.cond(matrix))
     if not np.isfinite(condition) or condition > MOMENT_MATRIX_CONDITION_LIMIT:
         raise np.linalg.LinAlgError(
@@ -228,12 +228,12 @@ def correct_vortex_moments(
     # particles; reuse the same six-by-six constraint matrix.
     for _ in range(3):
         multiplier = np.linalg.solve(matrix, residual)
-        corrected += volume[:, None] * (multiplier[:3] + 0.5 * np.cross(relative, multiplier[3:]))
+        corrected += volume[:, None] * (multiplier[:3] + 0.5 * cross(relative, multiplier[3:]))
         residual = np.concatenate(
             (
                 target_strength - corrected.sum(axis=0, dtype=np.float64),
                 relative_target_impulse
-                - 0.5 * np.cross(relative, corrected).sum(axis=0, dtype=np.float64),
+                - 0.5 * cross(relative, corrected).sum(axis=0, dtype=np.float64),
             )
         )
         if (
@@ -725,6 +725,71 @@ def remove_weak_strengths(
     return retained, strength - retained
 
 
+@njit(cache=True)
+def _move_removed_strength(  # pragma: no cover - compiled
+    removed, output, alive, holds_strength, labels, use_labels, links, use_links
+):
+    """Add each removed strength to the retained face neighbours it may reach, in equal shares."""
+    nx, ny, nz = alive.shape
+    size = (nx, ny, nz)
+    neighbour = np.zeros((6, 3), dtype=np.int64)
+    for i in range(nx):
+        for j in range(ny):
+            for k in range(nz):
+                if (
+                    removed[i, j, k, 0] == 0.0
+                    and removed[i, j, k, 1] == 0.0
+                    and removed[i, j, k, 2] == 0.0
+                ):
+                    continue
+                count = 0
+                for axis in range(3):
+                    for step in (1, -1):
+                        ni, nj, nk = i, j, k
+                        if axis == 0:
+                            ni += step
+                        elif axis == 1:
+                            nj += step
+                        else:
+                            nk += step
+                        if (
+                            ni < 0
+                            or nj < 0
+                            or nk < 0
+                            or ni >= size[0]
+                            or nj >= size[1]
+                            or nk >= size[2]
+                        ):
+                            continue
+                        if not alive[ni, nj, nk]:
+                            continue
+                        if use_labels and (
+                            labels[i, j, k] < 0 or labels[i, j, k] != labels[ni, nj, nk]
+                        ):
+                            continue
+                        if use_links:
+                            # A link is stored on the lower node of its edge.
+                            edge = links[i, j, k] if step == 1 else links[ni, nj, nk]
+                            if edge & (1 << axis):
+                                continue
+                        neighbour[count, 0] = ni
+                        neighbour[count, 1] = nj
+                        neighbour[count, 2] = nk
+                        count += 1
+                if count:
+                    for item in range(count):
+                        for component in range(3):
+                            output[
+                                neighbour[item, 0],
+                                neighbour[item, 1],
+                                neighbour[item, 2],
+                                component,
+                            ] += removed[i, j, k, component] / count
+                elif holds_strength[i, j, k]:
+                    for component in range(3):
+                        output[i, j, k, component] += removed[i, j, k, component]
+
+
 def redistribute_removed_strength(
     removed_vortex_strength: np.ndarray,
     retained_vortex_strength: np.ndarray,
@@ -749,36 +814,33 @@ def redistribute_removed_strength(
         return retained.copy()
 
     output = retained.reshape(*shape, 3).copy()
-    alive = np.linalg.norm(output, axis=-1) > 0.0
-    shifts = ((0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1))
-    neighbours = [np.roll(alive, -step, axis=axis) for axis, step in shifts]
-    for index, (axis, step) in enumerate(shifts):
-        if labels is not None:
-            neighbours[index] &= (labels >= 0) & (labels == np.roll(labels, -step, axis=axis))
-        if wall_crossing_links is not None:
-            edge_links = (
-                wall_crossing_links if step == 1 else np.roll(wall_crossing_links, 1, axis=axis)
-            )
-            neighbours[index] &= (edge_links & (1 << axis)) == 0
-        boundary_slice: list[slice | int] = [slice(None)] * 3
-        boundary_slice[axis] = -1 if step == 1 else 0
-        neighbours[index][tuple(boundary_slice)] = False
-
-    count = np.sum(neighbours, axis=0).astype(np.float64)
-    has_neighbour = count > 0.0
-    share = np.zeros_like(removed)
-    np.divide(removed, count[..., None], out=share, where=has_neighbour[..., None])
-    for neighbour, (axis, step) in zip(neighbours, shifts, strict=True):
-        contribution = np.where(neighbour[..., None], share, 0.0)
-        output += np.roll(contribution, step, axis=axis)
-    # Dropping it instead would leave the moment correction to restore the total as a
-    # smooth field over the whole component, wall layer included.
+    alive = np.any(output != 0.0, axis=-1)
+    # Dropping a strength without a neighbour would leave the moment correction to
+    # restore the total as a smooth field over the whole component, wall layer included.
     if labels is None:
         holds_strength = np.full(shape, bool(np.any(alive)))
+        node_labels = np.zeros((1, 1, 1), dtype=np.int64)
     else:
-        holds_strength = (labels >= 0) & np.isin(labels, labels[alive & (labels >= 0)])
-    stays = ~has_neighbour & holds_strength
-    output[stays] += removed[stays]
+        node_labels = np.ascontiguousarray(labels, dtype=np.int64)
+        labelled = node_labels >= 0
+        with_strength = np.zeros(max(int(node_labels.max()) + 1, 1), dtype=bool)
+        with_strength[node_labels[alive & labelled]] = True
+        holds_strength = labelled & with_strength[np.maximum(node_labels, 0)]
+    links = (
+        np.zeros((1, 1, 1), dtype=np.int64)
+        if wall_crossing_links is None
+        else np.ascontiguousarray(wall_crossing_links, dtype=np.int64)
+    )
+    _move_removed_strength(
+        np.ascontiguousarray(removed),
+        output,
+        alive,
+        holds_strength,
+        node_labels,
+        labels is not None,
+        links,
+        wall_crossing_links is not None,
+    )
     return output.reshape(-1, 3)
 
 
@@ -1453,6 +1515,23 @@ def vortex_moment_residual(
         "linear_impulse": float(np.linalg.norm(target.linear_impulse - actual.linear_impulse)),
         "angular_impulse": float(np.linalg.norm(target.angular_impulse - actual.angular_impulse)),
     }
+
+
+def cross(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Cross product along the last axis, with broadcasting.
+
+    The components are written out, which gives the values of ``numpy.cross`` at a
+    third of its cost on arrays of vectors.
+    """
+    first = np.asarray(first)
+    second = np.asarray(second)
+    result = np.empty(
+        np.broadcast_shapes(first.shape, second.shape), dtype=np.result_type(first, second)
+    )
+    result[..., 0] = first[..., 1] * second[..., 2] - first[..., 2] * second[..., 1]
+    result[..., 1] = first[..., 2] * second[..., 0] - first[..., 0] * second[..., 2]
+    result[..., 2] = first[..., 0] * second[..., 1] - first[..., 1] * second[..., 0]
+    return result
 
 
 def _vectors(name: str, values: np.ndarray) -> np.ndarray:
