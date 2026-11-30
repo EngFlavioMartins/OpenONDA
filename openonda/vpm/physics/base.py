@@ -11,6 +11,7 @@ induction methods, diffusion operators, target queries, and diagnostics.
 """
 
 from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, Protocol, overload, runtime_checkable
 
 import numpy as np
@@ -253,6 +254,28 @@ class PhysicsBase:
         raise ValueError(
             f"Target batch requires {N} points but its fixed workspace holds "
             f"{self._target_field_size}; batch the query before evaluation."
+        )
+
+    @staticmethod
+    def _fixed_sources(
+        backend: object, particles: ParticleSources, source_count: int
+    ) -> AbstractContextManager[None]:
+        """Return the scope in which ``backend`` keeps one source hierarchy.
+
+        The sources do not change between the target batches of one query, so a
+        backend that can hold its hierarchy builds it once for all of them.
+        """
+        # The class is asked, not the object: a wrapper that forwards unknown attributes
+        # to another backend evaluates sources of its own inside ``evaluate_targets``.
+        scope = getattr(type(backend), "fixed_source_targets", None)
+        if scope is None:
+            return nullcontext()
+        return scope(
+            backend,
+            particles.position,
+            particles.vortex_strength,
+            particles.core_radius,
+            source_count,
         )
 
     def _target_batch_slices(self, count: int) -> Iterator[tuple[int, int]]:
@@ -754,25 +777,28 @@ class PhysicsBase:
         # Route arbitrary target fields through the selected induction backend.
         if target_backend is not None and hasattr(target_backend, "evaluate_targets"):
             result = np.empty((M, 3), dtype=self.np_dtype) if target_velocity is None else None
-            for start, stop in self._target_batch_slices(M):
-                count = stop - start
-                self.upload_vector_array(target_position[start:stop], self.target_position, count)
-                target_backend.evaluate_targets(
-                    target_position=self.target_position,
-                    source_position=particles.position,
-                    source_vortex_strength=particles.vortex_strength,
-                    source_core_radius=particles.core_radius,
-                    target_velocity=self.target_velocity,
-                    target_velocity_gradient=None,
-                    target_count=count,
-                    source_count=N,
-                    include_freestream=include_freestream,
-                    background_velocity=background_velocity,
-                )
-                if target_velocity is not None:
-                    self._copy_vec3_offset(self.target_velocity, target_velocity, start, count)
-                elif result is not None:
-                    result[start:stop] = self.extract_target_velocity(count)
+            with self._fixed_sources(target_backend, particles, N):
+                for start, stop in self._target_batch_slices(M):
+                    count = stop - start
+                    self.upload_vector_array(
+                        target_position[start:stop], self.target_position, count
+                    )
+                    target_backend.evaluate_targets(
+                        target_position=self.target_position,
+                        source_position=particles.position,
+                        source_vortex_strength=particles.vortex_strength,
+                        source_core_radius=particles.core_radius,
+                        target_velocity=self.target_velocity,
+                        target_velocity_gradient=None,
+                        target_count=count,
+                        source_count=N,
+                        include_freestream=include_freestream,
+                        background_velocity=background_velocity,
+                    )
+                    if target_velocity is not None:
+                        self._copy_vec3_offset(self.target_velocity, target_velocity, start, count)
+                    elif result is not None:
+                        result[start:stop] = self.extract_target_velocity(count)
             return result
 
         result = np.empty((M, 3), dtype=self.np_dtype) if target_velocity is None else None
@@ -1149,24 +1175,27 @@ class PhysicsBase:
             )
         if target_backend is not None and hasattr(target_backend, "evaluate_targets"):
             result = np.empty((M, 9), dtype=self.np_dtype)
-            for start, stop in self._target_batch_slices(M):
-                count = stop - start
-                self.upload_vector_array(target_position[start:stop], self.target_position, count)
-                target_backend.evaluate_targets(
-                    target_position=self.target_position,
-                    source_position=particles.position,
-                    source_vortex_strength=particles.vortex_strength,
-                    source_core_radius=particles.core_radius,
-                    target_velocity=None,
-                    target_velocity_gradient=self.target_velocity_gradient,
-                    target_count=count,
-                    source_count=N,
-                    include_freestream=False,
-                    background_velocity=self._zero_velocity,
-                )
-                result[start:stop] = self._download_matrix_field(
-                    self.target_velocity_gradient, count
-                ).reshape(-1, 9)
+            with self._fixed_sources(target_backend, particles, N):
+                for start, stop in self._target_batch_slices(M):
+                    count = stop - start
+                    self.upload_vector_array(
+                        target_position[start:stop], self.target_position, count
+                    )
+                    target_backend.evaluate_targets(
+                        target_position=self.target_position,
+                        source_position=particles.position,
+                        source_vortex_strength=particles.vortex_strength,
+                        source_core_radius=particles.core_radius,
+                        target_velocity=None,
+                        target_velocity_gradient=self.target_velocity_gradient,
+                        target_count=count,
+                        source_count=N,
+                        include_freestream=False,
+                        background_velocity=self._zero_velocity,
+                    )
+                    result[start:stop] = self._download_matrix_field(
+                        self.target_velocity_gradient, count
+                    ).reshape(-1, 9)
             return result
 
         result = np.empty((M, 9), dtype=self.np_dtype)
@@ -1352,25 +1381,28 @@ class PhysicsBase:
             background = (
                 particles.velocity_background if include_freestream else self._zero_velocity
             )
-            for start, stop in self._target_batch_slices(target_count):
-                count = stop - start
-                self.upload_vector_array(target_position[start:stop], self.target_position, count)
-                backend.evaluate_targets(
-                    target_position=self.target_position,
-                    source_position=particles.position,
-                    source_vortex_strength=particles.vortex_strength,
-                    source_core_radius=particles.core_radius,
-                    target_velocity=self.target_velocity,
-                    target_velocity_gradient=self.target_velocity_gradient,
-                    target_count=count,
-                    source_count=source_count,
-                    include_freestream=include_freestream,
-                    background_velocity=background,
-                )
-                velocity[start:stop] = self.extract_target_velocity(count)
-                gradient[start:stop] = self._download_matrix_field(
-                    self.target_velocity_gradient, count
-                ).reshape(-1, 9)
+            with self._fixed_sources(backend, particles, source_count):
+                for start, stop in self._target_batch_slices(target_count):
+                    count = stop - start
+                    self.upload_vector_array(
+                        target_position[start:stop], self.target_position, count
+                    )
+                    backend.evaluate_targets(
+                        target_position=self.target_position,
+                        source_position=particles.position,
+                        source_vortex_strength=particles.vortex_strength,
+                        source_core_radius=particles.core_radius,
+                        target_velocity=self.target_velocity,
+                        target_velocity_gradient=self.target_velocity_gradient,
+                        target_count=count,
+                        source_count=source_count,
+                        include_freestream=include_freestream,
+                        background_velocity=background,
+                    )
+                    velocity[start:stop] = self.extract_target_velocity(count)
+                    gradient[start:stop] = self._download_matrix_field(
+                        self.target_velocity_gradient, count
+                    ).reshape(-1, 9)
             return velocity, gradient
         return (
             self.compute_target_velocity(
