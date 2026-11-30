@@ -569,28 +569,29 @@ def gbd_diffusion(
                     # small fluid component that lost most of its nodes. Keep that
                     # component's diffused field; never relax the moment or
                     # correction-fraction limits.
-                    ix, iy, iz, added = retain_diffused_component(
-                        vortex_strength_magnitude,
-                        ix,
-                        iy,
-                        iz,
-                        cap,
-                        active_correction_labels,
-                        error.correction_label,
-                    )
-                    support_augmented_node_count += added
-                    correction_diagnostics.update(
-                        retained_node_count=int(len(ix)),
-                        removed_node_count=int(nonzero_node_count - len(ix)),
-                        support_augmented_node_count=int(support_augmented_node_count),
-                    )
-                    lattice.logger.section(
-                        "gaussian blob diffusion retained diffused component",
-                        ("component", str(error.correction_label)),
-                        ("diffused nodes retained", f"{added:,}"),
-                        ("nodes, final retained", f"{len(ix):,}"),
-                        ("regeneration cap", f"{cap:,}"),
-                    )
+                    for failed_label in error.correction_labels:
+                        ix, iy, iz, added = retain_diffused_component(
+                            vortex_strength_magnitude,
+                            ix,
+                            iy,
+                            iz,
+                            cap,
+                            active_correction_labels,
+                            failed_label,
+                        )
+                        support_augmented_node_count += added
+                        correction_diagnostics.update(
+                            retained_node_count=int(len(ix)),
+                            removed_node_count=int(nonzero_node_count - len(ix)),
+                            support_augmented_node_count=int(support_augmented_node_count),
+                        )
+                        lattice.logger.section(
+                            "gaussian blob diffusion retained diffused component",
+                            ("component", str(failed_label)),
+                            ("diffused nodes retained", f"{added:,}"),
+                            ("nodes, final retained", f"{len(ix):,}"),
+                            ("regeneration cap", f"{cap:,}"),
+                        )
             raw_retained = grid_np[ix, iy, iz].astype(np.float64)
             correction_l1 = float(
                 np.linalg.norm(corrected_retained.astype(np.float64) - raw_retained, axis=1).sum(

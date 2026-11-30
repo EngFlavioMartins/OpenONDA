@@ -8,11 +8,12 @@ and builds the new particle arrays.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from openonda.core.nearest_lattice_node import nearest_marked_node
 from openonda.core.slip_slab_images import physical_slab_share
 
 from ...config.constants import MAX_N_PARTICLES
@@ -25,11 +26,34 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class NearestNodeMapping:
-    """One nearest-grid-node classification shared by regenerated fields."""
+    """One nearest-grid-node classification shared by regenerated fields.
+
+    The node weights and the nearest populated node of every grid node depend on the
+    mapping alone; they are computed on first use and kept for the later scatters of
+    the same step.
+    """
 
     valid: np.ndarray
     linear_index: np.ndarray
     vortex_strength_weight: np.ndarray
+    _derived: dict = field(default_factory=dict, repr=False, compare=False)
+
+    def node_weight(self, node_count: int) -> np.ndarray:
+        """Sum of the strength weights of the particles nearest to each node, flat."""
+        key = ("weight", int(node_count))
+        if key not in self._derived:
+            self._derived[key] = np.bincount(
+                self.linear_index, weights=self.vortex_strength_weight, minlength=node_count
+            )
+        return self._derived[key]
+
+    def nearest_populated_node(self, shape: tuple[int, int, int]) -> np.ndarray:
+        """Flat index of the nearest node with a positive weight, for every node, flat."""
+        key = ("nearest", tuple(int(n) for n in shape))
+        if key not in self._derived:
+            populated = (self.node_weight(int(np.prod(shape))) > 0.0).reshape(shape)
+            self._derived[key] = nearest_marked_node(populated).ravel()
+        return self._derived[key]
 
 
 @dataclass(frozen=True)
@@ -127,36 +151,29 @@ def scatter_id_field(
     ids = ids_np[mapping.valid]
     if len(ids) == 0:
         return winner_grid
-    weight_flat = np.zeros(nx * ny * nz, dtype=np.float64)
     winner_flat = winner_grid.ravel()
     if np.all(ids == ids[0]):
-        populated = np.unique(lin)
-        winner_flat[populated] = ids[0]
-        weight_flat[populated] = 1.0
+        # One label: every node a particle maps to, and every node asked for, takes it.
+        winner_flat[lin] = ids[0]
         if propagate_to is not None:
-            query = np.column_stack(propagate_to)
-            winner_grid[tuple(query.T)] = ids[0]
-            return winner_grid
-    else:
-        for id_val in np.unique(ids):
-            mask_val = ids == id_val
-            temp = np.bincount(lin[mask_val], weights=w[mask_val], minlength=nx * ny * nz)
-            better = temp > weight_flat
-            winner_flat[better] = id_val
-            weight_flat[better] = temp[better]
+            winner_grid[tuple(propagate_to)] = ids[0]
+        return winner_grid
+    weight_flat = np.zeros(nx * ny * nz, dtype=np.float64)
+    for id_val in np.unique(ids):
+        mask_val = ids == id_val
+        temp = np.bincount(lin[mask_val], weights=w[mask_val], minlength=nx * ny * nz)
+        better = temp > weight_flat
+        winner_flat[better] = id_val
+        weight_flat[better] = temp[better]
 
     if propagate_to is not None and np.any(weight_flat > 0.0):
-        from scipy.spatial import cKDTree  # pyrefly: ignore[missing-module-attribute]
-
         query = np.column_stack(propagate_to)
         query_linear = query[:, 0] * (ny * nz) + query[:, 1] * nz + query[:, 2]
-        empty_query = weight_flat[query_linear] == 0.0
-        if np.any(empty_query):
-            populated_linear = np.flatnonzero(weight_flat > 0.0)
-            populated = np.column_stack(np.unravel_index(populated_linear, (nx, ny, nz)))
-            _, nearest = cKDTree(populated, compact_nodes=False).query(query[empty_query])
-            empty_nodes = query[empty_query]
-            winner_grid[tuple(empty_nodes.T)] = winner_flat[populated_linear[nearest]]
+        empty_linear = query_linear[weight_flat[query_linear] == 0.0]
+        if len(empty_linear):
+            # A node holds a winner exactly where the summed weight is positive.
+            nearest = mapping.nearest_populated_node((nx, ny, nz))
+            winner_flat[empty_linear] = winner_flat[nearest[empty_linear]]
     return winner_grid
 
 
@@ -218,29 +235,28 @@ def scatter_scalar_weighted(
                 out.ravel()[np.unique(lin[populated])] = s[0]
         return out
 
-    weight_flat = np.bincount(lin, weights=w, minlength=nx * ny * nz)
+    weight_flat = mapping.node_weight(nx * ny * nz)
     accum_flat = np.bincount(lin, weights=w * s, minlength=nx * ny * nz)
 
     nz_mask = weight_flat > 0.0
+    populated_linear = np.flatnonzero(nz_mask)
     out_flat = out.ravel()
-    out_flat[nz_mask] = (accum_flat[nz_mask] / weight_flat[nz_mask]).astype(np.float32)
-    if fill_empty and np.any(nz_mask) and np.any(~nz_mask):
-        from scipy.spatial import cKDTree  # pyrefly: ignore[missing-module-attribute]
-
-        populated_linear = np.flatnonzero(nz_mask)
+    out_flat[populated_linear] = (
+        accum_flat[populated_linear] / weight_flat[populated_linear]
+    ).astype(np.float32)
+    if fill_empty and 0 < len(populated_linear) < len(out_flat):
+        nearest = mapping.nearest_populated_node((nx, ny, nz))
         if fill_radius is None and fill_where is None:
-            empty_linear = np.flatnonzero(~nz_mask)
-        else:
-            out_flat[~nz_mask] = out_flat[populated_linear].min()
-            empty_linear = (
-                np.flatnonzero(fill_where.ravel() & ~nz_mask)
-                if fill_where is not None
-                else _empty_nodes_near(nz_mask.reshape(nx, ny, nz), fill_radius)
-            )
-        populated = np.column_stack(np.unravel_index(populated_linear, (nx, ny, nz)))
-        empty = np.column_stack(np.unravel_index(empty_linear, (nx, ny, nz)))
-        _, nearest = cKDTree(populated, compact_nodes=False).query(empty)
-        out_flat[empty_linear] = out_flat[populated_linear[nearest]]
+            # A populated node is its own nearest populated node.
+            return out_flat[nearest].reshape(nx, ny, nz)
+        empty_linear = (
+            np.flatnonzero(fill_where.ravel() & ~nz_mask)
+            if fill_where is not None
+            else _empty_nodes_near(nz_mask.reshape(nx, ny, nz), fill_radius)
+        )
+        filled = out_flat[nearest[empty_linear]]
+        out_flat[~nz_mask] = out_flat[populated_linear].min()
+        out_flat[empty_linear] = filled
     return out
 
 
