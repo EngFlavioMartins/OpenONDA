@@ -1453,55 +1453,76 @@ class VorticityTransfer:
         if self._target_stencils is None:
             stencils = []
             positions = lattice.positions[needed]
+            node = np.column_stack(np.unravel_index(np.flatnonzero(needed), lattice.shape))
             for axis in range(3):
-                for sign in (1.0, -1.0):
-                    query = positions.copy()
-                    query[:, axis] += sign * 0.5 * self.particle_spacing
-                    reflected = np.zeros(len(query), dtype=bool)
-                    if slab_bounds is not None:
-                        below = query[:, 2] < slab_bounds[4]
-                        above = query[:, 2] > slab_bounds[5]
-                        query[below, 2] = 2.0 * slab_bounds[4] - query[below, 2]
-                        query[above, 2] = 2.0 * slab_bounds[5] - query[above, 2]
-                        reflected = below | above
-                        if np.any((query[:, 2] < slab_bounds[4]) | (query[:, 2] > slab_bounds[5])):
-                            raise RuntimeError(
-                                "the FVM target strength needs more than one slab reflection"
-                            )
-                    wall_weight = (
-                        _smoothstep(self._signed_solid_distance(query), 0.0, self.particle_spacing)
-                        if has_solid
-                        else np.ones(len(query))
+                # The face of a node on its upper side is the lower face of the next
+                # node: each face midpoint is sampled once and read by both nodes.
+                face_shape = list(lattice.shape)
+                face_shape[axis] += 1
+                upper = node.copy()
+                upper[:, axis] += 1
+                face, first, user = np.unique(
+                    np.concatenate(
+                        (
+                            np.ravel_multi_index(upper.T, face_shape),
+                            np.ravel_multi_index(node.T, face_shape),
+                        )
+                    ),
+                    return_index=True,
+                    return_inverse=True,
+                )
+                del face
+                query = np.concatenate((positions, positions))[first]
+                query[:, axis] += (
+                    np.where(first < len(positions), 0.5, -0.5) * self.particle_spacing
+                )
+                reflected = np.zeros(len(query), dtype=bool)
+                if slab_bounds is not None:
+                    below = query[:, 2] < slab_bounds[4]
+                    above = query[:, 2] > slab_bounds[5]
+                    query[below, 2] = 2.0 * slab_bounds[4] - query[below, 2]
+                    query[above, 2] = 2.0 * slab_bounds[5] - query[above, 2]
+                    reflected = below | above
+                    if np.any((query[:, 2] < slab_bounds[4]) | (query[:, 2] > slab_bounds[5])):
+                        raise RuntimeError(
+                            "the FVM target strength needs more than one slab reflection"
+                        )
+                wall_weight = (
+                    _smoothstep(self._signed_solid_distance(query), 0.0, self.particle_spacing)
+                    if has_solid
+                    else np.ones(len(query))
+                )
+                fluid = wall_weight > 0.0
+                stencil = self._velocity_interpolator.prepare(query[fluid])
+                stencils.append(
+                    (
+                        user[: len(positions)],
+                        user[len(positions) :],
+                        fluid,
+                        wall_weight[fluid],
+                        reflected,
+                        stencil,
                     )
-                    fluid = wall_weight > 0.0
-                    stencil = self._velocity_interpolator.prepare(query[fluid])
-                    stencils.append((axis, sign, fluid, wall_weight[fluid], reflected, stencil))
+                )
             self._target_stencils = stencils
 
         def fvm_target_at_node(points: np.ndarray) -> np.ndarray:
             # Stokes integral of n x u on the six face midpoints of each lattice cube.
             # The velocity is zero in the solid.
             strength = np.zeros((np.count_nonzero(needed), 3), dtype=np.float64)
-            for start in range(0, len(self._target_stencils), 2):
-                velocities = []
-                axis = self._target_stencils[start][0]
-                for (
-                    _axis,
-                    _sign,
-                    fluid,
-                    weight,
-                    reflected,
-                    stencil,
-                ) in self._target_stencils[start : start + 2]:
-                    velocity = np.zeros_like(strength)
-                    velocity[fluid] = (
-                        stencil.sample(fvm_velocity, fvm_velocity_gradient) * weight[:, None]
-                    )
-                    velocity[reflected, 2] *= -1.0
-                    velocities.append(velocity)
+            for axis, (upper_face, lower_face, fluid, weight, reflected, stencil) in enumerate(
+                self._target_stencils
+            ):
+                velocity = np.zeros((len(fluid), 3), dtype=np.float64)
+                velocity[fluid] = (
+                    stencil.sample(fvm_velocity, fvm_velocity_gradient) * weight[:, None]
+                )
+                velocity[reflected, 2] *= -1.0
                 normal = np.zeros(3)
                 normal[axis] = 1.0
-                strength += self.particle_spacing**2 * cross(normal, velocities[0] - velocities[1])
+                strength += self.particle_spacing**2 * cross(
+                    normal, velocity[upper_face] - velocity[lower_face]
+                )
             target = np.zeros_like(points)
             target[needed] = strength
             return target
