@@ -10,7 +10,90 @@ import numpy as np
 
 from openonda.vpm.wall_errors import WallCorrectionTooLargeError
 
+from .triangle_grid import TriangleGrid
+
 _DISTANCE_CACHE_MAX_BYTES = 256 * 1024 * 1024
+# Largest number of cells of the clearance grid of a wall (17 bytes each).
+_CLEARANCE_MAX_CELLS = 4_000_000
+
+
+class _ClearanceGrid:
+    """Lower bounds of the wall distance on a coarse grid, filled where it is asked for.
+
+    Each cell holds the signed wall distance ``d_c`` at its centre. The distance is
+    1-Lipschitz, so every point of a cell of half diagonal ``r`` lies at least
+    ``|d_c| - r`` from the wall. Where that bound is positive no wall passes through
+    the cell, and its points are on the side of its centre. The side is taken from the
+    centre. The sign of the distance can change beyond an open edge of the surface
+    without a wall in between. A surface whose open edges all lie on the domain bounds
+    has no such region inside the domain. For any other surface the side is taken from
+    the centre only where the nearest wall point of every point of the cell is away
+    from the open edges.
+
+    Parameters
+    ----------
+    wall : TriangulatedWall
+        Wall whose distance the cells sample.
+    open_edge_points : numpy.ndarray
+        Points on the open edges of the surface, of shape ``(M, 3)``, at most
+        ``open_edge_spacing`` apart along each edge.
+    open_edge_spacing : float
+        Largest distance in m between neighbouring ``open_edge_points``.
+    cell_size : float
+        Requested cell size in m; it grows to keep the number of cells bounded.
+    """
+
+    def __init__(self, wall, open_edge_points, open_edge_spacing, cell_size):
+        self._wall = wall
+        lower, upper = wall._bounds[::2], wall._bounds[1::2]
+        extent = upper - lower
+        size = max(float(cell_size), float(np.cbrt(np.prod(extent) / _CLEARANCE_MAX_CELLS)))
+        self._shape = np.maximum(np.ceil(extent / size), 1).astype(np.int64)
+        self._lower = lower.copy()
+        self._size = extent / self._shape
+        self.radius = 0.5 * float(np.linalg.norm(self._size))
+        count = int(np.prod(self._shape))
+        self._distance = np.full(count, np.nan)
+        self._same_side = np.zeros(count, dtype=bool)
+        self._open_edge_spacing = float(open_edge_spacing)
+        self._open_edges = None
+        bounds_scale = float(np.max(np.abs(wall._bounds)))
+        on_bounds = np.any(
+            (np.abs(open_edge_points - lower) <= 1.0e-9 * bounds_scale)
+            | (np.abs(open_edge_points - upper) <= 1.0e-9 * bounds_scale),
+            axis=1,
+        )
+        if not np.all(on_bounds):
+            from scipy.spatial import cKDTree
+
+            self._open_edges = cKDTree(open_edge_points)
+
+    def lookup(self, points):
+        """Return the centre distance and the same-side flag of the cell of each point.
+
+        The points must lie inside the domain bounds of the wall.
+        """
+        index = np.floor((points - self._lower) / self._size).astype(np.int64)
+        np.clip(index, 0, self._shape - 1, out=index)
+        cell = (index[:, 0] * self._shape[1] + index[:, 1]) * self._shape[2] + index[:, 2]
+        distance = self._distance[cell]
+        unknown = np.isnan(distance)
+        if np.any(unknown):
+            new = np.unique(cell[unknown])
+            centre = (
+                self._lower
+                + (np.column_stack(np.unravel_index(new, tuple(self._shape))) + 0.5) * self._size
+            )
+            value = self._wall._evaluate_distance(centre)
+            self._distance[new] = value
+            reach = np.abs(value) + 2.0 * self.radius
+            if self._open_edges is None:
+                self._same_side[new] = True
+            else:
+                to_edge = self._open_edges.query(centre)[0] - 0.5 * self._open_edge_spacing
+                self._same_side[new] = to_edge > reach
+            distance = self._distance[cell]
+        return distance, self._same_side[cell]
 
 
 class TriangulatedWall:
@@ -26,7 +109,7 @@ class TriangulatedWall:
     def __init__(self, triangles: np.ndarray, domain_bounds: np.ndarray) -> None:
         from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
         from vtkmodules.vtkCommonCore import vtkPoints
-        from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData, vtkStaticCellLocator
+        from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
         from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
 
         triangles = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
@@ -55,14 +138,12 @@ class TriangulatedWall:
         self.surface_bounds = np.asarray(self._surface.GetBounds(), dtype=np.float64)
         self._distance = vtkImplicitPolyDataDistance()
         self._distance.SetInput(self._surface)
-        self._locator = vtkStaticCellLocator()
-        self._locator.SetDataSet(self._surface)
-        self._locator.BuildLocator()
         normals = np.cross(triangles[:, 2] - triangles[:, 0], triangles[:, 1] - triangles[:, 0])
         lengths = np.linalg.norm(normals, axis=1)
         if np.any(lengths == 0.0):
             raise ValueError("Wall triangles must have nonzero area")
         self._normals = normals / lengths[:, None]
+        self._segments = TriangleGrid(triangles, self._normals)
         self._bounds = np.asarray(domain_bounds, dtype=np.float64).reshape(6).copy()
         if not np.all(np.isfinite(self._bounds)) or np.any(self._bounds[1::2] <= self._bounds[::2]):
             raise ValueError("Wall domain bounds must be finite and increasing")
@@ -97,6 +178,23 @@ class TriangulatedWall:
             / 6.0
         )
         self.encloses_solid = bool(np.all(edge_count == 2)) and enclosed_volume < 0.0
+        # Points far from the wall are classified from a coarse grid of distances
+        # instead of one distance query each.
+        edge_vertices, edge_count = np.unique(edges, axis=0, return_counts=True)
+        open_edges = points[edge_vertices[edge_count != 2]]
+        triangle_edge = triangles - np.roll(triangles, 1, axis=1)
+        cell_size = 2.0 * float(np.median(np.linalg.norm(triangle_edge, axis=2)))
+        samples = np.empty((0, 3))
+        if len(open_edges):
+            lengths = np.linalg.norm(open_edges[:, 1] - open_edges[:, 0], axis=1)
+            pieces = np.maximum(np.ceil(lengths / (0.5 * cell_size)), 1).astype(np.int64)
+            owner = np.repeat(np.arange(len(open_edges)), pieces + 1)
+            step = np.arange(len(owner)) - np.repeat(np.cumsum(pieces + 1) - pieces - 1, pieces + 1)
+            fraction = (step / pieces[owner])[:, None]
+            samples = open_edges[owner, 0] + fraction * (
+                open_edges[owner, 1] - open_edges[owner, 0]
+            )
+        self._clearance = _ClearanceGrid(self, samples, 0.5 * cell_size, cell_size)
 
     @classmethod
     def from_box(cls, bounds, domain_bounds):
@@ -137,12 +235,10 @@ class TriangulatedWall:
     def first_intersections(self, starts, ends):
         """First entry into the solid along each segment, including thin solids.
 
-        The surface locator tests actual triangles. Tangency and exit faces
-        do not count as entries; no shape fit or sampling interval is used.
+        The segments are tested against the actual triangles (see
+        :class:`~openonda.coupler.triangle_grid.TriangleGrid`). Tangency and exit
+        faces do not count as entries; no shape fit or sampling interval is used.
         """
-        from vtkmodules.vtkCommonCore import vtkIdList, vtkPoints
-        from vtkmodules.vtkCommonDataModel import vtkGenericCell
-
         starts = np.asarray(starts, dtype=np.float64).reshape(-1, 3)
         ends = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
         delta = ends - starts
@@ -156,43 +252,53 @@ class TriangulatedWall:
             & np.all(np.minimum(starts, ends) <= bounds[1::2], axis=1)
         )
         if len(nearby):
-            # Signed distance is a conservative broad phase for a segment.
-            nearby_starts = starts[nearby]
-            new_start = np.ones(len(nearby), dtype=bool)
-            new_start[1:] = np.any(nearby_starts[1:] != nearby_starts[:-1], axis=1)
-            if np.all(new_start):
-                distance = self.signed_distance(nearby_starts)
-            else:
-                # Stencils repeat a source for each target. Evaluate each
-                # adjacent run once without sorting or changing query order.
-                run_index = np.cumsum(new_start, dtype=np.intp) - 1
-                distance = self.signed_distance(nearby_starts[new_start])[run_index]
-            nearby = nearby[
-                (distance <= lengths[nearby] + self.interior_tolerance) | ~np.isfinite(distance)
-            ]
-        hits, cells, cell = vtkPoints(), vtkIdList(), vtkGenericCell()
-        hits.SetDataTypeToDouble()
-        tolerance = max(1e-12, self.interior_tolerance * 1e-3)
-        for index in nearby:
-            hits.Reset()
-            cells.Reset()
-            self._locator.IntersectWithLine(
-                starts[index], ends[index], tolerance, hits, cells, cell
+            # A segment shorter than the clearance of its start cannot reach the wall.
+            fluid, solid = self._clear_of_wall(
+                starts[nearby], lengths[nearby] + self.interior_tolerance, outside_is_fluid=False
             )
-            for hit in range(cells.GetNumberOfIds()):
-                normal = self._normals[cells.GetId(hit)]
-                if np.dot(delta[index], normal) >= -1e-12 * lengths[index]:
-                    continue
-                point = np.asarray(hits.GetPoint(hit))
-                time = float(np.dot(point - starts[index], delta[index]) / lengths[index] ** 2)
-                if -1e-10 <= time < fraction[index] and time <= 1.0 + 1e-10:
-                    fraction[index] = np.clip(time, 0, 1)
-                    normals[index] = normal
+            nearby = nearby[~(fluid | solid)]
+        if len(nearby):
+            entry, triangle = self._segments.first_entries(starts[nearby], ends[nearby])
+            found = triangle >= 0
+            fraction[nearby[found]] = entry[found]
+            normals[nearby[found]] = self._normals[triangle[found]]
         return fraction, normals
 
-    def signed_distance(self, points: np.ndarray) -> np.ndarray:
+    def _evaluate_distance(self, points: np.ndarray) -> np.ndarray:
+        """Signed distance of points inside the domain bounds, one surface query each."""
         from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 
+        values = numpy_to_vtk(np.empty(len(points), dtype=np.float64), deep=True)
+        self._distance.FunctionValue(
+            numpy_to_vtk(np.ascontiguousarray(points, dtype=np.float64), deep=True), values
+        )
+        return vtk_to_numpy(values).copy()
+
+    def _clear_of_wall(
+        self, points: np.ndarray, margin, *, outside_is_fluid: bool = True
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Classify the points that are provably farther than ``margin`` (m) from the wall.
+
+        Returns the flags of the points known to be in the fluid and of those known to
+        be in the solid, both farther than ``margin`` from the wall; ``margin`` is a
+        scalar or one value per point. A point with neither flag needs its distance.
+        Points outside the domain bounds, where the distance is infinite, count as
+        fluid when ``outside_is_fluid`` and get neither flag otherwise.
+        """
+        outside = ~np.all((points >= self._bounds[::2]) & (points <= self._bounds[1::2]), axis=1)
+        fluid = outside if outside_is_fluid else np.zeros(len(points), dtype=bool)
+        solid = np.zeros(len(points), dtype=bool)
+        inside = np.flatnonzero(~outside)
+        if len(inside):
+            distance, same_side = self._clearance.lookup(points[inside])
+            slack = 1.0e-9 * max(self._clearance.radius, self.interior_tolerance)
+            limit = margin[inside] if np.ndim(margin) else margin
+            clear = same_side & (np.abs(distance) - self._clearance.radius > limit + slack)
+            fluid[inside[clear & (distance > 0.0)]] = True
+            solid[inside[clear & (distance < 0.0)]] = True
+        return fluid, solid
+
+    def signed_distance(self, points: np.ndarray) -> np.ndarray:
         query = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
         if not np.all(np.isfinite(query)):
             raise ValueError("Wall queries must be finite")
@@ -203,9 +309,7 @@ class TriangulatedWall:
         result = np.full(len(query), np.inf)
         inside_box = np.all((query >= self._bounds[::2]) & (query <= self._bounds[1::2]), axis=1)
         if np.any(inside_box):
-            values = numpy_to_vtk(np.empty(int(inside_box.sum()), dtype=np.float64), deep=True)
-            self._distance.FunctionValue(numpy_to_vtk(query[inside_box], deep=True), values)
-            result[inside_box] = vtk_to_numpy(values)
+            result[inside_box] = self._evaluate_distance(query[inside_box])
         # Moving RK queries rarely repeat. Bound retained storage independently
         # of particle count, while keeping small repeated grid queries useful.
         if result.nbytes > _DISTANCE_CACHE_MAX_BYTES:
@@ -234,14 +338,18 @@ class TriangulatedWall:
     def contains(self, points: np.ndarray, *, include_boundary: bool = True) -> np.ndarray:
         query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         result = np.zeros(len(query), dtype=bool)
-        near = self.near_surface(query, 2.0 * self.interior_tolerance)
-        if np.any(near):
-            distance = self.signed_distance(query[near])
-            result[near] = (
-                distance <= self.interior_tolerance
-                if include_boundary
-                else distance < -self.interior_tolerance
-            )
+        near = np.flatnonzero(self.near_surface(query, 2.0 * self.interior_tolerance))
+        if len(near):
+            fluid, solid = self._clear_of_wall(query[near], self.interior_tolerance)
+            result[near[solid]] = True
+            close = near[~(fluid | solid)]
+            if len(close):
+                distance = self.signed_distance(query[close])
+                result[close] = (
+                    distance <= self.interior_tolerance
+                    if include_boundary
+                    else distance < -self.interior_tolerance
+                )
         return result
 
 
@@ -280,9 +388,12 @@ class SolidBoundary:
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         result = np.full(len(points), np.inf)
         for body in self.bodies:
-            near = body.near_surface(points, margin)
-            if np.any(near):
-                result[near] = np.minimum(result[near], body.signed_distance(points[near]))
+            near = np.flatnonzero(body.near_surface(points, margin))
+            if len(near):
+                # A point in the fluid, clear of the wall by the margin, keeps +inf.
+                fluid, _ = body._clear_of_wall(points[near], margin)
+                close = near[~fluid]
+                result[close] = np.minimum(result[close], body.signed_distance(points[close]))
         result[result >= margin] = np.inf
         return result
 
@@ -324,7 +435,7 @@ class SolidBoundary:
 
     def _grid_geometry_signature(self):
         from vtkmodules.util.numpy_support import vtk_to_numpy
-        from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkStaticCellLocator
+        from vtkmodules.vtkCommonDataModel import vtkPolyData
         from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
 
         if (
@@ -350,8 +461,7 @@ class SolidBoundary:
                 type(body.revision) is not str
                 or type(body._surface) is not vtkPolyData
                 or type(body._distance) is not vtkImplicitPolyDataDistance
-                or type(body._locator) is not vtkStaticCellLocator
-                or body._locator.GetDataSet() is not body._surface
+                or type(body._segments) is not TriangleGrid
                 or body._distance.GetTransform() is not None
             ):
                 return None
@@ -394,9 +504,9 @@ class SolidBoundary:
             ):
                 digest.update(np.asarray(values, dtype=np.float64).tobytes())
             digest.update(
-                str((id(body), id(body._surface), id(body._distance), id(body._locator))).encode()
+                str((id(body), id(body._surface), id(body._distance), id(body._segments))).encode()
             )
-            runtime.append((body._distance.GetMTime(), body._locator.GetMTime()))
+            runtime.append((body._distance.GetMTime(),))
         return self.revision, digest.digest(), tuple(runtime)
 
     def closest_surface(self, points):

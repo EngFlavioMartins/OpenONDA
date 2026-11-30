@@ -381,6 +381,48 @@ class BodyWall:
             "conservation. Refine the particle spacing near the wall or narrow gap."
         )
 
+    @staticmethod
+    def _first_ring_moment_corrections(
+        points: np.ndarray,
+        indices: np.ndarray,
+        weights: np.ndarray,
+        fluid: np.ndarray,
+        origin: np.ndarray,
+        spacing: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Solve the bounded correction of many particles on their original stencils.
+
+        The arrays hold one particle per row: ``indices`` of shape ``(n, 64, 3)``, the
+        M4' ``weights`` and the ``fluid`` flags of shape ``(n, 64)``. Returns the rows
+        whose correction passes the tests of :meth:`_wall_moment_correction` at its
+        first radius, and the corrections of shape ``(n, 64)``, zero on the other nodes.
+        """
+        count = len(points)
+        relative = (origin + spacing * indices - points[:, None, :]) / spacing
+        constraints = np.empty((count, 64, 4))
+        constraints[:, :, 0] = 1.0
+        constraints[:, :, 1:] = relative
+        constraints *= fluid[:, :, None]
+        gram = np.einsum("nki,nkj->nij", constraints, constraints)
+        target = np.array([1.0, 0.0, 0.0, 0.0])
+        own = weights * fluid
+        with np.errstate(all="ignore"):
+            bounded = np.linalg.cond(gram) <= 1e10
+        correction = np.zeros((count, 64))
+        if np.any(bounded):
+            defect = target - np.einsum("nki,nk->ni", constraints[bounded], own[bounded])
+            solution = np.linalg.solve(gram[bounded], defect[:, :, None])[:, :, 0]
+            correction[bounded] = np.einsum("nki,ni->nk", constraints[bounded], solution)
+            corrected = own + correction
+            residual = np.abs(np.einsum("nki,nk->ni", constraints, corrected) - target).max(axis=1)
+            bounded &= (
+                np.all(np.isfinite(corrected), axis=1)
+                & (np.abs(corrected).sum(axis=1) <= 2.0)
+                & (residual <= 1e-10)
+            )
+            correction[~bounded] = 0.0
+        return bounded, correction
+
     def _wall_strength_fallback(
         self,
         point: np.ndarray,
@@ -516,21 +558,30 @@ class BodyWall:
                     sources[fluid_side_candidates],
                     node_batch[fluid_side_candidates],
                 )
-            for row in np.flatnonzero(np.any(unavailable_batch, axis=1)):
-                particle = particle_ids[row]
-                indices = index_batch[row]
-                if not np.all(valid_batch[row]):
-                    raise RuntimeError("GBD M4 support leaves the diffusion lattice near a solid")
-                solid = solid_batch[row]
-                touched += 1
-                weights = np.prod(m4_prime(fractions[row] - indices), axis=1)
-                fluid = ~unavailable_batch[row]
+            rows = np.flatnonzero(np.any(unavailable_batch, axis=1))
+            if not len(rows):
+                continue
+            if not np.all(valid_batch[rows]):
+                raise RuntimeError("GBD M4 support leaves the diffusion lattice near a solid")
+            touched += len(rows)
+            row_indices = index_batch[rows]
+            row_weights = np.prod(m4_prime(fractions[rows, None, :] - row_indices), axis=2)
+            row_fluid = ~unavailable_batch[rows]
+            row_points = points[particle_ids[rows]]
+            row_magnitude = np.linalg.norm(gamma[particle_ids[rows]], axis=1)
+            # The original four nodes per axis carry the correction of most particles;
+            # the others expand their support, or fall back, one at a time.
+            bounded, row_correction = self._first_ring_moment_corrections(
+                row_points, row_indices, row_weights, row_fluid, grid_min, float(spacing)
+            )
+            for local in np.flatnonzero(~bounded):
+                particle = particle_ids[rows[local]]
                 try:
                     correction_indices, correction, radius = self._wall_moment_correction(
                         points[particle],
-                        indices,
-                        weights,
-                        fluid,
+                        row_indices[local],
+                        row_weights[local],
+                        row_fluid[local],
                         grid_min,
                         float(spacing),
                         shape,
@@ -540,31 +591,48 @@ class BodyWall:
                         raise
                     correction_indices, correction = self._wall_strength_fallback(
                         points[particle],
-                        indices,
-                        weights,
-                        fluid,
+                        row_indices[local],
+                        row_weights[local],
+                        row_fluid[local],
                         grid_min,
                         float(spacing),
                         shape,
                     )
                     radius = 0
                     fallback_particles += 1
-                    fallback_l1 += float(np.linalg.norm(gamma[particle]))
+                    fallback_l1 += float(row_magnitude[local])
                 expanded_support += radius > 1
                 node_chunks.append(correction_indices.astype(np.int32))
                 value_chunks.append((correction[:, None] * gamma[particle]).astype(np.float32))
-                # The initial device scatter included fluid nodes hidden
-                # behind a wall. Remove those deposits before redistributing
-                # on this particle's fluid side of the wall.
-                occluded = unavailable_batch[row] & ~solid
-                if np.any(occluded):
-                    node_chunks.append(indices[occluded].astype(np.int32))
-                    value_chunks.append(
-                        (-weights[occluded, None] * gamma[particle]).astype(np.float32)
-                    )
-                magnitude = float(np.linalg.norm(gamma[particle]))
-                excluded_l1 += float(np.sum(np.abs(weights[unavailable_batch[row]]))) * magnitude
-                correction_l1 += float(np.sum(np.abs(correction))) * magnitude
+                correction_l1 += float(np.sum(np.abs(correction))) * float(row_magnitude[local])
+            if np.any(bounded):
+                keep = row_fluid & bounded[:, None]
+                particle_row, node = np.nonzero(keep)
+                node_chunks.append(row_indices[particle_row, node].astype(np.int32))
+                value_chunks.append(
+                    (
+                        row_correction[particle_row, node, None]
+                        * gamma[particle_ids[rows[particle_row]]]
+                    ).astype(np.float32)
+                )
+                correction_l1 += float(
+                    np.sum(np.abs(row_correction * keep).sum(axis=1) * row_magnitude)
+                )
+            # The initial device scatter included fluid nodes hidden
+            # behind a wall. Remove those deposits before redistributing
+            # on each particle's fluid side of the wall.
+            particle_row, node = np.nonzero(unavailable_batch[rows] & ~solid_batch[rows])
+            if len(particle_row):
+                node_chunks.append(row_indices[particle_row, node].astype(np.int32))
+                value_chunks.append(
+                    (
+                        -row_weights[particle_row, node, None]
+                        * gamma[particle_ids[rows[particle_row]]]
+                    ).astype(np.float32)
+                )
+            excluded_l1 += float(
+                np.sum(np.abs(row_weights * unavailable_batch[rows]).sum(axis=1) * row_magnitude)
+            )
         fallback_fraction = 0.0
         if fallback_particles:
             fallback_fraction = fallback_l1 / max(
