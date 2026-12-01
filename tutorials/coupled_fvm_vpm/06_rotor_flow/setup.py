@@ -48,7 +48,7 @@ WAKE_SAMPLE_INTERVAL = 0.018  # s, wake planes and lines, 43 per revolution
 WAKE_SAMPLE_START = 7.5  # s, the second half of the run
 BACKUP_INTERVAL = 0.12  # s, every 20 coupling intervals; every backup is kept
 FVM_SUBSTEPS = 12  # per coupling interval; the tip cells see Courant numbers near one
-# MPI workers of the FVM, for its 797,383 cells and 36 pressure solves per coupling interval
+# MPI workers of the FVM, for its 36 pressure solves per coupling interval
 FVM_CORES = 8
 
 # FVM disk and mesh
@@ -60,11 +60,17 @@ TRAILING_EDGE_CELL_SIZE = BLADE_CELL_SIZE / 2
 # m, radius from which the bases are refined; inboard the base is one blade cell wide, and
 # refinement boxes that cut the root cap leave the octree surface non-manifold
 TRAILING_EDGE_REFINEMENT_START = 1.5
-DISK_HALF_THICKNESS = 2.4  # m, along the rotor axis; the blades stay eight background cells inside
-DISK_HALF_WIDTH = 9.0  # m, normal to the axis; the blade tips stay eight background cells inside
+# FVM disk, laid out as the cylinder calibration of Part I: each face lies at the side clearance plus
+# the depth of the transfer layout from the nearest wall, the layout being the inset 8.75 h and the
+# blending ramp to 6 h, 2.95 m in all. The side clearance is 0.6 m, three cells (the wall band of
+# the circulation budget) and 1.3 mean chords (the calibrated 1.3 D); downstream it is two root
+# chords longer, as the cylinder's 2 D. The blades span x = -0.205 to 0.056 m. Sideways the tip
+# vortices sweep every azimuth of the turning disk at r = 6-6.5 m, so the side faces lie at
+# 6.5 + 0.55 + 2.95 = 10 m.
+DISK_BOUNDS = (-3.8, 4.8, -10.0, 10.0, -10.0, 10.0)  # m, in the frame of the rotor
 
 # VPM wake
-VPM_DOMAIN = (-6.0, 60.0, -14.0, 14.0, -14.0, 14.0)  # m, holds the turning disk
+VPM_DOMAIN = (-6.0, 60.0, -16.0, 16.0, -16.0, 16.0)  # m, holds the turning disk (corners at r = 14.1 m)
 OUTFLOW_FRINGE = 15.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.05  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 600_000
@@ -112,14 +118,7 @@ def build_case(end_time=END_TIME, compute_device="auto"):
     )
     mesh = msh.CartesianMesher(
         domain=msh.BoxDomain(
-            bounds=(
-                -DISK_HALF_THICKNESS,
-                DISK_HALF_THICKNESS,
-                -DISK_HALF_WIDTH,
-                DISK_HALF_WIDTH,
-                -DISK_HALF_WIDTH,
-                DISK_HALF_WIDTH,
-            ),
+            bounds=DISK_BOUNDS,
             patches=patches,
         ),
         surfaces=surfaces,

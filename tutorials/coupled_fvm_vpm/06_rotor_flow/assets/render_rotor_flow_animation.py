@@ -48,7 +48,7 @@ AIR_DENSITY = 1.225  # [kg/m^3]
 ANGULAR_VELOCITY = 7.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # [rad/s], tip-speed ratio 7
 PERIOD = 2.0 * math.pi / ANGULAR_VELOCITY  # [s]
 REFERENCE_FORCE = 0.5 * AIR_DENSITY * FREESTREAM_SPEED**2 * math.pi * ROTOR_RADIUS**2  # [N]
-FVM_DISK = (-2.4, 2.4, -9.0, 9.0, -9.0, 9.0)  # [m], in the frame of the rotor
+FVM_DISK = (-3.8, 4.8, -10.0, 10.0, -10.0, 10.0)  # [m], in the frame of the rotor, as setup.py
 GIF_REVOLUTIONS = 2  # at the end of the run
 
 IMAGE_SIZE = (800, 500)  # [px]
