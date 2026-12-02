@@ -21,6 +21,14 @@ Each mesh is a two-dimensional octree section through its cylinder, cells of 0.0
 
 With `--heave-frequency f` the downstream cylinder heaves across the stream, $y=0.2D\sin(2\pi f t)$, on its own moving mesh. The particles then stay in the inertial frame, and the coupling geometry of the moving domain is kept in its body coordinates.
 
+## Reference data
+
+| File | Content | Source | How it was read |
+| --- | --- | --- | --- |
+| `assets/published_values.csv` | Mean drag coefficient of each cylinder and the Strouhal number at $\mathrm{Re}=500$ and $P/D=5$, with 32 and 64 Fourier planes; the single cylinder at $\mathrm{Re}=500$ | Papaioannou, Yue, Triantafyllou and Karniadakis (2006), *J. Fluid Mech.* 558, 387–413, [doi:10.1017/S0022112006000139](https://doi.org/10.1017/S0022112006000139): table 2 (appendix A.2) | read directly |
+
+Their simulation is a spectral/hp DNS with a periodic span of $3\pi D$; this case has a span of 2.08 D between free-slip planes. `python -m assets.validate` computes the mean drag of each cylinder and the Strouhal number of each lift over the whole cycles of the downstream lift after the start-up, so the comparison can be followed while the run writes.
+
 ## Run
 
 Run commands from this directory.

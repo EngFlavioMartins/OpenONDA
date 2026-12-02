@@ -20,6 +20,14 @@ The airfoil is drawn at its mean angle $\theta_m$ and the motion pivots about it
 
 The FVM uses the equilibrium Smagorinsky model and the particles the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice ([LES](../../../docs/vpm.md)). The leading-edge vortices of this motion break down into three-dimensional structures. Moriche et al. (2017) give two-dimensional forces; their three-dimensional runs of the same motion, Moriche et al. (2016), *Int. J. Heat Fluid Flow* 62, 44–55, found lift and thrust close to the two-dimensional values.
 
+## Reference data
+
+| File | Content | Source | How it was read |
+| --- | --- | --- | --- |
+| `assets/published_values.csv` | Mean and rms (standard deviation) of the thrust coefficient $c_t=-2F_x/(\rho U_\infty^2c)$ and of the lift coefficient $c_l=2F_z/(\rho U_\infty^2c)$, and the propulsive efficiency, of case C090, over $T_\mathrm{av}=2T$ | Moriche, Flores and García-Villalba (2017), *J. Fluid Mech.* 828, 395–423, [doi:10.1017/jfm.2017.508](https://doi.org/10.1017/jfm.2017.508), [arXiv:1707.07440](https://arxiv.org/abs/1707.07440): table 1; definitions in their eqs. 4, 7 and 8 | read directly |
+
+Their simulation is two-dimensional (immersed boundaries, 128 points per chord, a $25c\times15c$ domain with free-slip sides); Moriche et al. (2016), *Int. J. Heat Fluid Flow* 62, 44–55, report three-dimensional runs of the same kind of motion with forces close to the two-dimensional ones. `python -m assets.validate` computes the four statistics over the latest whole double periods of the samples, so the comparison can be followed while the run writes.
+
 ## Run
 
 Run commands from this directory.
