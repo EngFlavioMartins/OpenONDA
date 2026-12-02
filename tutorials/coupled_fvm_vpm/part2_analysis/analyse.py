@@ -6,8 +6,8 @@ python analyse.py <run> --case-dir DIR [--comparison-case-dir DIR]
     [--end-time T] [--window-periods N] [--start-after T]
 
 Runs: S1 (case 05 against its reference), S2_B1 and S2_B2 (case 04 against its
-references), S3 (case 06 against the VLM rotor), S4a (case 07, both cylinders
-fixed, against its reference) and S4b (case 07, the downstream cylinder heaving
+references), S3 (case 07 against the VLM rotor), S4a (case 06, both cylinders
+fixed, against its reference) and S4b (case 06, the downstream cylinder heaving
 at ``--frequency``; no comparison). ``--case-dir`` is the case folder of the
 coupled run; ``--comparison-case-dir`` the same case folder in the export where
 the comparison ran. ``--record`` names the launch folders of a run (the
@@ -145,7 +145,7 @@ def runs() -> dict[str, Run]:
         ),
         "S3": Run(
             name="S3",
-            case="coupled_fvm_vpm/06_rotor_flow",
+            case="coupled_fvm_vpm/07_rotor_flow",
             kind="rotor",
             samples="samples",
             solution="solution",
@@ -182,7 +182,7 @@ def runs() -> dict[str, Run]:
         ),
         "S4a": Run(
             name="S4a",
-            case="coupled_fvm_vpm/07_tandem_cylinders",
+            case="coupled_fvm_vpm/06_tandem_cylinders",
             kind="fixed",
             samples="samples/fixed",
             solution="solution/fixed",
@@ -206,7 +206,7 @@ def runs() -> dict[str, Run]:
         ),
         "S4b": Run(
             name="S4b",
-            case="coupled_fvm_vpm/07_tandem_cylinders",
+            case="coupled_fvm_vpm/06_tandem_cylinders",
             kind="heaving",
             samples="samples/heaving",
             solution="solution/heaving",

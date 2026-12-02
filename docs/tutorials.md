@@ -58,7 +58,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | Finite cambered wing at $10^\circ$ and $Re=1000$ | An analytical STL body, incidence from the freestream direction, trailing vortices through an outflow fringe, wind-axis forces |
 | [Elastically mounted cylinder](../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | Vortex-induced vibration with two degrees of freedom at $Re=6400$ and 8300 | A body driven by the fluid force, a moving FVM domain, particles in the moving frame, amplitudes against a published response |
 | [Pitching airfoil](../tutorials/coupled_fvm_vpm/05_pitching_airfoil/README.md) | NACA 0012 pitching about its quarter chord at $Re=1000$ | A turning FVM domain, coupling geometry in body coordinates |
-| [Wind turbine with meshed blades](../tutorials/coupled_fvm_vpm/06_rotor_flow/README.md) | The VLM turbine with resolved blades | A rotating FVM disk, blade surfaces lofted from the VLM blade, power and blade forces against the VLM rotor |
+| [Wind turbine with meshed blades](../tutorials/coupled_fvm_vpm/07_rotor_flow/README.md) | The VLM turbine with resolved blades | A rotating FVM disk, blade surfaces lofted from the VLM blade, power and blade forces against the VLM rotor |
 
 Each coupled case except the wind turbine has a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs.
 
