@@ -125,7 +125,7 @@ Found 2 Dec while reading `openonda/vpm/turbulence/spectral_cusp.py` (3df58b35):
 - [ ] Production queue `~/openonda_runs/dynamic_cases/campaign/production.sh` (log `queue.log`): 04 → 05 → 06 fixed → 06 heaving at the measured downstream shedding frequency; solver export solver_afcf85c7 = commit d5ab6287 (tree c9535f27); records in stage/<case>/records/<label>/
 - [ ] Copy samples, metadata and figures to the Syncthing folder (`~/Projects/OpenONDA/tutorials`); raw `solution/` stays out of Syncthing per `.stignore`
 
-- [ ] Check the spectral cusp switches on once the wake leaves the FVM box (pre-run: E(k_c) = 0 while every particle sat in the remeshing region, which is excluded by design)
+- [x] Spectral cusp switches on once the wake leaves the FVM box: case 04 E(k_c) 0 to t = 4 s, then 1e-9 m³/s², ν_t(k_c) ≈ 3e-6 m²/s (0.3 % of ν) at t = 6–12 s, sink ~2e-4 m⁵/s³. Keep watching as the 3D wake develops.
 
 ## 4. Post-processing
 
