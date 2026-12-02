@@ -7,11 +7,12 @@ From the repository root:
 ```bash
 cd tutorials/fvm/cartesian_mesher
 ./allrun.sh
+./allplot.sh
 ```
 
 The case runs serially on the CPU (one MPI rank).
 
-The run advances twenty steps of $\Delta t=0.01$ s. Open `solution/fvm.pvd` to inspect velocity and pressure. `./allcontinue.sh` resumes existing results; `./allrun.sh` clears them.
+The run advances twenty steps of $\Delta t=0.01$ s. Open `solution/fvm.pvd` to inspect velocity and pressure. `./allplot.sh` runs `python -m assets.plot_mesh_slice` and writes `figures/cartesian_mesher_slice.png`: the cells and the velocity magnitude of the last saved step on the plane $z=0$. `./allcontinue.sh` resumes existing results; `./allrun.sh` clears them.
 
 ## Physical setup
 
