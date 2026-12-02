@@ -367,8 +367,10 @@ class CouplerConfig:
         start, end = self.blend_depths(particle_spacing)
         if end == 0.0:
             return
-        depth = end if self.band_blending_weight == 0.0 else self.band_depth(particle_spacing) + (
-            end - start
+        depth = (
+            end
+            if self.band_blending_weight == 0.0
+            else self.band_depth(particle_spacing) + (end - start)
         )
         half_extent = 0.5 * (inner[1::2] - inner[::2])
         for axis in range(2 if slip_planes else 3):
