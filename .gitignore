@@ -66,8 +66,8 @@ processor*/
 # ParaView marker files and exported scenes (regenerated on demand)
 **/VTK/
 
-# Volume solutions and raw data; sample retention is documented below.
-**/solution/
+# Volume solutions and raw data (folders, or symlinks into ~/openonda_runs); sample retention is documented below.
+**/solution
 **/sensitivity/
 **/Solution/
 # Fully-meshed reference setups are versioned; their solution/ data remain ignored above.
@@ -147,7 +147,7 @@ vpm*.json
 !tutorials/**/*.sh
 
 # Working output stays local.
-**/samples/
+**/samples
 **/study_results/
 **/assets/results/data.tar.gz
 **/assets/results/data.tar.gz.part[0-9]*

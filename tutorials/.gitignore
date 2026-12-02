@@ -1,5 +1,8 @@
-**/solution/
-**/samples/
+# Data folders: real folders or symlinks into ~/openonda_runs (same relative path)
+**/solution
+**/samples
+coupled_fvm_vpm/figure_data/paper
+coupled_fvm_vpm/figure_data/thesis
 **/__pycache__/
 **/*.log
 **/assets/*.msh
