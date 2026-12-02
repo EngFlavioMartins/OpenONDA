@@ -60,7 +60,7 @@ CELL_SIZE = 0.04  # m, at the coupling interface and across the span; also the p
 WALL_CELL_SIZE = 0.02  # m, one octree level finer
 FVM_DOMAIN = (-1.6, 2.4, -1.4, 1.4)  # m, x and y bounds in the frame of the airfoil
 SLAB_HALF_CELLS = 7  # half depth of the meshing slab [cells]
-FVM_SUBSTEPS = 15  # per particle step
+FVM_SUBSTEPS = 5  # per particle step
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 
@@ -73,20 +73,22 @@ PARTICLE_LIMIT = 2_000_000
 
 # FVM–VPM transfer and run length, in motion periods
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
-INTERVALS_PER_PERIOD = 100  # coupling intervals
+# Coupling intervals: the trailing edge turns about the pivot at up to 0.55 m/s relative to the
+# particles, and may move at most a quarter particle spacing, 0.01 m, per interval
+INTERVALS_PER_PERIOD = 300
 END_PERIODS = 14  # the flow repeats every two periods; statistics over the last ten
 STATISTICS_PERIODS = 10
 
-# Output, whole multiples of the coupling interval T / 100
-FORCE_INTERVALS = 1  # forces and motion every interval, 100 per period
-PROFILE_INTERVALS = 2  # transverse wake profiles at x = 2 and 4 m, 50 per period
-SLICE_INTERVALS = 10  # mid-span FVM slices for the contour plots, 10 per period
-# FVM and particle fields every two coupling intervals over the last 400 of them, eight
-# periods: a video of 13 s at 30 frames per second
-FIELD_INTERVALS = 2
+# Output, whole multiples of the coupling interval T / 300
+FORCE_INTERVALS = 3  # forces and motion, 100 per period
+PROFILE_INTERVALS = 6  # transverse wake profiles at x = 2 and 4 m, 50 per period
+SLICE_INTERVALS = 30  # mid-span FVM slices for the contour plots, 10 per period
+# FVM and particle fields every six coupling intervals over the last 400 frames, eight periods:
+# a video of 13 s at 30 frames per second
+FIELD_INTERVALS = 6
 FIELD_FRAMES = 400
-BACKUP_INTERVALS = 50  # half a period
-TRANSFER_DIAGNOSTIC_INTERVALS = 50
+BACKUP_INTERVALS = 150  # half a period
+TRANSFER_DIAGNOSTIC_INTERVALS = 150
 
 
 def build_case(end_time=None, compute_device="auto"):
