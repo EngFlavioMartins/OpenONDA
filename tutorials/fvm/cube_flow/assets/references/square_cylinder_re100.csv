@@ -1,0 +1,6 @@
+quantity,value,source,location,access
+strouhal_number,0.14,Okajima (1982),"J. Fluid Mech. 123; experiment, St about 0.14 near Re 100","as quoted by this case since its first version, not re-read"
+strouhal_number,0.146,"Sohankar, Norberg & Davidson (1998)","Int. J. Numer. Meth. Fluids 26; 2D simulation, Re 100, blockage 5 %","as quoted by this case since its first version, not re-read"
+drag_coefficient,1.48,"Sohankar, Norberg & Davidson (1998)","Int. J. Numer. Meth. Fluids 26; 2D simulation, Re 100, blockage 5 %","as quoted by this case since its first version, not re-read"
+strouhal_number,0.145,"Sen, Mittal & Biswas (2011)","Int. J. Numer. Meth. Fluids 67; 2D simulation, Re 100","as quoted by this case since its first version, not re-read"
+drag_coefficient,1.53,"Sen, Mittal & Biswas (2011)","Int. J. Numer. Meth. Fluids 67; 2D simulation, Re 100","as quoted by this case since its first version, not re-read"

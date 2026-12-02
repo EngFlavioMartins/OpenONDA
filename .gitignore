@@ -120,13 +120,10 @@ log.*
 *.dat
 *.csv
 
-# Digitized literature reference curves plotted against sampled results
-!tutorials/vpm/01_lamb_oseen_vortex/assets/references/*.csv
-!tutorials/vpm/03_vortex_interactions/assets/references/*.csv
-!tutorials/coupled_fvm_vpm/04_oscillating_cylinder/assets/references/*.csv
-
-# Published values of the Part II validation figures
-!tutorials/coupled_fvm_vpm/*/assets/published_values.csv
+# The validation data of every case: published values and digitised reference curves in its
+# assets/, named and attributed in its README
+!tutorials/**/assets/references/*.csv
+!tutorials/**/assets/published_values.csv
 
 # VPM JSON outputs
 vpm*.json
