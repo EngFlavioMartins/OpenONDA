@@ -120,10 +120,12 @@ Found 2 Dec while reading `openonda/vpm/turbulence/spectral_cusp.py` (3df58b35):
 
 ## 3. Meshes and runs
 
-- [ ] Build and cache the meshes (one mesher at a time; never beside a coupled run)
-- [ ] 2 % pre-run of each run, extrapolate wall time and particles; adjust the queue
-- [ ] Queue the runs (one particle solver on the GPU at a time); log commit, command, wall time, peak GPU memory
+- [x] Meshes built and cached in the stage folders: 04 255,952 cells (34 layers), 05 180,625 (25 layers), 06 106,964 + 109,720 (26 layers)
+- [x] 04 pre-run 2.4 s: exit 0, 28 s per 0.05 s interval, 1 coupling iteration, mismatch ≤ 1e-3 U, wall ratio 1.0002, peak GPU 2.1 GB, 7.5 GB RAM → ~20–40 h. 06 smoke 10 intervals: ~10 s per interval → ~7–20 h. 05 smoke: stopped on the particle wall guard at T/100 (trailing edge 0.025 m per interval) → T/300 (d96c0ac8), rerun
+- [ ] Production queue `~/openonda_runs/dynamic_cases/campaign/production.sh` (log `queue.log`): 04 → 05 → 06 fixed → 06 heaving at the measured downstream shedding frequency; solver export solver_afcf85c7 = commit d5ab6287 (tree c9535f27); records in stage/<case>/records/<label>/
 - [ ] Copy samples, metadata and figures to the Syncthing folder (`~/Projects/OpenONDA/tutorials`); raw `solution/` stays out of Syncthing per `.stignore`
+
+- [ ] Check the spectral cusp switches on once the wake leaves the FVM box (pre-run: E(k_c) = 0 while every particle sat in the remeshing region, which is excluded by design)
 
 ## 4. Post-processing
 
