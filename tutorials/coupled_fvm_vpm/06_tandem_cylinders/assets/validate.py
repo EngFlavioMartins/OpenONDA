@@ -12,6 +12,7 @@ Usage, from the case directory:
 """
 
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -19,8 +20,21 @@ import numpy as np
 CASE_DIR = Path(__file__).resolve().parents[1]
 DIAMETER = 1.0  # m
 SPEED = 1.0  # m/s
-# Published, Papaioannou et al. (2006), table 2, Re = 500, P/D = 5, N_z = 64
-PUBLISHED = {"C_D upstream": 1.082, "C_D downstream": 0.552, "St": 0.192}
+# Our names of the quantities of assets/published_values.csv
+QUANTITIES = {
+    "C_D upstream": "C_D,upstream",
+    "C_D downstream": "C_D,downstream",
+    "St upstream": "St",
+    "St downstream": "St",
+}
+
+
+def published(match):
+    """Values of assets/published_values.csv by quantity, from the rows whose location holds
+    ``match``."""
+    with open(Path(__file__).resolve().parent / "published_values.csv", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    return {row["quantity"]: float(row["value"]) for row in rows if match in row["location"]}
 
 
 def read(path):
@@ -58,8 +72,10 @@ def main():
         ups = crossings(data["time"][inside], data["lift_coefficient"][inside])
         ours[f"St {name}"] = DIAMETER / (SPEED * float(np.mean(np.diff(ups)))) if len(ups) > 1 else float("nan")
     print(f"{'quantity':15s} {'coupled':>9s} {'Papaioannou':>12s} {'difference':>11s}")
+    # Table 2 with 64 Fourier planes, Re = 500, P/D = 5
+    reference_values = published("N_z = 64")
     for name, value in ours.items():
-        reference = PUBLISHED.get(name, PUBLISHED["St"] if name.startswith("St") else None)
+        reference = reference_values[QUANTITIES[name]]
         print(f"{name:15s} {value:9.4f} {reference:12.4f} {100.0 * (value / reference - 1.0):+10.1f}%")
 
 

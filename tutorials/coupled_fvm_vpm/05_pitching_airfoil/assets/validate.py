@@ -12,6 +12,7 @@ Usage, from the case directory:
 """
 
 import argparse
+import csv
 import math
 from pathlib import Path
 
@@ -19,8 +20,21 @@ import numpy as np
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 PERIOD = 2.0 * math.pi / 1.41  # s, k = 2 pi f c / U = 1.41
-# Published, Moriche et al. (2017), table 1, case C090
-PUBLISHED = {"c_t mean": -0.1419, "c_t rms": 0.9511, "c_l mean": 2.7850, "c_l rms": 2.9327}
+# Our names of the quantities of assets/published_values.csv
+QUANTITIES = {
+    "c_t mean": "mean thrust coefficient",
+    "c_t rms": "rms thrust coefficient",
+    "c_l mean": "mean lift coefficient",
+    "c_l rms": "rms lift coefficient",
+}
+
+
+def published(match):
+    """Values of assets/published_values.csv by quantity, from the rows whose location holds
+    ``match``."""
+    with open(Path(__file__).resolve().parent / "published_values.csv", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    return {row["quantity"]: float(row["value"]) for row in rows if match in row["location"]}
 
 
 def read(path):
@@ -55,8 +69,9 @@ def main():
     }
     print(f"window {start:.2f}-{end:.2f} s, {double_periods} double periods ({inside.sum()} samples)")
     print(f"{'quantity':10s} {'coupled':>9s} {'Moriche':>9s} {'difference':>11s}")
+    reference_values = published("Table 1")
     for name, value in ours.items():
-        reference = PUBLISHED[name]
+        reference = reference_values[QUANTITIES[name]]
         print(f"{name:10s} {value:9.4f} {reference:9.4f} {value - reference:+11.4f}")
 
 

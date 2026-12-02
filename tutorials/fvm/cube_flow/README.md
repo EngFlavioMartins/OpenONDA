@@ -27,6 +27,14 @@ The cylinder is centred at the origin in a domain $-10\le x/D\le25$, $-10\le y/D
 
 A transverse initial velocity $0.05U_\infty$ seeds asymmetric shedding. The initial time step is $0.02$ s and the adaptive maximum is $0.05$ s.
 
+## Reference data
+
+| File | Content | Source | How it was read |
+| --- | --- | --- | --- |
+| `assets/references/square_cylinder_re100.csv` | Strouhal number and mean drag coefficient of a square cylinder at $\mathrm{Re}=100$ | Okajima (1982), *J. Fluid Mech.* 123 (experiment, $\mathrm{St}\approx0.14$); Sohankar, Norberg and Davidson (1998), *Int. J. Numer. Meth. Fluids* 26 ($\mathrm{St}=0.146$, $C_D=1.48$); Sen, Mittal and Biswas (2011), *Int. J. Numer. Meth. Fluids* 67 ($\mathrm{St}=0.145$, $C_D=1.53$) | quoted by this case since its first version, not re-read from the papers |
+
+`python -m assets.plot_forces` shades the range of these values for each quantity.
+
 ## Inspect shedding
 
 `figures/forces_cube.png` shows force histories, and the vorticity/wake figures show alternating vortices. Calculate $St=fD/U_\infty$ from the settled lift oscillations; coefficients use reference area $Db$, with extrusion thickness $b=$ `SPACING`.

@@ -4,7 +4,12 @@ paraview.compatibility.major = 6
 paraview.compatibility.minor = 2
 
 #### import the simple module from the paraview
+from pathlib import Path
+
 from paraview.simple import *
+
+# The case folder; solution/ links to the run data in ~/openonda_runs
+CASE_DIR = Path(__file__).resolve().parents[1]
 #### disable automatic camera reset on 'Show'
 paraview.simple._DisableFirstRenderCameraReset()
 
@@ -83,14 +88,14 @@ appendSelections = CreateSelection(proxyname='AppendSelections', registrationnam
 # ----------------------------------------------------------------
 
 # create a new 'PVD Reader'
-fvmpvd = PVDReader(registrationName='fvm.pvd', FileName='/home/flavio/Projects/OpenONDA/tutorials/coupled_fvm_vpm/02_cube_flow/solution/fvm.pvd')
+fvmpvd = PVDReader(registrationName='fvm.pvd', FileName=str(CASE_DIR / 'solution/fvm.pvd'))
 fvmpvd.CellArrays = ['velocity', 'kinematic_pressure', 'courant_number', 'vorticity', 'cell_size', 'refinement_level', 'boundary_layer_index', 'cell_volume', 'cell_equivalent_size', 'global_cell_id']
 
 # create a new 'STL Reader'
-cubestl = STLReader(registrationName='cube.stl', FileNames=['/home/flavio/Projects/OpenONDA/tutorials/coupled_fvm_vpm/02_cube_flow/assets/cube.stl'])
+cubestl = STLReader(registrationName='cube.stl', FileNames=[str(CASE_DIR / 'assets/cube.stl')])
 
 # create a new 'PVD Reader'
-vpmpvd = PVDReader(registrationName='vpm.pvd', FileName='/home/flavio/Projects/OpenONDA/tutorials/coupled_fvm_vpm/02_cube_flow/solution/vpm.pvd')
+vpmpvd = PVDReader(registrationName='vpm.pvd', FileName=str(CASE_DIR / 'solution/vpm.pvd'))
 vpmpvd.PointArrays = ['velocity', 'vortex_strength', 'vorticity', 'core_radius', 'particle_volume', 'kinematic_viscosity', 'eddy_viscosity', 'effective_viscosity', 'group_id', 'zone_id']
 
 # create a new 'Clip'

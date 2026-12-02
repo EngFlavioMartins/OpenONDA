@@ -37,7 +37,7 @@ a^2(t)=a_0^2+4\nu t,\qquad
 u_\theta(r,t)=\frac{\Gamma_0}{2\pi r}\left[1-e^{-r^2/a^2(t)}\right].
 $$
 
-The dipole tests mutual translation; the co-rotating pair tests separation, orientation and merger against [Cerretelli–Williamson data](assets/references/README.md). The reference times are converted to $\nu t/a_{c,0}^2$; this radius differs from the Gaussian radius above.
+The dipole tests mutual translation; the co-rotating pair tests separation, orientation and merger against the data of Cerretelli and Williamson (2003), *J. Fluid Mech.* 475, 41–77, [doi:10.1017/S0022112002002847](https://doi.org/10.1017/S0022112002002847), digitised into `assets/references/theta_vs_tau.csv` (orientation angle), `assets/references/a2_over_b02.csv` (squared core radius) and `assets/references/b_over_b0_time.csv` (separation at $Re_\Gamma=530$); [their README](assets/references/README.md) gives the columns and the time calibration. The reference times are converted to $\nu t/a_{c,0}^2$; this radius differs from the Gaussian radius above.
 
 RWM uses 16 (`vortex`), 28 (`dipole`) and 14 (`merging`) independent realizations. Features are extracted from the ensemble-mean field; its intervals describe Monte Carlo uncertainty. See the short [RWM methodology](assets/references/rwm_statistical_methodology.md).
 

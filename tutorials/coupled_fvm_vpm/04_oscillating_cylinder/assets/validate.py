@@ -13,6 +13,7 @@ Usage, from the case directory:
 """
 
 import argparse
+import csv
 from pathlib import Path
 
 import numpy as np
@@ -21,8 +22,14 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 NATURAL_PERIOD = 6.0  # s, U_r D / U
 DIAMETER = 1.0  # m
 WINDOW_CYCLES = 12
-# Published, Verma and De (2022), table II, grid 3 (selected) and grid 4
-PUBLISHED = {"A_y*": (0.653, 0.652), "C_L,rms": (0.151, 0.149)}
+
+
+def published(match):
+    """Values of assets/published_values.csv by quantity, from the rows whose location holds
+    ``match``."""
+    with open(Path(__file__).resolve().parent / "published_values.csv", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    return {row["quantity"]: float(row["value"]) for row in rows if match in row["location"]}
 
 
 def read(path):
@@ -65,10 +72,12 @@ def main():
         "A_x*": 0.5 * (x[inside].max() - x[inside].min()),
         "C_D mean": float(drag.mean()),
     }
+    # Table II, grid 3, the grid Verma and De selected
+    reference_values = published("Table II, grid 3")
     print(f"{'quantity':10s} {'coupled':>9s} {'Verma & De':>12s} {'difference':>11s}")
     for name, value in ours.items():
-        if name in PUBLISHED:
-            reference = PUBLISHED[name][0]
+        if name in reference_values:
+            reference = reference_values[name]
             print(f"{name:10s} {value:9.4f} {reference:12.4f} {100.0 * (value / reference - 1.0):+10.1f}%")
         else:
             print(f"{name:10s} {value:9.4f} {'':>12s} {'(context)':>11s}")

@@ -25,16 +25,29 @@ figure_size = THEME.figure_size
 
 FREESTREAM_SPEED = 1.0
 
-# Square cylinder, Re = 100, blockage 5%.
-# Okajima, J. Fluid Mech. 123 (1982): experimental St ~ 0.14.
-# Sohankar, Norberg & Davidson, IJNMF 26 (1998): St = 0.146, Cd = 1.48.
-# Sen, Mittal & Biswas, IJNMF 67 (2011): St = 0.145, Cd = 1.53.
-REFERENCES = {
-    100.0: {
-        "drag_coefficient": (1.45, 1.58),
-        "strouhal_number": (0.140, 0.150),
-    },
-}
+
+
+def _reference_bands():
+    """Range of the published values of each quantity at Re = 100, from
+    assets/references/square_cylinder_re100.csv (sources in the README)."""
+    table = np.genfromtxt(
+        ASSETS_DIR / "references" / "square_cylinder_re100.csv",
+        delimiter=",",
+        names=True,
+        dtype=None,
+        encoding="utf-8",
+        usecols=(0, 1),
+    )
+    return {
+        100.0: {
+            quantity: (float(table["value"][table["quantity"] == quantity].min()),
+                       float(table["value"][table["quantity"] == quantity].max()))
+            for quantity in ("drag_coefficient", "strouhal_number")
+        }
+    }
+
+
+REFERENCES = _reference_bands()
 
 
 def build_arg_parser():
