@@ -84,11 +84,10 @@ END_TIME = 110.4  # s, 21 shedding periods of 5.2 s; statistics over the last 12
 FORCE_INTERVAL = 0.048  # s
 PROFILE_INTERVAL = 0.144  # s, transverse lines 2 and 4 D behind each cylinder
 SLICE_INTERVAL = 0.48  # s, mid-span FVM slices for the contour plots
-# FVM and particle fields every two coupling intervals over the last 400 of them, 38.4 s: a
-# video of 13 s at 30 frames per second
-FIELD_INTERVAL = 0.096  # s
-FIELD_START = 72.0  # s
-BACKUP_INTERVAL = 1.92  # s
+# FVM and particle fields every four coupling intervals from the start, 575 frames over 110.4 s:
+# a video of 19 s at 30 frames per second
+FIELD_INTERVAL = 0.192  # s
+BACKUP_INTERVAL = 1.92  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 
 
@@ -228,7 +227,7 @@ def build_cylinder(
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START),
+            schedule=fvm.EveryTime(FIELD_INTERVAL),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -308,7 +307,7 @@ def build_particles(run_name, end_time=END_TIME, compute_device="auto", director
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START)),
+        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
         samplers=vpm.Samplers(
             (
                 # Total strength, impulse, count and fringe removal every interval

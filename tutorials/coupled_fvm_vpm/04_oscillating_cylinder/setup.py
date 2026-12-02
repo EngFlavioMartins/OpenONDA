@@ -78,12 +78,10 @@ STATISTICS_PERIODS = 12  # the last natural periods
 # Output, whole multiples of the 0.05 s coupling interval
 FORCE_INTERVAL = 0.05  # s, forces and cylinder motion, 120 per natural period
 PROFILE_INTERVAL = 0.15  # s, transverse wake profiles 2 D and 4 D behind the cylinder axis
-SLICE_INTERVAL = 0.5  # s, mid-span FVM slices for the contour plots
-# FVM and particle fields every two coupling intervals over the last 400 of them, 40 s: a
-# video of 13 s at 30 frames per second
-FIELD_INTERVAL = 0.1  # s
-FIELD_FRAMES = 400
-BACKUP_INTERVAL = 2.0  # s
+# FVM and particle fields every four coupling intervals from the start, 600 frames over 120 s:
+# a video of 20 s at 30 frames per second
+FIELD_INTERVAL = 0.2  # s
+BACKUP_INTERVAL = 2.0  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 
 
@@ -128,7 +126,6 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
     if end_time is None:
         end_time = END_PERIODS * natural_period
-    field_start = max(0.0, end_time - FIELD_FRAMES * FIELD_INTERVAL)
     variant = None if reduced_velocity == REDUCED_VELOCITY else f"ur_{reduced_velocity:g}"
 
     half_span = 0.5 * SPAN
@@ -210,7 +207,7 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
         initial_conditions=fvm.InitialFields(velocity=START_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=field_start),
+            schedule=fvm.EveryTime(FIELD_INTERVAL),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -226,15 +223,6 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
                 ),
                 # Position and velocity of the cylinder axis
                 fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVAL)),
-                # Mid-span section for the contour plots
-                fvm.SurfaceSampler(
-                    (0.0, 0.0, 0.0),
-                    (0.0, 0.0, 1.0),
-                    fvm_domain_bounds,
-                    0.5 * CELL_SIZE,
-                    file_name="fvm_slice_z0",
-                    schedule=fvm.EveryTime(SLICE_INTERVAL),
-                ),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
@@ -299,10 +287,11 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL, start_time=field_start)),
+        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
         samplers=vpm.Samplers(
             (
-                # Transverse wake profiles at mid-span behind the rest position
+                # Transverse wake profiles at mid-span, fixed in the inertial frame behind the rest
+                # position of the axis
                 *(
                     vpm.LineSampler(
                         (distance * DIAMETER, -3.0 * DIAMETER, 0.0),
