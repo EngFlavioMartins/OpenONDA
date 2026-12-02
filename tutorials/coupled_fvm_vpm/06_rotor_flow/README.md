@@ -1,6 +1,6 @@
 # Wind turbine with meshed blades
 
-The three-bladed turbine of the [VLM rotor tutorial](../../vpm/06_rotor_flow/README.md) with its blades fully meshed: the same planform, twist, radius, wind, tip-speed ratio, spin-up, time step, end time and wake sampling, so that power and blade forces compare blade for blade; only the blade model differs. The FVM resolves the blades inside a flat box, a disk normal to the rotor axis, which turns with the rotor; the vortex particles carry the wake in the inertial frame.
+The three-bladed turbine of the [VLM rotor tutorial](../../vpm/06_rotor_flow/README.md) with its blades fully meshed: the same planform, twist, radius, wind, tip-speed ratio, spin-up, time step, end time and wake sampling, so that power and blade forces compare blade for blade; only the blade model differs. The FVM resolves the blades inside a flat box, a disk normal to the rotor axis, which turns with the rotor; the vortex particles carry the wake in the inertial frame. The [reference flow](reference_flow/README.md) meshes the blades and the wake to two diameters downstream with the FVM alone.
 
 | Quantity | Value |
 | --- | --- |
@@ -31,9 +31,10 @@ Run commands from this directory.
 
 ```bash
 ./allrun.sh
+(cd reference_flow && ./allrun.sh)
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.03 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU. Meshing takes about an hour on four cores and a few GB of memory; the mesh is cached in `assets/`.
+`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.03 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU. Meshing took 3.4 h (12,374 s) on eight CPUs in the 1 Dec test; the mesh is cached in `assets/`.
 
 ## Results
 
