@@ -61,16 +61,26 @@ def field_sample_columns(include_derivatives: bool) -> tuple[str, ...]:
 def _sample_fields(
     solver: VPMSolver, points: np.ndarray, spacing: float, include_derivatives: bool
 ) -> dict[str, np.ndarray]:
-    """Evaluate velocity, vorticity and velocity gradient at ``points``."""
+    """Evaluate velocity, vorticity and velocity gradient at ``points``.
+
+    With ``solver.output_frame`` the points are fixed inertial points and the velocity is the
+    inertial velocity: the points are moved into the particle frame for the evaluation and the
+    frame velocity is added.
+    """
+    evaluated = points
+    if solver.output_frame is not None:
+        evaluated = np.asarray(points, dtype=np.float64) - np.asarray(solver.output_frame[0])[None, :]
     velocity, gradient = compute_velocity_and_gradient_at_points(
         solver.physics,
         solver.particles,
         solver.vlm_solver,
         solver.time,
-        points,
+        evaluated,
         particle_spacing=spacing,
     )
     velocity = np.asarray(velocity).reshape(-1, 3)
+    if solver.output_frame is not None:
+        velocity = velocity + np.asarray(solver.output_frame[1])[None, :]
     gradient = np.asarray(gradient).reshape(-1, 3, 3)
     vorticity = np.column_stack(
         (

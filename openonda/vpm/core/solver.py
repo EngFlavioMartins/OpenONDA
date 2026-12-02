@@ -441,6 +441,10 @@ class VPMSolver:
         # Boxes (xmin, xmax, ymin, ymax, zmin, zmax) in m: particles inside do not set the
         # Lagrangian CFL number. The coupler excludes the particles the FVM replaces.
         self.strain_excluded_bounds: tuple[tuple[float, ...], ...] | None = None
+        # Translation in m and velocity in m/s of the particle frame in the inertial frame, when a
+        # coupler solves the particles in a frame that follows a moving mesh: frames and field
+        # samples are then written in the inertial frame, as the FVM writes its moving mesh.
+        self.output_frame: tuple[np.ndarray, np.ndarray] | None = None
         self._particles_removed_this_step = 0
         self._vortex_strength_removed_this_step = np.zeros(3, dtype=self.np_dtype)
 

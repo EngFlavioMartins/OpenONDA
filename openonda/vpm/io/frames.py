@@ -41,7 +41,9 @@ def write_particle_frame(solver: VPMSolver, path: str | Path) -> Path:
 
     One ``VTK_POLY_VERTEX`` cell holds every particle. Point data are the
     particle fields in SI units at ``Output.precision``; the field data
-    ``time`` and ``TimeValue`` hold the solution time in s.
+    ``time`` and ``TimeValue`` hold the solution time in s. With
+    ``solver.output_frame`` the positions and velocities are written in the
+    inertial frame.
     """
     from vtk import VTK_POLY_VERTEX, vtkCellArray, vtkPoints, vtkUnstructuredGrid
     from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
@@ -52,7 +54,12 @@ def write_particle_frame(solver: VPMSolver, path: str | Path) -> Path:
     time = float(solver.time)
     if not np.isfinite(time):
         raise ValueError("VPM frame time must be finite")
-    position = cast_for_write(particles.position_cpu(use_cache=False), output.precision)
+    position = particles.position_cpu(use_cache=False)
+    frame_velocity = None
+    if solver.output_frame is not None:
+        translation, frame_velocity = solver.output_frame
+        position = np.asarray(position, dtype=np.float64) + np.asarray(translation)[None, :]
+    position = cast_for_write(position, output.precision)
 
     points = vtkPoints()
     points.SetData(numpy_to_vtk(np.ascontiguousarray(position), deep=True))
@@ -68,6 +75,8 @@ def write_particle_frame(solver: VPMSolver, path: str | Path) -> Path:
 
     for name in (*_VECTOR_FIELDS, *_SCALAR_FIELDS):
         values = getattr(particles, f"{name}_cpu")()
+        if name == "velocity" and frame_velocity is not None:
+            values = np.asarray(values, dtype=np.float64) + np.asarray(frame_velocity)[None, :]
         array = numpy_to_vtk(
             np.ascontiguousarray(cast_for_write(values, output.precision)), deep=True
         )

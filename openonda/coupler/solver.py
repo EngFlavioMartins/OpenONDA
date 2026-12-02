@@ -966,6 +966,7 @@ class CoupledSolver:
         vpm_phase_seconds: dict[str, float] = {}
         with collective_phase(self._comm, "VPM particle-state check and output"):
             if self._is_root:
+                self._set_vpm_output_frame()
                 self.vpm_solver.write_step_output()
                 # The interval holds one particle step; its phases include this output.
                 vpm_phase_seconds = dict(self.vpm_solver.phase_seconds)
@@ -1048,8 +1049,26 @@ class CoupledSolver:
         if vpm_frame and self._frame_step != self.step:
             with collective_phase(self._comm, "VPM frame"):
                 if self._is_root:
+                    self._set_vpm_output_frame()
                     self.vpm_solver.write_vtk()
             self._frame_step = self.step
+
+    def _set_vpm_output_frame(self) -> None:
+        """Have the particle frames and samples written in the inertial frame.
+
+        With one moving domain the particles are solved in the frame translating with the
+        rotation centre of the mesh; their output takes the translation and velocity of that
+        frame, so the particles lie where the FVM writes its moved mesh and the samplers sample
+        fixed inertial points.
+        """
+        frame = self.domains[0].frame
+        if frame.follows_mesh and frame.moving:
+            self.vpm_solver.output_frame = (
+                frame.translation(),
+                frame.mesh_velocity(float(self.vpm_solver.time)),
+            )
+        else:
+            self.vpm_solver.output_frame = None
 
     def _write_initial_output(self) -> None:
         """Write the initial frames and samples of the solvers; a particle frame brings the FVM frames."""
@@ -1064,6 +1083,7 @@ class CoupledSolver:
             fvm_frame = fvm_frame or domain.fvm_case.run.initial_output
         with collective_phase(self._comm, "VPM initial output"):
             if self._is_root:
+                self._set_vpm_output_frame()
                 self.vpm_solver.write_initial_output()
         if fvm_frame or vpm_frame:
             self._frame_step = self.step
