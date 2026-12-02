@@ -110,6 +110,7 @@ Found 2 Dec while reading `openonda/vpm/turbulence/spectral_cusp.py` (3df58b35):
 - [ ] Rotor (07): leave as is; it waits
 - [ ] Output in every run: forces every coupling interval (≥ 100 per period, FFT-ready), motion, wake lines, backups, 500 field frames over the last periods (≥ 300 frames for 10 s at 30 fps), transfer diagnostics; all intervals whole multiples of the coupling interval
 - [ ] Run length: transient + ≥ 10 periods of steady state for statistics
+- [x] Moving walls as ParaView surfaces (ddcc1db1): a moving FVM mesh writes its wall patches with every frame, `solution/walls.pvd` (`walls/walls_<step>.vtp`, ~130 kB each for the 04 cylinder); 05 and 06 heaving pick it up. 04 runs on the older code: its walls are written from `samples/motion_history.csv` (mesh `cylinder` patch + mount displacement; matches the FVM frame exactly) by a backfill loop until the run ends
 
 ## 2b. Still to do for the set-up
 
