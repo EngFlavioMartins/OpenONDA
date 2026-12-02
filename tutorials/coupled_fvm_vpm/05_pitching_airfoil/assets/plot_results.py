@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Pitching NACA 0012: the coupled run against its FVM-only reference.
+"""Heaving and pitching NACA 0012: the coupled run against Moriche et al. (2017).
 
-Reads the coupled run in samples/ and solution/ (samples/<run>/ and solution/<run>/ for another
-motion), its reference in reference_flow/samples/, and the analysis of the run in analysis/S1/
-(analysis/<run>/), and writes PNG figures to figures/ (figures/<run>/):
+Reads the run in samples/ and solution/, the analysis of the run in analysis/S1/ and the published
+values in assets/published_values.csv, and writes PNG figures to figures/:
 
-    forces                pitch angle, drag, lift and quarter-chord moment coefficients against
-                          time, the statistics window shaded
-    phase_average         the same over the pitch cycle in 64 bins, with the cycle-to-cycle band
-    harmonics             amplitude and phase of harmonics 1 to 5 of the pitch frequency in drag,
+    forces                heave, pitch angle, drag, lift and quarter-chord moment coefficients
+                          against time, the statistics window shaded
+    published             mean and rms (standard deviation) of the thrust coefficient c_t = -C_D
+                          and of the lift coefficient over the window against table 1 of Moriche
+                          et al. (2017), case C090
+    phase_average         the same over the motion cycle in 64 bins, with the cycle-to-cycle band
+    harmonics             amplitude and phase of harmonics 1 to 5 of the motion frequency in drag,
                           lift and moment, with their standard errors
     spectra               power spectral densities of drag, lift and moment over the window
     wake_profiles         mean and rms of u and omega_z on the lines x = 2c and 4c
@@ -20,13 +22,14 @@ motion), its reference in reference_flow/samples/, and the analysis of the run i
 A figure whose data are missing is skipped with a message.
 
 Usage, from the case directory:
-    python -m assets.plot_results [--run re_<Re>_pitch_<deg>_f_<Hz>] [--case-dir DIR]
-        [--comparison-dir DIR] [--analysis DIR] [--figures DIR]
+    python -m assets.plot_results [--case-dir DIR] [--analysis DIR] [--figures DIR]
 """
 
 from pathlib import Path
-import re
+import math
 import sys
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "part2_analysis"))
 
@@ -34,11 +37,13 @@ import plots  # noqa: E402
 from plots import panel  # noqa: E402
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_ANALYSIS = "S1"  # the analysis of the default motion, Re = 1000, 10 deg, 0.2 Hz
+DEFAULT_ANALYSIS = "S1"
+PUBLISHED = CASE_DIR / "assets/published_values.csv"
 
 CHORD = 1.0  # m
 FREESTREAM_SPEED = 1.0  # m/s
-FREQUENCY = 0.2  # Hz, the default pitch frequency; another run gives its own in its name
+FREQUENCY = 1.41 / (2.0 * math.pi)  # Hz, k = 2 pi f c / U = 1.41
+MEAN_PITCH = 20.0  # degrees, the angle the airfoil is drawn at
 TIME_SCALE = FREESTREAM_SPEED / CHORD
 TIME_LABEL = r"$tU_\infty/c$"
 HARMONICS = 5
@@ -50,7 +55,8 @@ COEFFICIENTS = {
     "pitching_moment_coefficient": r"$C_M$",
 }
 PANELS = [
-    panel(r"$\alpha$ ($^\circ$)", f"{BODY}.pitch_angle_deg"),
+    panel(r"$h/c$", f"{BODY}.heave_over_chord"),
+    panel(r"$\theta$ ($^\circ$)", f"{BODY}.pitch_angle_deg"),
     *(panel(label, f"{BODY}.{column}") for column, label in COEFFICIENTS.items()),
 ]
 SPECTRA = [panel(rf"PSD of {label}", f"{BODY}.{column}") for column, label in COEFFICIENTS.items()]
@@ -65,14 +71,8 @@ QUANTITIES = {
 }
 
 
-def pitch_frequency(run):
-    """Pitch frequency in Hz: that of the default motion, or the one in the run name."""
-    match = re.search(r"_f_([\d.]+)$", run or "")
-    return float(match.group(1)) if match else FREQUENCY
-
-
 def histories(samples):
-    """Pitch angle and force coefficients of one side, by their names in the analysis."""
+    """Heave, pitch angle and force coefficients, by their names in the analysis."""
     forces = plots.read_history(samples / "forces_history.csv")
     motion = plots.read_history(samples / "motion_history.csv")
     if forces is None:
@@ -80,11 +80,43 @@ def histories(samples):
     time = forces["time"].to_numpy()
     series = {f"{BODY}.{column}": (time, forces[column].to_numpy()) for column in COEFFICIENTS}
     if motion is not None:
-        series[f"{BODY}.pitch_angle_deg"] = (
-            motion["time"].to_numpy(),
-            plots.pitch_angle_deg(motion),
-        )
+        time = motion["time"].to_numpy()
+        series[f"{BODY}.pitch_angle_deg"] = (time, MEAN_PITCH + plots.pitch_angle_deg(motion))
+        # Heave of the pivot from its start at the top of the stroke, h0 = c
+        series[f"{BODY}.heave_over_chord"] = (time, 1.0 + motion["displacement_y"].to_numpy() / CHORD)
     return series
+
+
+def figure_published(series, analysis, path, labels):
+    """Mean and standard deviation of c_t = -C_D and of C_L over the window, against Moriche et
+    al. (2017), table 1, case C090."""
+    window = analysis.window()
+    if window is None:
+        return "waits for the statistics window"
+    rows = plots.read_published(PUBLISHED)
+    quantities = (
+        ("mean thrust coefficient", r"$\overline{c_t}$", "drag_coefficient", -1.0, np.mean),
+        ("rms thrust coefficient", r"$c_t'$", "drag_coefficient", -1.0, np.std),
+        ("mean lift coefficient", r"$\overline{c_l}$", "lift_coefficient", 1.0, np.mean),
+        ("rms lift coefficient", r"$c_l'$", "lift_coefficient", 1.0, np.std),
+    )
+    figure, axes = plots.subplots(1, 4, height_cm=6.5, sharex=False, wspace=0.6)
+    for axis, (quantity, label, column, sign, statistic) in zip(axes[0], quantities):
+        time, values = series[f"{BODY}.{column}"]
+        inside = (time >= window[0]) & (time <= window[1])
+        for row in plots.published(rows, quantity):
+            plots.published_marker(
+                axis, 0.2, row, {"marker": "s", "color": "0.35", "markersize": 4.0},
+                plots.source_label(row),
+            )
+        axis.plot(-0.2, statistic(sign * values[inside]), marker="o", linestyle="none",
+                  **plots.line_style("coupled"), label=labels["coupled"])
+        axis.set_xlim(-0.6, 0.6)
+        axis.set_xticks(())
+        axis.set_ylabel(label)
+    plots.top_legend(figure, axes[0, 0].get_legend_handles_labels()[0])
+    plots.save(figure, path)
+    return None
 
 
 def figure_harmonics(analysis, path, labels):
@@ -97,7 +129,7 @@ def figure_harmonics(analysis, path, labels):
     offsets = {"coupled": -0.12, "comparison": 0.12}
     markers = {"coupled": "o", "comparison": "s"}
     for row, (column, label) in enumerate(COEFFICIENTS.items()):
-        for side in plots.SIDES:
+        for side in ("coupled",):
             rows = table[(table["side"] == side) & (table["signal"] == f"{BODY}.{column}")]
             if rows.empty:
                 continue
@@ -135,33 +167,21 @@ def figure_harmonics(analysis, path, labels):
 
 
 def main():
-    parser = plots.run_parser(
-        __doc__, CASE_DIR, "another motion, re_<Re>_pitch_<deg>_f_<Hz> as setup.py names it", None
-    )
+    parser = plots.run_parser(__doc__, CASE_DIR, None, None)
     arguments = parser.parse_args()
-    run = arguments.run
     case_dir = arguments.case_dir.resolve()
-    comparison_dir = (arguments.comparison_dir or case_dir).resolve()
-    folder = Path(run) if run else Path()
-    analysis = plots.Analysis(
-        arguments.analysis or case_dir / "analysis" / (run or DEFAULT_ANALYSIS)
-    )
-    figures = arguments.figures or CASE_DIR / "figures" / folder
-    solution = case_dir / "solution" / folder
+    folder = Path()
+    analysis = plots.Analysis(arguments.analysis or case_dir / "analysis" / DEFAULT_ANALYSIS)
+    figures = arguments.figures or CASE_DIR / "figures"
+    solution = case_dir / "solution"
     labels = plots.SIDE_LABELS
-    period = 1.0 / pitch_frequency(run)
+    period = 1.0 / FREQUENCY
 
-    series = {
-        "coupled": histories(case_dir / "samples" / folder),
-        "comparison": histories(comparison_dir / "reference_flow/samples" / folder),
-    }
+    series = {"coupled": histories(case_dir / "samples" / folder)}
     if not series["coupled"]:
-        print(f"forces: waits for {case_dir / 'samples' / folder / 'forces_history.csv'}")
+        print(f"forces: waits for {case_dir / 'samples' / 'forces_history.csv'}")
         return
-    print(
-        f"Coupled run in {case_dir / 'samples' / folder}, reference in "
-        f"{comparison_dir / 'reference_flow/samples' / folder}; analysis {analysis.folder}"
-    )
+    print(f"Coupled run in {case_dir / 'samples'}; analysis {analysis.folder}")
     window = analysis.window()
     plots.figure_histories(
         series,
@@ -185,6 +205,9 @@ def main():
             ),
         )
         plots.report("harmonics", figure_harmonics(analysis, figures / "harmonics", labels))
+        plots.report(
+            "published", figure_published(series["coupled"], analysis, figures / "published", labels)
+        )
         plots.report(
             "spectra",
             plots.figure_spectra(

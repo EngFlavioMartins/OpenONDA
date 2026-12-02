@@ -1,57 +1,43 @@
 # Elastically mounted cylinder with two degrees of freedom
 
-A no-slip cylinder on equal springs and dampers in the streamwise and cross-flow directions vibrates in a uniform stream. The structure and the operating points are those of the fully meshed study of Martins and Avila (2019), *Int. J. Mech. Sci.* 156, 235–249 ([doi:10.1016/j.ijmecsci.2019.03.024](https://doi.org/10.1016/j.ijmecsci.2019.03.024)): mass ratio $m^*=2.4$, ideal added mass $C_A=1$, damping ratio $\zeta=0.5\,\%$, and its points B1 and B2 of table 5 in the medium-Reynolds set of table 4. The fluid force on the wall drives the cylinder (`fvm.ElasticMount`); the FVM box and mesh ride with it and one particle layer carries the outer wake. The [reference flow](reference_flow/README.md) solves the same problem with the FVM alone.
+A no-slip circular cylinder on equal springs in the streamwise and cross-flow directions vibrates freely in a uniform stream at $Re=1000$, where its wake is three-dimensional. The structure, Reynolds number and reduced velocity are those of the three-dimensional simulations of Verma and De (2022), *Phys. Fluids* 34, 103616 ([doi:10.1063/5.0121944](https://doi.org/10.1063/5.0121944), [arXiv:2211.03307](https://arxiv.org/abs/2211.03307)), whose table II gives the response this case is compared with. The fluid force on the wall drives the cylinder (`fvm.ElasticMount`); the FVM box and mesh ride with it, and vortex particles carry the outer wake. Both solvers are large-eddy simulations.
 
 | Quantity | Value |
 | --- | --- |
 | Diameter; freestream | 1 m; 1 m/s in $+x$ |
-| Density; viscosity | 1 kg/m³; $1/\mathrm{Re}$ m²/s |
-| Runs | B1: $\mathrm{Re}=6400$, $V^*=U_\infty/(f_{n,w}D)=7.68$; B2: $\mathrm{Re}=8300$, $V^*=9.96$ |
-| Structure | $m^*=4m/(\rho\pi D^2L)=2.4$; $f_{n,w}=\frac{1}{2\pi}\sqrt{k/(m+\rho\pi D^2C_A/4)}=U_\infty/(V^*D)$ with $C_A=1$; $\zeta=b/(2\sqrt{km})=0.005$; equal in $x$ and $y$ |
-| FVM domain | $[-2.4,4.4]\times[-2.4,2.4]$ m, relative to the cylinder |
-| Cell and particle spacing | 0.04 m at the interface, 0.005 m at the wall |
-| FVM step; coupling interval | 0.0025 s; 0.04 s |
-| End time; statistics window | 25 natural periods ($25V^*$ s); the last 10 periods |
+| Density; viscosity | 1 kg/m³; $10^{-3}$ m²/s, $\mathrm{Re}=1000$ |
+| Structure | $m^*=4m/(\rho\pi D^2L)=2$, $\zeta=0$, equal springs in $x$ and $y$; $U_r=U_\infty/(f_nD)=6$ with $f_n=\frac{1}{2\pi}\sqrt{k/m}$, the natural frequency of the springs |
+| Span | 2.04 m between free-slip planes |
+| FVM domain | $[-2,4]\times[-2,2]$ m relative to the cylinder axis, extruded over the span |
+| Cell and particle spacing | 0.06 m at the interface and across the span, 0.015 m at the wall; 255,952 cells |
+| FVM step; coupling interval | 0.005 s; 0.05 s, ten FVM steps |
+| Particle domain | $[-4,16]\times[-4,4]$ m relative to the box, outflow fringe over the last 6 m |
+| End time; statistics window | 20 natural periods, 120 s; the last 12 periods |
 
 ## Physics and numerical model
 
-The mesh, transfer region and particle model follow the [fixed cylinder](../01_cylinder_shedding_flow/README.md); the wall cells are three octree levels finer, 0.005 m, for the laminar boundary layer, about $3D/\sqrt{\mathrm{Re}}=0.033$ m thick at $\mathrm{Re}=8300$. The FVM mesh and particle frame translate with the cylinder, as described in [moving bodies](../../../docs/coupling.md#moving-bodies). Along each direction the cylinder obeys $m\ddot{x}+b\dot{x}+kx=F$ with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/fvm.md#moving-meshes)); the paper integrates the same equation with an Adams–Moulton scheme at 200 steps per period, this case takes 3072 (B1) and 3984 (B2). A startup vortex behind the cylinder breaks the symmetry, as in the fixed-cylinder case.
+The mesh is a two-dimensional octree section through the long cylinder, cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in 34 layers of one interface cell. The span faces are free-slip planes in the FVM and slip planes of the particle induction (`vpm.SlipSlabInduction`), the spanwise ends of Verma and De; a span of 2 D holds two wavelengths of the mode-B streamwise vortices. The stream starts at $0.3U_\infty$ and reaches $U_\infty$ with a quintic ramp over one natural period (`coupler.VelocityRamp`): an impulsive start at $U_\infty$ would kick the light cylinder to about $U_\infty/m^*$ in its first step, and a start from rest would leave the coupling iterations and boundary checks without a velocity scale. The start-up vortex behind the cylinder breaks the wake symmetry; its strength varies along the span with wavelengths of one and half a span, which starts the three-dimensional instability: a start uniform along the span would stay planar between the slip planes.
 
-The targets are the paper's points B1 ($A_y^*=1.137$ at $\mathrm{Re}=6400$, upper branch) and B2 ($A_y^*=0.677$ at $\mathrm{Re}=8300$, lower branch) of table 5, both in the *Medium Re, $\zeta=0.5\,\%$* set (case 1-2 of table 4, $m^*\zeta=1.2\,\%$). The paper gives these points by Reynolds number only. Its sets hold the natural frequency fixed, $f_n=0.1$, 0.3, 1.0 and 3.3 Hz, and their Reynolds ranges over $V^*=3$–15 follow $\mathrm{Re}=2500\,f_n V^*$ with the medium frequency $f_n=1/3$ Hz (the low set gives $\mathrm{Re}=250\,V^*$, the medium set $2500$–$12000$, whose reduced-velocity axis in figure 6 ends near 14). Hence $V^*=3\,\mathrm{Re}/2500$: 7.68 for B1 and 9.96 for B2. This mapping is a reading of the paper, not a value it states. The paper solves the three-dimensional unsteady RANS equations (SST $k$–$\omega$) over a span of $\pi D$; this case is planar and laminar, so the two-dimensional shear-layer instabilities that the RANS model damps are resolved here, and the amplitudes need not coincide.
+The FVM uses the equilibrium Smagorinsky model and the particles the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`vpm.TurbulenceConfig.spectral_cusp()`, see [LES](../../../docs/vpm.md)). The cusp amplitude follows the energy that has reached the lattice cut-off in the particle wake; the FVM replacement region and the solid are left out of its estimate.
+
+The FVM mesh and the particle frame translate with the cylinder, as described in [moving bodies](../../../docs/coupling.md#moving-bodies). Along each direction the cylinder obeys $m\ddot{x}+kx=F$ with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/fvm.md#moving-meshes)), 1200 steps per natural period. At $m^*=2$ the body is only twice as heavy as its added mass, and the lagged force diverges within a few steps; the mount takes the ideal added mass $\rho\pi D^2L/4$ as `added_mass`, which moves the added-mass reaction to the implicit side. Verma and De run a span of 9.6 D; the shorter span here holds fewer of the long mode-A wavelengths.
 
 ## Run
 
-Run commands from this directory. Each line of `allrun.sh` runs one point, `python setup.py --reynolds-number 6400 --reduced-velocity 7.68` for B1 and `--reynolds-number 8300 --reduced-velocity 9.96` for B2; the results go to `solution/re_<Re>_vstar_<V*>` and `samples/re_<Re>_vstar_<V*>`.
+Run commands from this directory.
 
 ```bash
-(cd reference_flow && ./allrun.sh)
 ./allrun.sh
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup of each run. `python setup.py --reynolds-number 8300 --reduced-velocity 9.96 --end-time 2 --compute-device cpu` runs one short check on the CPU; the particle solver otherwise takes the GPU.
-
-`--mass-ratio`, `--damping-ratio` and `--frequency-in-vacuum` (a natural frequency of $V^*$ without the added mass) run other structures, in `solution/re_<Re>_vstar_<V*>_mstar_<m*>_zeta_<ζ>[_vacuum]`; the FVM-only run takes the same options. `--reynolds-number 150 --reduced-velocity 5.8837 --mass-ratio 10 --damping-ratio 0 --frequency-in-vacuum --end-time 147.12` is the laminar point of Dorogi and Baranyi (2018), *Ocean Engineering*, which tabulates its displacements and force coefficients.
+`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.5 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU. `--reduced-velocity` runs another $U_r$ into `solution/ur_<U_r>/`.
 
 ## Results
 
-`./allplot.sh` writes PNG figures to `figures/<run>/` for B1, B2 and the laminar point of Dorogi and Baranyi, and the comparison with published values to `figures/`. The statistics come from the analysis of each run in `analysis/S2_B1/`, `analysis/S2_B2/` or `analysis/<run>/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py); the figures that need them wait for it. `python -m assets.plot_results --run <run>` plots one run, and `--case-dir` and `--comparison-dir` read runs kept elsewhere.
+`./allplot.sh` writes the figures to `figures/`; the statistics come from the analysis of the run in `analysis/S2/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py).
 
 | File | Content |
 | --- | --- |
-| `figures/<run>/forces`, `figures/<run>/displacement` | Drag and lift coefficients and the streamwise and cross-flow displacement against time, coupled against FVM-only, the statistics window shaded |
-| `figures/<run>/path` | Path of the cylinder axis in the $x$–$y$ plane over the statistics window |
-| `figures/<run>/response` | $A_x^*$ and $A_y^*$, the mean of the highest 20 % of the peaks, and the frequency ratios $f_x/f_n$ and $f_y/f_n$, with their standard errors |
-| `figures/<run>/phase_average` | Displacements, lift and drag over the cycle of the cross-flow displacement in 64 bins, with the cycle-to-cycle standard deviation as a band |
-| `figures/<run>/spectra` | Power spectral densities of the same over the window, against $f/f_n$ |
-| `figures/<run>/wake_profiles` | Mean and rms of $u$ and $\omega_z$ on the lines 2 D and 4 D behind the axis |
-| `figures/<run>/circulation_budget` | Net circulation of the particle set (with the strength the outflow fringe removed), and with the FVM regions added, against its expected value, zero; and its residual over the total absolute strength of the particles |
-| `figures/<run>/coupling_diagnostics` | Per coupling interval: residuals of the last coupling iteration against the tolerance, coupling iterations, near-wall circulation ratio of the vorticity transfer within its bounds, rms velocity mismatch at the FVM boundary per box side with the maximum |
-| `figures/validation` | The laminar point against Table 1 of Dorogi and Baranyi (2018): rms of the displacements and force coefficients about their means |
-| `figures/validation_b1_b2` | B1 and B2 in context: $A_y^*=[(y/D)_\max+\lvert(y/D)_\min\rvert]/2$ and $f_y/f_n$ against $U^*$, with the experiment of Jauvtis and Williamson (2004) and the 2D and 3D simulations at $\mathrm{Re}=1000$ of Verma and De (2022), read from Fig. 11 of Verma and De; our $U^*$ uses $f_n$ in water, theirs a natural frequency not checked here |
-| `assets/published_values.csv` | The published values with their uncertainty, conditions, source, table or figure, and how they were read |
-| `assets/oscillating_cylinder.gif` | B1 over its last two natural periods: FVM vorticity in the moving box and particle vorticity outside it, with the lift and cross-flow displacement |
-| `solution/re_*/fvm.pvd`, `solution/re_*/vpm.pvd` | Moving FVM fields and particle states, the particles relative to the box |
+| `assets/published_values.csv` | The published values with their conditions, source, table or figure, and how they were read |
 
-`python -m assets.render_oscillating_cylinder_animation presentation` writes `docs/assets/presentation/oscillating_cylinder.mp4`, a 1920 × 1080 video of every saved state of B1 (`--run` names another point), as the [presentation videos](../../../docs/visualization.md#presentation-videos) of the other cases.
-
-Each run writes `samples/re_*/forces_history.csv`, the force, the drag and lift coefficients and the power of the fluid on the cylinder, and `samples/re_*/motion_history.csv`, the position, displacement and velocity of the cylinder axis, both every 0.04 s. The reduced amplitude $A^*$ is the mean of the highest 20 % of the oscillation peaks in the statistics window, the paper's definition.
+A run writes `samples/forces_history.csv`, the pressure and viscous forces and the drag and lift coefficients of the span every 0.05 s; `samples/motion_history.csv`, the position, displacement and velocity of the cylinder axis every 0.05 s; `samples/vpm_transverse_x2D.csv` and `_x4D.csv`, particle velocity and vorticity on transverse lines at mid-span every 0.15 s; `samples/fvm_slice_z0_*.vts`, the FVM mid-span section every 0.5 s; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written every 0.1 s over the last 40 s, 400 frames, for the animations.

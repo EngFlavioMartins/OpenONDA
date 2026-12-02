@@ -3,11 +3,12 @@
 python -m assets.render_oscillating_cylinder_animation               the README gallery GIF
 python -m assets.render_oscillating_cylinder_animation presentation  a 1920 x 1080 H.264 video
 
-The GIF, assets/oscillating_cylinder.gif at 800 x 500, shows the last two natural periods of B1;
-the video for slides, docs/assets/presentation/oscillating_cylinder.mp4, every saved state, its
-frames kept in solution/<run>/presentation_frames/. One saved state is one frame, without
-interpolation. --run names the operating point (solution/<run>/, B1 by default; the files of
-another one carry its name), --case-dir the case folder of the run, --output a folder for the GIF
+The GIF, assets/oscillating_cylinder.gif at 800 x 500, shows the last two natural periods; the
+video for slides, docs/assets/presentation/oscillating_cylinder.mp4, every saved state at 30
+frames per second, its frames kept in solution/presentation_frames/. One saved state is one frame,
+without interpolation. The video shows the FVM cells and the particles of the whole span as
+vorticity discs, so the streamwise vortices of the three-dimensional wake stand out. --run names
+another reduced velocity (solution/ur_<U_r>/; its files carry its name), --case-dir the case folder of the run, --output a folder for the GIF
 or the video and its frames, and --limit N renders only N states spread over the animation, for a
 quick look. The scene is drawn in the inertial frame: the FVM box and the cylinder move with the
 displacement of the cylinder axis, and the particles, which the solver keeps relative to the axis,
@@ -36,18 +37,18 @@ from openonda.plotting import (
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 NAME = "oscillating_cylinder"
-DEFAULT_RUN = "re_6400_vstar_7.68"  # B1
+DEFAULT_RUN = ""  # the run of setup.py
 
 DIAMETER = 1.0  # [m]
 FREESTREAM_SPEED = 1.0  # [m/s]
-FVM_DOMAIN = (-2.4, 4.4, -2.4, 2.4)  # [m], x and y bounds relative to the cylinder axis
-FVM_HEIGHT = 1.0  # [m], drawn span of the planar FVM domain
+FVM_DOMAIN = (-2.0, 4.0, -2.0, 2.0)  # [m], x and y bounds relative to the cylinder axis
+FVM_HEIGHT = 2.04  # [m], the span between the slip planes
 GIF_PERIODS = 2  # natural periods at the end of the run in the GIF
 
 IMAGE_SIZE = (800, 500)  # [px]
 RENDER_SCALE = 2  # GIF: render at twice the size, then downsample smoothly
 FRAMES_PER_SECOND = 20  # GIF: saved states per second
-VIDEO_FRAMES_PER_SECOND = 50  # video: saved states per second, 500 states in 10 s
+VIDEO_FRAMES_PER_SECOND = 30  # video: saved states per second, 400 states in 13 s
 OMEGA_MAX = 3.0  # [1/s]; the boundary layer saturates
 
 # Oblique view from above and downstream, toward_camera pointing to the camera. Each frame is a
@@ -83,7 +84,7 @@ FORMATS = {
 }
 # Video: the FVM cells and the particles outside the FVM box as vorticity discs
 # (openonda.plotting), transparent below DISC_CUT and opaque from DISC_OPAQUE.
-DISC_RADIUS = 0.8 * 0.04  # [m], 0.8 of the cell and particle spacing
+DISC_RADIUS = 0.8 * 0.06  # [m], 0.8 of the interface cell and particle spacing
 DISC_CUT, DISC_OPAQUE = 0.3, 2.0  # [1/s]
 
 # Dark gallery style and blue vorticity scale, as the other coupled cases.
@@ -304,7 +305,7 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("format", nargs="?", choices=tuple(FORMATS), default="gif")
-    parser.add_argument("--run", default=DEFAULT_RUN, help="operating point, re_<Re>_vstar_<V*>")
+    parser.add_argument("--run", default=DEFAULT_RUN, help="another reduced velocity, ur_<U_r>")
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR, help="case folder of the run")
     parser.add_argument("--output", type=Path, help="folder of the GIF, or of the video and frames")
     parser.add_argument("--limit", type=int, help="render only this many states, for a quick look")
@@ -313,7 +314,8 @@ def main() -> None:
     layout = FORMATS[arguments.format]
     solution = arguments.case_dir / "solution" / arguments.run
     samples = arguments.case_dir / "samples" / arguments.run
-    natural_period = float(re.search(r"vstar_([\d.]+)", arguments.run).group(1)) * DIAMETER
+    match = re.search(r"ur_([\d.]+)", arguments.run)
+    natural_period = (float(match.group(1)) if match else 6.0) * DIAMETER / FREESTREAM_SPEED
     name = NAME if arguments.run == DEFAULT_RUN else f"{NAME}_{arguments.run}"
 
     particles = frame_files(solution / "vpm.pvd")

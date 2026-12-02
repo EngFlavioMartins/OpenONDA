@@ -5,10 +5,10 @@ python analyse.py <run> --case-dir DIR [--comparison-case-dir DIR]
     [--record DIR ...] [--comparison-record DIR ...] [--frequency F]
     [--end-time T] [--window-periods N] [--start-after T]
 
-Runs: S1 (case 05 against its reference), S2_B1 and S2_B2 (case 04 against its
-references), S3 (case 07 against the VLM rotor), S4a (case 06, both cylinders
-fixed, against its reference) and S4b (case 06, the downstream cylinder heaving
-at ``--frequency``; no comparison). ``--case-dir`` is the case folder of the
+Runs: S1 (case 05), S2 (case 04), S3 (case 07 against the VLM rotor), S4a (case 06,
+both cylinders fixed) and S4b (case 06, the downstream cylinder heaving at
+``--frequency``). Cases 04 to 06 have no comparison run: their published values are
+in the ``assets/published_values.csv`` of each case. ``--case-dir`` is the case folder of the
 coupled run; ``--comparison-case-dir`` the same case folder in the export where
 the comparison ran. ``--record`` names the launch folders of a run (the
 ``run_record.json`` and ``run.log`` of its 2 % pre-run and its continuation).
@@ -121,26 +121,14 @@ def runs() -> dict[str, Run]:
             kind="pitching",
             samples="samples",
             solution="solution",
-            comparison_name="reference_flow",
-            comparison_samples="reference_flow/samples",
-            comparison_solution="reference_flow/solution",
-            bodies=[
-                Body(
-                    "airfoil",
-                    "forces_history.csv",
-                    "forces_history.csv",
-                    motion="motion_history.csv",
-                    comparison_motion="motion_history.csv",
-                )
-            ],
-            lines=[
-                Line("x2", "vpm_transverse_x2.csv", "transverse_x2.csv"),
-                Line("x4", "vpm_transverse_x4.csv", "transverse_x4.csv"),
-            ],
-            frequency=0.2,
-            end_time=50.0,
-            window_periods=6,
-            span=0.025,
+            comparison_name=None,
+            comparison_samples=None,
+            bodies=[Body("airfoil", "forces_history.csv", motion="motion_history.csv")],
+            lines=[Line(f"x{d}", f"vpm_transverse_x{d}.csv", None) for d in (2, 4)],
+            frequency=1.41 / (2.0 * math.pi),
+            end_time=14.0 * 2.0 * math.pi / 1.41,
+            window_periods=10,
+            span=1.0,
             section_area=naca_section_area(0.12),
         ),
         "S3": Run(
@@ -186,23 +174,19 @@ def runs() -> dict[str, Run]:
             kind="fixed",
             samples="samples/fixed",
             solution="solution/fixed",
-            comparison_name="reference_flow",
-            comparison_samples="reference_flow/samples/fixed",
-            comparison_solution="reference_flow/solution/fixed",
+            comparison_name=None,
+            comparison_samples=None,
             bodies=[
-                Body(name, f"{name}/forces_history.csv", f"forces_{name}.csv")
-                for name in ("upstream", "downstream")
+                Body(name, f"{name}/forces_history.csv") for name in ("upstream", "downstream")
             ],
             lines=[
-                Line(
-                    f"{name}_x{d}D", f"{name}_transverse_x{d}D.csv", f"{name}_transverse_x{d}D.csv"
-                )
+                Line(f"{name}_x{d}D", f"{name}_transverse_x{d}D.csv", None)
                 for name in ("upstream", "downstream")
                 for d in (2, 4)
             ],
-            end_time=200.0,
-            start_after=100.0,
-            span=0.04,
+            end_time=110.4,
+            start_after=48.0,
+            span=2.08,
         ),
         "S4b": Run(
             name="S4b",
@@ -225,39 +209,26 @@ def runs() -> dict[str, Run]:
                 for name in ("upstream", "downstream")
                 for d in (2, 4)
             ],
-            end_time=200.0,
-            start_after=100.0,
-            span=0.04,
+            end_time=110.4,
+            start_after=48.0,
+            span=2.08,
         ),
-    }
-    for label, (reynolds, reduced_velocity) in {"B1": (6400, 7.68), "B2": (8300, 9.96)}.items():
-        variant = f"re_{reynolds:g}_vstar_{reduced_velocity:g}"
-        definitions[f"S2_{label}"] = Run(
-            name=f"S2_{label}",
+        "S2": Run(
+            name="S2",
             case=c04,
             kind="elastic",
-            samples=f"samples/{variant}",
-            solution=f"solution/{variant}",
-            comparison_name="reference_flow",
-            comparison_samples=f"reference_flow/samples/{variant}",
-            comparison_solution=f"reference_flow/solution/{variant}",
-            bodies=[
-                Body(
-                    "cylinder",
-                    "forces_history.csv",
-                    "forces_history.csv",
-                    motion="motion_history.csv",
-                    comparison_motion="motion_history.csv",
-                )
-            ],
-            lines=[
-                Line(f"x{d}D", f"vpm_transverse_x{d}D.csv", f"transverse_x{d}D.csv") for d in (2, 4)
-            ],
-            natural_period=reduced_velocity,
-            end_time=25 * reduced_velocity,
-            window_periods=10,
-            span=0.04,
-        )
+            samples="samples",
+            solution="solution",
+            comparison_name=None,
+            comparison_samples=None,
+            bodies=[Body("cylinder", "forces_history.csv", motion="motion_history.csv")],
+            lines=[Line(f"x{d}D", f"vpm_transverse_x{d}D.csv", None) for d in (2, 4)],
+            natural_period=6.0,
+            end_time=120.0,
+            window_periods=12,
+            span=2.04,
+        ),
+    }
     return definitions
 
 

@@ -127,13 +127,14 @@ Coupled samples: `forces_history.csv`; slices `fvm_slice_x2`, `fvm_slice_z0`, `v
 - `[x]` Paper and thesis (chapter 5, also chapters 1 and 6) text: wing numbers moved to the 36–48 s window
   and the load oscillation added (22 Nov).
 
-## 04 Oscillating cylinder, 05 Pitching airfoil, 06 Rotor
+## 04 Oscillating cylinder, 05 Pitching airfoil, 06 Tandem cylinders, 07 Rotor
 
 | Done | Case | Folder | State |
 |---|---|---|---|
 | [ ] | 04 | `04_oscillating_cylinder/` | not run: no data |
 | [ ] | 05 | `05_pitching_airfoil/` | not run: no data |
-| [ ] | 06 | `06_rotor_flow/` | not run: no data |
+| [ ] | 06 | `06_tandem_cylinders/` | not run: no data |
+| [ ] | 07 | `07_rotor_flow/` | waits: too heavy for the laptop |
 
 ## Data files of the paper and thesis figures
 

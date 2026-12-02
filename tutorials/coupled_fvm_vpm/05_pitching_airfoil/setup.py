@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
-"""Coupled FVM–VPM flow past a NACA 0012 airfoil pitching about its quarter chord at Re = 1000.
+"""Coupled FVM–VPM flow past a heaving and pitching NACA 0012 airfoil at Re = 1000, in three dimensions.
 
-The angle of attack follows alpha(t) = alpha0 sin(2 pi f t). The FVM box and
-its body-fitted mesh turn with the airfoil about the quarter chord; the vortex
-particles of the outer wake stay in the inertial frame, and the coupling
-geometry is kept in the coordinates of the turning box.
+The motion is case C090 of Moriche, Flores and García-Villalba (2017), J. Fluid Mech. 828,
+395-423: heave h(t) = h0 cos(2 pi f t) across the stream and pitch about the quarter chord
+theta(t) = theta_m + theta0 cos(2 pi f t + phi), nose up for positive angles, at the reduced
+frequency k = 2 pi f c / U = 1.41. A span of one chord lies between free-slip planes. The FVM
+box and its body-fitted mesh heave and turn with the airfoil; the vortex particles of the
+outer wake are solved in the frame translating with the pivot, and the coupling geometry is
+kept in the coordinates of the box. Both solvers are LES: the FVM with the equilibrium
+Smagorinsky model, the particles with the spectral eddy viscosity of the Kraichnan cusp.
 """
 
 import argparse
 import math
 from pathlib import Path
 
+import numpy as np
+
 import openonda.coupler as coupler
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
-
 from assets.naca_surface import write_wing_stl
 
 CASE_DIR = Path(__file__).resolve().parent
 
-# Airfoil, centred on the origin, the leading edge at x = -c/2
+# Airfoil, mid-chord at the origin, drawn at the mean pitch angle about the mid-chord
 CHORD = 1.0  # m
 NACA_CODE = "0012"
 N_SECTION_POINTS = 161  # per surface
@@ -31,73 +36,70 @@ FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s
 REYNOLDS_NUMBER = 1000.0
 DENSITY = 1.0  # kg/m^3
 
-# Prescribed pitch, nose up for positive angles
-PITCH_AMPLITUDE = 10.0  # degrees
-FREQUENCY = 0.2  # Hz, reduced frequency pi f c / U = 0.63
-PITCH_AXIS = (-0.25 * CHORD, 0.0, 0.0)  # m, the quarter chord
+# Motion of case C090 of Moriche et al. (2017), table 1
+REDUCED_FREQUENCY = 1.41  # k = 2 pi f c / U
+HEAVE_AMPLITUDE = 1.0  # h0 / c
+MEAN_PITCH = 20.0  # theta_m, degrees
+PITCH_AMPLITUDE = 30.0  # theta0, degrees
+PITCH_PHASE = 90.0  # phi, degrees, pitch ahead of heave
+FREQUENCY = REDUCED_FREQUENCY * FREESTREAM_VELOCITY[0] / (2.0 * math.pi * CHORD)  # Hz
+PERIOD = 1.0 / FREQUENCY  # s, 4.456 s
+
+# The quarter chord of the airfoil at the mean angle, the pivot of the motion
+PITCH_AXIS = (
+    -0.25 * CHORD * math.cos(math.radians(MEAN_PITCH)),
+    0.25 * CHORD * math.sin(math.radians(MEAN_PITCH)),
+    0.0,
+)  # m
+
+# Span between the free-slip planes
+SPAN = 1.0  # m, 25 cells
 
 # FVM mesh and near wake
-CELL_SIZE = 0.025  # m, also the particle spacing
-FVM_DOMAIN = (-1.6, 2.6, -1.2, 1.2)  # m, x and y bounds in the frame of the airfoil
-FVM_TIME_STEP = 0.005  # s
+CELL_SIZE = 0.04  # m, at the coupling interface and across the span; also the particle spacing
+WALL_CELL_SIZE = 0.02  # m, one octree level finer
+FVM_DOMAIN = (-1.6, 2.4, -1.4, 1.4)  # m, x and y bounds in the frame of the airfoil
+SLAB_HALF_CELLS = 7  # half depth of the meshing slab [cells]
+FVM_SUBSTEPS = 15  # per particle step
+FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
+FVM_CORES = 8
 
-# VPM outer wake
-VPM_DOMAIN = (-5.0, 25.0, -5.0, 5.0)  # m, x and y bounds
-OUTFLOW_FRINGE = 12.0  # m, smooth vorticity removal near the downstream boundary
+# VPM outer wake, relative to the pivot
+VPM_DOMAIN = (-4.0, 16.0, -5.0, 5.0)  # m, x and y bounds
+OUTFLOW_FRINGE = 6.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
+CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_000_000
 
-# FVM–VPM transfer
+# FVM–VPM transfer and run length, in motion periods
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
-FVM_SUBSTEPS = 5  # per particle step
-END_TIME = 50.0  # s, ten pitch periods
+INTERVALS_PER_PERIOD = 100  # coupling intervals
+END_PERIODS = 14  # the flow repeats every two periods; statistics over the last ten
+STATISTICS_PERIODS = 10
 
-# Output
-FORCE_INTERVAL = 0.025  # s
-PROFILE_INTERVAL = 0.1  # s, transverse wake profiles at x = 2 and 4 m, 50 per pitch period
-# FVM and particle fields every four coupling intervals from the start: 501 frames, 50 per pitch
-# period, for a video of 10 s at 50 frames per second
-FIELD_INTERVAL = 0.1  # s
-FIELD_START = 0.0  # s
-BACKUP_INTERVAL = 1.0  # s
-TRANSFER_DIAGNOSTIC_INTERVAL = 2.5  # s
-# GPU memory of the slab image field, so that several runs share the card: the field is split into
-# blocks that fit, at the same resolution and image-tail tolerance
-SLAB_IMAGE_MEMORY = vpm.GaussianSlabSettings(
-    max_scratch_bytes=512 * 1024**2,
-    max_correction_bytes=256 * 1024**2,
-    max_total_bytes=768 * 1024**2,
-)
+# Output, whole multiples of the coupling interval T / 100
+FORCE_INTERVALS = 1  # forces and motion every interval, 100 per period
+PROFILE_INTERVALS = 2  # transverse wake profiles at x = 2 and 4 m, 50 per period
+SLICE_INTERVALS = 10  # mid-span FVM slices for the contour plots, 10 per period
+# FVM and particle fields every two coupling intervals over the last 400 of them, eight
+# periods: a video of 13 s at 30 frames per second
+FIELD_INTERVALS = 2
+FIELD_FRAMES = 400
+BACKUP_INTERVALS = 50  # half a period
+TRANSFER_DIAGNOSTIC_INTERVALS = 50
 
 
-def variant_name(reynolds_number, pitch_amplitude, frequency):
-    """Output folder of a motion other than the default, ``re_<Re>_pitch_<deg>_f_<Hz>``; ``None``
-    (the case folders themselves) for the default."""
-    if (reynolds_number, pitch_amplitude, frequency) == (
-        REYNOLDS_NUMBER,
-        PITCH_AMPLITUDE,
-        FREQUENCY,
-    ):
-        return None
-    return f"re_{reynolds_number:g}_pitch_{pitch_amplitude:g}_f_{frequency:g}"
-
-
-def build_case(
-    end_time=END_TIME,
-    compute_device="auto",
-    reynolds_number=REYNOLDS_NUMBER,
-    pitch_amplitude=PITCH_AMPLITUDE,
-    frequency=FREQUENCY,
-):
-    """Return the FVM case, the particle case and the coupling settings.
-
-    ``pitch_amplitude`` is in degrees and ``frequency`` in Hz.
-    """
-    variant = variant_name(reynolds_number, pitch_amplitude, frequency)
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * CHORD / reynolds_number  # m^2/s
-    # One FVM cell and one particle layer across the span make the flow planar.
-    span = CELL_SIZE
+def build_case(end_time=None, compute_device="auto"):
+    """Return the FVM case, the particle case and the coupling settings."""
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
+    coupling_time_step_size = PERIOD / INTERVALS_PER_PERIOD
+    fvm_time_step = coupling_time_step_size / FVM_SUBSTEPS
+    if end_time is None:
+        end_time = END_PERIODS * PERIOD
+    field_start = max(0.0, end_time - FIELD_FRAMES * FIELD_INTERVALS * coupling_time_step_size)
+    span = SPAN
     half_span = 0.5 * span
+    n_layers = round(SPAN / CELL_SIZE)
 
     # Transfer region and coupling interval.
     inset = TRANSFER_INSET * CELL_SIZE
@@ -107,14 +109,14 @@ def build_case(
         FVM_DOMAIN[2] + inset,
         FVM_DOMAIN[3] - inset,
     )
-    coupling_time_step_size = FVM_SUBSTEPS * FVM_TIME_STEP
     # Choose enough diffusion stages for the particle spacing and time step.
     fourier_number = kinematic_viscosity * coupling_time_step_size / CELL_SIZE**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
 
-    # Mesh a slab that the airfoil crosses, then retain one periodic spanwise cell.
-    slab = 14 * CELL_SIZE
-    write_wing_stl(AIRFOIL_STL, NACA_CODE, CHORD, 4.0 * slab, N_SECTION_POINTS, 1, 0.0)
+    # Mesh a slab that the airfoil crosses, then extrude its section across the span in layers
+    # of one interface cell.
+    slab = SLAB_HALF_CELLS * CELL_SIZE
+    write_wing_stl(AIRFOIL_STL, NACA_CODE, CHORD, 4.0 * slab, N_SECTION_POINTS, 1, MEAN_PITCH)
     patches = msh.BoxPatches(
         xmin="numericalBoundary",
         xmax="numericalBoundary",
@@ -129,8 +131,9 @@ def build_case(
         domain=msh.BoxDomain(bounds=(*FVM_DOMAIN, -slab, slab), patches=patches),
         surfaces=(msh.STLSurface(AIRFOIL_STL, patch="airfoil"),),
         max_cell_size=CELL_SIZE,
-        cell_size_anchor=CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("airfoil", CELL_SIZE),),
+        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
+        cell_size_anchor=WALL_CELL_SIZE,
+        patch_refinements=(msh.PatchRefinement("airfoil", WALL_CELL_SIZE),),
         surface_may_cross_domain_boundary=True,
     )
     mesh = msh.ExtrudedCartesianMesher(
@@ -138,46 +141,60 @@ def build_case(
         domain=msh.BoxDomain(
             bounds=(*source.domain.bounds[:4], -half_span, half_span), patches=patches
         ),
-        levels=(-half_span, half_span),
+        levels=tuple(float(z) for z in np.linspace(-half_span, half_span, n_layers + 1)),
     )
 
     flow = fvm.FVMCase(
         name="coupled_pitching_airfoil",
         directory=CASE_DIR,
-        variant=variant,
         numerics=fvm.Numerics(
-            time_step_size=FVM_TIME_STEP,
+            time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
-            schemes=fvm.DiscretizationConfig(time_scheme="backward"),
+            schemes=fvm.DiscretizationConfig(
+                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+            ),
             linear=fvm.LinearSolverConfig(
-                pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
             ),
-            # Three outer passes converge the steps of the accelerating mesh
             pimple=fvm.PimpleConfig(
-                n_outer_correctors=3, velocity_relaxation=0.7, pressure_relaxation=0.3
+                n_outer_correctors=FVM_OUTER_CORRECTORS,
+                velocity_relaxation=0.7,
+                pressure_relaxation=0.3,
             ),
+            turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START),
+            schedule=fvm.EveryTime(
+                FIELD_INTERVALS * coupling_time_step_size, start_time=field_start
+            ),
             compression="lz4",
             ghost_layers=0,
         ),
         samplers=fvm.Samplers(
             (
-                # Drag, lift and quarter-chord moment coefficients per unit span
+                # Drag, lift and quarter-chord moment coefficients of the span, and the power
                 fvm.ForceSampler(
                     patch_names=["airfoil"],
                     reference_velocity=FREESTREAM_VELOCITY[0],
                     reference_area=CHORD * span,
                     reference_length=CHORD,
                     moment_centre=PITCH_AXIS,
-                    schedule=fvm.EveryTime(FORCE_INTERVAL),
+                    schedule=fvm.EveryTime(FORCE_INTERVALS * coupling_time_step_size),
                 ),
-                # Pitch angle and rate
-                fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVAL)),
+                # Heave, pitch angle and their rates
+                fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVALS * coupling_time_step_size)),
+                # Mid-span section for the contour plots
+                fvm.SurfaceSampler(
+                    (0.0, 0.0, 0.0),
+                    (0.0, 0.0, 1.0),
+                    FVM_DOMAIN,
+                    0.5 * CELL_SIZE,
+                    file_name="fvm_slice_z0",
+                    schedule=fvm.EveryTime(SLICE_INTERVALS * coupling_time_step_size),
+                ),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
@@ -189,48 +206,59 @@ def build_case(
                 velocity_value=FREESTREAM_VELOCITY,
                 pressure_type="fixed_flux_pressure",
             ),
-            fvm.BoundaryConfig.cyclic("zmin", "zmax"),
-            fvm.BoundaryConfig.cyclic("zmax", "zmin"),
+            # The free-slip span planes of the particles
+            fvm.BoundaryConfig.slip("zmin"),
+            fvm.BoundaryConfig.slip("zmax"),
             # A wall on the moving mesh moves with it
             fvm.BoundaryConfig.wall("airfoil"),
         ),
-        # The whole FVM box turns with the airfoil; a positive angle about -z lifts the nose
+        # The whole FVM box heaves and turns with the airfoil about its quarter chord: heave
+        # h0 sin(w t + 90°) = h0 cos(w t); pitch theta0 sin(w t + phi + 90°) = theta0 cos(w t + phi)
+        # about -z, which lifts the nose
         mesh_motion=fvm.MeshMotion(
-            fvm.PitchingMotion(
-                pitch_amplitude,
-                frequency,
-                rotation_axis=(0.0, 0.0, -1.0),
+            fvm.CompositeMotion(
+                (
+                    fvm.HeavingMotion(
+                        HEAVE_AMPLITUDE * CHORD,
+                        FREQUENCY,
+                        phase=0.5 * math.pi,
+                        direction=(0.0, 1.0, 0.0),
+                    ),
+                    fvm.PitchingMotion(
+                        PITCH_AMPLITUDE,
+                        FREQUENCY,
+                        phase=math.radians(PITCH_PHASE) + 0.5 * math.pi,
+                        rotation_axis=(0.0, 0.0, -1.0),
+                    ),
+                ),
                 rotation_centre=PITCH_AXIS,
             )
         ),
+        cores=FVM_CORES,
     )
 
     particles = vpm.VPMCase(
         name="coupled_pitching_airfoil",
         directory=CASE_DIR,
-        variant=variant,
         numerics=vpm.Numerics(
             time_step_size=coupling_time_step_size,
             compute_device=compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=vpm.RK2(),
-            # Full 3D induction of the particle layer and all its images in the span planes
+            # Full 3D induction of the particles and all their images in the span planes
             induction=vpm.SlipSlabInduction(
-                vpm.FMMInduction(),
-                z_min=-half_span,
-                z_max=half_span,
-                gaussian_mesh_settings=SLAB_IMAGE_MEMORY,
+                vpm.FMMInduction(), z_min=-half_span, z_max=half_span
             ),
-            # Laminar grid-based diffusion on the particle lattice
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=CELL_SIZE,
                 padding=max(5.0, diffusion_stages + 1.0),
                 kinematic_viscosity=kinematic_viscosity,
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * CELL_SIZE**3,
-                core_radius_ratio=1.0,
+                core_radius_ratio=CORE_RADIUS_RATIO,
             ),
-            turbulence=vpm.TurbulenceConfig.inviscid(),
+            # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
                 (*VPM_DOMAIN, -half_span, half_span),
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
@@ -239,18 +267,20 @@ def build_case(
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START)),
-        # Transverse wake profiles at fixed inertial positions
+        output=vpm.Output(
+            schedule=vpm.EveryTime(FIELD_INTERVALS * coupling_time_step_size, start_time=field_start)
+        ),
+        # Transverse wake profiles at mid-span behind the pivot
         samplers=vpm.Samplers(
             (
                 *(
                     vpm.LineSampler(
-                        (x, -2.0, 0.0),
-                        (x, 2.0, 0.0),
+                        (x, -3.0, 0.0),
+                        (x, 3.0, 0.0),
                         spacing=0.1,
                         include_derivatives=True,
                         file_name=f"vpm_transverse_x{x:g}",
-                        schedule=vpm.EveryTime(PROFILE_INTERVAL),
+                        schedule=vpm.EveryTime(PROFILE_INTERVALS * coupling_time_step_size),
                     )
                     for x in (2.0, 4.0)
                 ),
@@ -264,24 +294,19 @@ def build_case(
     coupling = coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
         transfer_region_bounds=(*transfer_region, -half_span, half_span),
-        transfer_diagnostic_interval_steps=round(
-            TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
+        transfer_diagnostic_interval_steps=TRANSFER_DIAGNOSTIC_INTERVALS,
+        backup=coupler.Backup(
+            schedule=coupler.EveryTime(BACKUP_INTERVALS * coupling_time_step_size)
         ),
-        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
     )
     return flow, particles, coupling
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
     parser.add_argument(
-        "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Re = U c / nu"
+        "--end-time", type=float, default=None, help="end time [s]; default 14 motion periods"
     )
-    parser.add_argument(
-        "--pitch-amplitude", type=float, default=PITCH_AMPLITUDE, help="pitch amplitude [deg]"
-    )
-    parser.add_argument("--frequency", type=float, default=FREQUENCY, help="pitch frequency [Hz]")
     parser.add_argument(
         "--compute-device",
         default="auto",
@@ -289,12 +314,6 @@ if __name__ == "__main__":
         help="particle solver device; auto takes the GPU when there is one",
     )
     arguments = parser.parse_args()
-    flow, particles, coupling = build_case(
-        arguments.end_time,
-        arguments.compute_device,
-        arguments.reynolds_number,
-        arguments.pitch_amplitude,
-        arguments.frequency,
-    )
+    flow, particles, coupling = build_case(arguments.end_time, arguments.compute_device)
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")

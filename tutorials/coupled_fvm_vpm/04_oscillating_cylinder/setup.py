@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Coupled FVM–VPM flow past an elastically mounted circular cylinder with two degrees of freedom.
 
-The cylinder of Martins and Avila (2019) rides on equal springs and dampers in
-the streamwise and cross-flow directions, with mass ratio 2.4 and damping
-ratio 0.5 %; the fluid force on its wall drives the motion. Each run takes one
-Reynolds number and reduced velocity V* = U/(f_n D) of the paper's
-medium-Reynolds set; allrun.sh runs its points B1 and B2.
-The FVM box and its body-fitted mesh translate with the cylinder; the vortex
-particles of the outer wake are solved in the frame translating with the box,
-where the stream is U - V(t).
+The cylinder of the three-dimensional simulations of Verma and De (2022) rides on equal
+springs in the streamwise and cross-flow directions, without damping, at Re = 1000: a
+span of the long cylinder between two free-slip planes, as their free-slip spanwise ends.
+The fluid force on the wall drives the motion. The FVM box and its body-fitted mesh
+translate with the cylinder; the vortex particles of the outer wake are solved in the
+frame translating with the box, where the stream is U - V(t). Both solvers are LES: the
+FVM with the equilibrium Smagorinsky model, the particles with the spectral eddy
+viscosity of the Kraichnan cusp.
 """
 
 import argparse
@@ -28,145 +28,134 @@ CASE_DIR = Path(__file__).resolve().parent
 DIAMETER = 1.0  # m
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s
 DENSITY = 1.0  # kg/m^3
-# Points B1 and B2 of Martins and Avila (2019), Int. J. Mech. Sci. 156, 235-249, table 5;
-# their fixed natural frequency gives Re = 2500 V* / 3
-CASE_B1 = (6400.0, 7.68)  # Re, V*; the default
+REYNOLDS_NUMBER = 1000.0
+# The stream starts at 0.3 U and reaches U over one natural period: an impulsive start at U would
+# kick the light cylinder to about U / m* in one step, and a start from rest leaves the coupling no
+# velocity scale at its boundary
+START_VELOCITY = (0.3, 0.0, 0.0)  # m/s
+RAMP_TIME = 6.0  # s
 
-# Structure, as the paper: equal springs in x and y, natural frequency in water from the
-# ideal added mass, damping ratio relative to the vacuum critical damping
-MASS_RATIO = 2.4  # 4 m / (rho pi D^2 L)
-ADDED_MASS_COEFFICIENT = 1.0  # C_A
-DAMPING_RATIO = 0.005  # b / (2 sqrt(k m))
+# Structure of Verma and De (2022), Phys. Fluids 34, 103616: equal springs in x and y, no
+# damping, reduced velocity U_r = U / (f_n D) with the natural frequency in vacuum
+MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L), their table II
+DAMPING_RATIO = 0.0  # b / (2 sqrt(k m))
+REDUCED_VELOCITY = 6.0  # U_r
 
-# Startup vortex: breaks the wake symmetry and starts shedding, as the fixed cylinder case
+# Span between the free-slip planes
+SPAN = 2.04  # m, 34 cells
+
+# Startup vortex behind the cylinder: breaks the wake symmetry, and its spanwise modulation, of
+# wavelengths one span and half a span, starts the three-dimensional instability; without it a
+# planar start stays planar between the slip planes.
 DISTURBANCE_AMPLITUDE = 5.0e-2  # m^2/s, streamfunction peak
 DISTURBANCE_RADIUS = 0.5  # m
 DISTURBANCE_CENTRE = 0.65  # m, downstream of the cylinder axis
+SPANWISE_MODULATION = (0.2, 0.1)  # of the modes with one and two wavelengths across the span
 
 # FVM mesh and near wake
-CELL_SIZE = 0.04  # m, at the coupling interface; also the particle spacing
-WALL_CELL_SIZE = 0.005  # m, three levels finer, resolves the 0.033 m boundary layer at Re = 8300
-BOX_MARGIN = 2.4  # D upstream and sideways; 2 D farther downstream
-SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]; a thin slab meshes faster
-FVM_TIME_STEP = 0.0025  # s
+CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
+WALL_CELL_SIZE = 0.015  # m, two octree levels finer, about seven cells across the separating layer
+BOX_UPSTREAM = 2.0  # D, and sideways
+BOX_DOWNSTREAM = 4.0  # D, beyond the formation length
+SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
+FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
+FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
+FVM_CORES = 8
 
 # VPM outer wake, relative to the moving box
-VPM_DOMAIN = (-5.0, 30.0, -5.0, 5.0)  # m, x and y bounds
-OUTFLOW_FRINGE = 15.0  # m, smooth vorticity removal near the downstream boundary
+VPM_DOMAIN = (-4.0, 16.0, -4.0, 4.0)  # m, x and y bounds
+OUTFLOW_FRINGE = 6.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
-PARTICLE_LIMIT = 1_000_000
+CORE_RADIUS_RATIO = 1.05
+PARTICLE_LIMIT = 2_000_000
 
 # FVM–VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
-FVM_SUBSTEPS = 16  # per particle step
-END_PERIODS = 25  # natural periods in water; the paper's 20 start from a developed flow
+FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
+END_PERIODS = 20  # natural periods: the response grows over the first eight
+STATISTICS_PERIODS = 12  # the last natural periods
 
-# Output
-FORCE_INTERVAL = 0.04  # s, forces and cylinder motion
-PROFILE_INTERVAL = 0.12  # s, transverse wake profiles 2 D and 4 D behind the cylinder axis
-# FVM and particle fields every three coupling intervals over the last 500 of them before the end,
-# 60 s, for a video of 10 s at 50 frames per second
-FIELD_INTERVAL = 0.12  # s
-FIELD_FRAMES = 500
-BACKUP_INTERVAL = 1.0  # s
+# Output, whole multiples of the 0.05 s coupling interval
+FORCE_INTERVAL = 0.05  # s, forces and cylinder motion, 120 per natural period
+PROFILE_INTERVAL = 0.15  # s, transverse wake profiles 2 D and 4 D behind the cylinder axis
+SLICE_INTERVAL = 0.5  # s, mid-span FVM slices for the contour plots
+# FVM and particle fields every two coupling intervals over the last 400 of them, 40 s: a
+# video of 13 s at 30 frames per second
+FIELD_INTERVAL = 0.1  # s
+FIELD_FRAMES = 400
+BACKUP_INTERVAL = 2.0  # s
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
-# GPU memory of the slab image field, so that several runs share the card: the field is split into
-# blocks that fit, at the same resolution and image-tail tolerance
-SLAB_IMAGE_MEMORY = vpm.GaussianSlabSettings(
-    max_scratch_bytes=512 * 1024**2,
-    max_correction_bytes=256 * 1024**2,
-    max_total_bytes=768 * 1024**2,
-)
 
 
-def structure(
-    reduced_velocity,
-    span,
-    mass_ratio=MASS_RATIO,
-    damping_ratio=DAMPING_RATIO,
-    frequency_in_vacuum=False,
-):
+def structure(span, reduced_velocity=REDUCED_VELOCITY, mass_ratio=MASS_RATIO):
     """Mass, stiffness and damping in kg, N/m and N s/m of the modelled span.
 
-    The natural frequency in ``reduced_velocity`` is that in water, with the added mass of
-    ``ADDED_MASS_COEFFICIENT``, or that in vacuum with ``frequency_in_vacuum``.
+    The natural frequency of ``reduced_velocity`` is that in vacuum, sqrt(k/m) / (2 pi).
     """
-    displaced_mass = DENSITY * math.pi * DIAMETER**2 / 4.0 * span
-    mass = mass_ratio * displaced_mass
+    mass = mass_ratio * DENSITY * math.pi * DIAMETER**2 / 4.0 * span
     natural_frequency = FREESTREAM_VELOCITY[0] / (reduced_velocity * DIAMETER)  # Hz
-    added_mass = 0.0 if frequency_in_vacuum else ADDED_MASS_COEFFICIENT * displaced_mass
-    stiffness = (2.0 * math.pi * natural_frequency) ** 2 * (mass + added_mass)
-    damping = 2.0 * damping_ratio * math.sqrt(stiffness * mass)
+    stiffness = (2.0 * math.pi * natural_frequency) ** 2 * mass
+    damping = 2.0 * DAMPING_RATIO * math.sqrt(stiffness * mass)
     return mass, stiffness, damping
 
 
-def variant_name(
-    reynolds_number,
-    reduced_velocity,
-    mass_ratio=MASS_RATIO,
-    damping_ratio=DAMPING_RATIO,
-    frequency_in_vacuum=False,
-):
-    """Output folder of one operating point: ``re_<Re>_vstar_<V*>``, with the structure if it
-    differs from the default and ``_vacuum`` for a natural frequency in vacuum."""
-    name = f"re_{reynolds_number:g}_vstar_{reduced_velocity:g}"
-    if mass_ratio != MASS_RATIO or damping_ratio != DAMPING_RATIO:
-        name += f"_mstar_{mass_ratio:g}_zeta_{damping_ratio:g}"
-    if frequency_in_vacuum:
-        name += "_vacuum"
-    return name
-
-
 def initial_velocity(position):
-    """Freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder."""
+    """The starting stream plus the curl of psi = A g(z) (1 - r^2/R^2)^4 behind the cylinder.
+
+    g(z) = 1 + a1 cos(2 pi s) + a2 cos(4 pi s), s = (z - z_min) / span, has zero slope at
+    both slip planes; the in-plane field stays divergence-free at every z.
+    """
     x = position[:, 0] - DISTURBANCE_CENTRE
     y = position[:, 1]
+    s = (position[:, 2] + 0.5 * SPAN) / SPAN
+    modulation = (
+        1.0
+        + SPANWISE_MODULATION[0] * np.cos(2.0 * math.pi * s)
+        + SPANWISE_MODULATION[1] * np.cos(4.0 * math.pi * s)
+    )
     support = np.maximum(1.0 - (x**2 + y**2) / DISTURBANCE_RADIUS**2, 0.0)
-    swirl = 8.0 * DISTURBANCE_AMPLITUDE / DISTURBANCE_RADIUS**2 * support**3
+    swirl = 8.0 * DISTURBANCE_AMPLITUDE / DISTURBANCE_RADIUS**2 * support**3 * modulation
 
-    velocity = np.tile(FREESTREAM_VELOCITY, (len(position), 1))
+    velocity = np.tile(START_VELOCITY, (len(position), 1))
     velocity[:, 0] -= swirl * y
     velocity[:, 1] += swirl * x
     return velocity
 
 
-def build_case(
-    reynolds_number,
-    reduced_velocity,
-    end_time=None,
-    compute_device="auto",
-    mass_ratio=MASS_RATIO,
-    damping_ratio=DAMPING_RATIO,
-    frequency_in_vacuum=False,
-):
-    """Return the FVM case, the particle case and the coupling settings of one (Re, V*)."""
-    variant = variant_name(
-        reynolds_number, reduced_velocity, mass_ratio, damping_ratio, frequency_in_vacuum
-    )
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
+def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VELOCITY):
+    """Return the FVM case, the particle case and the coupling settings."""
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
     if end_time is None:
         end_time = END_PERIODS * natural_period
     field_start = max(0.0, end_time - FIELD_FRAMES * FIELD_INTERVAL)
+    variant = None if reduced_velocity == REDUCED_VELOCITY else f"ur_{reduced_velocity:g}"
 
-    # One FVM cell and one particle layer across the span make the flow planar.
-    span = CELL_SIZE
-    half_span = 0.5 * span
-    mass, stiffness, damping = structure(
-        reduced_velocity, span, mass_ratio, damping_ratio, frequency_in_vacuum
-    )
+    half_span = 0.5 * SPAN
+    n_layers = round(SPAN / CELL_SIZE)
+    mass, stiffness, damping = structure(SPAN, reduced_velocity)
 
     # FVM domain, transfer region and coupling interval.
-    margin = BOX_MARGIN * DIAMETER
-    fvm_domain_bounds = (-margin, margin + 2.0 * DIAMETER, -margin, margin)
-    inner = margin - TRANSFER_INSET * CELL_SIZE
-    transfer_region = (-inner, inner + 2.0 * DIAMETER, -inner, inner)
+    fvm_domain_bounds = (
+        -BOX_UPSTREAM * DIAMETER,
+        BOX_DOWNSTREAM * DIAMETER,
+        -BOX_UPSTREAM * DIAMETER,
+        BOX_UPSTREAM * DIAMETER,
+    )
+    inset = TRANSFER_INSET * CELL_SIZE
+    transfer_region = (
+        fvm_domain_bounds[0] + inset,
+        fvm_domain_bounds[1] - inset,
+        fvm_domain_bounds[2] + inset,
+        fvm_domain_bounds[3] - inset,
+    )
     coupling_time_step_size = FVM_SUBSTEPS * FVM_TIME_STEP
     # Choose enough diffusion stages for the particle spacing and time step.
     fourier_number = kinematic_viscosity * coupling_time_step_size / CELL_SIZE**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
 
-    # Mesh a slab through the long cylinder, then keep one periodic cell across the span
+    # Mesh a slab through the long cylinder, then extrude its section across the span in
+    # layers of one interface cell.
     patches = msh.BoxPatches(
         xmin="numericalBoundary",
         xmax="numericalBoundary",
@@ -194,7 +183,7 @@ def build_case(
         domain=msh.BoxDomain(
             bounds=(*slab.domain.bounds[:4], -half_span, half_span), patches=patches
         ),
-        levels=(-half_span, half_span),
+        levels=tuple(float(z) for z in np.linspace(-half_span, half_span, n_layers + 1)),
     )
 
     flow = fvm.FVMCase(
@@ -204,17 +193,21 @@ def build_case(
         numerics=fvm.Numerics(
             time_step_size=FVM_TIME_STEP,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
-            schemes=fvm.DiscretizationConfig(time_scheme="backward"),
+            schemes=fvm.DiscretizationConfig(
+                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+            ),
             linear=fvm.LinearSolverConfig(
-                pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
             ),
-            # Three outer passes converge the steps of the accelerating mesh
             pimple=fvm.PimpleConfig(
-                n_outer_correctors=3, velocity_relaxation=0.7, pressure_relaxation=0.3
+                n_outer_correctors=FVM_OUTER_CORRECTORS,
+                velocity_relaxation=0.7,
+                pressure_relaxation=0.3,
             ),
+            turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
-        initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
+        initial_conditions=fvm.InitialFields(velocity=START_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
             schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=field_start),
@@ -223,16 +216,25 @@ def build_case(
         ),
         samplers=fvm.Samplers(
             (
-                # Drag and lift coefficients per unit span, and the power of the fluid on the body
+                # Drag and lift coefficients of the span, and the power of the fluid on the body
                 fvm.ForceSampler(
                     patch_names=["cylinder"],
                     reference_velocity=FREESTREAM_VELOCITY[0],
-                    reference_area=DIAMETER * span,
+                    reference_area=DIAMETER * SPAN,
                     reference_length=DIAMETER,
                     schedule=fvm.EveryTime(FORCE_INTERVAL),
                 ),
                 # Position and velocity of the cylinder axis
                 fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVAL)),
+                # Mid-span section for the contour plots
+                fvm.SurfaceSampler(
+                    (0.0, 0.0, 0.0),
+                    (0.0, 0.0, 1.0),
+                    fvm_domain_bounds,
+                    0.5 * CELL_SIZE,
+                    file_name="fvm_slice_z0",
+                    schedule=fvm.EveryTime(SLICE_INTERVAL),
+                ),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
@@ -241,11 +243,12 @@ def build_case(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
                 name="numericalBoundary",
-                velocity_value=FREESTREAM_VELOCITY,
+                velocity_value=START_VELOCITY,
                 pressure_type="fixed_flux_pressure",
             ),
-            fvm.BoundaryConfig.cyclic("zmin", "zmax"),
-            fvm.BoundaryConfig.cyclic("zmax", "zmin"),
+            # The free-slip span planes of the particles
+            fvm.BoundaryConfig.slip("zmin"),
+            fvm.BoundaryConfig.slip("zmax"),
             # A wall on the moving mesh moves with it
             fvm.BoundaryConfig.wall("cylinder"),
         ),
@@ -257,8 +260,12 @@ def build_case(
                 damping=damping,
                 directions=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
                 patch_names=("cylinder",),
+                # The ideal added mass: the staggered fluid force of a body this light
+                # diverges without it
+                added_mass=DENSITY * math.pi * DIAMETER**2 / 4.0 * SPAN,
             )
         ),
+        cores=FVM_CORES,
     )
 
     particles = vpm.VPMCase(
@@ -270,23 +277,20 @@ def build_case(
             compute_device=compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=vpm.RK2(),
-            # Full 3D induction of the particle layer and all its images in the span planes
+            # Full 3D induction of the particles and all their images in the span planes
             induction=vpm.SlipSlabInduction(
-                vpm.FMMInduction(),
-                z_min=-half_span,
-                z_max=half_span,
-                gaussian_mesh_settings=SLAB_IMAGE_MEMORY,
+                vpm.FMMInduction(), z_min=-half_span, z_max=half_span
             ),
-            # Laminar grid-based diffusion on the particle lattice
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=CELL_SIZE,
                 padding=max(5.0, diffusion_stages + 1.0),
                 kinematic_viscosity=kinematic_viscosity,
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * CELL_SIZE**3,
-                core_radius_ratio=1.0,
+                core_radius_ratio=CORE_RADIUS_RATIO,
             ),
-            turbulence=vpm.TurbulenceConfig.inviscid(),
+            # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
                 (*VPM_DOMAIN, -half_span, half_span),
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
@@ -298,7 +302,7 @@ def build_case(
         output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL, start_time=field_start)),
         samplers=vpm.Samplers(
             (
-                # Transverse wake profiles at fixed inertial positions behind the rest position
+                # Transverse wake profiles at mid-span behind the rest position
                 *(
                     vpm.LineSampler(
                         (distance * DIAMETER, -3.0 * DIAMETER, 0.0),
@@ -319,6 +323,9 @@ def build_case(
 
     coupling = coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
+        freestream=coupler.VelocityRamp(
+            initial=START_VELOCITY, final=FREESTREAM_VELOCITY, start_time=0.0, end_time=RAMP_TIME
+        ),
         transfer_region_bounds=(*transfer_region, -half_span, half_span),
         transfer_diagnostic_interval_steps=round(
             TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
@@ -330,23 +337,14 @@ def build_case(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reynolds-number", type=float, default=CASE_B1[0], help="Re = U D / nu")
     parser.add_argument(
-        "--reduced-velocity", type=float, default=CASE_B1[1], help="V* = U / (f_n D)"
+        "--end-time", type=float, default=None, help="end time [s]; default 20 natural periods"
     )
     parser.add_argument(
-        "--end-time", type=float, default=None, help="end time [s]; default 25 natural periods"
-    )
-    parser.add_argument(
-        "--mass-ratio", type=float, default=MASS_RATIO, help="m* = 4 m / (rho pi D^2 L)"
-    )
-    parser.add_argument(
-        "--damping-ratio", type=float, default=DAMPING_RATIO, help="zeta = b / (2 sqrt(k m))"
-    )
-    parser.add_argument(
-        "--frequency-in-vacuum",
-        action="store_true",
-        help="the natural frequency of V* in vacuum; in water with C_A = 1 without it",
+        "--reduced-velocity",
+        type=float,
+        default=REDUCED_VELOCITY,
+        help="U_r = U / (f_n D), f_n in vacuum",
     )
     parser.add_argument(
         "--compute-device",
@@ -356,13 +354,7 @@ if __name__ == "__main__":
     )
     arguments = parser.parse_args()
     flow, particles, coupling = build_case(
-        arguments.reynolds_number,
-        arguments.reduced_velocity,
-        arguments.end_time,
-        arguments.compute_device,
-        arguments.mass_ratio,
-        arguments.damping_ratio,
-        arguments.frequency_in_vacuum,
+        arguments.end_time, arguments.compute_device, arguments.reduced_velocity
     )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup

@@ -42,16 +42,16 @@ DEFAULT_RUN = "fixed"
 
 DIAMETER = 1.0  # [m]
 FREESTREAM_SPEED = 1.0  # [m/s]
-CYLINDERS = {"upstream": (0.0, 0.0), "downstream": (8.0, 0.0)}  # [m], centres
-FVM_DOMAIN = (-2.4, 4.4, -2.4, 2.4)  # [m], x and y bounds of each box relative to its centre
-FVM_HEIGHT = 1.0  # [m], drawn span of the planar FVM domain
-SHEDDING_PERIOD = 5.58  # [s], of the downstream lift of the FVM-only reference (0.1791 Hz)
+CYLINDERS = {"upstream": (0.0, 0.0), "downstream": (5.0, 0.0)}  # [m], centres
+FVM_DOMAIN = (-2.0, 2.8, -2.4, 2.4)  # [m], x and y bounds of each box relative to its centre
+FVM_HEIGHT = 2.08  # [m], the span between the slip planes
+SHEDDING_PERIOD = 5.2  # [s], St = 0.192 of Papaioannou et al. (2006)
 GIF_PERIODS = 2  # shedding periods at the end of the run in the GIF
 
 IMAGE_SIZE = (800, 500)  # [px]
 RENDER_SCALE = 2  # GIF: render at twice the size, then downsample smoothly
 FRAMES_PER_SECOND = 20  # GIF: saved states per second
-VIDEO_FRAMES_PER_SECOND = 50  # video: saved states per second, 500 states in 10 s
+VIDEO_FRAMES_PER_SECOND = 30  # video: saved states per second, 400 states in 13 s
 OMEGA_MAX = 1.5  # [1/s], as the single cylinder of case 01
 
 # Oblique view from above and downstream, toward_camera pointing to the camera. Each frame is a
@@ -87,7 +87,7 @@ FORMATS = {
 }
 # Video: the FVM cells and the particles outside the FVM box as vorticity discs
 # (openonda.plotting), transparent below DISC_CUT and opaque from DISC_OPAQUE.
-DISC_RADIUS = 0.8 * 0.04  # [m], 0.8 of the cell and particle spacing
+DISC_RADIUS = 0.8 * 0.08  # [m], 0.8 of the interface cell and particle spacing
 DISC_CUT, DISC_OPAQUE = 0.3, 1.2  # [1/s], as case 01
 
 # Dark gallery style and blue vorticity scale, as the other coupled cases.
@@ -327,7 +327,7 @@ def main() -> None:
     )
     parser.add_argument("format", nargs="?", choices=tuple(FORMATS), default="gif")
     parser.add_argument(
-        "--run", default=DEFAULT_RUN, help="run folder: fixed, heaving, fixed_re100"
+        "--run", default=DEFAULT_RUN, help="run folder: fixed or heaving"
     )
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR, help="case folder of the run")
     parser.add_argument("--output", type=Path, help="folder of the GIF, or of the video and frames")

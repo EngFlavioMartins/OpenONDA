@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Tandem cylinders: one coupled run against its FVM-only reference.
+"""Tandem cylinders: one coupled run, and the fixed run against Papaioannou et al. (2006).
 
-Reads the coupled run in samples/<run>/ and solution/<run>/, its reference in
-reference_flow/samples/<run>/ (none for a heaving run) and the analysis of the run in
-analysis/S4a/ (fixed), analysis/S4b/ (heaving) or analysis/<run>/, and writes PNG figures to
-figures/<run>/:
+Reads the coupled run in samples/<run>/ and solution/<run>/, the analysis of the run in
+analysis/S4a/ (fixed) or analysis/S4b/ (heaving) and the published values in
+assets/published_values.csv, and writes PNG figures to figures/<run>/:
 
     forces                drag and lift coefficients of both cylinders against time, the
                           statistics window shaded
@@ -20,12 +19,14 @@ figures/<run>/:
     circulation_budget    net circulation of the particles and its residual
     coupling_diagnostics  residuals, coupling iterations, near-wall circulation ratio and the
                           largest boundary mismatch of each domain per coupling interval
+    published             mean drag of each cylinder and the Strouhal number of the lift over the
+                          window against table 2 of Papaioannou et al. (2006) (fixed run)
 
 A figure whose data are missing is skipped with a message.
 
 Usage, from the case directory:
-    python -m assets.plot_results [--run fixed|heaving|fixed_re100] [--case-dir DIR]
-        [--comparison-dir DIR] [--analysis DIR] [--figures DIR]
+    python -m assets.plot_results [--run fixed|heaving] [--case-dir DIR] [--analysis DIR]
+        [--figures DIR]
 """
 
 from pathlib import Path
@@ -48,7 +49,8 @@ FREESTREAM_SPEED = 1.0  # m/s
 TIME_SCALE = FREESTREAM_SPEED / DIAMETER
 TIME_LABEL = r"$tU_\infty/D$"
 CYLINDERS = ("upstream", "downstream")
-START_AFTER = 100.0  # s, the statistics of the analysis start after the transient
+START_AFTER = 48.0  # s, the statistics of the analysis start after the transient
+PUBLISHED = CASE_DIR / "assets/published_values.csv"
 LAST_CYCLES = 3  # of the downstream lift, shown in lift_phase
 
 
@@ -181,21 +183,70 @@ def figure_lift_phase(series, analysis, path, labels):
     plots.save(figure, path)
 
 
+def strouhal(time, lift):
+    """f D / U from the mean period between up-crossings of the lift through its mean."""
+    shifted = lift - lift.mean()
+    crossings = np.flatnonzero((shifted[:-1] < 0.0) & (shifted[1:] >= 0.0))
+    if len(crossings) < 3:
+        return None
+    # Linear interpolation of each crossing time
+    t0 = time[crossings] - shifted[crossings] * (time[crossings + 1] - time[crossings]) / (
+        shifted[crossings + 1] - shifted[crossings]
+    )
+    return DIAMETER / (FREESTREAM_SPEED * np.mean(np.diff(t0)))
+
+
+def figure_published(series, analysis, path, labels):
+    """Mean drag of each cylinder and the Strouhal number over the window, against Papaioannou
+    et al. (2006), table 2."""
+    window = analysis.window()
+    if window is None:
+        return "waits for the statistics window"
+    rows = plots.read_published(PUBLISHED)
+    panels = (
+        ("C_D,upstream", r"$\overline{C_D}$, upstream", "upstream", np.mean),
+        ("C_D,downstream", r"$\overline{C_D}$, downstream", "downstream", np.mean),
+        ("St", r"$fD/U_\infty$", "upstream", None),
+    )
+    figure, axes = plots.subplots(1, 3, height_cm=6.5, sharex=False, wspace=0.6)
+    for axis, (quantity, label, cylinder, statistic) in zip(axes[0], panels):
+        column = "drag_coefficient" if statistic is not None else "lift_coefficient"
+        time, values = series[f"{cylinder}.{column}"]
+        inside = (time >= window[0]) & (time <= window[1])
+        ours = (
+            statistic(values[inside])
+            if statistic is not None
+            else strouhal(time[inside], values[inside])
+        )
+        for index, row in enumerate(plots.published(rows, quantity)):
+            plots.published_marker(
+                axis, 0.15 * index, row, {"marker": "s", "color": "0.35", "markersize": 4.0},
+                f"{plots.source_label(row)}, {row['location'].split(', ')[-1]}",
+            )
+        if ours is not None:
+            axis.plot(-0.2, ours, marker="o", linestyle="none", **plots.line_style("coupled"),
+                      label=labels["coupled"])
+        axis.set_xlim(-0.6, 0.6)
+        axis.set_xticks(())
+        axis.set_ylabel(label)
+    plots.top_legend(figure, axes[0, 0].get_legend_handles_labels()[0])
+    plots.save(figure, path)
+    return None
+
+
 def main():
     parser = plots.run_parser(
         __doc__,
         CASE_DIR,
-        "run folder: fixed, heaving or fixed_re100, as setup.py names it",
+        "run folder: fixed or heaving, as setup.py names it",
         DEFAULT_RUN,
     )
     arguments = parser.parse_args()
     run = arguments.run
     case_dir = arguments.case_dir.resolve()
-    comparison_dir = (arguments.comparison_dir or case_dir).resolve()
     analysis = plots.Analysis(arguments.analysis or case_dir / "analysis" / ANALYSES.get(run, run))
     figures = arguments.figures or CASE_DIR / "figures" / run
     samples = case_dir / "samples" / run
-    reference = comparison_dir / "reference_flow/samples" / run
     solution = case_dir / "solution" / run
     labels = plots.SIDE_LABELS
 
@@ -204,12 +255,15 @@ def main():
             {name: samples / name / "forces_history.csv" for name in CYLINDERS},
             samples / "downstream/motion_history.csv",
         ),
-        "comparison": histories({name: reference / f"forces_{name}.csv" for name in CYLINDERS}),
     }
     if not series["coupled"]:
         print(f"forces: waits for {samples}/<cylinder>/forces_history.csv")
         return
-    print(f"Coupled run in {samples}, reference in {reference}; analysis {analysis.folder}")
+    print(f"Coupled run in {samples}; analysis {analysis.folder}")
+    if run == "fixed":
+        plots.report(
+            "published", figure_published(series["coupled"], analysis, figures / "published", labels)
+        )
     window = analysis.window()
     plots.figure_histories(
         series,

@@ -8,7 +8,7 @@ CYLINDER_STL = Path(__file__).resolve().parent / "cylinder_long.stl"
 
 
 def write_cylinder_stl(path, centre):
-    """Write the case 01 cylinder (axis along z through the origin) with its axis at ``centre`` (x, y)."""
+    """Write the case 01 cylinder (axis along z through the origin, 3 m long) with its axis at ``centre`` (x, y)."""
     lines = []
     for line in CYLINDER_STL.read_text().splitlines():
         words = line.split()

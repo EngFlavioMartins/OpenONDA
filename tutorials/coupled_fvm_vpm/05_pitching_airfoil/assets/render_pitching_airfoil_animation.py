@@ -1,4 +1,4 @@
-"""Animate the wake of the pitching airfoil, with its lift and drag histories.
+"""Animate the wake of the heaving and pitching airfoil, with its lift and drag histories.
 
 python -m assets.render_pitching_airfoil_animation               the README gallery GIF,
                                                                  800 x 500, of the last two pitch
@@ -10,9 +10,10 @@ python -m assets.render_pitching_airfoil_animation presentation  a 1920 x 1080 H
                                                                  frames are kept in
                                                                  solution/presentation_frames/
 
---run names another motion (solution/<run>/), --case-dir the case folder of the run, --output a
-folder for the GIF or the video and its frames, and --limit N renders only N states spread over
-the animation, for a quick look. One saved state is one frame, without interpolation.
+--case-dir names the case folder of the run, --output a folder for the GIF or the video and its
+frames, and --limit N renders only N states spread over the animation, for a quick look. One saved
+state is one frame, without interpolation; the video runs at 30 frames per second. The particles,
+which the solver keeps relative to the pivot, are moved by its heave into the inertial frame.
 """
 
 import argparse
@@ -40,16 +41,19 @@ NAME = "pitching_airfoil"
 
 CHORD = 1.0  # [m]
 FREESTREAM_SPEED = 1.0  # [m/s]
-FREQUENCY = 0.2  # [Hz], the default motion; another run gives its own in its name
-PITCH_AXIS = (-0.25, 0.0, 0.0)  # [m], the quarter chord; the mid-chord is at the origin
-FVM_DOMAIN = (-1.6, 2.6, -1.2, 1.2)  # [m], x and y bounds in the frame of the airfoil
-FVM_HEIGHT = 1.0  # [m], drawn span of the planar FVM domain
-GIF_PERIODS = 2  # pitch periods at the end of the run in the GIF
+FREQUENCY = 1.41 / (2.0 * np.pi)  # [Hz], k = 2 pi f c / U = 1.41
+MEAN_PITCH = 20.0  # [deg], the angle the airfoil is drawn at, nose up
+# [m], the quarter chord of the airfoil drawn at the mean angle about the mid-chord at the origin:
+# the pivot of the heave and pitch, at its start position at the top of the stroke
+PITCH_AXIS = (-0.25 * np.cos(np.radians(MEAN_PITCH)), 0.25 * np.sin(np.radians(MEAN_PITCH)), 0.0)
+FVM_DOMAIN = (-1.6, 2.4, -1.4, 1.4)  # [m], x and y bounds in the frame of the airfoil
+FVM_HEIGHT = 1.0  # [m], the span between the slip planes
+GIF_PERIODS = 2  # motion periods at the end of the run in the GIF
 
 IMAGE_SIZE = (800, 500)  # [px]
 RENDER_SCALE = 2  # GIF: render at twice the size, then downsample smoothly
 FRAMES_PER_SECOND = 20  # GIF: saved states per second
-VIDEO_FRAMES_PER_SECOND = 50  # video: saved states per second, 500 states in 10 s
+VIDEO_FRAMES_PER_SECOND = 30  # video: saved states per second, 400 states in 13 s
 OMEGA_MAX = 3.0  # [1/s]; the boundary layer saturates
 
 # Oblique view from above and downstream, toward_camera pointing to the camera. Each frame is a
@@ -85,7 +89,7 @@ FORMATS = {
 }
 # Video: the FVM cells and the particles outside the FVM box as vorticity discs
 # (openonda.plotting), transparent below DISC_CUT and opaque from DISC_OPAQUE.
-DISC_RADIUS = 0.8 * 0.025  # [m], 0.8 of the cell and particle spacing
+DISC_RADIUS = 0.8 * 0.04  # [m], 0.8 of the interface cell and particle spacing
 DISC_CUT, DISC_OPAQUE = 0.3, 2.0  # [1/s]
 
 # Dark gallery style and blue vorticity scale, as the other coupled cases.
@@ -143,12 +147,13 @@ def camera(toward_camera, focal_point, distance, view_angle) -> dict[str, np.nda
     }
 
 
-def outside_box(points: np.ndarray, angle: float) -> np.ndarray:
-    """Whether points lie outside the FVM box, which is turned nose up by ``angle`` degrees about
-    the pitch axis: the points are turned back into the frame of the airfoil."""
+def outside_box(points: np.ndarray, angle: float, displacement: np.ndarray) -> np.ndarray:
+    """Whether inertial points lie outside the FVM box, which has moved by ``displacement`` and
+    turned nose up by ``angle`` degrees about the pivot: the points are moved and turned back
+    into the frame of the airfoil."""
     radians = np.radians(angle)
-    x = points[:, 0] - PITCH_AXIS[0]
-    y = points[:, 1] - PITCH_AXIS[1]
+    x = points[:, 0] - displacement[0] - PITCH_AXIS[0]
+    y = points[:, 1] - displacement[1] - PITCH_AXIS[1]
     body_x = PITCH_AXIS[0] + np.cos(radians) * x - np.sin(radians) * y
     body_y = PITCH_AXIS[1] + np.sin(radians) * x + np.cos(radians) * y
     xmin, xmax, ymin, ymax = FVM_DOMAIN
@@ -162,21 +167,24 @@ def fvm_plane(path: Path) -> pv.PolyData:
     return plane
 
 
-def wake_particles(path: Path, angle: float) -> pv.PolyData:
-    """Particles outside the FVM box with their vorticity magnitude."""
+def wake_particles(path: Path, angle: float, displacement: np.ndarray) -> pv.PolyData:
+    """Particles outside the FVM box with their vorticity magnitude, moved from the frame of the
+    pivot into the inertial frame."""
     particles = pv.read(path)
-    outside = outside_box(np.asarray(particles.points), angle)
-    cloud = pv.PolyData(np.asarray(particles.points)[outside])
+    points = np.asarray(particles.points).copy()
+    points[:, :2] += displacement
+    outside = outside_box(points, angle, displacement)
+    cloud = pv.PolyData(points[outside])
     cloud["vorticity magnitude"] = np.linalg.norm(
         np.asarray(particles["vorticity"])[outside], axis=1
     )
     return cloud
 
 
-def disc_actor(fvm_file: Path, particle_file: Path, angle: float, view):
+def disc_actor(fvm_file: Path, particle_file: Path, angle: float, displacement, view):
     """The FVM cells and the particles outside the FVM box as vorticity discs."""
     fvm = pv.read(fvm_file)
-    cloud = wake_particles(particle_file, angle)
+    cloud = wake_particles(particle_file, angle, displacement)
     points = np.vstack([np.asarray(fvm.cell_centers().points), np.asarray(cloud.points)])
     vorticity = np.concatenate(
         [
@@ -197,16 +205,19 @@ def disc_actor(fvm_file: Path, particle_file: Path, angle: float, view):
 
 
 def airfoil() -> pv.PolyData:
-    """The NACA 0012 section at zero angle, mid-chord at the origin, over the drawn span."""
+    """The NACA 0012 section at the mean angle, mid-chord at the origin, over the span."""
     lower, upper = naca4_section("0012", CHORD, 81)
     outline = np.vstack([lower, upper[-2:0:-1]])
+    mean = np.radians(MEAN_PITCH)
+    outline = outline @ np.array([[np.cos(mean), -np.sin(mean)], [np.sin(mean), np.cos(mean)]])
     points = np.column_stack([outline, np.full(len(outline), -0.5 * FVM_HEIGHT)])
     section = pv.PolyData(points, faces=np.concatenate([[len(points)], np.arange(len(points))]))
     return section.extrude((0.0, 0.0, FVM_HEIGHT), capping=True).triangulate()
 
 
-def render_scene(plotter, plane, cloud, angle, section, view, discs=None):
-    """Render one frame of FVM plane, particles, box and airfoil at the pitch ``angle``, returning
+def render_scene(plotter, plane, cloud, angle, displacement, section, view, discs=None):
+    """Render one frame of FVM plane, particles, box and airfoil at the pitch ``angle`` from the
+    mean and the heave ``displacement`` of the pivot, returning
     its RGB image; the video draws the discs of disc_actor instead of the plane and the particle
     spheres."""
     plotter.clear()
@@ -228,10 +239,11 @@ def render_scene(plotter, plane, cloud, angle, section, view, discs=None):
     # The FVM box and the airfoil turn nose up, clockwise about z
     xmin, xmax, ymin, ymax = FVM_DOMAIN
     box = pv.Box(bounds=(xmin, xmax, ymin, ymax, -0.5 * FVM_HEIGHT, 0.5 * FVM_HEIGHT))
-    box = box.extract_feature_edges().rotate_z(-angle, point=PITCH_AXIS)
+    shift = (float(displacement[0]), float(displacement[1]), 0.0)
+    box = box.extract_feature_edges().rotate_z(-angle, point=PITCH_AXIS).translate(shift)
     plotter.add_mesh(box.tube(radius=0.03), color="#d9d9d9", smooth_shading=True)
     plotter.add_mesh(
-        section.rotate_z(-angle, point=PITCH_AXIS),
+        section.rotate_z(-angle, point=PITCH_AXIS).translate(shift),
         color="#9c9c9c",
         smooth_shading=True,
         specular=0.3,
@@ -327,17 +339,15 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("format", nargs="?", choices=tuple(FORMATS), default="gif")
-    parser.add_argument("--run", help="another motion, re_<Re>_pitch_<deg>_f_<Hz>")
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR, help="case folder of the run")
     parser.add_argument("--output", type=Path, help="folder of the GIF, or of the video and frames")
     parser.add_argument("--limit", type=int, help="render only this many states, for a quick look")
     arguments = parser.parse_args()
     presentation = arguments.format == "presentation"
     layout = FORMATS[arguments.format]
-    folder = Path(arguments.run) if arguments.run else Path()
-    solution = arguments.case_dir / "solution" / folder
-    samples = arguments.case_dir / "samples" / folder
-    frequency = float(arguments.run.rsplit("_f_", 1)[1]) if arguments.run else FREQUENCY
+    solution = arguments.case_dir / "solution"
+    samples = arguments.case_dir / "samples"
+    frequency = FREQUENCY
 
     particles = frame_files(solution / "vpm.pvd")
     planes = frame_files(solution / "fvm.pvd")
@@ -350,7 +360,8 @@ def main() -> None:
         ]
     forces = pd.read_csv(samples / "forces_history.csv").drop_duplicates("time", keep="last")
     motion = pd.read_csv(samples / "motion_history.csv").drop_duplicates("time", keep="last")
-    motion_time, angle = pitch_angle(motion.sort_values("time"))
+    motion = motion.sort_values("time")
+    motion_time, angle = pitch_angle(motion)
     span = (times[0], times[-1])
 
     view = camera(**layout["view"])
@@ -373,12 +384,16 @@ def main() -> None:
     frames = []
     for time in times:
         pitch = float(np.interp(time, motion_time, angle))
+        displacement = np.array(
+            [np.interp(time, motion_time, motion[f"displacement_{axis}"]) for axis in "xy"]
+        )
         if presentation:
-            discs = disc_actor(planes[time], particles[time], pitch, view)
-            image = render_scene(plotter, None, None, pitch, section, view, discs)
+            discs = disc_actor(planes[time], particles[time], pitch, displacement, view)
+            image = render_scene(plotter, None, None, pitch, displacement, section, view, discs)
         else:
-            plane, cloud = fvm_plane(planes[time]), wake_particles(particles[time], pitch)
-            image = render_scene(plotter, plane, cloud, pitch, section, view)
+            plane = fvm_plane(planes[time])
+            cloud = wake_particles(particles[time], pitch, displacement)
+            image = render_scene(plotter, plane, cloud, pitch, displacement, section, view)
         frames.append(compose(image, time, forces, span, layout))
         if presentation:
             frames[-1].save(frame_dir / f"frame_{len(frames) - 1:04d}.png")

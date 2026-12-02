@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Elastically mounted cylinder: one coupled run against its FVM-only reference.
+"""Elastically mounted cylinder: the coupled run against the published values of Verma and De (2022).
 
-Reads the coupled run in samples/<run>/ and solution/<run>/, its reference in
-reference_flow/samples/<run>/ and the analysis of the run in analysis/S2_B1/ (B1),
-analysis/S2_B2/ (B2) or analysis/<run>/, and writes PNG figures to figures/<run>/:
+Reads the run in samples/ and solution/, the analysis of the run in analysis/S2/ and the published
+values in assets/published_values.csv, and writes PNG figures to figures/:
 
     forces                drag and lift coefficients against time, the statistics window shaded
     displacement          streamwise and cross-flow displacement against time
     path                  x-y path of the cylinder axis over the statistics window
-    response              amplitudes A_x* and A_y* (mean of the highest 20 % of the peaks) and
-                          frequency ratios f_x/f_n and f_y/f_n, with their standard errors
+    response              A_y* = [(y/D)_max + |(y/D)_min|]/2 and the rms lift coefficient over the
+                          window against table II of Verma and De (2022); A_x* and A_y* as the mean
+                          of the highest 20 % of the peaks; the frequency ratios f_x/f_n and f_y/f_n
     phase_average         displacements, drag and lift over the cycle of the cross-flow
                           displacement in 64 bins, with the cycle-to-cycle band
     spectra               power spectral densities of the same over the window
@@ -18,12 +18,11 @@ analysis/S2_B2/ (B2) or analysis/<run>/, and writes PNG figures to figures/<run>
     coupling_diagnostics  residuals, coupling iterations, near-wall circulation ratio and boundary
                           mismatch per coupling interval
 
-f_n is the natural frequency of the run, U/(V* D), in water or in vacuum as setup.py set it. A
-figure whose data are missing is skipped with a message.
+f_n is the natural frequency of the springs, U/(U_r D). A figure whose data are missing is
+skipped with a message.
 
 Usage, from the case directory:
-    python -m assets.plot_results [--run re_<Re>_vstar_<V*>[...]] [--case-dir DIR]
-        [--comparison-dir DIR] [--analysis DIR] [--figures DIR]
+    python -m assets.plot_results [--run ur_<U_r>] [--case-dir DIR] [--analysis DIR] [--figures DIR]
 """
 
 from pathlib import Path
@@ -38,8 +37,9 @@ import plots  # noqa: E402
 from plots import panel  # noqa: E402
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-DEFAULT_RUN = "re_6400_vstar_7.68"  # B1
-ANALYSES = {"re_6400_vstar_7.68": "S2_B1", "re_8300_vstar_9.96": "S2_B2"}
+DEFAULT_RUN = ""  # the run of setup.py; ur_<U_r> for another reduced velocity
+ANALYSES = {"": "S2"}
+PUBLISHED = CASE_DIR / "assets/published_values.csv"
 
 DIAMETER = 1.0  # m
 FREESTREAM_SPEED = 1.0  # m/s
@@ -73,8 +73,9 @@ MARKERS = {"coupled": "o", "comparison": "s"}
 
 
 def natural_period(run):
-    """Natural period V* D / U in s, from the reduced velocity in the run name."""
-    return float(re.search(r"vstar_([\d.]+)", run).group(1)) * DIAMETER / FREESTREAM_SPEED
+    """Natural period U_r D / U in s: 6 for the run of setup.py, else from ur_<U_r>."""
+    match = re.search(r"ur_([\d.]+)", run)
+    return (float(match.group(1)) if match else 6.0) * DIAMETER / FREESTREAM_SPEED
 
 
 def histories(samples):
@@ -102,7 +103,7 @@ def figure_path(series, analysis, path, labels):
     figure, axes = plots.subplots(1, height_cm=9.0, sharex=False)
     axis = axes[0, 0]
     for side in plots.SIDES:
-        if f"{BODY}.displacement_x_over_D" not in series[side]:
+        if f"{BODY}.displacement_x_over_D" not in series.get(side, {}):
             continue
         time, x = series[side][f"{BODY}.displacement_x_over_D"]
         _, y = series[side][f"{BODY}.displacement_y_over_D"]
@@ -112,7 +113,7 @@ def figure_path(series, analysis, path, labels):
     axis.set_aspect("equal", adjustable="datalim")
     axis.set_xlabel(r"$x/D$")
     axis.set_ylabel(r"$y/D$")
-    plots.top_legend(figure, plots.legend_handles([], plots.SIDES, labels))
+    plots.top_legend(figure, plots.legend_handles([], [s for s in plots.SIDES if series.get(s)], labels))
     plots.save(figure, path)
 
 
@@ -135,11 +136,52 @@ def response_values(summary):
     }
 
 
+def peak_to_peak(series, analysis):
+    """A_y* = [(y/D)_max + |(y/D)_min|]/2 and the rms lift coefficient over the window, the
+    definitions of Verma and De (2022); None without a window."""
+    window = analysis.window()
+    if window is None or f"{BODY}.displacement_y_over_D" not in series:
+        return None
+    time, y = series[f"{BODY}.displacement_y_over_D"]
+    inside = (time >= window[0]) & (time <= window[1])
+    lift_time, lift = series[f"{BODY}.lift_coefficient"]
+    lift = lift[(lift_time >= window[0]) & (lift_time <= window[1])]
+    return 0.5 * (y[inside].max() - y[inside].min()), float(np.sqrt(np.mean(lift**2)))
+
+
+def figure_published(series, analysis, path, labels):
+    """A_y* and the rms lift coefficient against table II of Verma and De (2022)."""
+    ours = peak_to_peak(series, analysis)
+    if ours is None:
+        return "waits for the statistics window"
+    rows = plots.read_published(PUBLISHED)
+    figure, axes = plots.subplots(1, 2, height_cm=7.0, sharex=False, wspace=0.45)
+    for axis, (quantity, label, value) in zip(
+        axes[0], (("A_y*", r"$A_y^*$", ours[0]), ("C_L,rms", r"$C_{L,\mathrm{rms}}$", ours[1]))
+    ):
+        for index, row in enumerate(plots.published(rows, quantity, {"m*": 2.0})):
+            plots.published_marker(
+                axis,
+                0.15 * index,
+                row,
+                {"marker": "s", "color": "0.35", "markersize": 4.0},
+                f"{plots.source_label(row)}, {row['location'].split(', ')[-1]}",
+            )
+        axis.plot(-0.2, value, marker="o", linestyle="none", **plots.line_style("coupled"),
+                  label=labels["coupled"])
+        axis.set_xlim(-0.6, 0.8)
+        axis.set_xticks(())
+        axis.set_ylabel(label)
+    plots.top_legend(figure, axes[0, 0].get_legend_handles_labels()[0])
+    plots.save(figure, path)
+    return None
+
+
 def figure_response(analysis, path, labels):
-    """Amplitudes and frequency ratios, the coupled run against the reference."""
+    """Amplitudes and frequency ratios of the coupled run."""
     figure, axes = plots.subplots(1, 2, height_cm=7.0, sharex=False, wspace=0.45)
     names = {"amplitude": (r"$A_x^*$", r"$A_y^*$"), "frequency": (r"$f_x/f_n$", r"$f_y/f_n$")}
-    for side in plots.SIDES:
+    for side in ("coupled",):
         values = response_values(analysis.side(side))
         for axis, entries in zip(axes[0], values.values(), strict=True):
             for index, entry in enumerate(entries):
@@ -168,30 +210,23 @@ def main():
     parser = plots.run_parser(
         __doc__,
         CASE_DIR,
-        "operating point, re_<Re>_vstar_<V*>[...] as setup.py names it",
+        "reduced velocity, ur_<U_r> as setup.py names it; empty for the run of setup.py",
         DEFAULT_RUN,
     )
     arguments = parser.parse_args()
     run = arguments.run
     case_dir = arguments.case_dir.resolve()
-    comparison_dir = (arguments.comparison_dir or case_dir).resolve()
     analysis = plots.Analysis(arguments.analysis or case_dir / "analysis" / ANALYSES.get(run, run))
     figures = arguments.figures or CASE_DIR / "figures" / run
     solution = case_dir / "solution" / run
     labels = plots.SIDE_LABELS
     period = natural_period(run)
 
-    series = {
-        "coupled": histories(case_dir / "samples" / run),
-        "comparison": histories(comparison_dir / "reference_flow/samples" / run),
-    }
+    series = {"coupled": histories(case_dir / "samples" / run)}
     if not series["coupled"]:
         print(f"forces: waits for {case_dir / 'samples' / run / 'forces_history.csv'}")
         return
-    print(
-        f"Coupled run in {case_dir / 'samples' / run}, reference in "
-        f"{comparison_dir / 'reference_flow/samples' / run}; analysis {analysis.folder}"
-    )
+    print(f"Coupled run in {case_dir / 'samples' / run}; analysis {analysis.folder}")
     window = analysis.window()
     for name, panels in (("forces", FORCES), ("displacement", DISPLACEMENTS)):
         plots.figure_histories(
@@ -207,6 +242,9 @@ def main():
     if analysis.has_statistics():
         print(f"Statistics window {window[0]:g}-{window[1]:g} s")
         figure_response(analysis, figures / "response", labels)
+        plots.report(
+            "published", figure_published(series["coupled"], analysis, figures / "published", labels)
+        )
         plots.report(
             "phase_average",
             plots.figure_phase_average(
