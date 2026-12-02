@@ -21,6 +21,7 @@ from openonda.core.vtk_output import add_frame, rewind_collection
 from .async_output import BufferedVTKWriter
 from .partitioned import write_partition_vtu
 from .vtk_exporter import VTKExporter, mesh_cell_fields
+from .wall_surface import WallSurfaceWriter
 
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
@@ -65,6 +66,7 @@ class SolverIO:
         self._diagnostics_stopped = False
         self.vtk_exporter: VTKExporter | None = None
         self.buffered_vtk_writer: BufferedVTKWriter | None = None
+        self.wall_writer: WallSurfaceWriter | None = None
         self.last_vtk_state: tuple[int, float, int] | None = None
         self.run_metadata_written = False
         self.initial_run_selected = False
@@ -103,6 +105,7 @@ class SolverIO:
         rewind_jsonl(solution / "diagnostics.jsonl", time)
         rewind_jsonl(solution / "performance.jsonl", time)
         rewind_collection(collection_path(solution, "fvm"), time)
+        rewind_collection(collection_path(solution, "walls"), time)
         self.flush()
 
     def flush(self) -> None:
@@ -187,6 +190,7 @@ class SolverIO:
             if solver.parallel.is_root:
                 add_frame(collection, solver.time, frame)
                 solver.logger.event(f"Output written: {Path(frame).name}", immediate=True)
+            self._write_walls()
             return
 
         if output.asynchronous:
@@ -201,6 +205,24 @@ class SolverIO:
             add_frame(collection, solver.time, filename)
             action = "written"
         solver.logger.event(f"Output {action}: {filename.name}", immediate=True)
+        self._write_walls()
+
+    def _write_walls(self) -> None:
+        """Write the wall patches of a moving mesh where the frame shows them.
+
+        Collective on a partitioned mesh; ``solution/walls.pvd`` lists the surfaces.
+        """
+        solver = self.solver
+        if solver.mesh_motion is None:
+            return
+        if self.wall_writer is None:
+            self.wall_writer = WallSurfaceWriter(
+                solver.mesh_data,
+                solver.solution_dir,
+                comm=solver.parallel.comm if solver.parallel.is_partitioned else None,
+            )
+        if self.wall_writer.enabled:
+            self.wall_writer.write(solver.step, solver.time)
 
     def restore_history(self, filename: str | Path) -> bool:
         """Rewind a case CSV history to the accepted time; return whether it holds that time."""

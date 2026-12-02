@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-_COMPONENTS = frozenset(("fvm", "vpm", "vlm"))
+_COMPONENTS = frozenset(("fvm", "vpm", "vlm", "walls"))
 
 
 def component_directory(solution_directory: str | Path, component: str) -> Path:
@@ -21,8 +21,9 @@ def component_directory(solution_directory: str | Path, component: str) -> Path:
     ----------
     solution_directory : str or pathlib.Path
         Case-local solution root.
-    component : {"fvm", "vpm", "vlm"}
-        Physical representation that owns the frames.
+    component : {"fvm", "vpm", "vlm", "walls"}
+        Physical representation that owns the frames; ``"walls"`` holds the wall surfaces of a
+        moving FVM mesh.
 
     Returns
     -------

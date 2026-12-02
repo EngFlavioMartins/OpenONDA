@@ -1662,7 +1662,9 @@ class FVMSolver(CouplerInterfaceMixin):
         (``.pvtu`` when partitioned) holds the cell-centred velocity,
         kinematic pressure, Courant number, vorticity, cell volume and
         size, and the eddy viscosity of an LES; it is listed in
-        ``solution/fvm.pvd``. Asynchronous writes are queued; call
+        ``solution/fvm.pvd``. On a moving mesh the wall patches are also
+        written at their current place, ``solution/walls/walls_{step:06d}.vtp``
+        listed in ``solution/walls.pvd``. Asynchronous writes are queued; call
         :meth:`flush_output` to surface writer errors.
         """
         self.io.write_vtk()

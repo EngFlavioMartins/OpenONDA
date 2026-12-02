@@ -215,7 +215,7 @@ Samplers in `FVMCase(samplers=Samplers((...)))` write to `samples/` on their `sc
 | `SurfaceSampler(point, normal, bounds, spacing)` | The same fields on a planar grid with both bounds included, `samples/<name>_{step}.vts` |
 | `YPlusSampler(patch_names)` | Wall $y^+$ statistics |
 
-`fvm.compute_continuity_error` evaluates a global diagnostic from saved fields. Volume fields are written on `Output.schedule` to `solution/fvm/fvm_{step:06d}.vtu`, listed in `solution/fvm.pvd` for ParaView; restart backups go to `solution/fvm/fvm_{step:06d}.npz` on `Backup.schedule`; see [results](solution_layout.md).
+`fvm.compute_continuity_error` evaluates a global diagnostic from saved fields. Volume fields are written on `Output.schedule` to `solution/fvm/fvm_{step:06d}.vtu`, listed in `solution/fvm.pvd` for ParaView. On a moving mesh each frame also writes the wall patches where they are, as a small surface `solution/walls/walls_{step:06d}.vtp` (with a `patch_id` per face, the patch names in its field data) listed in `solution/walls.pvd`, so a body can be shown without loading the volume frames; restart backups go to `solution/fvm/fvm_{step:06d}.npz` on `Backup.schedule`; see [results](solution_layout.md).
 
 ## Parallel runs
 
