@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Copy-and-run STL to Cartesian FVM tutorial.
+"""STL-to-Cartesian FVM tutorial to copy and run.
 
-Run ``python setup.py`` from this directory.  The ordinary public API builds
+Run ``python setup.py`` from this directory. Through the ordinary public API it builds
 the mesh, writes ``assets/cartesian_mesher_mesh.npz`` and its ``.vtu`` view, and advances
 the short inlet/wall flow case for twenty steps.
 """

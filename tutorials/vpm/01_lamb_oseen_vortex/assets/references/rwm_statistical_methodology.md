@@ -34,7 +34,7 @@ Times use $\nu t/a_{c,0}^2$. The [experimental data](README.md) use $\tau=\nu t/
 
 Field and linear-integral intervals are two-sided 95% Student-$t$ intervals across independent seeds. Nonlinear centres, radii, separation and orientation use a delete-one-seed jackknife of the complete mean-field/feature extraction. The intervals measure finite-ensemble uncertainty, not physical fluctuations or discretization error.
 
-The tutorial uses ten independent seeds. Results compare the first half with the full ensemble and report the projected absolute-circulation capture fraction.
+The tutorial uses 16 (`vortex`), 28 (`dipole`) and 14 (`merging`) independent seeds. Results compare the first half with the full ensemble and report the projected absolute-circulation capture fraction.
 
 The intervals describe this fixed ensemble. Assess bias from spacing, time step, finite-column geometry and sampling separately.
 

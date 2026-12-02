@@ -2,8 +2,9 @@
 """Two delta wings crossing wakes (VLM--VPM).
 
 A leading wing and a following wing both heave and pitch through the flow,
-shedding vortex wakes that the trailing wing crosses. The sampled forces and
-circulation histories feed the ``allplot.sh`` figures.
+shedding vortex wakes that the trailing wing crosses. The forces and circulation
+histories are sampled to ``samples/delta_wing/``; ``allplot.sh`` renders the animation
+of the two wakes with the lift of each wing.
 
 To change the stretching formulation, set the induction's `stretching_scheme` to
 "direct", "mixed" or "transposed".

@@ -8,10 +8,9 @@ A rectangular flat plate has chord 1 and span 10. Two families of cases are run:
   * ``static``: the plate is fixed and the wind travels toward positive x,
     inclined at the angle of attack.
 
-Each case is named ``exp_<mode>_aoa<NN>``; the sampled forces are used by
-``allplot.sh`` to build the lift/drag polar and to compare moving and static
-plates at matching angles. The bound/wake strength figure uses the native
-force sampler, and velocity profiles use its sampled bound-point velocities.
+Each case is named ``exp_<mode>_aoa<NN>`` and writes its sampled forces, bound and
+wake strength and bound-point velocities to ``samples/<case>/``. ``allplot.sh``
+renders the animation of the moving plate at 12 degrees.
 
 To change the stretching formulation, set the induction's `stretching_scheme` to
 "direct", "mixed" or "transposed".

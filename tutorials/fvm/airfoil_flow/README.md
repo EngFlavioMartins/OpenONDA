@@ -26,7 +26,7 @@ The case runs serially on the CPU (one MPI rank).
 
 The script generates the STL and meshes the box $[-5,15]\times[-5,5]\times[-0.5,0.5]$ m. Background spacing is $1$ m, the airfoil patch target is $0.03125$ m, and a near-airfoil box uses a $0.125$ m target. The airfoil is no-slip, the outlet fixes $p/\rho=0$, and lateral boundaries are freestream.
 
-The supplied setup assigns `empty` to the outer spanwise faces while meshing a finite-depth body. When adapting it, use a single spanwise cell for a 2D model, or replace `empty` with physical spanwise conditions for a 3D model; the supplied span treatment needs review before using its loads as a physical reference.
+The supplied setup assigns `empty` to the outer spanwise faces while meshing a finite-depth body. When adapting it, use a single spanwise cell for a 2D model, or replace `empty` with physical spanwise conditions for a 3D model. Review the supplied span treatment before you use its loads as a physical reference.
 
 ## Inspect pressure and forces
 

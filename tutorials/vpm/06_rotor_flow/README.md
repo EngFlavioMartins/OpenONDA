@@ -19,7 +19,7 @@ The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`,
 
 Edit [setup.py](setup.py) and [blade.json](assets/blade.json). The JSON contains chord/twist geometry and chordwise/spanwise panel counts. Inputs are rotor radius $R=6$ m, hub radius 1 m, wind speed $U=7$ m/s, density $\rho=1.225$ kg/m³ and viscosity $\nu=1.5\times10^{-5}$ m²/s. Tip-speed ratio $\lambda=\Omega R/U=7$ gives $\Omega=8.167$ rad/s; rotation ramps over one nominal revolution. Blade chord Reynolds numbers are approximately 0.47–1.15 million.
 
-The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading, Smagorinsky LES with $C_s=0.20$, and wake-core overlap 2.5. Selective viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. These numerical models require resolution checks together with the blade panels and time step.
+The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading, Smagorinsky LES with $C_s=0.20$, and wake-core overlap 2.5. Selective viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. Check the resolution of these numerical models together with the blade panels and time step.
 
 ## Loads and wake interpretation
 
