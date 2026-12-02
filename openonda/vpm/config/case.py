@@ -157,14 +157,6 @@ class Numerics:
                 f"use ViscousConfig.gbd(), not scheme={self.viscous.scheme!r}."
             )
         if (
-            self.turbulence.model == "spectral_cusp"
-            and getattr(self.induction, "method", None) == "slip_slab"
-        ):
-            raise ValueError(
-                "TurbulenceConfig.spectral_cusp() needs an unbounded lattice; "
-                "it is not available between slip planes."
-            )
-        if (
             self.viscous.gbd_solenoidal_projection
             and getattr(self.induction, "method", None) == "slip_slab"
         ):

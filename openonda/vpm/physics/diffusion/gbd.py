@@ -198,6 +198,7 @@ def gbd_diffusion(
     wall_fallback_limit: float = 0.0,
     spectral_closure: "SpectralCuspClosure | None" = None,
     solenoidal_projection: "SolenoidalLatticeProjection | None" = None,
+    spectral_excluded_bounds: tuple[tuple[float, ...], ...] | None = None,
 ) -> dict[str, np.ndarray] | None:
     """GBD diffusion + particle regeneration (Cottet & Koumoutsakos 2000).
 
@@ -205,7 +206,9 @@ def gbd_diffusion(
     regeneration (:class:`~openonda.vpm.turbulence.spectral_cusp.SpectralCuspClosure`);
     a ``solenoidal_projection`` then removes its divergent part
     (:class:`~openonda.vpm.physics.diffusion.solenoidal_projection.SolenoidalLatticeProjection`).
-    Both need a lattice without walls and slip planes.
+    The closure works between slip planes and next to walls, and leaves the solid and the
+    boxes of ``spectral_excluded_bounds`` out of its E(k_c); the projection needs a lattice
+    without walls and slip planes.
 
     Moment-preserving scatter → explicit 7-point Laplacian → weak-strength
     removal → spawn. Per-particle ``effective_viscosity`` (ν+ν_t) enables the
@@ -448,17 +451,23 @@ def gbd_diffusion(
         grid_np = lattice.download_active_vec_grid(lattice.current_grid, nx, ny, nz)
 
     if spectral_closure is not None:
-        if slab_bounds is not None or lattice.wall.active:
-            raise ValueError(
-                "The spectral eddy viscosity transforms an unbounded lattice; "
-                "it is not available with walls or slip planes."
-            )
+        solid = lattice.wall.mask_host if lattice.wall.active else None
+        if solid is not None and solid.shape != grid_np.shape[:3]:
+            raise RuntimeError("the solid mask does not match the GBD lattice")
         with lattice.profiler.section("Spectral closure"):
-            closure = spectral_closure.apply(grid_np, particle_spacing, time_step_size)
+            closure = spectral_closure.apply(
+                grid_np,
+                particle_spacing,
+                time_step_size,
+                origin=np.asarray(grid_min_np, dtype=np.float64),
+                slab_bounds=slab_bounds,
+                solid=solid,
+                excluded_bounds=spectral_excluded_bounds,
+            )
         lattice.logger.section(
             "spectral eddy viscosity",
             ("cut-off wavenumber", f"{closure.cutoff_wavenumber:.4e}", "rad/m"),
-            ("E(k_c)", f"{closure.cutoff_energy_spectrum:.4e}", "m^6/s^2"),
+            ("E(k_c)", f"{closure.cutoff_energy_spectrum:.4e}", "m^3/s^2"),
             ("eddy viscosity, plateau", f"{closure.plateau_eddy_viscosity:.4e}", "m^2/s"),
             ("eddy viscosity, cut-off", f"{closure.cutoff_eddy_viscosity:.4e}", "m^2/s"),
             ("energy removed / step", f"{closure.subgrid_kinetic_energy_rate:.4e}", "m^5/s^3"),

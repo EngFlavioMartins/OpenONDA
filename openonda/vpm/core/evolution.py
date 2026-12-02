@@ -514,4 +514,6 @@ class EvolutionStepper:
                 wall_fallback_limit=vc.gbd_wall_fallback_limit,
                 spectral_closure=self.solver.spectral_closure,
                 solenoidal_projection=self.solver.solenoidal_projection,
+                # The coupler rebuilds these regions from the FVM after every interval
+                spectral_excluded_bounds=self.solver.strain_excluded_bounds,
             )
