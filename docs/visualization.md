@@ -40,6 +40,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | --- | --- | --- |
 | `cylinder_shedding.mp4` | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `assets/render_cylinder_animation.py` |
 | `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `assets/render_cube_flow_animation.py` |
+| `cube_flow_panorama.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md), the camera moving out from a section of the mid-plane | `assets/render_cube_flow_panorama.py` |
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `assets/render_wing_flow_animation.py` |
 | `vortex_ring.mp4` | [Vortex ring](../tutorials/vpm/02_vortex_ring/README.md) | `assets/render_vortex_ring_animation.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
@@ -47,4 +48,4 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
 | `quadcopter_flow.mp4` | [Quadcopter in climb](../tutorials/vpm/07_quadcopter/README.md) | `assets/render_quadcopter_animation.py` |
 
-The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s.
+The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The two cube videos come from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second); `--solution` and `--forces` point the panorama script at such a run.
