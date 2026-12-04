@@ -4,7 +4,7 @@ Columns: head-on collision, leapfrogging. Rows: (a, b) kinetic energy; (c, d) en
 (e, f) the energy loss rate -dE/dt of each run with the sub-grid part eps_sgs of each LES,
 on the range the runs reach before the first of them stops;
 (g, h) the largest azimuthal amplitude A_m of the two rings. A cross marks where a run
-stopped at a state limit.
+stopped before its end time, at the particle capacity.
 """
 
 from __future__ import annotations

@@ -169,9 +169,12 @@ def analyse(case, *, invariant_times=()):
         wanted = any(abs(time - target) < 1e-6 for target in invariant_times)
         # The last backup is the state where the run stopped
         last = path == timed[-1][1]
-        if time < next_time - 1e-6 and not wanted and not last:
+        # An invariant time between two spectrum times does not shift the 2 s grid
+        on_grid = time >= next_time - 1e-6
+        if not (on_grid or wanted or last):
             continue
-        next_time = time + SPECTRUM_INTERVAL
+        if on_grid:
+            next_time = time + SPECTRUM_INTERVAL
         fields = spectral_fields(read_particles(path))
         spectra = shell_spectra(fields)
         for index, k in enumerate(spectra["k"]):
