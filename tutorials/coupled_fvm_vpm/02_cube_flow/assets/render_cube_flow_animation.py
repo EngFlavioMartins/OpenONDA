@@ -5,6 +5,10 @@ python -m assets.render_cube_flow_animation presentation  a 1920 x 1080 H.264 vi
                                                           docs/assets/presentation/, one frame per
                                                           saved state; its frames are kept in
                                                           solution/presentation_frames/
+python -m assets.render_cube_flow_animation presentation --run <folder>
+    the same from a render run folder (setup.py, solution/, samples/), such as
+    solution/render_t98_208: its samples/vorticity_points.pvd when there, else its fields; frames
+    in <folder>/presentation_frames/
 """
 
 from pathlib import Path
@@ -22,7 +26,11 @@ from openonda.plotting import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
+    VORTICITY_POINTS,
+    read_vorticity_points,
     vorticity_discs,
+    vorticity_point_states,
+    vorticity_points,
     write_presentation_video,
 )
 
@@ -137,16 +145,8 @@ def camera(toward_camera=None, focal_point=None, distance=None, view_angle=None)
     }
 
 
-def disc_actor(fvm_data: pv.DataSet, particle_data: pv.DataSet, view):
-    """The FVM cells and the particles outside the FVM box as vorticity discs."""
-    particles = np.asarray(particle_data.points)
-    bounds = np.asarray(FVM_BOUNDS)
-    outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)
-    points = np.vstack([np.asarray(fvm_data.cell_centers().points), particles[outside]])
-    vorticity = np.concatenate([
-        np.linalg.norm(np.asarray(fvm_data.cell_data["vorticity"]), axis=1),
-        np.linalg.norm(np.asarray(particle_data["vorticity"]), axis=1)[outside],
-    ])
+def disc_actor(points, vorticity, view):
+    """The FVM cells and the particles outside the FVM box (vorticity_points) as vorticity discs."""
     return vorticity_discs(points, vorticity, view["position"], radius=DISC_RADIUS, cut=DISC_CUT,
                            opaque=DISC_OPAQUE, maximum=VORTICITY_MAX, colormap=VORTICITY_COLORMAP)
 
@@ -267,9 +267,19 @@ def main() -> None:
     presentation = "presentation" in sys.argv[1:]
     layout = FORMATS["presentation" if presentation else "gif"]
     size, render_scale = layout["size"], layout["render_scale"]
-    particles = frame_files(SOLUTION_DIR / "vpm.pvd")
-    fvm = frame_files(SOLUTION_DIR / "fvm.pvd")
-    forces = pd.read_csv(FORCES)
+    run = Path(sys.argv[sys.argv.index("--run") + 1]) if "--run" in sys.argv else None
+    solution = run / "solution" if run else SOLUTION_DIR
+    frame_dir = run / "presentation_frames" if run else PRESENTATION_FRAMES
+    forces = pd.read_csv(run / "samples" / "forces_history.csv" if run else FORCES)
+    packed = bool(presentation and run and (run / "samples" / f"{VORTICITY_POINTS}.pvd").exists())
+    if packed:
+        states = [(time, lambda path=path: read_vorticity_points(path))
+                  for time, path in vorticity_point_states(run / "samples")]
+    else:
+        particles = frame_files(solution / "vpm.pvd")
+        fvm = frame_files(solution / "fvm.pvd")
+        states = [(time, lambda p=particle_path, f=fvm_path: (pv.read(f), pv.read(p)))
+                  for (time, particle_path), (_, fvm_path) in zip(particles, fvm, strict=True)]
     view = camera(**layout.get("view", {}))
     point_size = 3.0 * render_scale * size[1] / IMAGE_SIZE[1]
 
@@ -281,31 +291,31 @@ def main() -> None:
     plotter.set_background("black")
     if layout["discs"]:
         plotter.enable_anti_aliasing("fxaa")
-        PRESENTATION_FRAMES.mkdir(parents=True, exist_ok=True)
-        for old in PRESENTATION_FRAMES.glob("frame_*.png"):
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        for old in frame_dir.glob("frame_*.png"):
             old.unlink()
     frames = []
-    for (time, particle_path), (_, fvm_path) in zip(particles, fvm, strict=True):
-        fvm_data = pv.read(fvm_path)
-        particle_data = pv.read(particle_path)
+    for time, load in states:
+        data = load()
         if layout["discs"]:
-            discs = disc_actor(fvm_data, particle_data, view)
+            points, vorticity = data if packed else vorticity_points(*data, FVM_BOUNDS)
+            discs = disc_actor(points, vorticity, view)
             image = render_scene(plotter, None, None, view, point_size, discs)
         else:
-            plane = fvm_plane(fvm_data)
-            cloud = wake_particles(particle_data)
+            plane = fvm_plane(data[0])
+            cloud = wake_particles(data[1])
             image = render_scene(plotter, plane, cloud, view, point_size)
         frame = compose(image, time, forces, layout)
         if layout["discs"]:
-            frame.save(PRESENTATION_FRAMES / f"frame_{len(frames):04d}.png")
+            # The video is encoded from the PNG files; only their paths are kept in memory.
+            frame.save(frame_dir / f"frame_{len(frames):04d}.png")
+            frame = frame_dir / f"frame_{len(frames):04d}.png"
         frames.append(frame)
     plotter.close()
 
     if presentation:
-        write_presentation_video(
-            frames, PRESENTATION, VIDEO_FRAMES_PER_SECOND, frame_dir=PRESENTATION_FRAMES
-        )
-        print(f"  Saved: {PRESENTATION} and {len(frames)} frames in {PRESENTATION_FRAMES}")
+        write_presentation_video(frames, PRESENTATION, VIDEO_FRAMES_PER_SECOND, frame_dir=frame_dir)
+        print(f"  Saved: {PRESENTATION} and {len(frames)} frames in {frame_dir}")
         return
 
     sample = Image.new("RGB", (IMAGE_SIZE[0], 4 * IMAGE_SIZE[1]))

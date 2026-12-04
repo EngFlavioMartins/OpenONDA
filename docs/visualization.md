@@ -48,4 +48,14 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
 | `quadcopter_flow.mp4` | [Quadcopter in climb](../tutorials/vpm/07_quadcopter/README.md) | `assets/render_quadcopter_animation.py` |
 
-The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The two cube videos come from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second); `--solution` and `--forces` point the panorama script at such a run.
+The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The two cube videos come from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second).
+
+Such a render run has its own folder in the case's `solution/`: `render_t98_208/` for the cube, `render_t0_6/` and `render_t48_96/` for the wing (its start-up and its developed flow). The folder holds the run's `setup.py`, `solution/` and `samples/`. The fields take 50 to 150 GB per run, so `samples/vorticity_points.pvd` keeps what the videos draw: the FVM cell centres and the particles outside the FVM box whose $|\omega|$ lies above the disc cut, one lzma-compressed `.vtp` file per state, about 5 % of the fields (`openonda.plotting.write_vorticity_points`). The scripts read it when it is there and give the same frames as from the fields, and ParaView opens it. From the case folder:
+
+```bash
+python -m assets.render_cube_flow_animation presentation --run solution/render_t98_208
+python -m assets.render_cube_flow_panorama --run solution/render_t98_208
+python -m assets.render_wing_flow_story
+```
+
+A frame takes 1 to 2 s on a GPU. Without one, Mesa's software renderer works (`LIBGL_ALWAYS_SOFTWARE=1`, and `__GLX_VENDOR_LIBRARY_NAME=mesa` beside an NVIDIA driver) at about 25 s per 960 × 540 frame.
