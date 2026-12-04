@@ -26,12 +26,15 @@ at k = 0) unchanged. Its energy sink is known mode by mode: the multiplier remov
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import math
 
 import numpy as np
 from scipy import fft as scipy_fft
 
 from openonda.core.slip_slab_images import AXIAL_PARITY, slab_image_lattice
+
+LOGGER = logging.getLogger("openonda.vpm")
 
 __all__ = ["SpectralCuspClosure"]
 
@@ -96,8 +99,11 @@ class SpectralCuspClosure:
 
             self._xp, self._fft = cupy, cufft
             self._fft_plan_cache = cupy.fft.config.get_plan_cache()
+            self._device_errors = (cupy.cuda.memory.OutOfMemoryError, cupy.cuda.cufft.CuFFTError)
         else:
             self._xp, self._fft = np, scipy_fft
+        # Steps transformed on the host because the device had no memory left for the box
+        self.host_fallbacks = 0
         self.statistics = SpectralCuspStatistics()
 
     def report_rows(self) -> list[tuple[str, str]]:
@@ -140,17 +146,40 @@ class SpectralCuspClosure:
         regions whose vorticity the coupler replaces from the FVM after every interval.
         """
         if (slab_bounds is not None or excluded_bounds) and origin is None:
-            raise ValueError("the spectral closure needs the lattice origin with slip planes or excluded regions")
-        statistics = self._damp(
-            grid, spacing, time_step_size, origin, slab_bounds, solid, excluded_bounds
-        )
-        if self.use_cuda:
-            # The transform box changes size from step to step, so CuPy's pool and cuFFT's plan
-            # cache would keep the blocks of every earlier size. The leapfrogging rings of
-            # tutorial 08 grew to 3.2 GB at 412,000 particles that way; one step needs 0.25 GB.
-            self._fft_plan_cache.clear()
-            self._xp.get_default_memory_pool().free_all_blocks()
+            raise ValueError(
+                "the spectral closure needs the lattice origin with slip planes or excluded regions"
+            )
+        arguments = (grid, spacing, time_step_size, origin, slab_bounds, solid, excluded_bounds)
+        if not self.use_cuda:
+            return self._damp(*arguments)
+        try:
+            statistics = self._damp(*arguments)
+        except self._device_errors as error:
+            # The particle solver holds most of the device, and another job may hold the rest.
+            # ``grid`` is written only after the transforms, so the step is redone on the host.
+            self._release_device_memory()
+            self.host_fallbacks += 1
+            if self.host_fallbacks == 1:
+                LOGGER.warning(
+                    "Spectral closure: no device memory for the transform (%s); this step, and any "
+                    "later one that finds none, is transformed on the host",
+                    error,
+                )
+            device = self._xp, self._fft
+            self._xp, self._fft = np, scipy_fft
+            try:
+                statistics = self._damp(*arguments)
+            finally:
+                self._xp, self._fft = device
+        self._release_device_memory()
         return statistics
+
+    def _release_device_memory(self) -> None:
+        # The transform box changes size from step to step, so CuPy's pool and cuFFT's plan
+        # cache would keep the blocks of every earlier size. The leapfrogging rings of
+        # tutorial 08 grew to 3.2 GB at 412,000 particles that way; one step needs 0.25 GB.
+        self._fft_plan_cache.clear()
+        self._xp.get_default_memory_pool().free_all_blocks()
 
     def _modal_energy(self, spectrum, kx, ky, kz, k2, nz: int):
         """Energy of each mode of the half spectrum, both halves counted."""
@@ -297,7 +326,7 @@ class SpectralCuspClosure:
         floor = ROUNDOFF_FLOOR * float(xp.max(node_magnitude))
         kept = xp.asarray(occupied_box) | (node_magnitude > floor)
         result = result * kept[..., None]
-        result = result.get() if self.use_cuda else np.asarray(result)
+        result = np.asarray(result) if xp is np else result.get()
         if slab_bounds is None:
             grid[box] = result
         else:
