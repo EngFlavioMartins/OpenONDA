@@ -110,6 +110,8 @@ Found 2 Dec while reading `openonda/vpm/turbulence/spectral_cusp.py` (3df58b35):
 - [ ] Rotor (07): leave as is; it waits
 - [ ] Output in every run: forces every coupling interval (≥ 100 per period, FFT-ready), motion, wake lines, backups, 500 field frames over the last periods (≥ 300 frames for 10 s at 30 fps), transfer diagnostics; all intervals whole multiples of the coupling interval
 - [ ] Run length: transient + ≥ 10 periods of steady state for statistics
+- [x] **2 Dec chain lost to GPU OOM**: 04 died at t = 17.2 s, 05 at 2.4 s, 06 at 6.9 s, all in the spectral-cusp cuFFT plan, while the 05 planar test and the interface-placement queue.sh runs shared the 6 GB GPU. Fix e87d11d7: a cusp step without device memory is redone on the host (identical result). Chain restarted 4 Dec: waits until no interface_placement job runs, then 04 (continued from t = 16 s), 05, 06, 06 heaving from scratch, one GPU job at a time
+- [x] 05 planar test (C090, Moriche Table 1, 2 double periods): c_l mean 2.763 vs 2.785 (−0.8 %), c_l rms 2.956 vs 2.933 (+0.8 %), c_t rms 0.918 vs 0.951 (−3.5 %), c_t mean −0.208 vs −0.142 (0.066 more drag)
 - [x] Moving walls as ParaView surfaces (ddcc1db1): a moving FVM mesh writes its wall patches with every frame, `solution/walls.pvd` (`walls/walls_<step>.vtp`, ~130 kB each for the 04 cylinder); 05 and 06 heaving pick it up. 04 runs on the older code: its walls are written from `samples/motion_history.csv` (mesh `cylinder` patch + mount displacement; matches the FVM frame exactly) by a backfill loop until the run ends
 
 ## 2b. Still to do for the set-up
