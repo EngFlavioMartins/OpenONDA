@@ -9,7 +9,7 @@ A no-slip NACA 0012 airfoil heaves across a uniform stream and pitches about its
 | Motion | $h(t)=h_0\cos(2\pi ft)$, $h_0=c$; $\theta(t)=\theta_m+\theta_0\cos(2\pi ft+\phi)$ about $c/4$, nose up, $\theta_m=20°$, $\theta_0=30°$, $\phi=90°$; $k=2\pi fc/U_\infty=1.41$, period $T=4.456$ s |
 | Span | 1 m between free-slip planes |
 | FVM domain | $[-1.6,2.0]\times[-3.2,3.6]$ m in the frame of the airfoil, mid-chord at the origin, extruded over the span |
-| Cell and particle spacing | 0.04 m at the interface and across the span, 0.02 m at the wall; 180,625 cells |
+| Cell and particle spacing | 0.04 m at the interface and across the span, 0.02 m at the wall; 279,225 cells |
 | Coupling interval; FVM step | $T/300$; 5 FVM steps per interval |
 | Particle domain | $[-4,19]\times[-7,7]$ m relative to the pivot, outflow fringe over the last 9 m |
 | End time; statistics window | 12 periods, 53.5 s; the last 8 periods, four periods of the flow, which repeats every $2T$ |
