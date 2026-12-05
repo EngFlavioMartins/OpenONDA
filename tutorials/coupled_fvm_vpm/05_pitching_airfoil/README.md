@@ -8,13 +8,15 @@ A no-slip NACA 0012 airfoil heaves across a uniform stream and pitches about its
 | Density; viscosity | 1 kg/m³; $10^{-3}$ m²/s, $\mathrm{Re}=1000$ |
 | Motion | $h(t)=h_0\cos(2\pi ft)$, $h_0=c$; $\theta(t)=\theta_m+\theta_0\cos(2\pi ft+\phi)$ about $c/4$, nose up, $\theta_m=20°$, $\theta_0=30°$, $\phi=90°$; $k=2\pi fc/U_\infty=1.41$, period $T=4.456$ s |
 | Span | 1 m between free-slip planes |
-| FVM domain | $[-1.6,2.4]\times[-1.4,1.4]$ m in the frame of the airfoil, mid-chord at the origin, extruded over the span |
+| FVM domain | $[-1.6,2.0]\times[-3.2,3.6]$ m in the frame of the airfoil, mid-chord at the origin, extruded over the span |
 | Cell and particle spacing | 0.04 m at the interface and across the span, 0.02 m at the wall; 180,625 cells |
 | Coupling interval; FVM step | $T/300$; 5 FVM steps per interval |
-| Particle domain | $[-4,16]\times[-5,5]$ m relative to the pivot, outflow fringe over the last 6 m |
-| End time; statistics window | 14 periods, 62.4 s; the last 10 periods, five periods of the flow, which repeats every $2T$ |
+| Particle domain | $[-4,19]\times[-7,7]$ m relative to the pivot, outflow fringe over the last 9 m |
+| End time; statistics window | 12 periods, 53.5 s; the last 8 periods, four periods of the flow, which repeats every $2T$ |
 
 ## Physics and numerical model
+
+The box follows the placement rule of the [coupling set-up](../../../docs/coupling.md#geometry-and-mesh), measured at points fixed in the moving box. The box heaves $\pm1c$ and turns $\pm30^\circ$, so the wake shed a distance $s$ earlier lies up to $2h_0\sin(\pi s/UT)$ off its axis and sweeps across its sides. On the planar version of this case the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$ reached $1.2U_\infty$ on the side faces of a $\pm1.4$ m box; the sides at $y=-3.2$ and $3.6$ m keep it at $0.18$ and $0.19U_\infty$, below the $0.2U_\infty$ of the rule. The replacement region ends $0.94c$ behind the trailing edge, 2.2 times the distance of the peak of the fluctuation on the wake axis.
 
 The airfoil is drawn at its mean angle $\theta_m$ and the motion pivots about its quarter chord: the heave is a `HeavingMotion` and the oscillating pitch a `PitchingMotion` about $-z$, superposed by `CompositeMotion` about the pivot. The mesh is a two-dimensional octree section of the airfoil, cells of 0.04 m refined to 0.02 m at the wall, extruded across the span in 25 layers. The particles are solved in the frame translating with the pivot; the transfer region, transfer lattice, interpolation stencils and walls are kept in the coordinates of the turning box ([moving bodies](../../../docs/coupling.md#moving-bodies)). Three outer PIMPLE passes converge each step of the accelerating mesh ([FVM moving meshes](../../../docs/fvm.md#moving-meshes)). The coupling interval is short, $T/300$: relative to the particles, which follow the heave, the trailing edge turns about the pivot at up to 0.55 m/s, and the particle walls may move at most a quarter particle spacing per interval.
 
@@ -46,4 +48,4 @@ Run commands from this directory.
 | --- | --- |
 | `assets/published_values.csv` | The published values with their conditions, source, table, and how they were read |
 
-A run writes `samples/forces_history.csv`, the drag, lift and quarter-chord moment coefficients of the span and the power of the fluid on the airfoil, 100 times per period; `samples/motion_history.csv`, the position, velocity and angular velocity of the pivot, 100 times per period; `samples/vpm_transverse_x2.csv` and `_x4.csv`, particle velocity and vorticity on transverse lines at mid-span, fixed in the inertial frame, 50 per period; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written 25 times per period from the start, 350 frames, for the contour plots and the animations, with a coupled backup every period. The particles are solved in the frame of the heaving pivot and written in the inertial frame, where the FVM writes its moving mesh. The thrust coefficient of Moriche et al. is $c_t=-C_D$.
+A run writes `samples/forces_history.csv`, the drag, lift and quarter-chord moment coefficients of the span and the power of the fluid on the airfoil, 100 times per period; `samples/motion_history.csv`, the position, velocity and angular velocity of the pivot, 100 times per period; `samples/vpm_transverse_x2.csv` and `_x4.csv`, particle velocity and vorticity on transverse lines at mid-span, fixed in the inertial frame, 50 per period; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written 25 times per period from the start, 300 frames, for the contour plots and the animations, with a coupled backup every period. The particles are solved in the frame of the heaving pivot and written in the inertial frame, where the FVM writes its moving mesh. The thrust coefficient of Moriche et al. is $c_t=-C_D$.

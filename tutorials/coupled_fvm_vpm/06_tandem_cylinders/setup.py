@@ -53,17 +53,24 @@ SPANWISE_MODULATION = (0.2, 0.1)  # of the modes with one and two wavelengths ac
 CELL_SIZE = 0.08  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.02  # m, two octree levels finer, about six cells across the separating layer
 SLAB_HALF_DEPTH_CELLS = 6  # half depth of the meshing slab [cells]
-BOX_UPSTREAM = 2.0  # D, ahead of each cylinder
-BOX_SIDE = 2.4  # D, to each side: the replacement region stays five vorticity thicknesses off the wall
-BOX_DOWNSTREAM = 2.8  # D, behind each cylinder: the boxes of the two cylinders stay apart
+# FVM box of each cylinder, ahead of and behind its centre in D, by the interface-placement rule of
+# case 01 (docs/coupling.md): the replacement region, 14.75 spacings (1.18 D) inside the box, ends
+# behind the upstream cylinder at 2.02 D, past 1.14 recirculation lengths, and the boxes stay
+# 0.2 D apart; the downstream box starts 1.6 D ahead of its cylinder, the shortest inflow of the
+# study, and ends 3.6 D behind it
+BOX_REACH = {"upstream": (2.0, 3.2), "downstream": (1.6, 3.6)}  # D
+BOX_SIDE = 2.4  # D, to each side: the wake fluctuation on the side faces stays below 0.2 U
 FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
 FVM_OUTER_CORRECTORS = 2
 FVM_CORES = 4  # per domain
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
-VPM_DOMAIN = (-4.0, 21.0, -4.0, 4.0)  # m, x and y bounds
-OUTFLOW_FRINGE = 6.0  # m, smooth vorticity removal near the downstream boundary
+VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
+# Smooth vorticity removal near the downstream boundary over two wake wavelengths, 0.85 U times the
+# shedding period of 5.2 s: a shorter fringe leaves the tail of the street missing and biases the
+# lift (case 01)
+OUTFLOW_FRINGE = 10.0  # m
 CORE_RADIUS_RATIO = 1.05
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 2_000_000
@@ -131,8 +138,8 @@ def build_cylinder(
     # FVM domain and transfer region, centred on this cylinder
     centre_x, centre_y = centre
     bounds = (
-        centre_x - BOX_UPSTREAM * DIAMETER,
-        centre_x + BOX_DOWNSTREAM * DIAMETER,
+        centre_x - BOX_REACH[name][0] * DIAMETER,
+        centre_x + BOX_REACH[name][1] * DIAMETER,
         centre_y - BOX_SIDE * DIAMETER,
         centre_y + BOX_SIDE * DIAMETER,
     )
@@ -315,8 +322,8 @@ def build_particles(run_name, end_time=END_TIME, compute_device="auto", director
                 # Transverse lines 2 and 4 D behind each cylinder, at mid-span
                 *(
                     vpm.LineSampler(
-                        (centre[0] + distance, centre[1] - 2.0, 0.0),
-                        (centre[0] + distance, centre[1] + 2.0, 0.0),
+                        (centre[0] + distance, centre[1] - 4.0, 0.0),
+                        (centre[0] + distance, centre[1] + 4.0, 0.0),
                         spacing=0.1,
                         include_derivatives=True,
                         file_name=f"{name}_transverse_x{distance:g}D",

@@ -8,10 +8,10 @@ A no-slip circular cylinder on equal springs in the streamwise and cross-flow di
 | Density; viscosity | 1 kg/m³; $10^{-3}$ m²/s, $\mathrm{Re}=1000$ |
 | Structure | $m^*=4m/(\rho\pi D^2L)=2$, $\zeta=0$, equal springs in $x$ and $y$; $U_r=U_\infty/(f_nD)=6$ with $f_n=\frac{1}{2\pi}\sqrt{k/m}$, the natural frequency of the springs |
 | Span | 2.04 m between free-slip planes |
-| FVM domain | $[-2,4]\times[-2,2]$ m relative to the cylinder axis, extruded over the span |
+| FVM domain | $[-2,4]\times[-3,3]$ m relative to the cylinder axis, extruded over the span |
 | Cell and particle spacing | 0.06 m at the interface and across the span, 0.015 m at the wall; 255,952 cells |
 | FVM step; coupling interval | 0.005 s; 0.05 s, ten FVM steps |
-| Particle domain | $[-4,16]\times[-4,4]$ m relative to the box, outflow fringe over the last 6 m |
+| Particle domain | $[-4,22]\times[-6,6]$ m relative to the box, outflow fringe over the last 12 m |
 | End time; statistics window | 20 natural periods, 120 s; the last 12 periods |
 
 ## Physics and numerical model
@@ -19,6 +19,8 @@ A no-slip circular cylinder on equal springs in the streamwise and cross-flow di
 The mesh is a two-dimensional octree section through the long cylinder, cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in 34 layers of one interface cell. The span faces are free-slip planes in the FVM and slip planes of the particle induction (`vpm.SlipSlabInduction`), the spanwise ends of Verma and De; a span of 2 D holds two wavelengths of the mode-B streamwise vortices. The stream starts at $0.3U_\infty$ and reaches $U_\infty$ with a quintic ramp over one natural period (`coupler.VelocityRamp`): an impulsive start at $U_\infty$ would kick the light cylinder to about $U_\infty/m^*$ in its first step, and a start from rest would leave the coupling iterations and boundary checks without a velocity scale. The start-up vortex behind the cylinder breaks the wake symmetry; its strength varies along the span with wavelengths of one and half a span, which starts the three-dimensional instability: a start uniform along the span would stay planar between the slip planes.
 
 The FVM uses the equilibrium Smagorinsky model and the particles the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`vpm.TurbulenceConfig.spectral_cusp()`, see [LES](../../../docs/vpm.md)). The cusp amplitude follows the energy that has reached the lattice cut-off in the particle wake; the FVM replacement region and the solid are left out of its estimate.
+
+The box follows the placement rule of the [coupling set-up](../../../docs/coupling.md#geometry-and-mesh): the replacement region ends 3.1 D behind the axis, past 1.14 recirculation lengths, and the side faces lie where the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$ at points fixed in the moving box stays below $0.2U_\infty$. Because the box rides the cross-flow motion, the cylinder sweeps its own wake across the sides. A first run in a box of $\pm2D$ reached $A_y\approx0.8D$ with its wake turned to one side; the fluctuation on that side face rose to $0.45U_\infty$ and the run stopped at $t=20$ s with a `BoundaryMismatchError`. At $\pm3D$ the same wake gives at most about $0.2U_\infty$ on the faces.
 
 The FVM mesh and the particle frame translate with the cylinder, as described in [moving bodies](../../../docs/coupling.md#moving-bodies). Along each direction the cylinder obeys $m\ddot{x}+kx=F$ with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/fvm.md#moving-meshes)), 1200 steps per natural period. At $m^*=2$ the body is only twice as heavy as its added mass, and the lagged force diverges within a few steps; the mount takes the ideal added mass $\rho\pi D^2L/4$ as `added_mass`, which moves the added-mass reaction to the implicit side. Verma and De run a span of 9.6 D; the shorter span here holds fewer of the long mode-A wavelengths.
 

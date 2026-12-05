@@ -55,16 +55,24 @@ SPANWISE_MODULATION = (0.2, 0.1)  # of the modes with one and two wavelengths ac
 # FVM mesh and near wake
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.015  # m, two octree levels finer, about seven cells across the separating layer
-BOX_UPSTREAM = 2.0  # D, and sideways
-BOX_DOWNSTREAM = 4.0  # D, beyond the formation length
+# The interface-placement rule of case 01 (docs/coupling.md): the replacement region ends past
+# 1.14 recirculation lengths, here at 3.1 D, and the lateral faces lie where the fluctuation of
+# the wake, at points fixed in the moving box, is at most 0.2 U. The box rides the cross-flow
+# motion, so its own wake sweeps across its sides: a box of +-2 D had 0.45 U on one side and
+# stopped the coupling at t = 20 s; +-3 D keeps it below 0.2 U.
+BOX_UPSTREAM = 2.0  # D
+BOX_SIDE = 3.0  # D, to each side
+BOX_DOWNSTREAM = 4.0  # D
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 
 # VPM outer wake, relative to the moving box
-VPM_DOMAIN = (-4.0, 16.0, -4.0, 4.0)  # m, x and y bounds
-OUTFLOW_FRINGE = 6.0  # m, smooth vorticity removal near the downstream boundary
+VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
+# Smooth vorticity removal near the downstream boundary over two wake wavelengths of U T_n = 6 D:
+# a shorter fringe leaves the tail of the street missing and biases the lift (case 01)
+OUTFLOW_FRINGE = 12.0  # m
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_000_000
@@ -72,8 +80,7 @@ PARTICLE_LIMIT = 2_000_000
 # FVM–VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
-END_PERIODS = 20  # natural periods: the response grows over the first eight
-STATISTICS_PERIODS = 12  # the last natural periods
+END_PERIODS = 20  # natural periods; the response grows over the first eight
 
 # Output, whole multiples of the 0.05 s coupling interval
 FORCE_INTERVAL = 0.05  # s, forces and cylinder motion, 120 per natural period
@@ -136,8 +143,8 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
     fvm_domain_bounds = (
         -BOX_UPSTREAM * DIAMETER,
         BOX_DOWNSTREAM * DIAMETER,
-        -BOX_UPSTREAM * DIAMETER,
-        BOX_UPSTREAM * DIAMETER,
+        -BOX_SIDE * DIAMETER,
+        BOX_SIDE * DIAMETER,
     )
     inset = TRANSFER_INSET * CELL_SIZE
     transfer_region = (
@@ -294,8 +301,8 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
                 # position of the axis
                 *(
                     vpm.LineSampler(
-                        (distance * DIAMETER, -3.0 * DIAMETER, 0.0),
-                        (distance * DIAMETER, 3.0 * DIAMETER, 0.0),
+                        (distance * DIAMETER, -5.0 * DIAMETER, 0.0),
+                        (distance * DIAMETER, 5.0 * DIAMETER, 0.0),
                         spacing=0.1 * DIAMETER,
                         include_derivatives=True,
                         file_name=f"vpm_transverse_x{distance:g}D",

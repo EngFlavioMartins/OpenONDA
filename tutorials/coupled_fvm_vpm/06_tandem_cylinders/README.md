@@ -7,10 +7,10 @@ Two circular cylinders of diameter $D$ have their centres $5D$ apart along a uni
 | Diameter; centre spacing | 1 m; 5 m along $x$, upstream centre at the origin |
 | Freestream; Reynolds number | 1 m/s in $+x$; $UD/\nu=500$ |
 | Span | 2.08 m between free-slip planes |
-| FVM domain of each cylinder | $[-2.0,2.8]\times[-2.4,2.4]$ m about its centre, extruded over the span; the boxes are 0.12 m apart |
+| FVM domain of each cylinder | $[-2.0,3.2]\times[-2.4,2.4]$ m about the upstream centre and $[-1.6,3.6]\times[-2.4,2.4]$ m about the downstream one, extruded over the span; the boxes are 0.2 m apart |
 | Cell and particle spacing | 0.08 m at the interface and across the span, 0.02 m at the wall; 106,964 and 109,720 cells |
 | FVM step; coupling interval | 0.008 s; 0.048 s, six FVM steps |
-| Particle domain | $[-4,21]\times[-4,4]$ m, outflow fringe over the last 6 m |
+| Particle domain | $[-4,25]\times[-5,5]$ m, outflow fringe over the last 10 m |
 | End time; statistics window | 110.4 s, about 21 shedding periods; the whole periods after 48 s |
 
 ## Physics and numerical model
@@ -18,6 +18,8 @@ Two circular cylinders of diameter $D$ have their centres $5D$ apart along a uni
 The coupled solver holds one FVM domain per cylinder and one particle set. In each coupling interval the particles advance once; the boundary data of both outer boundaries are evaluated from the whole particle field; both FVM domains advance with their own substeps; the vorticity of each domain replaces the particles of its transfer region; and the boundary data of both domains are evaluated again from the particles after both transfers. The coupling iterations converge when both domains meet the tolerances. Before the first step the solver checks that the remeshing regions of the two domains stay apart over the run, so that the two transfers change distinct particles ([several FVM domains](../../../docs/coupling.md#several-fvm-domains)).
 
 Each mesh is a two-dimensional octree section through its cylinder, cells of 0.08 m refined in two levels to 0.02 m at the wall, extruded across the span in 26 layers; the span faces are free-slip planes, as the slip planes of the particle induction. Papaioannou et al. use a periodic span of $3\pi D$. The start-up vortex behind each cylinder breaks the wake symmetry; its strength varies along the span, which starts the three-dimensional instability. The FVM uses the equilibrium Smagorinsky model and the particles the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/vpm.md)).
+
+The boxes follow the placement rule of the [coupling set-up](../../../docs/coupling.md#geometry-and-mesh): the replacement region, 1.18 D inside each box, must end past 1.14 recirculation lengths behind its cylinder, and the wake fluctuation on the side faces must stay below $0.2U_\infty$. The gap leaves the upstream box 3.2 D behind its cylinder, its replacement region ending at 2.02 D, so the rule holds for recirculation lengths up to 1.77 D. The downstream box starts 1.6 D ahead of its cylinder, the shortest inflow of the placement study, and reaches 3.6 D behind it.
 
 With `--heave-frequency f` the downstream cylinder heaves across the stream, $y=0.2D\sin(2\pi f t)$, on its own moving mesh. The particles then stay in the inertial frame, and the coupling geometry of the moving domain is kept in its body coordinates.
 
