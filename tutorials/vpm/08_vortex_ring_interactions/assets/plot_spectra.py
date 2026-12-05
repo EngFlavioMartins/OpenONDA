@@ -36,10 +36,11 @@ from assets.postprocess import (
     shared_legend,
 )
 
-# Every run reaches these times; the first run stops at t = 6.36 (collision) and 12.24 (leapfrog)
-SPECTRUM_TIMES = {"collision": (2.0, 4.0, 6.0), "leapfrog": (4.0, 8.0, 12.0)}
-INVARIANT_TIMES = {"collision": 6.0, "leapfrog": 12.0}
-BUDGET_TIME = {"collision": 5.5, "leapfrog": 11.5}
+# Every run reaches these times: the first run stops at t = 7.05 (collision) and 16.64 (leapfrog),
+# and a budget needs the backups 0.5 s before and after it
+SPECTRUM_TIMES = {"collision": (2.0, 4.0, 7.0), "leapfrog": (4.0, 10.0, 16.5)}
+INVARIANT_TIMES = {"collision": 7.0, "leapfrog": 16.5}
+BUDGET_TIME = {"collision": 6.5, "leapfrog": 16.0}
 SHADES = (0.35, 0.65, 1.0)  # line darkness by time
 
 
@@ -172,7 +173,7 @@ def plot_invariants():
             axis.text(
                 0.04,
                 0.06,
-                f"{MODEL_STYLES[model]['label']}, $t={data['times'][index]:.0f}$",
+                f"{MODEL_STYLES[model]['label']}, $t={data['times'][index]:g}$",
                 transform=axis.transAxes,
             )
             axis.set_xlim(-1.5, 1.5)

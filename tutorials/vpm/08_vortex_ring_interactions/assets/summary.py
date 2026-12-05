@@ -27,8 +27,8 @@ from openonda.vpm.turbulence.spectral_cusp import CUSP_AMPLITUDE, CUSP_RATE, PLA
 
 from assets.postprocess import CASE_DIR, FLOWS, MODEL_STYLES, energy_budget, read_table
 
-COMPARE_TIME = {"collision": 6.0, "leapfrog": 12.0}
-BUDGET_TIME = {"collision": 5.5, "leapfrog": 11.5}
+COMPARE_TIME = {"collision": 7.0, "leapfrog": 16.5}
+BUDGET_TIME = {"collision": 6.5, "leapfrog": 16.0}
 WAVENUMBERS = (10.0, 120.0)  # [1/m], kR_0 with R_0 = 1 m
 CUTOFF = np.pi / setup.PARTICLE_SPACING
 

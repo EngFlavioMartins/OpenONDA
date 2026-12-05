@@ -672,3 +672,81 @@ def write_presentation_video(
     encoder.stdin.close()
     if encoder.wait():
         raise RuntimeError(f"ffmpeg failed to write {path}")
+
+
+VORTICITY_POINTS = "vorticity_points"  # samples/<this>.pvd and samples/<this>/points_<state>.vtp
+
+
+def vorticity_points(fvm_data, particle_data, fvm_bounds):
+    """The points the presentation videos draw: the FVM cell centres and the particles outside
+    the FVM box (`fvm_bounds`, x0, x1, y0, y1, z0, z1), with |omega|."""
+    particles = np.asarray(particle_data.points)
+    bounds = np.asarray(fvm_bounds, dtype=float)
+    outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)
+    points = np.vstack([np.asarray(fvm_data.cell_centers().points), particles[outside]])
+    vorticity = np.concatenate([
+        np.linalg.norm(np.asarray(fvm_data.cell_data["vorticity"]), axis=1),
+        np.linalg.norm(np.asarray(particle_data["vorticity"]), axis=1)[outside],
+    ])
+    return points, vorticity
+
+
+def _collection(path):
+    """{time: file} of a ParaView collection (.pvd)."""
+    import xml.etree.ElementTree as ET
+
+    path = Path(path)
+    return {float(entry.get("timestep")): path.parent / entry.get("file")
+            for entry in ET.parse(path).getroot().iter("DataSet")}
+
+
+def write_vorticity_points(solution, samples, fvm_bounds, cut, *, worker=(0, 1)):
+    """Keep, for every saved state of `solution` (fvm.pvd and vpm.pvd), the vorticity_points
+    above `cut` (the level below which vorticity_discs draws nothing) in
+    samples/vorticity_points/points_<state>.vtp, lzma-compressed: about 5 % of the fields, enough
+    to remake the presentation videos frame for frame and to open in ParaView. `worker` (k, n) writes every n-th
+    state from the k-th and skips files that exist; samples/vorticity_points.pvd lists the states
+    once all files are there."""
+    import pyvista as pv
+
+    fvm, particles = _collection(Path(solution) / "fvm.pvd"), _collection(Path(solution) / "vpm.pvd")
+    times = sorted(set(fvm) & set(particles))
+    folder = Path(samples) / VORTICITY_POINTS
+    folder.mkdir(parents=True, exist_ok=True)
+    rank, workers = worker
+    for state in range(rank, len(times), workers):
+        path = folder / f"points_{state:06d}.vtp"
+        if path.exists():
+            continue
+        time = times[state]
+        points, vorticity = vorticity_points(pv.read(fvm[time]), pv.read(particles[time]), fvm_bounds)
+        drawn = vorticity > cut
+        # Double precision: float32 coordinates reorder the discs of the FVM lattice that lie at
+        # equal distances from a close camera, and the frames would no longer match.
+        mesh = pv.PolyData(points[drawn])
+        mesh["vorticity_magnitude"] = vorticity[drawn]
+        mesh.field_data["time"] = [time]
+        partial = path.with_suffix(".part.vtp")
+        mesh.save(partial, binary=True, compression="lzma")
+        partial.rename(path)
+        print(f"  {path.name} t = {time:g}, {drawn.sum()} points", flush=True)
+    files = [folder / f"points_{state:06d}.vtp" for state in range(len(times))]
+    if all(path.exists() for path in files):
+        entries = "\n".join(f'    <DataSet timestep="{time!r}" file="{VORTICITY_POINTS}/{path.name}"/>'
+                            for time, path in zip(times, files))
+        (Path(samples) / f"{VORTICITY_POINTS}.pvd").write_text(
+            '<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n  <Collection>\n'
+            f"{entries}\n  </Collection>\n</VTKFile>\n")
+
+
+def vorticity_point_states(samples):
+    """[(time, file)] of samples/vorticity_points.pvd, in time order."""
+    return sorted(_collection(Path(samples) / f"{VORTICITY_POINTS}.pvd").items())
+
+
+def read_vorticity_points(path):
+    """Points and |omega| of one file written by write_vorticity_points."""
+    import pyvista as pv
+
+    mesh = pv.read(path)
+    return np.asarray(mesh.points, dtype=float), np.asarray(mesh["vorticity_magnitude"], dtype=float)

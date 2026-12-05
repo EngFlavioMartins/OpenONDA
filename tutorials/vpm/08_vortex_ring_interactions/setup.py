@@ -155,8 +155,8 @@ def build_case(name):
             max_n_particles=MAX_N_PARTICLES,
             random_seed=42,
             # A run stops when the step no longer resolves the velocity gradient or the
-            # particles have lost the vortex-line structure: its lifetime. With the projection
-            # the divergence error stays below 0.003, against 0.12 without it.
+            # particles have lost the vortex-line structure. With the projection the
+            # divergence error stays below 0.01 in all six runs.
             state_limits=vpm.ParticleStateLimits(
                 lagrangian_cfl=vpm.LagrangianCFLLimit(maximum=1.0),
                 divergence=vpm.DivergenceLimit(maximum=DIVERGENCE_LIMIT),
