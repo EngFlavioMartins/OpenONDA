@@ -12,7 +12,7 @@ A no-slip NACA 0012 airfoil heaves across a uniform stream and pitches about its
 | Cell and particle spacing | 0.04 m at the interface and across the span, 0.02 m at the wall; 99,225 cells |
 | Coupling interval; FVM step | $T/300$; 5 FVM steps per interval |
 | Particle domain | $[-3,19]\times[-7,5]$ m relative to the pivot, outflow fringe over the last 9 m |
-| End time; statistics window | 12 periods, 53.5 s; the last 8 periods, four periods of the flow, which repeats every $2T$ |
+| End time; statistics window | 8 periods, 35.6 s; the last 4 periods, two periods of the flow, which repeats every $2T$ |
 
 ## Physics and numerical model
 
@@ -48,4 +48,4 @@ Run commands from this directory.
 | --- | --- |
 | `assets/published_values.csv` | The published values with their conditions, source, table, and how they were read |
 
-A run writes `samples/forces_history.csv`, the drag, lift and quarter-chord moment coefficients of the span and the power of the fluid on the airfoil, 100 times per period; `samples/motion_history.csv`, the position, velocity and angular velocity of the pivot, 100 times per period; `samples/vpm_transverse_x2.csv` and `_x4.csv`, particle velocity and vorticity on transverse lines at mid-span, fixed in the inertial frame, 50 per period; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written 25 times per period from the start, 300 frames, for the contour plots and the animations, with a coupled backup every period. The particles are solved in the frame of the heaving pivot and written in the inertial frame, where the FVM writes its moving mesh. The thrust coefficient of Moriche et al. is $c_t=-C_D$.
+A run writes `samples/forces_history.csv`, the drag, lift and quarter-chord moment coefficients of the span and the power of the fluid on the airfoil, 100 times per period; `samples/motion_history.csv`, the position, velocity and angular velocity of the pivot, 100 times per period; `samples/vpm_transverse_x2.csv` and `_x4.csv`, particle velocity and vorticity on transverse lines at mid-span, fixed in the inertial frame, 50 per period; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written 37.5 times per period from the start, every eighth coupling interval, 300 frames, for the contour plots and the animations, with a coupled backup every period. The particles are solved in the frame of the heaving pivot and written in the inertial frame, where the FVM writes its moving mesh. The thrust coefficient of Moriche et al. is $c_t=-C_D$.

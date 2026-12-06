@@ -87,15 +87,17 @@ TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer s
 # Coupling intervals: the trailing edge turns about the pivot at up to 0.55 m/s relative to the
 # particles, and may move at most a quarter particle spacing, 0.01 m, per interval
 INTERVALS_PER_PERIOD = 300
-END_PERIODS = 12  # the flow repeats every two periods; statistics over the last eight
+# The flow repeats every two periods: four periods of start-up, then statistics over the last
+# four, two cycles of the flow and twice the averaging window 2T of Moriche et al.
+END_PERIODS = 8
 
 # Output, whole multiples of the coupling interval T / 300
 FORCE_INTERVALS = 3  # forces and motion, 100 per period
 PROFILE_INTERVALS = 6  # transverse wake profiles at x = 2 and 4 m, 50 per period
-# FVM and particle fields every twelve coupling intervals from the start, 25 per period and 300
-# over the 12 periods: a video of 10 s at 30 frames per second
-FIELD_INTERVALS = 12
-BACKUP_INTERVALS = 300  # one period, every 25th frame
+# FVM and particle fields every eight coupling intervals from the start, 37.5 per period and 300
+# over the 8 periods: a video of 10 s at 30 frames per second
+FIELD_INTERVALS = 8
+BACKUP_INTERVALS = 300  # one period
 TRANSFER_DIAGNOSTIC_INTERVALS = 150
 
 
