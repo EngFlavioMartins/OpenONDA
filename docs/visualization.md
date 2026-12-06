@@ -42,6 +42,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `assets/render_cube_flow_animation.py` |
 | `cube_flow_panorama.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md), the camera moving out from a section of the mid-plane | `assets/render_cube_flow_panorama.py` |
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `assets/render_wing_flow_animation.py` |
+| `wing_flow_story.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md): the starting vortex close up, then the vortices shed from the trailing edge and the force fluctuations they cause (developed flow to $t=84.56$ s) | `assets/render_wing_flow_story.py` |
 | `vortex_ring.mp4` | [Vortex ring](../tutorials/vpm/02_vortex_ring/README.md) | `assets/render_vortex_ring_animation.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
 | `delta_wing.mp4` | [Two heaving wings](../tutorials/vpm/05_delta_wing/README.md) | `assets/render_delta_wing_animation.py` |
