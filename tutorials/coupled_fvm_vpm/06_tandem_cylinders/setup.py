@@ -303,6 +303,10 @@ def build_particles(run_name, end_time=END_TIME, compute_device="auto", director
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * CELL_SIZE**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
+                # Remeshing leaves a divergent part in the lattice vorticity, which stretching
+                # amplifies in the three-dimensional wake: without the projection the
+                # divergence error rose from 0.003 to 0.1 and the run stopped near t = 10 T
+                solenoidal_projection=True,
             ),
             # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
             turbulence=vpm.TurbulenceConfig.spectral_cusp(),

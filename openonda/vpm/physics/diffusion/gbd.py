@@ -206,9 +206,8 @@ def gbd_diffusion(
     regeneration (:class:`~openonda.vpm.turbulence.spectral_cusp.SpectralCuspClosure`);
     a ``solenoidal_projection`` then removes its divergent part
     (:class:`~openonda.vpm.physics.diffusion.solenoidal_projection.SolenoidalLatticeProjection`).
-    The closure works between slip planes and next to walls, and leaves the solid and the
-    boxes of ``spectral_excluded_bounds`` out of its E(k_c); the projection needs a lattice
-    without walls and slip planes.
+    Both work between slip planes and next to walls; the closure leaves the solid and the
+    boxes of ``spectral_excluded_bounds`` out of its E(k_c).
 
     Moment-preserving scatter → explicit 7-point Laplacian → weak-strength
     removal → spawn. Per-particle ``effective_viscosity`` (ν+ν_t) enables the
@@ -474,13 +473,13 @@ def gbd_diffusion(
         )
 
     if solenoidal_projection is not None:
-        if slab_bounds is not None or lattice.wall.active:
-            raise ValueError(
-                "The solenoidal projection transforms an unbounded lattice; "
-                "it is not available with walls or slip planes."
-            )
         with lattice.profiler.section("Solenoidal projection"):
-            projection = solenoidal_projection.apply(grid_np, particle_spacing)
+            projection = solenoidal_projection.apply(
+                grid_np,
+                particle_spacing,
+                origin_z=float(grid_min_np[2]),
+                slab_bounds=slab_bounds,
+            )
         lattice.logger.section(
             "solenoidal projection",
             ("longitudinal share removed", f"{projection.longitudinal_fraction:.4e}"),

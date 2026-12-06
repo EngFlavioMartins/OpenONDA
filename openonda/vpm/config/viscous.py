@@ -45,8 +45,8 @@ class ViscousConfig:
         Project the diffused lattice vorticity onto its divergence-free part before the
         regeneration (an FFT Helmholtz projection on the support of the field). It removes the
         longitudinal part that remeshing an advected particle set leaves, and keeps the induced
-        velocity, the kinetic energy and the total vorticity. Unbounded lattices only: not
-        with walls or slip planes.
+        velocity, the kinetic energy and the total vorticity. Between slip planes it
+        transforms one image period; next to walls the solid nodes stay empty.
     dvh_support_radius_ratio : {3, 4, 5}, default=4
         Compact DVH heat-kernel support radius divided by grid spacing.
     kinematic_viscosity : float or None
