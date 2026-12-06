@@ -17,7 +17,7 @@ From the case folder:
 `--run` reads a render run folder (setup.py, solution/, samples/), such as solution/render_t98_208,
 the rerun that saved its fields every 0.1 s: its samples/vorticity_points.pvd when there (written by
 openonda.plotting.write_vorticity_points, about 5 % of the fields' size, same frames), else its
-fields. Frames that exist are kept, so an interrupted run continues where it stopped.
+fields. The frames go in the run's solution/, beside the fields. Frames that exist are kept, so an interrupted run continues where it stopped.
 """
 import argparse
 from pathlib import Path
@@ -117,7 +117,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", type=Path, help="render run folder (default: the case itself)")
-    parser.add_argument("--frames", type=Path, help="default: <run>/panorama_frames")
+    parser.add_argument("--frames", type=Path, help="default: <run>/solution/panorama_frames")
     parser.add_argument("--output", type=Path, default=PANORAMA)
     parser.add_argument("--move", type=int, default=300, help="saved states the camera move takes")
     parser.add_argument("--worker", default="0/1", help="k/n: render every n-th state from the k-th")
@@ -125,7 +125,7 @@ def main():
     parser.add_argument("--video-only", action="store_true")
     args = parser.parse_args()
     run = args.run or anim.CASE_DIR
-    frames = args.frames or (run if args.run else anim.SOLUTION_DIR) / "panorama_frames"
+    frames = args.frames or run / "solution" / "panorama_frames"
     frames.mkdir(parents=True, exist_ok=True)
 
     if not args.video_only:

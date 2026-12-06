@@ -27,7 +27,7 @@ From the case folder:
     python -m assets.render_wing_flow_story --plan               the shots and their frames
     python -m assets.render_wing_flow_story --only 800 --size 960x540   one test frame
 
-Frames that exist are kept, so an interrupted run continues where it stopped.
+The frames go in the developed run's solution/ (--frames). Frames that exist are kept, so an interrupted run continues where it stopped.
 """
 import argparse
 from pathlib import Path
@@ -52,7 +52,7 @@ from assets import render_wing_flow_animation as anim
 STORY = PRESENTATION_DIR / "wing_flow_story.mp4"
 START_RUN = anim.SOLUTION_DIR / "render_t0_6"
 DEVELOPED_RUN = anim.SOLUTION_DIR / "render_t48_96"
-FRAMES = anim.SOLUTION_DIR / "story_frames"
+FRAMES = DEVELOPED_RUN / "solution" / "story_frames"  # beside the fields, out of the synced data
 FPS = 60
 TRAILING_EDGE = np.array([0.432, -0.066, 0.0])  # [m], of naca4412_wing.stl (10 deg)
 UP = np.array([0.0, 1.0, 0.0])  # lift up, as in the tutorial's view

@@ -8,7 +8,8 @@ python -m assets.render_cube_flow_animation presentation  a 1920 x 1080 H.264 vi
 python -m assets.render_cube_flow_animation presentation --run <folder>
     the same from a render run folder (setup.py, solution/, samples/), such as
     solution/render_t98_208: its samples/vorticity_points.pvd when there, else its fields; frames
-    in <folder>/presentation_frames/
+    in <folder>/solution/presentation_frames/, beside the fields and out of the synced data
+    (--frames <folder> elsewhere)
 """
 
 from pathlib import Path
@@ -269,7 +270,9 @@ def main() -> None:
     size, render_scale = layout["size"], layout["render_scale"]
     run = Path(sys.argv[sys.argv.index("--run") + 1]) if "--run" in sys.argv else None
     solution = run / "solution" if run else SOLUTION_DIR
-    frame_dir = run / "presentation_frames" if run else PRESENTATION_FRAMES
+    frame_dir = run / "solution" / "presentation_frames" if run else PRESENTATION_FRAMES
+    if "--frames" in sys.argv:
+        frame_dir = Path(sys.argv[sys.argv.index("--frames") + 1])
     forces = pd.read_csv(run / "samples" / "forces_history.csv" if run else FORCES)
     packed = bool(presentation and run and (run / "samples" / f"{VORTICITY_POINTS}.pvd").exists())
     if packed:
