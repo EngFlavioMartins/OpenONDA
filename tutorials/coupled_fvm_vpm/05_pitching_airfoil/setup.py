@@ -58,22 +58,23 @@ SPAN = 1.0  # m, 25 cells
 # FVM mesh and near wake
 CELL_SIZE = 0.04  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.02  # m, one octree level finer
-# FVM box in the frame of the airfoil, by the interface-placement rule of case 01 (docs/coupling.md).
-# The box heaves +-1 c and turns +-30 degrees, so the wake shed a distance s earlier lies up to
-# 2 h0 sin(pi s / (U T)) off its axis and sweeps across the sides. On the planar test of this case,
-# at points fixed in the box, the largest wake fluctuation on the side faces is 0.18 U at y = -3.2
-# and 0.19 U at y = 3.6, below the 0.2 U of the rule (1.2 U on the old sides at +-1.4); the
-# replacement region ends 0.94 c behind the trailing edge, 2.2 times the distance of the wake's
-# fluctuation peak
-FVM_DOMAIN = (-1.6, 2.0, -3.2, 3.6)  # m
+# FVM box in the frame of the airfoil. The box heaves +-1 c and turns +-30 degrees, so the wake
+# shed a distance s earlier lies up to 2 h0 sin(pi s / (U T)) off its axis and sweeps across the
+# sides: at points fixed in the box the fluctuation on sides at +-1.4 reaches 1.2 U, six times the
+# 0.2 U of the rule for fixed boxes (docs/coupling.md), yet on the planar test of this case the
+# particle velocity matched the FVM on those sides to 0.014 U over eight periods, and the mean and
+# rms lift to 0.8% of Moriche et al. The replacement region ends 0.94 c behind the trailing edge,
+# 2.2 times the distance of the wake's fluctuation peak
+FVM_DOMAIN = (-1.6, 2.0, -1.4, 1.4)  # m
 SLAB_HALF_CELLS = 7  # half depth of the meshing slab [cells]
 FVM_SUBSTEPS = 5  # per particle step
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 
 # VPM outer wake, relative to the pivot
-# x and y bounds; the turning FVM box reaches 4.2 m off the pivot
-VPM_DOMAIN = (-4.0, 19.0, -7.0, 7.0)  # m
+# x and y bounds; the turning FVM box reaches 2.7 m off the pivot, and the wake, deflected towards
+# -y, spread to -5.1 and 2.9 m in this frame by t = 7.7 s
+VPM_DOMAIN = (-3.0, 19.0, -7.0, 5.0)  # m
 # Smooth vorticity removal near the downstream boundary over two wake wavelengths U T: a shorter
 # fringe leaves the tail of the street missing and biases the forces (case 01)
 OUTFLOW_FRINGE = 9.0  # m
