@@ -51,7 +51,7 @@ def main():
     ax.grid(False)
     ax.legend()
 
-    centered_subplots_adjust(fig, outer=0.1215, bottom=0.20, top=0.985)
+    centered_subplots_adjust(fig, outer=0.14, bottom=0.20, top=0.96)
     save_fig(fig, "airfoil_surface_cp.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
     if abs(args.angle) < 1e-9:
         gap = float(abs(cp[upper].mean() - cp[lower].mean()))

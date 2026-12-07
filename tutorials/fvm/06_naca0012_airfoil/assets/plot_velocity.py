@@ -13,7 +13,6 @@ from assets._common import (
     FREESTREAM_SPEED,
     SOLUTION_DIR,
     build_arg_parser,
-    figure_size,
     latest_fvm_frame,
     save_fig,
 )
