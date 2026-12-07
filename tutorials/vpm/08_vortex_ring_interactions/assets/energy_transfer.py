@@ -38,7 +38,6 @@ import pandas as pd
 from scipy import fft
 
 from openonda.vpm.numerics.fourier_integrals import (
-    CartesianGrid,
     _grid_for_particles,
     _scatter_vortex_strength_m4,
 )

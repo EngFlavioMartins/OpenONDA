@@ -30,7 +30,6 @@ from scipy.special import expi
 from setup import (
     BETA_RMAX,
     CIRCULATION_REYNOLDS_NUMBER,
-    CORE_RADIUS,
     FIELD_SPACING,
     GAUSSIAN_CORE_RADIUS,
     SEPARATION,

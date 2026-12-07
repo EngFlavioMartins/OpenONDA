@@ -13,7 +13,6 @@ from assets._common import (
     FIGURES_DIR,
     SOLUTION_DIR,
     build_arg_parser,
-    figure_size,
     read_csv_columns,
     save_fig,
 )
