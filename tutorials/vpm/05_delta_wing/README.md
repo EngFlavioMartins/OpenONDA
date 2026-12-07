@@ -2,21 +2,6 @@
 
 Two swept wings heave out of phase and pitch through part of the changing flow angle, so their incidence oscillates. Each wing sheds a chain of linked vortex loops, and the downstream wing crosses the upstream wake. See [VLM surfaces, motion and wake cores](../../../docs/vpm.md#vlm-surfaces-and-wakes).
 
-## Run
-
-From this directory:
-
-```bash
-./allrun.sh
-./allplot.sh
-```
-
-`allrun.sh` removes previous generated output and starts a fresh run. `./allcontinue.sh` resumes saved native checkpoints. `./allplot.sh` renders the animation `assets/delta_wing.gif`.
-
-## Physical inputs
-
-Edit [setup.py](setup.py):
-
 | Quantity | Value |
 | --- | --- |
 | Root/tip chord; span | 0.5/0.1 m; 1 m. |
@@ -26,11 +11,24 @@ Edit [setup.py](setup.py):
 | Heave amplitude $A$; frequency $f$ | 0.25 m; 2 Hz, with opposite phases. |
 | Step; duration | 0.005 s; 6 s (1200 steps, 12 heave cycles). |
 
-Prescribed vertical velocity is $\dot z=A(2\pi f)\sin(2\pi ft+\phi)$, a Strouhal number $2fA/U_\infty=0.2$ and a reduced frequency $\pi fc_\mathrm{root}/U_\infty=0.63$. The pitch angle follows 60% of the heave flow angle $\arctan(\dot z/U_\infty)$, which peaks at 32°, so the incidence swings by about ±13° around 8°. The pivot lies one-third of the root chord behind the leading edge. Each half-wing has 8 chordwise and 18 spanwise panels, with geometric spacing ratio 3. Initial surface rotation precedes translation; moving pivots use world coordinates.
+## Physics and numerical model
+
+The inputs are at the top of [setup.py](setup.py). Prescribed vertical velocity is $\dot z=A(2\pi f)\sin(2\pi ft+\phi)$, a Strouhal number $2fA/U_\infty=0.2$ and a reduced frequency $\pi fc_\mathrm{root}/U_\infty=0.63$. The pitch angle follows 60% of the heave flow angle $\arctan(\dot z/U_\infty)$, which peaks at 32°, so the incidence swings by about ±13° around 8°. The pivot lies one-third of the root chord behind the leading edge. Each half-wing has 8 chordwise and 18 spanwise panels, with geometric spacing ratio 3. Initial surface rotation precedes translation; moving pivots use world coordinates.
 
 Loads include the unsteady Kutta–Joukowski term. The Gaussian wake uses direct GPU induction (it stays below about 45,000 particles), transposed stretching and core spreading, with `wake_core_overlap=2.5`. $C_s=0.17$ Smagorinsky LES, with the selective eddy viscosity that comes with it, damps the breakdown of the far wake; without it, the clumping far wake stopped an earlier run at the Lagrangian CFL limit. An outflow fringe fades the particle strengths between 5.5 and 7 m downstream of the rear wing, where the particles are removed; deleting them abruptly at the face let the clumping far wake reach the Lagrangian CFL limit. Extend those bounds if a changed motion or duration requires a larger wake.
 
-## Results and scope
+## Run
+
+Run commands from this directory.
+
+```bash
+./allrun.sh
+./allplot.sh
+```
+
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes saved native checkpoints. `./allplot.sh` renders the animation `assets/delta_wing.gif`.
+
+## Results
 
 Force/loading/motion tables are in `samples/delta_wing/`, with wake planes every 0.025 s and flow integrals every 0.25 s. Particle frames are written every 0.05 s and backups every second; open `solution/delta_wing/vlm.pvd` or `solution/delta_wing/vpm.pvd` in ParaView.
 

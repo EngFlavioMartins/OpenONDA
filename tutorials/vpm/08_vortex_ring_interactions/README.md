@@ -10,22 +10,9 @@ Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large W
 
 The particle spacing resolves the initial cores but not the secondary vortices that the instability creates, so the DNS is under-resolved once the rings break down. The case measures what each closure then does: where in wavenumber it removes energy, how much, and how far each run gets before the lattice fills.
 
-## Run
+## Physics and numerical model
 
-From this directory:
-
-```bash
-./allrun.sh
-./allplot.sh
-```
-
-The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
-
-`allrun.sh` removes previous results and runs the six cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. `./allcontinue.sh` resumes the saved backups. `./allplot.sh` computes the spectra, the energy budget per wavenumber and the velocity-gradient statistics from the backups, then draws the figures and renders the particles.
-
-## Inputs
-
-Edit [setup.py](setup.py). Lengths are in units of $R_0=1$ m and $\Gamma_0=1$ m²/s, so $t\Gamma_0/R_0^2$ is the time in seconds.
+The inputs are at the top of [setup.py](setup.py). Lengths are in units of $R_0=1$ m and $\Gamma_0=1$ m²/s, so $t\Gamma_0/R_0^2$ is the time in seconds.
 
 | Quantity | Collision | Leapfrogging |
 | --- | --- | --- |
@@ -60,7 +47,20 @@ Each term is a shell density in $k$; its integral over $k$ is the total rate.
 
 `assets/summary.py` collects the numbers below in [summary.json](figures/auxiliary/summary.json).
 
-## Result
+## Run
+
+Run commands from this directory.
+
+```bash
+./allrun.sh
+./allplot.sh
+```
+
+The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
+
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs the six cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. `./allcontinue.sh` resumes the saved backups. `./allplot.sh` computes the spectra, the energy budget per wavenumber and the velocity-gradient statistics from the backups, then draws the figures and renders the particles.
+
+## Results
 
 No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes; five runs end when it needs more than 1.8 million particles. The leapfrogging pair with Smagorinsky reaches its end time with 1.42 million.
 

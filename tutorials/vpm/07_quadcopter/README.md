@@ -2,20 +2,16 @@
 
 Four counter-rotating, two-bladed rotors generate interacting wakes in axial climb. See [VLM blade/wake setup](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [LES/core spreading](../../../docs/vpm.md#diffusion-and-les).
 
-## Run
+| Quantity | Value |
+| --- | --- |
+| Rotors | four, two blades each, radius 0.15 m, centres at $(\pm0.18,\pm0.18,0)$ m |
+| Rotor speed; climb speed | 4000 rpm; 5 m/s |
+| Density; viscosity | 1.225 kg/m³; $1.5\times10^{-5}$ m²/s |
+| Step; duration | $2.083\times10^{-4}$ s, 72 steps per revolution; 0.3 s, 20 revolutions |
 
-From this directory:
+## Physics and numerical model
 
-```bash
-./allrun.sh
-./allplot.sh
-```
-
-`allrun.sh` removes previous generated output. `./allcontinue.sh` resumes saved native backups; `python setup.py` also continues automatically. `./allplot.sh` renders the animation `assets/quadcopter_flow.gif`.
-
-## Geometry and resolution
-
-Edit [setup.py](setup.py). Each rotor has radius $R=0.15$ m, hub radius 0.03 m and two blades with root/tip chords 0.025/0.015 m and pitch 28°/12°. Each blade uses 4 chordwise and 12 spanwise panels. Rotor centres are at $(\pm0.18,\pm0.18,0)$ m, leaving 6 cm between neighbouring tips, with alternating rotation directions.
+The inputs are at the top of [setup.py](setup.py). Each rotor has radius $R=0.15$ m, hub radius 0.03 m and two blades with root/tip chords 0.025/0.015 m and pitch 28°/12°. Each blade uses 4 chordwise and 12 spanwise panels. Rotor centres are at $(\pm0.18,\pm0.18,0)$ m, leaving 6 cm between neighbouring tips, with alternating rotation directions.
 
 The speed is 4000 rpm and axial climb speed is 5 m/s. Density is 1.225 kg/m³ and viscosity is $1.5\times10^{-5}$ m²/s. Blade chord Reynolds numbers are approximately 22,000–63,000. Rotation starts at operating speed, with the leading edges facing the rotational relative wind.
 
@@ -23,7 +19,18 @@ The wake uses Gaussian particles, transposed fast-multipole (FMM) induction, cor
 
 There are 72 steps per revolution (5° per step), with $\Delta t=2.083\times10^{-4}$ s. The run spans 20 revolutions, or 0.3 s. At a 3 m/s climb the four starting vortices lifted vorticity back into the rotor plane between the slipstreams, and the blades struck it; the 5 m/s climb carries it away. Wake planes and particle frames are written six times per revolution, flow integrals once per revolution and backups every two revolutions.
 
-## Loads, references and outputs
+## Run
+
+Run commands from this directory.
+
+```bash
+./allrun.sh
+./allplot.sh
+```
+
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes saved native backups; `python setup.py` also continues automatically. `./allplot.sh` renders the animation `assets/quadcopter_flow.gif`.
+
+## Results
 
 For each rotor, $A=\pi R^2$ and the rotorcraft coefficients are
 

@@ -2,9 +2,22 @@
 
 A three-bladed turbine extracts power from axial wind. VLM supplies attached blade circulation and loads; a particle wake supplies induced velocity, molecular diffusion and LES. See [VLM](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion/LES](../../../docs/vpm.md#diffusion-and-les).
 
+| Quantity | Value |
+| --- | --- |
+| Rotor radius; hub radius | 6 m; 1 m, three blades |
+| Wind speed; density; viscosity | 7 m/s; 1.225 kg/m³; $1.5\times10^{-5}$ m²/s |
+| Tip-speed ratio | $\lambda=\Omega R/U=7$, $\Omega=8.167$ rad/s |
+| Step; duration | 0.006 s; 10.002 s, 13 revolutions |
+
+## Physics and numerical model
+
+The inputs are at the top of [setup.py](setup.py) and in [blade.json](assets/blade.json). The JSON contains chord/twist geometry and chordwise/spanwise panel counts. Inputs are rotor radius $R=6$ m, hub radius 1 m, wind speed $U=7$ m/s, density $\rho=1.225$ kg/m³ and viscosity $\nu=1.5\times10^{-5}$ m²/s. Tip-speed ratio $\lambda=\Omega R/U=7$ gives $\Omega=8.167$ rad/s; rotation ramps over one nominal revolution. Blade chord Reynolds numbers are approximately 0.47–1.15 million.
+
+The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading, Smagorinsky LES with $C_s=0.20$, and wake-core overlap 2.5. Selective viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. Check the resolution of these numerical models together with the blade panels and time step.
+
 ## Run
 
-From this directory:
+Run commands from this directory.
 
 ```bash
 ./allrun.sh
@@ -13,15 +26,9 @@ From this directory:
 
 The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
 
-`allrun.sh` removes generated output and starts a fresh calculation. `./allcontinue.sh` resumes the saved backups; `python setup.py` also continues automatically. `./allplot.sh` renders the animation `assets/rotor_flow.gif`.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups; `python setup.py` also continues automatically. `./allplot.sh` renders the animation `assets/rotor_flow.gif`.
 
-## Geometry and operating point
-
-Edit [setup.py](setup.py) and [blade.json](assets/blade.json). The JSON contains chord/twist geometry and chordwise/spanwise panel counts. Inputs are rotor radius $R=6$ m, hub radius 1 m, wind speed $U=7$ m/s, density $\rho=1.225$ kg/m³ and viscosity $\nu=1.5\times10^{-5}$ m²/s. Tip-speed ratio $\lambda=\Omega R/U=7$ gives $\Omega=8.167$ rad/s; rotation ramps over one nominal revolution. Blade chord Reynolds numbers are approximately 0.47–1.15 million.
-
-The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading, Smagorinsky LES with $C_s=0.20$, and wake-core overlap 2.5. Selective viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. Check the resolution of these numerical models together with the blade panels and time step.
-
-## Loads and wake interpretation
+## Results
 
 For disk area $A=\pi R^2$, the coefficients are
 
