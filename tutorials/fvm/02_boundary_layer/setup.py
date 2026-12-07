@@ -30,7 +30,7 @@ STATIONS = (0.25, 0.5, 0.75)  # x/L positions of the Blasius profiles
 UPSTREAM_LIMIT = -0.25  # start of the frictionless run-in [m]
 N_UPSTREAM = 10
 N_PLATE = 72  # cells along the plate
-DOMAIN_HEIGHT = 0.35  # height of the domain [m]
+DOMAIN_HEIGHT = 1.0  # height of the domain [m]; a lower slip top accelerates the stream
 WALL_CELL_HEIGHT = 0.0015  # height of the first cell next to the wall [m]
 WALL_STRETCHING = 1.12  # wall-normal growth factor (1.0 = uniform)
 

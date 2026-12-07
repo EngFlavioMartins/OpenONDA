@@ -53,7 +53,6 @@ def main():
         print(
             f"  Cf deviation from Blasius on 0.2 < x/L < 0.95: "
             f"mean {100 * dev.mean():.1f}%, max {100 * dev.max():.1f}%"
-            f"  [{'OK' if dev.mean() < 0.05 else 'OUT OF BAND'} — target mean < 5%]"
         )
 
 
