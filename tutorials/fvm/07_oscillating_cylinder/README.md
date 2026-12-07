@@ -1,36 +1,38 @@
 # Oscillating cylinder
 
-A circular cylinder heaves across a uniform stream at $Re_D=100$. The whole body-fitted mesh moves with the cylinder: a prescribed rigid motion, solved in arbitrary Lagrangian–Eulerian form. See [moving meshes](../../../docs/fvm.md#moving-meshes), [boundary conditions](../../../docs/fvm.md#boundary-conditions) and [FVM equations and units](../../../docs/fvm.md#physical-model-and-units).
+A circular cylinder heaves across a uniform stream at $Re_D=100$, at the frequency at which the fixed cylinder sheds vortices. The whole body-fitted mesh moves with the cylinder, and the flow is solved in arbitrary Lagrangian–Eulerian form. The wake locks onto the motion. See [moving meshes](../../../docs/fvm.md#moving-meshes), [boundary conditions](../../../docs/fvm.md#boundary-conditions) and [physical model and units](../../../docs/fvm.md#physical-model-and-units).
 
-From the repository root:
+| Quantity | Value |
+| --- | --- |
+| Diameter; freestream | $D=1$ m; $U_\infty=1$ m/s |
+| Density; viscosity | 1 kg/m³; 0.01 m²/s, $Re_D=100$ |
+| Motion | $y(t)=A\sin(2\pi ft)$, $A=0.2D$, $f=St_0U_\infty/D$ with $St_0=0.165$ (`FREQUENCY_RATIO = 1`) |
+| Mesh | O-grid, 128 cells around and 96 radially, first cell $0.005D$, far-field circle of diameter $50D$; one cell across the span |
+| Time step; end time | 0.01 s; 120 s, about 20 forcing periods |
+
+## Physics and numerical model
+
+`fvm.HeavingMotion` inside `fvm.MeshMotion` moves the whole grid, far field included, with the cylinder. On a moving mesh the `cylinder` wall is a no-slip wall that moves with the mesh. The upstream half of the far-field circle prescribes the stream; the downstream half holds $p/\rho=0$ and lets the stream enter where the flow reverses. These boundary values are in the inertial frame: far from the cylinder the stream is the same whether or not the boundary moves through it. The fields in `solution/` are also in the inertial frame, on the moved mesh.
+
+The wall cells are thin ($\nu\Delta t/\Delta r^2=4$), so each step takes three PIMPLE outer correctors. $St_0=0.165$ is the shedding frequency of the fixed cylinder at $Re_D=100$ that this case assumes; change `NATURAL_STROUHAL_NUMBER` if your fixed-cylinder run gives another value.
+
+## Run
+
+Run commands from this directory. The case runs on one CPU core in about an hour.
 
 ```bash
-cd tutorials/fvm/oscillating_cylinder
 ./allrun.sh
 ./allplot.sh
 ```
 
-`./allrun.sh` clears previous results; `./allcontinue.sh` resumes them. Edit [setup.py](setup.py) to change:
+`./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
-| Parameter | Default and meaning |
-| --- | --- |
-| `DIAMETER` | $D=1$ m |
-| `FREESTREAM_VELOCITY` | $U_\infty=1$ m/s |
-| `REYNOLDS_NUMBER` | $Re_D=100$; $\nu=U_\infty D/Re_D=0.01$ m²/s |
-| `AMPLITUDE` | Heave amplitude $A=0.2D$ |
-| `FREQUENCY_RATIO` | Forcing over natural shedding frequency, $f/f_0=1$ |
-| `NATURAL_STROUHAL_NUMBER` | $St_0=f_0D/U_\infty=0.165$ for the fixed cylinder |
-| `TIME_STEP_SIZE` | $0.01$ s |
-| `FINAL_TIME` | $120$ s, about 20 forcing periods |
+## Results
 
-The cylinder centre follows $y(t)=A\sin(2\pi ft)$, set by `fvm.HeavingMotion` inside `fvm.MeshMotion`. The O-grid has 128 cells around the cylinder and 96 radially, from $0.005D$ at the wall to a far-field circle of diameter $50D$, and one spanwise cell with `empty` faces. The whole grid, far field included, moves with the cylinder.
+![Drag, lift and lift spectrum](figures/oscillating_cylinder_forces.png)
 
-On the moving mesh the `cylinder` wall is a no-slip wall moving with the mesh. The upstream half of the far-field circle prescribes the stream; the downstream half fixes $p/\rho=0$ and lets the stream enter on reverse flow. These values are absolute-frame (inertial) quantities: the distant stream is the same uniform flow whether or not the boundary moves through it. Velocity, pressure and vorticity in `solution/` are also absolute-frame, on the moved mesh.
+![Vorticity of the last frame](figures/oscillating_cylinder_vorticity.png)
 
-## Inspect lock-in
+`samples/forces_history.csv` holds the forces every second step. The coefficients use the frontal area $D\times$ `DEPTH`, and they include the force needed to accelerate the fluid that moves with the cylinder. `./allplot.sh` prints the mean drag, the r.m.s. lift and the lift frequency over the second half of the run: the lift oscillates at the forcing frequency (ratio 1.000) with a fixed phase to the motion, and the drag at twice that frequency, with mean $C_D=1.54$ and r.m.s. $C_L=0.28$.
 
-`figures/oscillating_cylinder_forces.png` shows drag, lift with the normalized cylinder position, and the lift spectrum. Forcing near the natural shedding frequency locks the wake onto the motion: lift oscillates at the forcing frequency with a fixed phase to the motion, and drag at twice that frequency. `figures/oscillating_cylinder_vorticity.png` shows the vortex street of the final frame around the displaced cylinder.
-
-`./allplot.sh` prints the mean drag, the r.m.s. lift and the lift frequency over the second half of the run. A lift-to-forcing frequency ratio of one indicates lock-in; the default run gives a ratio of 1.000, mean $C_D=1.54$ and r.m.s. $C_L=0.28$. Change `FREQUENCY_RATIO` to move the forcing away from $f_0$ and find where the wake stops following the cylinder.
-
-The force coefficients use the frontal area $D\times$ `DEPTH`. They include the inertial force of the fluid accelerated by the cylinder. Refine the grid and the time step together before quoting the coefficients.
+Change `FREQUENCY_RATIO` to move the forcing away from the natural frequency and find where the wake stops following the cylinder. Refine the grid and the time step together before you quote the coefficients.
