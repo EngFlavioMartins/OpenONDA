@@ -3,7 +3,9 @@
 
 Two cylinders of diameter D have their centres 5 D apart along the stream, the spacing and
 Reynolds number of the three-dimensional simulations of Papaioannou et al. (2006), J. Fluid
-Mech. 558, 387-413, table 2. A span of 2.08 D lies between free-slip planes. Each cylinder
+Mech. 558, 387-413, table 2. A span of 2.08 D lies between free-slip planes; ``--span 9.44``
+runs the span of the paper, 3 pi D to 0.2 %, between free-slip planes in place of its periodic
+ends, and writes to ``span_9.44D/``. Each cylinder
 carries its own FVM domain; the two domains do not touch: the particles alone carry the
 wake of the upstream cylinder across the gap to the downstream one, whose outer boundary
 takes its data from the same particle field. Both solvers are LES: the FVM with the
@@ -23,7 +25,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from assets.cylinder_surface import CYLINDER_STL, write_cylinder_stl
+from assets.cylinder_surface import CYLINDER_HALF_LENGTH, CYLINDER_STL, write_cylinder_stl
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -40,14 +42,20 @@ HEAVE_AMPLITUDE = 0.2  # D, of the downstream cylinder with --heave-frequency
 
 # Span between the free-slip planes
 SPAN = 2.08  # m, 26 cells
+# The span of Papaioannou et al. is 3 pi D, periodic. The slip-slab induction needs its planes on
+# lattice nodes, so the full span is 118 cells: 9.44 D, 0.2 % longer. It holds every spanwise
+# wavelength 3 pi D / n of their box, but mirror-symmetric at the planes
+FULL_SPAN = 9.44  # m, 118 cells
 
 # Startup vortex behind each cylinder: breaks the wake symmetry and starts shedding; its
-# spanwise modulation, of wavelengths one span and half a span, starts the three-dimensional
-# instability, which a planar start between slip planes would never reach
+# spanwise modulation starts the three-dimensional instability, which a planar start between
+# slip planes would never reach. A short span takes the modes of one and two wavelengths across
+# it; a span that holds mode A takes the slip-plane modes nearest mode A and mode B
 DISTURBANCE_AMPLITUDE = 5.0e-2  # m^2/s, streamfunction peak
 DISTURBANCE_RADIUS = 0.5  # m
 DISTURBANCE_CENTRE = 0.65  # m, downstream of the cylinder axis
-SPANWISE_MODULATION = (0.2, 0.1)  # of the modes with one and two wavelengths across the span
+SPANWISE_MODULATION = (0.2, 0.1)  # amplitudes of the two modes
+MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 
 # FVM mesh and near wake of each cylinder
 CELL_SIZE = 0.08  # m, at the coupling interface and across the span; also the particle spacing
@@ -64,6 +72,7 @@ FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
 FVM_OUTER_CORRECTORS = 2
 FVM_CORES = 4  # per domain
+FULL_SPAN_FVM_CORES = 8  # per domain: 16 of the Workstation's 24 threads
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
 VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
@@ -73,7 +82,7 @@ VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
 OUTFLOW_FRINGE = 10.0  # m
 CORE_RADIUS_RATIO = 1.05
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
-PARTICLE_LIMIT = 2_000_000
+PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
 
 # FVM–VPM transfer of each cylinder: the baseline of case 01
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
@@ -96,21 +105,46 @@ SLICE_INTERVAL = 0.48  # s, mid-span FVM slices for the contour plots
 FIELD_INTERVAL = 0.192  # s
 BACKUP_INTERVAL = 1.92  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
+# Spanwise lines 2 and 4 D behind each cylinder, in a span that holds mode A: its wavelength and
+# that of mode B, and the spanwise correlation
+SPANWISE_LINE_SPACING = 0.04  # m, half the particle spacing
 
 
-def initial_velocity(position, centre):
+def layer_count(span):
+    """Number of interface cells across ``span``, which has to be a whole number of them."""
+    n_layers = round(span / CELL_SIZE)
+    if n_layers < 1 or abs(n_layers * CELL_SIZE - span) > 1.0e-9 * span:
+        raise ValueError(f"the span {span:g} m is not a whole number of {CELL_SIZE:g} m cells")
+    return n_layers
+
+
+def spanwise_modes(span):
+    """Mode numbers m of the seeds cos(pi m s), s = (z - z_min) / span, of wavelength 2 span / m.
+
+    Every m keeps zero slope at both slip planes.
+    """
+    if span < MODE_WAVELENGTHS[0] * DIAMETER:
+        return (2, 4)  # one and two wavelengths across the span
+    return tuple(max(1, round(2.0 * span / (length * DIAMETER))) for length in MODE_WAVELENGTHS)
+
+
+def run_prefix(span):
+    """Output sub-folder of a span other than SPAN, '' for SPAN."""
+    return "" if span == SPAN else f"span_{span / DIAMETER:g}D/"
+
+
+def initial_velocity(position, centre, span=SPAN):
     """Freestream plus the curl of psi = A g(z) (1 - r^2/R^2)^4 behind the cylinder at ``centre``.
 
-    g(z) = 1 + a1 cos(2 pi s) + a2 cos(4 pi s), s = (z - z_min) / span, has zero slope at
+    g(z) = 1 + a1 cos(pi m1 s) + a2 cos(pi m2 s), s = (z - z_min) / span, has zero slope at
     both slip planes; the in-plane field stays divergence-free at every z.
     """
     x = position[:, 0] - centre[0] - DISTURBANCE_CENTRE
     y = position[:, 1] - centre[1]
-    s = (position[:, 2] + 0.5 * SPAN) / SPAN
-    modulation = (
-        1.0
-        + SPANWISE_MODULATION[0] * np.cos(2.0 * math.pi * s)
-        + SPANWISE_MODULATION[1] * np.cos(4.0 * math.pi * s)
+    s = (position[:, 2] + 0.5 * span) / span
+    modulation = 1.0 + sum(
+        amplitude * np.cos(math.pi * mode * s)
+        for amplitude, mode in zip(SPANWISE_MODULATION, spanwise_modes(span), strict=True)
     )
     support = np.maximum(1.0 - (x**2 + y**2) / DISTURBANCE_RADIUS**2, 0.0)
     swirl = 8.0 * DISTURBANCE_AMPLITUDE / DISTURBANCE_RADIUS**2 * support**3 * modulation
@@ -128,12 +162,13 @@ def build_cylinder(
     end_time=END_TIME,
     heave_frequency=None,
     directory=CASE_DIR,
+    span=SPAN,
 ):
     """Return the FVM case and the coupling settings of the cylinder at ``centre`` (x, y) in m."""
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
-    half_span = 0.5 * SPAN
-    n_layers = round(SPAN / CELL_SIZE)
+    half_span = 0.5 * span
+    n_layers = layer_count(span)
 
     # FVM domain and transfer region, centred on this cylinder
     centre_x, centre_y = centre
@@ -147,12 +182,20 @@ def build_cylinder(
     transfer_region = (bounds[0] + inset, bounds[1] - inset, bounds[2] + inset, bounds[3] - inset)
 
     # Mesh a slab through the long cylinder, then extrude its section across the span in
-    # layers of one interface cell
-    surface = (
-        CYLINDER_STL
-        if centre == (0.0, 0.0)
-        else write_cylinder_stl(Path(directory) / f"assets/cylinder_{name}.stl", centre)
-    )
+    # layers of one interface cell. Every wall vertex of the extruded mesh has to lie on the
+    # surface, so the cylinder reaches past both span planes
+    if half_span < CYLINDER_HALF_LENGTH:
+        surface = (
+            CYLINDER_STL
+            if centre == (0.0, 0.0)
+            else write_cylinder_stl(Path(directory) / f"assets/cylinder_{name}.stl", centre)
+        )
+    else:
+        surface = write_cylinder_stl(
+            Path(directory) / f"assets/cylinder_{name}_span{span / DIAMETER:g}D.stl",
+            centre,
+            half_span + 0.5 * DIAMETER,
+        )
     patches = msh.BoxPatches(
         xmin="numericalBoundary",
         xmax="numericalBoundary",
@@ -185,7 +228,7 @@ def build_cylinder(
         fvm.ForceSampler(
             patch_names=["cylinder"],
             reference_velocity=FREESTREAM_VELOCITY[0],
-            reference_area=DIAMETER * SPAN,
+            reference_area=DIAMETER * span,
             reference_length=DIAMETER,
             moment_centre=(centre_x, centre_y, 0.0),
             schedule=fvm.EveryTime(FORCE_INTERVAL),
@@ -214,6 +257,8 @@ def build_cylinder(
         name=name,
         directory=directory,
         variant=f"{run_name}/{name}",
+        # A longer span meshes differently: its own stored mesh
+        mesh_name=None if span == SPAN else f"{name}_span{span / DIAMETER:g}D",
         numerics=fvm.Numerics(
             time_step_size=FVM_TIME_STEP,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
@@ -254,7 +299,7 @@ def build_cylinder(
             fvm.BoundaryConfig.wall("cylinder"),
         ),
         mesh_motion=motion,
-        cores=FVM_CORES,
+        cores=FVM_CORES if span == SPAN else FULL_SPAN_FVM_CORES,
     )
     coupling = coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
@@ -273,16 +318,33 @@ def build_cylinder(
     return flow, coupling
 
 
-def build_particles(run_name, end_time=END_TIME, compute_device="auto", directory=CASE_DIR):
+def build_particles(
+    run_name, end_time=END_TIME, compute_device="auto", directory=CASE_DIR, span=SPAN
+):
     """Return the particle case of the outer wake of both cylinders."""
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
-    half_span = 0.5 * SPAN
+    half_span = 0.5 * span
+    layer_count(span)
 
     # Diffusion stages for the particle spacing and time step
     fourier_number = kinematic_viscosity * coupling_time_step / CELL_SIZE**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
     profiles = vpm.EveryTime(PROFILE_INTERVAL)
+    spanwise_lines = ()
+    if span >= MODE_WAVELENGTHS[0] * DIAMETER:
+        spanwise_lines = tuple(
+            vpm.LineSampler(
+                (centre[0] + distance, centre[1], -half_span),
+                (centre[0] + distance, centre[1], half_span),
+                spacing=SPANWISE_LINE_SPACING,
+                include_derivatives=True,
+                file_name=f"{name}_spanwise_x{distance:g}D",
+                schedule=profiles,
+            )
+            for name, centre in CYLINDERS
+            for distance in (2.0, 4.0)
+        )
     return vpm.VPMCase(
         name="coupled_tandem_cylinders",
         directory=directory,
@@ -315,7 +377,7 @@ def build_particles(run_name, end_time=END_TIME, compute_device="auto", director
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
             ),
             domain_bounds=(*VPM_DOMAIN, -half_span, half_span),
-            max_n_particles=PARTICLE_LIMIT,
+            max_n_particles=round(PARTICLE_LIMIT * max(1.0, span / SPAN)),
         ),
         run=vpm.RunPlan(end_time=end_time),
         output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
@@ -336,26 +398,33 @@ def build_particles(run_name, end_time=END_TIME, compute_device="auto", director
                     for name, centre in CYLINDERS
                     for distance in (2.0, 4.0)
                 ),
+                *spanwise_lines,
             )
         ),
         logging=vpm.LoggingConfig(console=False),
     )
 
 
-def build_case(end_time=END_TIME, heave_frequency=None, compute_device="auto"):
+def build_case(end_time=END_TIME, heave_frequency=None, compute_device="auto", span=SPAN):
     """Return the FVM cases and coupling settings of both cylinders and the particle case.
 
-    The output goes to ``fixed``, or ``heaving`` with ``--heave-frequency``.
+    The output goes to ``fixed``, or ``heaving`` with ``--heave-frequency``; a span other than
+    SPAN puts them in ``span_<span>D/``.
     """
-    run_name = "fixed" if heave_frequency is None else "heaving"
+    run_name = run_prefix(span) + ("fixed" if heave_frequency is None else "heaving")
     domains = [
         build_cylinder(
-            name, centre, run_name, end_time, heave_frequency if name == "downstream" else None
+            name,
+            centre,
+            run_name,
+            end_time,
+            heave_frequency if name == "downstream" else None,
+            span=span,
         )
         for name, centre in CYLINDERS
     ]
     flows, couplings = zip(*domains, strict=True)
-    particles = build_particles(run_name, end_time, compute_device=compute_device)
+    particles = build_particles(run_name, end_time, compute_device=compute_device, span=span)
     return flows, particles, couplings
 
 
@@ -368,19 +437,27 @@ if __name__ == "__main__":
         help="heave frequency of the downstream cylinder [Hz]; fixed cylinders without it",
     )
     parser.add_argument(
+        "--span",
+        type=float,
+        default=SPAN / DIAMETER,
+        help=f"span between the slip planes [D], a whole number of cells; {FULL_SPAN:g} is the"
+        " span of Papaioannou et al.",
+    )
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
     arguments = parser.parse_args()
+    span = arguments.span * DIAMETER
     flows, particles, couplings = build_case(
-        arguments.end_time, arguments.heave_frequency, arguments.compute_device
+        arguments.end_time, arguments.heave_frequency, arguments.compute_device, span
     )
     with coupler.CoupledSolver(flows, particles, couplings) as solver:
         # The startup vortex behind each cylinder; a restart replaces it with the backup
         for domain, (_, centre) in zip(solver.domains, CYLINDERS, strict=True):
             fvm_solver = domain.fvm_solver
             cell_centres = fvm_solver.geo_data["cell_centre"][: fvm_solver.mesh_data["n_cells"]]
-            fvm_solver.set_initial_velocity(initial_velocity(cell_centres, centre))
+            fvm_solver.set_initial_velocity(initial_velocity(cell_centres, centre, span))
         solver.run(start_from="latest")

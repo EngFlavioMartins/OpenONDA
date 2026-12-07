@@ -39,7 +39,7 @@ Run commands from this directory.
 ./allrun.sh
 ```
 
-`./allrun.sh` runs the fixed cylinders from $t=0$ into `solution/fixed/` and `samples/fixed/`; `python setup.py --heave-frequency f` runs the heaving downstream cylinder into `solution/heaving/`. `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.096 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU.
+`./allrun.sh` runs the fixed cylinders from $t=0$ into `solution/fixed/` and `samples/fixed/`; `python setup.py --heave-frequency f` runs the heaving downstream cylinder into `solution/heaving/`. `--span 9.44` runs either into `solution/span_9.44D/`: the span of Papaioannou et al., $3\pi D$ to 0.2 %, between free-slip planes in place of their periodic ends, on meshes of 118 layers and with 8 FVM cores per cylinder; its start-up vortices seed the slip-plane modes nearest mode A and mode B (3.78 D and 0.99 D), and it writes `<cylinder>_spanwise_x2D.csv` and `_x4D.csv`, lines along the span 2 and 4 D behind each cylinder. It needs about 4.5 times the memory, time and disk of the short span. `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.096 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU.
 
 ## Results
 

@@ -111,10 +111,13 @@ class FVMCase:
         Case name used in file names and metadata.
     directory : str or pathlib.Path, default='.'
         Case root. Results go to ``solution/`` and ``samples/`` below it; a
-        generated mesh is kept as ``assets/<name>_mesh.npz``.
+        generated mesh is kept as ``assets/<mesh_name>_mesh.npz``.
     variant : str or None, default=None
         Optional sub-directory of ``solution/`` and ``samples/`` for one
         variant of the case.
+    mesh_name : str or None, default=None
+        Stem of the stored mesh, ``name`` when ``None``. Variants that mesh
+        differently need their own, or each run rebuilds the other's mesh.
     numerics : Numerics
         Every setting that changes the computed solution.
     initial_conditions : InitialFields
@@ -148,6 +151,7 @@ class FVMCase:
     name: str
     directory: str | Path = "."
     variant: str | None = None
+    mesh_name: str | None = None
     numerics: Numerics = field(default_factory=Numerics)
     initial_conditions: InitialFields = field(default_factory=InitialFields)
     run: RunPlan
@@ -172,6 +176,12 @@ class FVMCase:
             or any(part in {"", ".", ".."} for part in Path(self.variant).parts)
         ):
             raise ValueError("FVMCase.variant must be None or a relative sub-directory name")
+        if self.mesh_name is not None and (
+            not isinstance(self.mesh_name, str)
+            or not self.mesh_name.strip()
+            or Path(self.mesh_name).name != self.mesh_name
+        ):
+            raise ValueError("FVMCase.mesh_name must be None or a file-name stem")
         if self.mesh is None:
             raise TypeError("FVMCase.mesh is required")
         expected = {
@@ -228,5 +238,5 @@ class FVMCase:
 
     @property
     def mesh_path(self) -> Path:
-        """Return the stored native mesh ``directory/assets/<name>_mesh.npz``."""
-        return self.directory / "assets" / f"{self.name}_mesh.npz"
+        """Return the stored native mesh ``directory/assets/<mesh_name>_mesh.npz``."""
+        return self.directory / "assets" / f"{self.mesh_name or self.name}_mesh.npz"
