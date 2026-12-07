@@ -29,13 +29,13 @@ When checking convergence, refine the spacing and the time step together. Result
 
 | Case | Physics | You learn |
 | --- | --- | --- |
-| [Taylor–Green vortex](../tutorials/fvm/taylor_green/README.md) | Decaying periodic vortices; exact solution | Cyclic boundaries, time and convection schemes, numerical dissipation |
-| [Flat-plate boundary layer](../tutorials/fvm/boundary_layer/README.md) | Laminar flat plate; Blasius theory | Stretched wall grids, inlet/outlet/wall, skin friction |
-| [Backward-facing step](../tutorials/fvm/step_profile/README.md) | Backward-facing step | Separation, reattachment, adaptive time step |
-| [Square cylinder](../tutorials/fvm/cube_flow/README.md) | Square-cylinder shedding | Force coefficients, Strouhal number |
-| [STL body](../tutorials/fvm/cartesian_mesher/README.md) | Flow around an STL body | Octree meshing, refinement regions, slip walls |
-| [NACA 0012 airfoil](../tutorials/fvm/airfoil_flow/README.md) | NACA 0012 airfoil | Far-field boundaries, surface pressure |
-| [Oscillating cylinder](../tutorials/fvm/oscillating_cylinder/README.md) | Cylinder heaving across a stream at $Re=100$ | Moving meshes, prescribed motion, lock-in |
+| [Taylor–Green vortex](../tutorials/fvm/01_taylor_green/README.md) | Decaying periodic vortices; exact solution | Cyclic boundaries, time and convection schemes, numerical dissipation |
+| [Flat-plate boundary layer](../tutorials/fvm/02_boundary_layer/README.md) | Laminar flat plate; Blasius theory | Stretched wall grids, inlet/outlet/wall, skin friction |
+| [Backward-facing step](../tutorials/fvm/03_backward_facing_step/README.md) | Backward-facing step | Separation, reattachment, adaptive time step |
+| [Square cylinder](../tutorials/fvm/04_square_cylinder/README.md) | Square-cylinder shedding | Force coefficients, Strouhal number |
+| [STL body](../tutorials/fvm/05_stl_body/README.md) | Flow around an STL body | Octree meshing, refinement regions, slip walls |
+| [NACA 0012 airfoil](../tutorials/fvm/06_naca0012_airfoil/README.md) | Laminar NACA 0012 section at $Re=1000$ | A planar mesh cut from an octree slab, far-field boundaries, surface pressure |
+| [Oscillating cylinder](../tutorials/fvm/07_oscillating_cylinder/README.md) | Cylinder heaving across a stream at $Re=100$ | Moving meshes, prescribed motion, lock-in |
 
 ## VPM and VLM: vortex particles and lifting surfaces
 

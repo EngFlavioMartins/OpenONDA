@@ -46,7 +46,7 @@ clone as above.
 The tutorials are ready-to-run cases in the repository:
 
 ```bash
-cd tutorials/fvm/taylor_green
+cd tutorials/fvm/01_taylor_green
 ./allrun.sh
 ./allplot.sh
 ```

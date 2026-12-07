@@ -50,7 +50,7 @@ def main(arguments=None) -> int:
             if result.returncode:
                 return result.returncode
     print(f"OpenONDA is installed and verified for {sys.executable}.")
-    print("Run a first case: cd tutorials/fvm/taylor_green && ./allrun.sh && ./allplot.sh")
+    print("Run a first case: cd tutorials/fvm/01_taylor_green && ./allrun.sh && ./allplot.sh")
     return 0
 
 
