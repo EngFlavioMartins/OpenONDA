@@ -1,0 +1,4 @@
+# Figures are binary; LaTeX build logs of tutorial figures are not diffed.
+*.pdf binary
+tutorials/**/figures/**/*.log -diff
+tutorials/**/figures/**/*.aux -diff

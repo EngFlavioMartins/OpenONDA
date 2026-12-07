@@ -1,0 +1,94 @@
+"""Divergence-relaxation configuration for the VPM solver."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class DivergenceRelaxationConfig:
+    """Configure a guarded projection that reduces particle-field divergence.
+
+    Parameters
+    ----------
+    interval_steps : int, default=0
+        Accepted steps between events; zero disables the operator.
+    start_step : int, default=0
+        First accepted step eligible for projection.
+    grid_spacing : float or None, optional
+        Positive projection-lattice spacing in m; required when enabled.
+    regularization : float, default=0.1
+        Positive dimensionless Tikhonov weight in the correction solve.
+    solver_relative_tolerance : float, default=1e-5
+        Positive dimensionless iterative-solver tolerance.
+    max_iterations, max_projection_sweeps : int
+        Positive limits on each linear solve and repeated nonlinear sweeps.
+    max_correction_norm : float, default=2e-2
+        Maximum accepted correction relative to the particle-strength norm.
+    max_residual_ratio : float, default=0.9
+        Required post/pre divergence-residual ratio, strictly between 0 and 1.
+    total_kinetic_energy_tolerance, total_enstrophy_tolerance,
+    total_helicity_tolerance, variation_tolerance : float
+        Non-negative relative conservation/change checks for a proposal.
+    spectral_convergence_fraction : float, default=0.1
+        Fraction in ``(0, 1]`` of the initial spectral residual used as the
+        convergence target.
+
+    Notes
+    -----
+    The stabilization manager applies this operator between accepted physical
+    steps. A failed proposal is rolled back and raises a dedicated error; the
+    Runge--Kutta stage state is never projected.
+    """
+
+    interval_steps: int = 0
+    start_step: int = 0
+    grid_spacing: float | None = None
+    regularization: float = 0.1
+    solver_relative_tolerance: float = 1e-5
+    max_iterations: int = 30
+    max_projection_sweeps: int = 3
+    max_correction_norm: float = 2e-2
+    max_residual_ratio: float = 0.9
+    total_kinetic_energy_tolerance: float = 1e-6
+    total_enstrophy_tolerance: float = 1e-4
+    total_helicity_tolerance: float = 1e-4
+    variation_tolerance: float = 1e-3
+    spectral_convergence_fraction: float = 0.1
+
+    def __post_init__(self) -> None:
+        if self.interval_steps < 0:
+            raise ValueError("divergence-relaxation interval_steps must be non-negative")
+        if self.start_step < 0:
+            raise ValueError("divergence-relaxation start_step must be non-negative")
+        if self.interval_steps > 0 and (self.grid_spacing is None or self.grid_spacing <= 0.0):
+            raise ValueError("enabled divergence relaxation requires positive grid_spacing")
+        if self.regularization <= 0.0:
+            raise ValueError("regularization must be positive")
+        if self.solver_relative_tolerance <= 0.0:
+            raise ValueError("solver_relative_tolerance must be positive")
+        if self.max_iterations < 1 or self.max_projection_sweeps < 1:
+            raise ValueError("iteration and projection-sweep limits must be positive")
+        if self.max_correction_norm <= 0.0:
+            raise ValueError("max_correction_norm must be positive")
+        if not 0.0 < self.max_residual_ratio < 1.0:
+            raise ValueError("max_residual_ratio must lie in (0, 1)")
+        if not 0.0 < self.spectral_convergence_fraction <= 1.0:
+            raise ValueError("spectral_convergence_fraction must lie in (0, 1]")
+
+        for name in (
+            "total_kinetic_energy_tolerance",
+            "total_enstrophy_tolerance",
+            "total_helicity_tolerance",
+            "variation_tolerance",
+        ):
+            if getattr(self, name) < 0.0:
+                raise ValueError(f"{name} must be non-negative")
+
+    @property
+    def enabled(self) -> bool:
+        """Whether divergence relaxation is active."""
+        return self.interval_steps > 0
+
+    @staticmethod
+    def disabled() -> "DivergenceRelaxationConfig":
+        """Return disabled divergence relaxation."""
+        return DivergenceRelaxationConfig()

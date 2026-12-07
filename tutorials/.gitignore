@@ -1,0 +1,21 @@
+# Data folders: real folders or symlinks into ~/openonda_runs (same relative path)
+**/solution
+**/samples
+coupled_fvm_vpm/figure_data/paper
+coupled_fvm_vpm/figure_data/thesis
+**/__pycache__/
+**/*.log
+**/assets/*.msh
+**/assets/*.vtk
+**/assets/surfaces/
+
+# Keep every tutorial figure and its post-processing files in Git.
+!**/figures/
+!**/figures/**
+
+# The delta-wing banner is regenerated from the run; its tracked copy is in assets/.
+vpm/05_delta_wing/figures/delta_wing.gif
+vpm/05_delta_wing/figures/delta_wing.json
+
+# Finder metadata is not a figure or a post-processing result.
+.DS_Store

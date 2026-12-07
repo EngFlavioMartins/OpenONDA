@@ -1,0 +1,834 @@
+"""Native VPM backups with one current numerical schema and standard names."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import fields
+import json
+from pathlib import Path
+import re
+from typing import TYPE_CHECKING, Any, NoReturn
+
+import h5py
+import numpy as np
+
+from ...core.clock import time_tolerance
+from ...core.digest import canonical_json, configuration_digest
+from ...core.file_output import atomic_path
+from ...core.restart import select_backup
+from ...core.solution_layout import vpm_backup_files
+from ...core.vtk_output import rewind_collection
+from ..config.configuration_values import numerical_configuration
+from ..config.restart_changes import validate_configuration_changes
+from ..diagnostics.particle_state import ParticleStateMetrics
+
+if TYPE_CHECKING:
+    from ..core.solver import VPMSolver
+    from ..stabilization.manager import StabilizationManager
+
+# Restart data is numerical backup data, not visualization output. Bump the
+# version whenever its layout changes so an older (possibly lossy) file is
+# never accepted accidentally.
+_BACKUP_FORMAT_VERSION = "15.0"
+_COMPRESSION = {
+    "chunks": True,
+    "compression": "gzip",
+    "compression_opts": 4,
+    "shuffle": True,
+}
+_STABILIZATION_DIAGNOSTIC_NAMES = (
+    *(
+        f"pedrizzetti_cumulative_{quantity}_transfer_{axis}"
+        for quantity in ("vortex_strength", "linear_impulse", "angular_impulse")
+        for axis in "xyz"
+    ),
+    "n_stabilization_events",
+    "n_regularization_events",
+    "regularization_cumulative_total_kinetic_energy_transfer",
+    "regularization_cumulative_total_enstrophy_transfer",
+    "last_stabilization_mechanism",
+    "stabilization_vortex_strength_error",
+    "stabilization_vortex_strength_growth",
+    "stabilization_vorticity_growth",
+    "max_stabilization_vorticity_growth",
+    "lagrangian_cfl",
+)
+
+
+def _stabilization(solver: Any) -> StabilizationManager:
+    """Return the stabilization manager when present."""
+    return getattr(solver, "stabilization", None)
+
+
+def _read_attribute(group: h5py.Group, field_name: str) -> Any:
+    if field_name not in group.attrs:
+        raise KeyError(f"Backup is missing solver attribute {field_name!r}")
+    return group.attrs[field_name]
+
+
+def _read_particle_count(group: h5py.Group) -> int:
+    """Read the standard particle count."""
+    return int(_read_attribute(group, "n_particles_total"))
+
+
+def _read_dataset(
+    group: h5py.Group,
+    field_name: str,
+    *,
+    required: bool = True,
+) -> np.ndarray | None:
+    if field_name not in group:
+        if not required:
+            return None
+        raise KeyError(f"Backup is missing particle field {field_name!r}")
+    return group[field_name][:]
+
+
+def _restart_dtype(solver: Any) -> np.dtype:
+    """Return the floating-point dtype used by the numerical solver."""
+    dtype = np.dtype(getattr(solver, "np_dtype", np.float32))
+    if not np.issubdtype(dtype, np.floating):
+        raise TypeError(f"Solver compute dtype must be floating-point, got {dtype}")
+    return dtype
+
+
+def _cast_for_restart(values: Any, dtype: np.dtype) -> np.ndarray:
+    """Copy restart values at compute precision without visualization rounding."""
+    array = np.asarray(values)
+    if np.issubdtype(array.dtype, np.floating):
+        return np.ascontiguousarray(array, dtype=dtype)
+    return np.ascontiguousarray(array)
+
+
+def _attribute_text(value: Any) -> str:
+    """Normalise HDF5 string attributes for precise validation messages."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _numerical_configuration(solver: Any) -> dict[str, Any]:
+    """Return the resolved configuration that determines VPM evolution."""
+    return numerical_configuration(solver.numerics)
+
+
+def select_vpm_backup(start_from: str | Path | None, directory: str | Path) -> Path | None:
+    """Select the backup a VPM run starts from, checking the latest file's step.
+
+    ``start_from`` and the result follow :func:`openonda.core.restart.select_backup`.
+    For ``"latest"`` the step recorded inside the file must equal the step in
+    its name, so a renamed or truncated file is not taken for the newest state.
+    """
+    latest = select_backup(start_from, vpm_backup_files(directory))
+    if latest is None or start_from != "latest":
+        return latest
+    try:
+        with h5py.File(latest, "r") as archive:
+            recorded = int(archive["solver"].attrs["step"])
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid latest VPM backup {latest}: {exc}") from exc
+    named = int(latest.stem.removeprefix("vpm_"))
+    if recorded != named:
+        raise ValueError(
+            f"VPM backup {latest} records step {recorded}, but its filename says {named}"
+        )
+    return latest
+
+
+def rewind_vpm_frames(directory: str | Path, step: int, time: float) -> None:
+    """Delete output frames beyond the restored step and flow time."""
+    directory = Path(directory)
+    for component in ("vpm", "vlm"):
+        rewind_collection(directory / f"{component}.pvd", time)
+    for component in ("vpm", "vlm"):
+        for path in (directory / component).glob(f"{component}_*"):
+            match = re.fullmatch(rf"{component}_(\d+)\.(h5|vtu|vtp)(\.tmp)?", path.name)
+            if match and int(match[1]) > step and path.is_file():
+                path.unlink()
+
+
+class _BackupIO:
+    """Read and write VPM restart backups."""
+
+    @staticmethod
+    def inspect(
+        solver: VPMSolver,
+        hdf5_file: str | Path,
+        *,
+        allow_time_step_size_mismatch: bool = False,
+        allowed_config_differences: Collection[str] = (),
+        expected_config_differences: Mapping[str, tuple[object, object]] | None = None,
+        _configuration_changes: list[dict[str, Any]] | None = None,
+    ) -> tuple[int, float, float, int]:
+        """Validate a checkpoint and return its accepted clock."""
+        path = str(hdf5_file)
+        changes = _BackupIO._validate_hdf5_structure(
+            path,
+            expected_float_dtype=_restart_dtype(solver),
+            expected_configuration=_numerical_configuration(solver),
+            allow_time_step_size_mismatch=allow_time_step_size_mismatch,
+            allowed_config_differences=allowed_config_differences,
+            expected_config_differences=expected_config_differences,
+        )
+        with h5py.File(path, "r") as file:
+            solver_group = file["solver"]
+            source_step = int(_read_attribute(solver_group, "step"))
+            source_time = float(_read_attribute(solver_group, "time"))
+            source_time_step_size = float(_read_attribute(solver_group, "time_step_size"))
+            source_particle_count = _read_particle_count(solver_group)
+            state = solver_group.get("vlm")
+            vlm = getattr(solver, "vlm_solver", None)
+            if vlm is not None:
+                from ..vlm.restart import validate_vlm_restart
+
+                validate_vlm_restart(vlm, state)
+                vlm_time = float(state.attrs["time"])
+                clock_tolerance = time_tolerance(source_time)
+                if not np.isfinite(source_time) or not np.isfinite(vlm_time):
+                    raise ValueError("VLM and solver restart clocks must be finite")
+                if not np.isclose(vlm_time, source_time, rtol=0.0, atol=clock_tolerance):
+                    raise ValueError(
+                        "VLM restart time does not match solver accepted time: "
+                        f"{vlm_time:.17g} != {source_time:.17g}"
+                    )
+            elif state is not None:
+                raise ValueError("VLM backup requires a configured VLM solver")
+        if _configuration_changes is not None:
+            _configuration_changes.extend(changes)
+        return source_step, source_time, source_time_step_size, source_particle_count
+
+    @staticmethod
+    def load(
+        solver: VPMSolver,
+        hdf5_file: str | Path,
+        *,
+        time_step_size: float | None = None,
+        allowed_config_differences: Collection[str] = (),
+        expected_config_differences: Mapping[str, tuple[object, object]] | None = None,
+    ) -> None:
+        """Replace ``solver`` state from an HDF5 backup.
+
+        ``time_step_size`` is an explicit continuation override.  It permits
+        only the numerical-configuration ``time_step_size`` field to differ;
+        all other numerical settings must match. Exact scalar configuration
+        differences must be explicitly listed; structural differences also
+        require exact stored/current expectations. The complete checkpoint
+        is restored first, including the accepted clock and optional VLM
+        state, and the override is applied only after that restore succeeds.
+        """
+        path = str(hdf5_file)
+        configuration_changes: list[dict[str, Any]] = []
+        source_step, source_time, source_time_step_size, _ = _BackupIO.inspect(
+            solver,
+            path,
+            allow_time_step_size_mismatch=time_step_size is not None,
+            allowed_config_differences=allowed_config_differences,
+            expected_config_differences=expected_config_differences,
+            _configuration_changes=configuration_changes,
+        )
+
+        stabilization = _stabilization(solver)
+        reference_vortex_strength = getattr(
+            stabilization,
+            "reference_vortex_strength",
+            None,
+        )
+        reference_lengths = getattr(
+            stabilization,
+            "reference_lengths",
+            None,
+        )
+
+        if solver.particles.n_particles_total:
+            solver.remove_all_particles()
+
+        if (
+            stabilization is not None
+            and reference_vortex_strength is not None
+            and reference_lengths is not None
+        ):
+            stabilization.reference_vortex_strength = reference_vortex_strength
+            stabilization.reference_lengths = reference_lengths
+
+        _BackupIO._load_numerical_data(solver, path)
+        if time_step_size is not None:
+            solver.time_step_size = float(time_step_size)
+            solver._restart_details = {
+                "kind": "explicit_changed_time_step_continuation",
+                "source_checkpoint": str(Path(path).resolve()),
+                "source": {
+                    "accepted_step": source_step,
+                    "accepted_time": source_time,
+                    "time_step_size": source_time_step_size,
+                },
+                "continuation": {
+                    "requested_time_step_size": float(time_step_size),
+                    "accepted_step": int(solver.step),
+                    "accepted_time": float(solver.time),
+                },
+            }
+        else:
+            solver._restart_details = None
+        if configuration_changes:
+            source_information = solver._restart_details or {
+                "kind": "explicit_changed_configuration_continuation",
+                "source_checkpoint": str(Path(path).resolve()),
+                "source": {
+                    "accepted_step": source_step,
+                    "accepted_time": source_time,
+                    "time_step_size": source_time_step_size,
+                },
+                "continuation": {
+                    "accepted_step": int(solver.step),
+                    "accepted_time": float(solver.time),
+                },
+            }
+            source_information["configuration_changes"] = configuration_changes
+            solver._restart_details = source_information
+
+    @staticmethod
+    def save(solver: VPMSolver, path: str | Path) -> Path:
+        """Atomically write the restart state of ``solver`` to the HDF5 file ``path``."""
+        destination = Path(path)
+        with atomic_path(destination) as temporary:
+            _BackupIO._write_numerical_data(solver, str(temporary), float(solver.time))
+        solver.logger.section(
+            "backup written",
+            ("step", f"{solver.step:,}"),
+            ("time", f"{solver.time:.6e}", "s"),
+            ("particles", f"{solver.particles.n_particles_total:,}"),
+            ("path", str(destination)),
+        )
+        return destination
+
+    @staticmethod
+    def _write_optional_particle_fields(
+        particles_group: h5py.Group,
+        solver: VPMSolver,
+        n_particles_total: int,
+        restart_dtype: np.dtype,
+    ) -> None:
+        stabilization = _stabilization(solver)
+        reference_vortex_strength = getattr(
+            stabilization,
+            "reference_vortex_strength",
+            None,
+        )
+        reference_lengths = getattr(
+            stabilization,
+            "reference_lengths",
+            None,
+        )
+        if (
+            reference_vortex_strength is not None
+            and reference_lengths is not None
+            and len(reference_vortex_strength) == n_particles_total
+            and len(reference_lengths) == n_particles_total
+        ):
+            particles_group.create_dataset(
+                "filament_reference_vortex_strength",
+                data=_cast_for_restart(reference_vortex_strength, restart_dtype),
+                **_COMPRESSION,
+            )
+            particles_group.create_dataset(
+                "filament_reference_length",
+                data=_cast_for_restart(reference_lengths, restart_dtype),
+                **_COMPRESSION,
+            )
+
+        particles_group.create_dataset(
+            "zone_id",
+            data=solver.particles.zone_id_cpu(),
+            **_COMPRESSION,
+        )
+
+    @staticmethod
+    def _write_numerical_data(
+        solver: VPMSolver,
+        hdf5_file: str,
+        time: float,
+    ) -> None:
+        """Write standard solver and particle state."""
+        restart_dtype = _restart_dtype(solver)
+        with h5py.File(hdf5_file, "w") as file:
+            solver_group = file.create_group("solver")
+            solver_group.attrs["format_version"] = _BACKUP_FORMAT_VERSION
+            configuration = _numerical_configuration(solver)
+            solver_group.attrs["configuration"] = canonical_json(configuration)
+            solver_group.attrs["configuration_sha256"] = configuration_digest(configuration)
+            solver_group.attrs["freestream_velocity"] = np.asarray(
+                solver.freestream_velocity,
+                dtype=restart_dtype,
+            )
+            solver_group.attrs["time"] = time
+            solver_group.attrs["step"] = int(solver.step)
+            solver_group.attrs["time_step_size"] = float(solver.time_step_size)
+            solver_group.attrs["n_steps_since_dvh_diffusion"] = int(
+                solver._n_steps_since_dvh_diffusion
+            )
+            solver_group.attrs["n_particles_total"] = int(solver.particles.n_particles_total)
+
+            stabilization = _stabilization(solver)
+            for name, value in getattr(
+                stabilization,
+                "diagnostics",
+                {},
+            ).items():
+                if name not in _STABILIZATION_DIAGNOSTIC_NAMES:
+                    raise ValueError(f"Unknown stabilization diagnostic {name!r}")
+                solver_group.attrs[name] = value
+
+            # A growth limit compares each accepted state with the previous one.
+            metrics = solver._accepted_state_metrics
+            if metrics is not None:
+                metrics_group = solver_group.create_group("accepted_state_metrics")
+                for field in fields(ParticleStateMetrics):
+                    metrics_group.attrs[field.name] = getattr(metrics, field.name)
+            solver.field_diagnostics.write_restart(solver_group.create_group("flow_integrals"))
+
+            vlm = getattr(solver, "vlm_solver", None)
+            if vlm is not None:
+                from ..vlm.restart import write_vlm_restart
+
+                write_vlm_restart(vlm, solver_group.create_group("vlm"))
+
+            particles_group = file.create_group("particles")
+            n_particles_total = int(solver.particles.n_particles_total)
+
+            for name in (
+                "position",
+                "velocity",
+                "vortex_strength",
+                "core_radius",
+                "particle_volume",
+                "kinematic_viscosity",
+                "eddy_viscosity",
+                "effective_viscosity",
+                "group_id",
+                "vorticity",
+            ):
+                particles_group.create_dataset(
+                    name,
+                    data=_cast_for_restart(
+                        getattr(solver.particles, f"{name}_cpu")(),
+                        restart_dtype,
+                    ),
+                    **_COMPRESSION,
+                )
+
+            _BackupIO._write_optional_particle_fields(
+                particles_group,
+                solver,
+                n_particles_total,
+                restart_dtype,
+            )
+
+    @staticmethod
+    def _load_auxiliary_particle_fields(
+        particles_group: h5py.Group,
+    ) -> dict[str, np.ndarray | None]:
+        """Load required auxiliary fields and optional filament refinement references."""
+        return {
+            "zone_id": _read_dataset(
+                particles_group,
+                "zone_id",
+            ),
+            "effective_viscosity": _read_dataset(
+                particles_group,
+                "effective_viscosity",
+            ),
+            "filament_reference_vortex_strength": _read_dataset(
+                particles_group,
+                "filament_reference_vortex_strength",
+                required=False,
+            ),
+            "filament_reference_length": _read_dataset(
+                particles_group,
+                "filament_reference_length",
+                required=False,
+            ),
+        }
+
+    @staticmethod
+    def _load_numerical_data(
+        solver: VPMSolver,
+        hdf5_file: str,
+    ) -> None:
+        """Load standard HDF5 state without reducing precision."""
+        with h5py.File(hdf5_file, "r") as file:
+            solver_group = file["solver"]
+            particles_group = file["particles"]
+
+            # Freestream is part of the advection state.  Restore it before any
+            # velocity-derived fields are refreshed below, including for an
+            # otherwise empty cloud.
+            solver.set_freestream_velocity(
+                np.asarray(
+                    _read_attribute(solver_group, "freestream_velocity"),
+                    dtype=_restart_dtype(solver),
+                )
+            )
+            solver.time = float(_read_attribute(solver_group, "time"))
+            solver.step = int(_read_attribute(solver_group, "step"))
+            solver.time_step_size = float(
+                _read_attribute(
+                    solver_group,
+                    "time_step_size",
+                )
+            )
+            solver._n_steps_since_dvh_diffusion = int(
+                _read_attribute(solver_group, "n_steps_since_dvh_diffusion")
+            )
+
+            stabilization = _stabilization(solver)
+            if stabilization is not None:
+                stabilization.restore_diagnostics(
+                    {
+                        name: (value.item() if hasattr(value, "item") else value)
+                        for name, value in solver_group.attrs.items()
+                        if name in _STABILIZATION_DIAGNOSTIC_NAMES
+                    }
+                )
+
+            solver._accepted_state_metrics = (
+                ParticleStateMetrics(
+                    **{
+                        field.name: solver_group["accepted_state_metrics"].attrs[field.name].item()
+                        for field in fields(ParticleStateMetrics)
+                    }
+                )
+                if "accepted_state_metrics" in solver_group
+                else None
+            )
+            solver.field_diagnostics.restore_restart(solver_group["flow_integrals"])
+
+            vlm = getattr(solver, "vlm_solver", None)
+            if vlm is not None:
+                from ..vlm.restart import restore_vlm_restart
+
+                restore_vlm_restart(vlm, solver_group["vlm"])
+
+            n_particles_total = _read_particle_count(solver_group)
+            if n_particles_total == 0:
+                if stabilization is not None:
+                    stabilization.reference_vortex_strength = _read_dataset(
+                        particles_group, "filament_reference_vortex_strength", required=False
+                    )
+                    stabilization.reference_lengths = _read_dataset(
+                        particles_group, "filament_reference_length", required=False
+                    )
+                return
+
+            position = _read_dataset(particles_group, "position")
+            velocity = _read_dataset(particles_group, "velocity")
+            vortex_strength = _read_dataset(
+                particles_group,
+                "vortex_strength",
+            )
+            core_radius = _read_dataset(
+                particles_group,
+                "core_radius",
+            )
+            particle_volume = _read_dataset(particles_group, "particle_volume")
+            kinematic_viscosity = _read_dataset(
+                particles_group,
+                "kinematic_viscosity",
+            )
+            eddy_viscosity = _read_dataset(
+                particles_group,
+                "eddy_viscosity",
+            )
+            group_id = _read_dataset(
+                particles_group,
+                "group_id",
+            )
+            vorticity = _read_dataset(
+                particles_group,
+                "vorticity",
+            )
+
+            auxiliary = _BackupIO._load_auxiliary_particle_fields(particles_group)
+
+            solver._loading_numerical_state = True
+            try:
+                solver.add_vortex_particles(
+                    position=position,
+                    velocity=velocity,
+                    vortex_strength=vortex_strength,
+                    core_radius=core_radius,
+                    particle_volume=particle_volume,
+                    kinematic_viscosity=kinematic_viscosity,
+                    eddy_viscosity=eddy_viscosity,
+                    group_id=group_id,
+                    zone_id=auxiliary["zone_id"],
+                )
+            finally:
+                solver._loading_numerical_state = False
+
+            solver.particles.set_field("vorticity", vorticity)
+            solver.stepper._update_velocity_and_gradients()
+            if auxiliary["effective_viscosity"] is not None:
+                solver.particles.set_field(
+                    "effective_viscosity",
+                    auxiliary["effective_viscosity"],
+                )
+
+            saved_reference_vortex_strength = auxiliary["filament_reference_vortex_strength"]
+            saved_reference_length = auxiliary["filament_reference_length"]
+            if (
+                stabilization is not None
+                and saved_reference_vortex_strength is not None
+                and saved_reference_length is not None
+            ):
+                stabilization.reference_vortex_strength = np.asarray(
+                    saved_reference_vortex_strength,
+                    dtype=np.float64,
+                )
+                stabilization.reference_lengths = np.asarray(
+                    saved_reference_length,
+                    dtype=np.float64,
+                )
+
+    @staticmethod
+    def _validate_hdf5_structure(
+        hdf5_file: str | Path,
+        *,
+        expected_float_dtype: np.dtype | None = None,
+        expected_configuration: dict[str, Any] | None = None,
+        allow_time_step_size_mismatch: bool = False,
+        allowed_config_differences: Collection[str] = (),
+        expected_config_differences: Mapping[str, tuple[object, object]] | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        """Validate a restart file before it is allowed to mutate a solver.
+
+        This is strict: a numerical restart must not silently
+        coerce precision, truncate identifiers, or proceed with non-physical
+        particle geometry.
+        """
+        path = str(hdf5_file)
+        configuration_changes: tuple[dict[str, Any], ...] = ()
+        if expected_configuration is None and (
+            allowed_config_differences or expected_config_differences
+        ):
+            raise ValueError("configuration permissions require a current numerical configuration")
+
+        def invalid(reason: str) -> NoReturn:
+            raise ValueError(f"Invalid VPM backup {path}: {reason}")
+
+        try:
+            with h5py.File(hdf5_file, "r") as file:
+                if set(file.keys()) != {"solver", "particles"}:
+                    invalid("top-level groups must be exactly {'solver', 'particles'}")
+
+                solver_group = file["solver"]
+                required_solver_attributes = {
+                    "format_version",
+                    "configuration",
+                    "configuration_sha256",
+                    "freestream_velocity",
+                    "time",
+                    "step",
+                    "time_step_size",
+                    "n_steps_since_dvh_diffusion",
+                    "n_particles_total",
+                }
+                required_solver_attributes.update(_STABILIZATION_DIAGNOSTIC_NAMES)
+                solver_attribute_names = set(solver_group.attrs.keys())
+                if not required_solver_attributes <= solver_attribute_names:
+                    missing = sorted(required_solver_attributes - solver_attribute_names)
+                    invalid(f"missing solver attributes: {', '.join(missing)}")
+                if not solver_attribute_names <= (
+                    required_solver_attributes | set(_STABILIZATION_DIAGNOSTIC_NAMES)
+                ):
+                    unknown = sorted(
+                        solver_attribute_names
+                        - required_solver_attributes
+                        - set(_STABILIZATION_DIAGNOSTIC_NAMES)
+                    )
+                    invalid(f"unknown solver attributes: {', '.join(unknown)}")
+                format_version = _attribute_text(solver_group.attrs.get("format_version", ""))
+                if format_version != _BACKUP_FORMAT_VERSION:
+                    invalid(
+                        "unsupported backup format version "
+                        f"{format_version!r}; expected {_BACKUP_FORMAT_VERSION!r}"
+                    )
+                if "flow_integrals" not in solver_group:
+                    invalid("missing the flow-integral restart state")
+                if set(solver_group.keys()) - {"accepted_state_metrics", "flow_integrals", "vlm"}:
+                    invalid("contains unknown solver datasets")
+                if "accepted_state_metrics" in solver_group and set(
+                    solver_group["accepted_state_metrics"].attrs.keys()
+                ) != {field.name for field in fields(ParticleStateMetrics)}:
+                    invalid("accepted-state metrics must hold every ParticleStateMetrics field")
+
+                configuration_text = _attribute_text(_read_attribute(solver_group, "configuration"))
+                configuration_hash = _attribute_text(
+                    _read_attribute(solver_group, "configuration_sha256")
+                )
+                try:
+                    stored_configuration = json.loads(configuration_text)
+                except json.JSONDecodeError as exc:
+                    invalid(f"numerical configuration is not valid JSON ({exc.msg})")
+                if not isinstance(stored_configuration, dict):
+                    invalid("numerical configuration must be a JSON object")
+                if configuration_hash != configuration_digest(stored_configuration):
+                    invalid("numerical configuration hash does not match its stored configuration")
+                if expected_configuration is not None:
+                    try:
+                        configuration_changes = validate_configuration_changes(
+                            expected_configuration,
+                            stored_configuration,
+                            allowed_config_differences=allowed_config_differences,
+                            expected_config_differences=expected_config_differences,
+                            allow_time_step_size_mismatch=allow_time_step_size_mismatch,
+                        )
+                    except (TypeError, ValueError) as exc:
+                        invalid(str(exc))
+
+                freestream_velocity = np.asarray(
+                    _read_attribute(solver_group, "freestream_velocity")
+                )
+                if (
+                    freestream_velocity.shape != (3,)
+                    or not np.issubdtype(freestream_velocity.dtype, np.floating)
+                    or not np.isfinite(freestream_velocity).all()
+                ):
+                    invalid(
+                        "freestream_velocity must be a finite floating-point vector of shape (3,)"
+                    )
+                if (
+                    expected_float_dtype is not None
+                    and np.dtype(freestream_velocity.dtype) != expected_float_dtype
+                ):
+                    invalid(
+                        "freestream_velocity has dtype "
+                        f"{freestream_velocity.dtype}; expected solver compute dtype "
+                        f"{expected_float_dtype}"
+                    )
+
+                for name in ("time", "time_step_size"):
+                    value = _read_attribute(solver_group, name)
+                    if not np.isscalar(value) or not np.isfinite(value):
+                        invalid(f"solver attribute {name!r} must be finite")
+                if float(_read_attribute(solver_group, "time_step_size")) <= 0.0:
+                    invalid("solver attribute 'time_step_size' must be positive")
+                for name in (
+                    "step",
+                    "n_steps_since_dvh_diffusion",
+                    "n_particles_total",
+                ):
+                    value = _read_attribute(solver_group, name)
+                    if not isinstance(value, int | np.integer) or int(value) < 0:
+                        invalid(f"solver attribute {name!r} must be a non-negative integer")
+
+                n_particles_total = _read_particle_count(solver_group)
+                particles_group = file["particles"]
+
+                required = {
+                    "position",
+                    "velocity",
+                    "vortex_strength",
+                    "core_radius",
+                    "particle_volume",
+                    "kinematic_viscosity",
+                    "eddy_viscosity",
+                    "group_id",
+                    "vorticity",
+                    "effective_viscosity",
+                    "zone_id",
+                }
+                optional = {
+                    "filament_reference_vortex_strength",
+                    "filament_reference_length",
+                }
+                particle_field_names = set(particles_group.keys())
+                if not required <= particle_field_names:
+                    missing = sorted(required - particle_field_names)
+                    invalid(f"missing particle fields: {', '.join(missing)}")
+                if not particle_field_names <= required | optional:
+                    unknown = sorted(particle_field_names - required - optional)
+                    invalid(f"unknown particle fields: {', '.join(unknown)}")
+                filament_fields = {
+                    "filament_reference_vortex_strength",
+                    "filament_reference_length",
+                }
+                if len(particle_field_names & filament_fields) == 1:
+                    invalid("filament refinement reference fields must be stored together")
+                refinement = stored_configuration.get("stabilization", {}).get(
+                    "filament_refinement", {}
+                )
+                if (
+                    n_particles_total > 0
+                    and refinement.get("interval_steps", 0) > 0
+                    and not filament_fields <= particle_field_names
+                ):
+                    invalid("enabled filament refinement requires its refinement reference fields")
+                vector_fields = (
+                    "position",
+                    "velocity",
+                    "vortex_strength",
+                    "vorticity",
+                )
+                scalar_fields = (
+                    "core_radius",
+                    "particle_volume",
+                    "kinematic_viscosity",
+                    "eddy_viscosity",
+                    "group_id",
+                    "zone_id",
+                    "effective_viscosity",
+                )
+                if any(
+                    particles_group[name].shape != (n_particles_total, 3) for name in vector_fields
+                ):
+                    invalid("vector particle fields must have shape (n_particles_total, 3)")
+                if any(
+                    particles_group[name].shape != (n_particles_total,) for name in scalar_fields
+                ):
+                    invalid("scalar particle fields must have shape (n_particles_total,)")
+
+                if filament_fields <= particle_field_names:
+                    if particles_group["filament_reference_vortex_strength"].shape != (
+                        n_particles_total,
+                    ):
+                        invalid(
+                            "filament_reference_vortex_strength must have shape (n_particles_total,)"
+                        )
+                    if particles_group["filament_reference_length"].shape != (n_particles_total,):
+                        invalid("filament_reference_length must have shape (n_particles_total,)")
+
+                floating_fields = vector_fields + (
+                    "core_radius",
+                    "particle_volume",
+                    "kinematic_viscosity",
+                    "eddy_viscosity",
+                    "effective_viscosity",
+                )
+                if filament_fields <= particle_field_names:
+                    floating_fields += tuple(sorted(filament_fields))
+                for name in floating_fields:
+                    dataset = particles_group[name]
+                    if not np.issubdtype(dataset.dtype, np.floating):
+                        invalid(f"particle field {name!r} must use a floating-point dtype")
+                    if (
+                        expected_float_dtype is not None
+                        and np.dtype(dataset.dtype) != expected_float_dtype
+                    ):
+                        invalid(
+                            f"particle field {name!r} has dtype {dataset.dtype}; "
+                            f"expected solver compute dtype {expected_float_dtype}"
+                        )
+                    if not np.isfinite(dataset[:]).all():
+                        invalid(f"particle field {name!r} contains non-finite values")
+
+                for name in ("group_id", "zone_id"):
+                    if not np.issubdtype(particles_group[name].dtype, np.integer):
+                        invalid(f"particle field {name!r} must use an integral dtype")
+
+                if np.any(particles_group["core_radius"][:] <= 0.0):
+                    invalid("particle field 'core_radius' must be strictly positive")
+                if np.any(particles_group["particle_volume"][:] <= 0.0):
+                    invalid("particle field 'particle_volume' must be strictly positive")
+        except OSError as exc:
+            invalid(f"cannot read HDF5 file ({exc})")
+        return configuration_changes

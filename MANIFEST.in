@@ -1,3 +1,8 @@
-include OpenONDA/solvers/FVM/fvmModule.so
-include OpenONDA/solvers/VPM/fvmModule
-recursive-include OpenONDA/utilities *
+include README.md
+include LICENSE
+include CITATION.cff
+include pyproject.toml
+include install.py
+recursive-include openonda *.py *.md *.json *.ttf py.typed
+
+global-exclude .DS_Store *.py[cod] *.so

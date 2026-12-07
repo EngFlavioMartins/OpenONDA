@@ -1,0 +1,6 @@
+quantity,value,uncertainty,conditions,source,location,access
+mean thrust coefficient,-0.1419,,"case C090: NACA 0012, Re = Uc/nu = 1000; h = h0 cos(2 pi f t), h0 = c; theta = theta_m + theta0 cos(2 pi f t + phi), theta_m = 20 deg, theta0 = 30 deg, phi = 90 deg, pivot c/4; k = 2 pi f c / U = 1.41; c_t = -2 F_x / (rho U^2 c); 2D immersed-boundary DNS, 128 points per chord; flow periodic over two motion periods",Moriche et al. (2017),"J. Fluid Mech. 828, 395-423, doi:10.1017/jfm.2017.508 (arXiv:1707.07440), Table 1",read-directly (table)
+rms thrust coefficient,0.9511,,"as above; rms of the fluctuation about the mean (standard deviation, eq. 8), over T_av = 2T",Moriche et al. (2017),"J. Fluid Mech. 828, 395-423, Table 1",read-directly (table)
+mean lift coefficient,2.7850,,"as above; c_l = 2 F_z / (rho U^2 c), F_z normal to the free stream; mean over T_av = 2T",Moriche et al. (2017),"J. Fluid Mech. 828, 395-423, Table 1",read-directly (table)
+rms lift coefficient,2.9327,,"as above; rms of the fluctuation about the mean (standard deviation, eq. 8), over T_av = 2T",Moriche et al. (2017),"J. Fluid Mech. 828, 395-423, Table 1",read-directly (table)
+propulsive efficiency,0,,as above; no thrust on average,Moriche et al. (2017),"J. Fluid Mech. 828, 395-423, Table 1",read-directly (table)

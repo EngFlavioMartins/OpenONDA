@@ -1,0 +1,193 @@
+{
+  "runs": {
+    "collision_dns": {
+      "stop_time": 7.0,
+      "energy_ratio_at_compare_time": 0.8481004550478503,
+      "compare_time": 7.0,
+      "lowest_energy_time": 7.0,
+      "lowest_energy": 1.925809786540802,
+      "stop_energy": 1.925809786540802
+    },
+    "collision_les": {
+      "stop_time": 8.0,
+      "energy_ratio_at_compare_time": 0.706894992226805,
+      "compare_time": 7.0,
+      "lowest_energy_time": 8.0,
+      "lowest_energy": 1.2682215625582378,
+      "stop_energy": 1.2682215625582378
+    },
+    "collision_les_cusp": {
+      "stop_time": 7.0,
+      "energy_ratio_at_compare_time": 0.8329808145546553,
+      "compare_time": 7.0,
+      "lowest_energy_time": 7.0,
+      "lowest_energy": 1.8914771182142291,
+      "stop_energy": 1.8914771182142291
+    },
+    "leapfrog_dns": {
+      "stop_time": 16.5,
+      "energy_ratio_at_compare_time": 0.7916016152744725,
+      "compare_time": 16.5,
+      "lowest_energy_time": 16.5,
+      "lowest_energy": 2.164949801038141,
+      "stop_energy": 2.164949801038141
+    },
+    "leapfrog_les": {
+      "stop_time": 20.0,
+      "energy_ratio_at_compare_time": 0.811321870561013,
+      "compare_time": 16.5,
+      "lowest_energy_time": 20.0,
+      "lowest_energy": 1.8484221212952376,
+      "stop_energy": 1.8484221212952376
+    },
+    "leapfrog_les_cusp": {
+      "stop_time": 16.5,
+      "energy_ratio_at_compare_time": 0.7884888665446754,
+      "compare_time": 16.5,
+      "lowest_energy_time": 16.5,
+      "lowest_energy": 2.156436750264591,
+      "stop_energy": 2.156436750264591
+    }
+  },
+  "spectra": {
+    "collision_dns": {
+      "E_peak": 0.12525917127643907,
+      "E_at_k10": {
+        "k": 10.471975346168598,
+        "E": 0.1139077885088146
+      },
+      "E_at_k120": {
+        "k": 120.42771648093888,
+        "E": 3.638795786019958e-07
+      }
+    },
+    "collision_les": {
+      "E_peak": 0.11381438617796186,
+      "E_at_k10": {
+        "k": 10.471975346168598,
+        "E": 0.11190892078149714
+      },
+      "E_at_k120": {
+        "k": 120.42771648093888,
+        "E": 1.217452537171616e-09
+      }
+    },
+    "collision_les_cusp": {
+      "E_peak": 0.12418076630870901,
+      "E_at_k10": {
+        "k": 10.471975346168598,
+        "E": 0.11253591825601057
+      },
+      "E_at_k120": {
+        "k": 120.42771648093888,
+        "E": 1.6414953131129519e-07
+      }
+    },
+    "leapfrog_dns": {
+      "E_peak": 0.7494118203533479,
+      "E_at_k10": {
+        "k": 9.599310733987883,
+        "E": 0.04845780114551216
+      },
+      "E_at_k120": {
+        "k": 120.42771648093888,
+        "E": 1.4054468766035392e-08
+      }
+    },
+    "leapfrog_les": {
+      "E_peak": 0.8014269316974827,
+      "E_at_k10": {
+        "k": 10.471975346168598,
+        "E": 0.0264745020092666
+      },
+      "E_at_k120": {
+        "k": 120.42771648093888,
+        "E": 3.9820604771956314e-10
+      }
+    },
+    "leapfrog_les_cusp": {
+      "E_peak": 0.7515281346244633,
+      "E_at_k10": {
+        "k": 9.599310733987883,
+        "E": 0.048365049163892455
+      },
+      "E_at_k120": {
+        "k": 120.42771648093888,
+        "E": 7.816178784823508e-09
+      }
+    }
+  },
+  "closures": {
+    "collision_les": {
+      "time": 6.5,
+      "nu_t_over_nu_below_k30": [
+        5.292750121435232,
+        235.62712260358634
+      ],
+      "nu_t_over_nu_at_cutoff": 1.831782729344774
+    },
+    "collision_les_cusp": {
+      "time": 6.5,
+      "nu_t_over_nu_below_k30": [
+        0.5022867419124168,
+        0.7385475092126584
+      ],
+      "nu_t_over_nu_at_cutoff": 1.508920388747927,
+      "plateau_nu_t_over_nu": 0.5035861751528568,
+      "k_shape": 120.53457337222633,
+      "shape_measured": 2.429574565921931,
+      "shape_chollet_lesieur": 2.463849502126413
+    },
+    "leapfrog_les": {
+      "time": 16.0,
+      "nu_t_over_nu_below_k30": [
+        2.3195061191554767,
+        5.649255483109267
+      ],
+      "nu_t_over_nu_at_cutoff": 2.4207411528699008
+    },
+    "leapfrog_les_cusp": {
+      "time": 16.0,
+      "nu_t_over_nu_below_k30": [
+        0.5146179526650793,
+        0.7556133874736976
+      ],
+      "nu_t_over_nu_at_cutoff": 1.3780285789289117,
+      "plateau_nu_t_over_nu": 0.5283419055404357,
+      "k_shape": 120.42771648093888,
+      "shape_measured": 2.415332313317322,
+      "shape_chollet_lesieur": 2.4597521351969305
+    }
+  },
+  "cusp_sink": {
+    "collision_les_cusp": [
+      {
+        "time": 7.0,
+        "subgrid_dissipation": 0.14334597684882464,
+        "molecular_dissipation": 0.04098034334590048,
+        "cutoff_energy_spectrum": 2.802717152209736e-05
+      },
+      {
+        "time": 7.0,
+        "subgrid_dissipation": 0.14334597684882464,
+        "molecular_dissipation": 0.04098034334590048,
+        "cutoff_energy_spectrum": 2.802717152209736e-05
+      }
+    ],
+    "leapfrog_les_cusp": [
+      {
+        "time": 16.5,
+        "subgrid_dissipation": 0.004655983050664264,
+        "molecular_dissipation": 0.007240777900725667,
+        "cutoff_energy_spectrum": 1.220607671452198e-06
+      },
+      {
+        "time": 16.5,
+        "subgrid_dissipation": 0.004655983050664264,
+        "molecular_dissipation": 0.007240777900725667,
+        "cutoff_energy_spectrum": 1.220607671452198e-06
+      }
+    ]
+  },
+  "energy_creation": []
+}

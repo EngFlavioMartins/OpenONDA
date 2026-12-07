@@ -1,0 +1,1767 @@
+"""Incompressible finite-volume solver."""
+
+from collections.abc import Iterable, Sequence
+from contextlib import suppress
+from dataclasses import replace
+import gc
+import math
+from pathlib import Path
+import sys
+from types import TracebackType
+from typing import Any
+
+import numpy as np
+
+from openonda.core import log_style
+from openonda.core.clock import time_tolerance
+from openonda.core.digest import configuration_digest
+from openonda.core.errors import NonFiniteSolutionError
+from openonda.core.output_events import OutputEvent
+from openonda.core.parallel import collective_phase
+from openonda.core.profiling import Profiler, Stopwatch
+from openonda.core.restart import reset_run_outputs, select_backup
+from openonda.core.solution_layout import (
+    component_directory,
+    fvm_backup_files,
+)
+from openonda.core.status import RunStatus
+from openonda.runtime import RunConfig
+
+from ..assemble import convection
+from ..assemble.matrix_assembly import prepare_matrix_assembly
+from ..config.case import FVMCase
+from ..config.configuration import FVMConfiguration
+from ..coupling import CouplerInterfaceMixin
+from ..diagnostics import fields as diagnostics
+from ..diagnostics.step import StepDiagnostics, build_step_diagnostics
+from ..fields import gradients
+from ..fields.boundary_values import update_scalar_boundaries, update_velocity_boundaries
+from ..fields.gradients import compute_lsq_geometry
+from ..io import analysis, solver_io
+from ..io import backup as backup_io
+from ..io import logging as step_log
+from ..io import partitioned as partitioned_io
+from ..io.backup import mesh_digest
+from ..mesh import geometry
+from ..mesh.construction import build_or_load_mesh, save_mesh
+from ..mesh.coupled import configure_cyclic_boundaries
+from ..mesh.progress import mesh_stage, mesher_log_session
+from ..mesh.topology import MeshTopology
+from ..mesh.validation import enforce_quality_thresholds, validate_geometry, validate_topology
+from ..motion.rigid import RigidMeshMotion
+from ..sampling.executor import execute_samplers
+from ..schemes import validate_boundary_conditions
+from ..solve import pimple_solver
+from ..turbulence import create_model
+from .distribution import distribute_mesh
+from .parallel import ParallelContext
+from .state import FieldState
+from .time_step import (
+    MAXIMUM_STEP_RATIO,
+    event_aligned_time_step_size,
+    maximum_courant_time_step_size,
+)
+
+
+class AcceptanceLimitError(RuntimeError):
+    """A candidate FVM step exceeded a configured :class:`RunAcceptanceLimits` threshold."""
+
+
+def _solver_owned_mesh(mesh_data: dict[str, Any]) -> dict[str, Any]:
+    """Return ``mesh_data`` with its own mapping and its own vertex coordinates.
+
+    The solver adds entries to its mesh and a moving mesh rewrites the vertex
+    coordinates in place. A mesh mapping held by the case, or returned again by
+    its mesher, keeps the constructed coordinates, so a second solver of the
+    same case starts from the constructed mesh.
+    """
+    owned = dict(mesh_data)
+    owned["vertex_position"] = np.array(mesh_data["vertex_position"])
+    visualization = mesh_data.get("_visualization_mesh")
+    if visualization is not None:
+        owned["_visualization_mesh"] = {
+            **visualization,
+            "vertex_position": np.array(visualization["vertex_position"]),
+        }
+    return owned
+
+
+def _initial_velocity_field(
+    configuration: FVMConfiguration, n_total: int, mesh_data: dict
+) -> np.ndarray:
+    """Return the initial velocity of every cell and boundary ghost, shape ``(n_total, 3)``."""
+    initial = np.asarray(configuration.initial_conditions.velocity, dtype=np.float64)
+    if initial.shape == (3,):
+        return np.tile(initial, (n_total, 1))
+    if initial.shape == (mesh_data["n_cells"], 3):
+        result = np.zeros((n_total, 3), dtype=np.float64)
+        result[: mesh_data["n_cells"]] = initial
+        return result
+    raise ValueError(
+        f"InitialFields.velocity must have shape (3,) or ({mesh_data['n_cells']}, 3); "
+        f"got {initial.shape}"
+    )
+
+
+class FVMSolver(CouplerInterfaceMixin):
+    """Constant-density, incompressible finite-volume solver.
+
+    The solver constructs the face-based mesh of an :class:`FVMCase`, computes
+    its geometry, reconstructs boundary ghost cells, assembles the selected
+    SIMPLE, PISO or PIMPLE equations and owns the accepted physical clock and
+    time history. Numerical kernels may replace arrays internally; the public
+    :attr:`state` view is republished so the primary fields stay synchronized.
+
+    Attributes
+    ----------
+    case : FVMCase
+        Case definition.
+    case_dir, solution_dir, samples_dir : pathlib.Path
+        Case root and its output directories.
+    mesh_data : dict[str, object]
+        Native connectivity, patch ranges, owner/neighbour indices and counts.
+    geo_data : dict[str, numpy.ndarray]
+        Cell centres, volumes, face areas, interpolation weights and wall
+        distances in m, m² and m³.
+    velocity : numpy.ndarray
+        Cell-centred velocity in m/s, including boundary ghosts.
+    kinematic_pressure : numpy.ndarray
+        ``p/rho`` in m²/s², including boundary ghosts.
+    volumetric_face_flux : numpy.ndarray
+        ``phi = U_f · S_f`` in m³/s, positive from owner to neighbour.
+    time, time_step_size : float
+        Accepted physical time and selected time-step size in s.
+    step : int
+        Number of accepted time steps.
+    state : FieldState
+        Synchronized view of the three primary fields.
+    auto_write : bool
+        Write the scheduled visualization frames; ``False`` runs without them.
+
+    Notes
+    -----
+    Use :meth:`run` for the complete run, or :meth:`advance` (or
+    :meth:`solve_step` followed by :meth:`accept_step`) for interactive and
+    coupled stepping. The solver is a context manager. A
+    :class:`~openonda.fvm.motion.MeshMotion` in the case moves the whole mesh
+    rigidly (arbitrary Lagrangian-Eulerian form); see :attr:`mesh_motion`.
+    """
+
+    @property
+    def topology(self) -> "MeshTopology":
+        """Return the cell-face connectivity of the mesh, built on first use.
+
+        Returns
+        -------
+        MeshTopology
+            Owner/neighbour, patch, and cell-face connectivity without copying
+            the native mesh arrays. The view is cached for this solver.
+        """
+        if self._topology is None:
+            self._topology = MeshTopology.from_mesh_data(self.mesh_data)
+        return self._topology
+
+    @property
+    def geometry(self) -> geometry.MeshGeometry:
+        """Return the lazily constructed read-only geometry facade.
+
+        Returns
+        -------
+        MeshGeometry
+            Cell/face centres, areas, volumes, interpolation weights, wall
+            distances, and optional least-squares conditioning. Arrays use SI
+            units and may share memory with ``geo_data``; write through the
+            facade is prohibited.
+        """
+        if self._geometry is None:
+            self._geometry = geometry.MeshGeometry.from_data(self.mesh_data, self.geo_data)
+        return self._geometry
+
+    def _invalidate_derived_fields(self) -> None:
+        """Clear cached fields derived from the current primary solution.
+
+        The cache contains quantities such as the velocity gradient, vorticity,
+        and Courant number. It is invalid after any velocity, pressure, flux,
+        mesh, or time-step mutation; the next accessor recomputes only what is
+        requested. This operation changes cache state but not the primary
+        numerical arrays.
+        """
+        self._derived_fields.clear()
+
+    def _publish_state(self) -> FieldState:
+        """Publish the live arrays through one synchronized :class:`FieldState`.
+
+        Numerical kernels are allowed to return replacement arrays.  This
+        helper makes the state object and the solver attributes point at the
+        same contiguous arrays after every such boundary, while preserving an
+        already-issued state object reference for interactive callers.
+        """
+        published = FieldState(
+            self.velocity,
+            self.kinematic_pressure,
+            self.volumetric_face_flux,
+        )
+        current = self.state
+        if current is None:
+            self.state = published
+        else:
+            current.velocity = published.velocity
+            current.kinematic_pressure = published.kinematic_pressure
+            current.volumetric_face_flux = published.volumetric_face_flux
+            self.state = current
+        self.velocity = self.state.velocity
+        self.kinematic_pressure = self.state.kinematic_pressure
+        self.volumetric_face_flux = self.state.volumetric_face_flux
+        self._state_revision += 1
+        return self.state
+
+    def _velocity_gradient(self) -> np.ndarray:
+        """Return the cached gradient for the current solved field state."""
+        gradient = self._derived_fields.get("velocity_gradient")
+        if gradient is None:
+            gradient = gradients.gradient(self.velocity, self.mesh_data, self.geo_data)
+            self._derived_fields["velocity_gradient"] = gradient
+        return gradient
+
+    def _courant_field(self, time_step_size: float) -> np.ndarray:
+        """Return the cached cell-local Courant field for one ``dt``.
+
+        Parameters
+        ----------
+        time_step_size : float
+            Candidate physical time step in seconds used with the current
+            face fluxes and cell volumes.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_cells,)
+            Dimensionless local Courant numbers. The result is cached by
+            ``dt`` and is recomputed after derived-field invalidation.
+        """
+        key = ("courant", float(time_step_size))
+        courant = self._derived_fields.get(key)
+        if courant is None:
+            # On a moving mesh the transport Courant number uses the flux
+            # relative to the moving faces.
+            courant = diagnostics.compute_courant_number(
+                self.volumetric_face_flux
+                if self.mesh_motion is None
+                else self.volumetric_face_flux - self.mesh_motion.mesh_face_flux,
+                time_step_size,
+                self.mesh_data,
+                self.geo_data,
+            )
+            self._derived_fields[key] = courant
+        return courant
+
+    def _vorticity_field(self) -> np.ndarray:
+        """Return the cached cell-centred curl of the current velocity.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_cells, 3)
+            Vorticity in 1/s using the configured gradient convention. The
+            result is a derived cache entry and does not mutate the velocity.
+        """
+        vorticity = self._derived_fields.get("vorticity")
+        if vorticity is None:
+            vorticity = diagnostics.compute_vorticity(
+                self.velocity,
+                self.mesh_data,
+                self.geo_data,
+                gradient=self._velocity_gradient(),
+            )
+            self._derived_fields["vorticity"] = vorticity
+        return vorticity
+
+    def __init__(self, case: FVMCase) -> None:
+        """Construct the mesh, geometry, fields and algorithm of ``case``.
+
+        Parameters
+        ----------
+        case : FVMCase
+            Case definition. Under MPI every rank constructs the solver with
+            the same case.
+
+        Raises
+        ------
+        TypeError, ValueError, RuntimeError, FileNotFoundError
+            If the case, mesh topology or geometry, an optional dependency or
+            the parallel execution settings are invalid.
+
+        Notes
+        -----
+        Construction creates ``solution/``, stores a generated mesh as
+        ``assets/<name>_mesh.npz`` and writes ``solution/fvm_metadata.json``.
+        It does not advance ``time`` or ``step``.
+        """
+        if not isinstance(case, FVMCase):
+            raise TypeError("FVMSolver requires an FVMCase")
+        self.case = case
+        configuration = FVMConfiguration.from_case(case)
+        self._configuration = configuration
+        numerics = configuration.numerics
+        RunConfig(cpu_cores=case.cores, parallel_mode="mpi").ensure_runtime(sys.argv[0])
+        initialization = Stopwatch()
+        self.case_dir = case.directory.resolve()
+        self.solution_dir = case.solution_directory.resolve()
+        self.samples_dir = case.samples_directory.resolve()
+        mesh_data = self._construct_mesh()
+
+        # Runtime coupling may override the molecular viscosity of later
+        # equations; the case value stays unchanged.
+        self._kinematic_viscosity = float(numerics.transport.kinematic_viscosity)
+        self.state: FieldState | None = None
+        self._state_revision = 0
+        self._derived_fields: dict[object, np.ndarray] = {}
+        self._samplers = configuration.samplers
+        self.solution_dir.mkdir(parents=True, exist_ok=True)
+        if self._samplers:
+            self.samples_dir.mkdir(parents=True, exist_ok=True)
+        # Heterogeneous mesh metadata: arrays, counts, patch dictionaries and
+        # parallel objects.
+        self.mesh_data: Any
+        self.geo_data: Any
+        self.auto_write = True
+        self.parallel = ParallelContext.create(numerics.execution)
+        self.logger = log_style.StepLog(
+            "FVM",
+            self.solution_dir / "fvm.log",
+            configuration.logging.schedule,
+            enabled=self.parallel.is_root,
+            console=configuration.logging.console,
+            debug=configuration.logging.mode == "debug",
+        )
+        self.profiler = Profiler(
+            enabled=configuration.logging.detailed_timing,
+            parallel=self.parallel,
+            output_path=self.solution_dir / "performance.jsonl",
+        )
+        if configuration.numerics.execution.linear_backend == "petsc":
+            methods = {
+                "momentum": configuration.numerics.linear.linear_solver,
+                "pressure": configuration.numerics.linear.pressure_solver
+                or configuration.numerics.linear.linear_solver,
+            }
+            invalid = {
+                name: value for name, value in methods.items() if value not in {"bicgstab", "amg"}
+            }
+            if invalid:
+                raise ValueError(
+                    "PETSc execution requires iterative momentum/pressure methods "
+                    f"(bicgstab, or pressure AMG); got {invalid!r}. Distributed "
+                    "direct factorization is not assumed."
+                )
+
+        if (
+            configuration.numerics.linear.pressure_nullspace_method == "petsc"
+            and configuration.numerics.execution.linear_backend != "petsc"
+        ):
+            raise ValueError(
+                "pressure_nullspace_method='petsc' requires execution.linear_backend='petsc'"
+            )
+        if (
+            self.parallel.is_partitioned
+            and configuration.numerics.linear.pressure_nullspace_method == "reference"
+        ):
+            raise ValueError(
+                "petsc_partitioned requires pressure_nullspace_method='auto' or 'petsc'; "
+                "a rank-local reference row is not a valid global pressure constraint"
+            )
+        self.logger.report(log_style.run_header("FVM", "f64"))
+
+        self._topology = None
+        self._geometry = None
+        gs = configuration.numerics.schemes.gradient_scheme
+        if self.parallel.is_partitioned:
+            self.mesh_data, self.geo_data, self.mesh_quality, self.parallel = distribute_mesh(
+                self.parallel, mesh_data, configuration
+            )
+            # Partitioning is the last consumer of the global mesh. Release it
+            # before LSQ, matrix, and field storage is allocated for rank zero;
+            # otherwise peak RAM includes both the complete mesh and the fully
+            # initialized local solver.
+            mesh_data = None
+            gc.collect()
+        else:
+            self.mesh_data = mesh_data
+            validate_topology(self.mesh_data)
+            self.geo_data = geometry.compute_mesh_geometry(
+                self.mesh_data,
+                gradient_scheme=gs,
+                compute_lsq=False,
+            )
+
+        # Boundary configuration precedes immutable backend views because coupled
+        # patches augment the operator topology and periodic geometry.
+        self.boundaries = self.mesh_data["boundary"]
+        self._setup_boundary_conditions()
+        validate_boundary_conditions(self.boundaries)
+        configure_cyclic_boundaries(self.mesh_data, self.geo_data)
+        if gs == "lsq" and np.any(self.mesh_data["boundary_neighbour_cell"] >= 0):
+            self.geo_data.update(compute_lsq_geometry(self.mesh_data, self.geo_data))
+
+        # LSQ must be built after periodic topology is installed.  Non-cyclic
+        # meshes also reach this point exactly once, rather than during base
+        # geometry and again after boundary setup.
+        if gs == "lsq" and "least_squares_normal_matrix_inverse" not in self.geo_data:
+            self.geo_data.update(compute_lsq_geometry(self.mesh_data, self.geo_data))
+
+        self.mesh_quality = validate_geometry(self.mesh_data, self.geo_data)
+        enforce_quality_thresholds(self.mesh_quality, configuration.mesh_quality)
+
+        prepare_matrix_assembly(self.mesh_data)
+
+        self._initialize_fields()
+        self.state = FieldState(self.velocity, self.kinematic_pressure, self.volumetric_face_flux)
+        self._initialize_algorithm()
+        self._initialize_turbulence()
+        self._initialize_mesh_motion()
+        # The digests that tie a backup to this mesh and case never change
+        # during a run; every save and load reads them from here.
+        self._configuration_sha256 = configuration_digest(configuration.restart_configuration())
+        self._mesh_sha256 = (
+            self.mesh_data["global_mesh_hash"]
+            if self.parallel.is_partitioned
+            else mesh_digest(self.mesh_data)
+        )
+
+        # Final housekeeping
+        self.io = solver_io.SolverIO(self)
+        self.max_courant_number = 0.0
+        # Coupling / driver-split state
+        self._outer_boundary_patch_ids_by_rank: dict[str, Any] = {}
+        self._coupling_cell_ids_by_rank: dict[str, Any] = {}
+        self._n_committed_time_steps = 0  # number of committed time steps (BDF2 startup check)
+        self._accepted_time_step_size = self.time_step_size
+        self._previous_time_step_size = self.time_step_size
+        # Maximum-Courant estimate before event alignment. Growth starts from
+        # it, not from a step shortened to land on an output time.
+        self._courant_time_step_size = self.time_step_size
+        self._selected_courant_time_step_size: float | None = None
+        # Exact event or end time reached by the selected step, if any.
+        self._selected_landing_time: float | None = None
+        self.last_diagnostics = None
+        self._last_backup_state: tuple[int, float, int] | None = None
+        self._restart_loaded = False
+        self._velocity_boundary_values: dict[int, np.ndarray] = {}
+        self._step_phase = "accepted"
+        self._pending_step_size: float | None = None
+        self._pending_acceptance_counters: dict[str, int] | None = None
+        self._evolution_failure: BaseException | None = None
+        self._closed = False
+        self._run_started = False
+        self.run_status = RunStatus.not_started
+        self.run_failure: BaseException | None = None
+        self._n_consecutive_accepted_steps = {
+            "max_continuity_error": 0,
+            "max_equation_residual": 0,
+            "max_courant_number": 0,
+            "max_velocity_magnitude": 0,
+        }
+
+        self.logger.report(step_log.configuration_report(self, initialization.seconds))
+
+        update_scalar_boundaries(
+            self.kinematic_pressure,
+            self.mesh_data,
+            self.boundaries,
+            "kinematic_pressure",
+            volumetric_face_flux=self.volumetric_face_flux,
+        )
+        self.io.write_run_metadata(RunStatus.created)
+
+    def _construct_mesh(self) -> dict[str, Any] | None:
+        """Build or load the case mesh on the rank that needs it.
+
+        Rank 0 builds the mesh and stores it as ``assets/<name>_mesh.npz``
+        with its ParaView view; a replicated run broadcasts it to every rank.
+        Progress is written to ``solution/mesher.log``.
+        """
+
+        source = self.case.mesh
+        if isinstance(source, str | Path) and not Path(source).is_absolute():
+            source = self.case_dir / source
+        is_root = True
+        comm = None
+        if self.case.cores > 1:
+            from mpi4py import MPI
+
+            comm = MPI.COMM_WORLD
+            is_root = comm.Get_rank() == 0
+        mesh_data = None
+        with (
+            collective_phase(comm, "FVM mesh construction"),
+            mesher_log_session(
+                self.solution_dir / "mesher.log" if is_root else None, announce=is_root
+            ),
+        ):
+            if is_root:
+                with mesh_stage("mesh construction") as construction:
+                    mesh_data, stored = build_or_load_mesh(source, cache_path=self.case.mesh_path)
+                    mesh_data = _solver_owned_mesh(mesh_data)
+                    construction.details(
+                        cells=mesh_data.get("n_cells"),
+                        faces=mesh_data.get("n_faces"),
+                        points=mesh_data.get("n_points"),
+                    )
+                # A new mesh is stored before validation, so a rejected one can be inspected.
+                # A mesh loaded from its stored file is written again only if its view is missing.
+                if not stored or not self.case.mesh_path.with_suffix(".vtu").is_file():
+                    save_mesh(mesh_data, self.case.mesh_path, self._configuration.output)
+        if comm is not None and (
+            self._configuration.numerics.execution.parallel_mode == "petsc_replicated"
+        ):
+            mesh_data = comm.bcast(mesh_data, root=0)
+        return mesh_data
+
+    def _setup_boundary_conditions(self) -> None:
+        """Map user-defined BoundaryConfig entries to internal mesh boundary data.
+
+        Iterates over the configured boundaries and updates the
+        corresponding entries in ``self.boundaries`` with the configured
+        type and value for velocity, kinematic_pressure, and eddy_viscosity.
+        A configured patch that is not in the mesh raises ``ValueError``.
+        """
+        for b_cfg in self._configuration.boundaries:
+            found = False
+            for b_mesh in self.boundaries:
+                if b_mesh["name"] == b_cfg.name:
+                    velocity = np.asarray(b_cfg.velocity_value, dtype=np.float64)
+                    if self.parallel.is_partitioned and velocity.ndim == 2:
+                        ranges = self.mesh_data.get("global_boundary_ranges", {})
+                        if b_cfg.name in ranges:
+                            global_start, global_count = ranges[b_cfg.name]
+                            if velocity.shape == (global_count, 3):
+                                start = b_mesh["start_face"]
+                                faces = self.mesh_data["global_face_id"][
+                                    start : start + b_mesh["n_faces"]
+                                ]
+                                velocity = velocity[faces - global_start]
+                    if velocity.shape not in {(3,), (b_mesh["n_faces"], 3)}:
+                        raise ValueError(
+                            f"Velocity value for patch {b_cfg.name!r} has shape {velocity.shape}; "
+                            f"expected (3,) or {(b_mesh['n_faces'], 3)}"
+                        )
+                    b_mesh.update(
+                        {
+                            "velocity_type": b_cfg.velocity_type,
+                            "pressure_type": b_cfg.pressure_type,
+                            "kinematic_pressure_value": b_cfg.kinematic_pressure_value,
+                        }
+                    )
+                    if b_cfg.mesh_type is not None:
+                        b_mesh["type"] = b_cfg.mesh_type
+                    else:
+                        b_mesh.setdefault("type", "patch")
+                    if b_cfg.neighbour_patch is not None:
+                        b_mesh["neighbour_patch"] = b_cfg.neighbour_patch
+                    if velocity.shape == (3,):
+                        b_mesh["velocity_value"] = velocity
+                        b_mesh.pop("velocity_value_field", None)
+                    else:
+                        b_mesh["velocity_value_field"] = velocity
+                    found = True
+                    break
+            if not found:
+                global_names = self.mesh_data.get("global_boundary_names", ())
+                if not self.parallel.is_partitioned or b_cfg.name not in global_names:
+                    raise ValueError(
+                        f"Configured boundary {b_cfg.name!r} was not found in the mesh; "
+                        f"its patches are {sorted(b['name'] for b in self.boundaries)}"
+                    )
+
+    def _initialize_fields(self) -> None:
+        """Initialise velocity, kinematic pressure, and volumetric face flux.
+
+        Loads or creates the initial fields, enforces boundary constraints
+        on the velocity ghost layer, and computes the initial volumetric face
+        flux ``volumetric_face_flux = velocity·Sf`` from the velocity field.
+        """
+        n_cells = self.mesh_data["n_cells"]
+        n_total = self.mesh_data["n_faces"] - self.mesh_data["n_interior_faces"] + n_cells
+
+        self.velocity = _initial_velocity_field(self._configuration, n_total, self.mesh_data)
+        self.kinematic_pressure = np.full(
+            n_total,
+            self._configuration.initial_conditions.kinematic_pressure,
+            dtype=np.float64,
+        )
+        self.velocity_old = self.velocity.copy()
+        # Second history level for BDF2 (u^{n-1}); ignored by BDF1.
+        self.velocity_older = self.velocity.copy()
+
+        self._set_velocity_ghosts()
+        self.parallel.exchange_halo(self.velocity[:n_cells])
+        self.parallel.exchange_halo(self.kinematic_pressure[:n_cells])
+
+        self.volumetric_face_flux = convection.compute_volumetric_face_flux(
+            self.velocity, self.mesh_data, self.geo_data
+        )
+        # Flux history for the transient Rhie-Chow correction.
+        # (``fvc::ddtCorr``), which needs flux and velocity at the same levels.
+        self.volumetric_face_flux_old = self.volumetric_face_flux.copy()
+        self.volumetric_face_flux_older = self.volumetric_face_flux.copy()
+
+    def _set_velocity_ghosts(self) -> None:
+        """Set the velocity boundary ghosts from the interior cells.
+
+        No face flux exists yet, so inflow and outflow faces of ``inlet_outlet``
+        and ``freestream`` patches are told apart by the flux of the owner-cell
+        velocity, the rule the algorithm applies after every correction.
+        """
+        n_interior = self.mesh_data["n_interior_faces"]
+        owner_flux = np.zeros(self.mesh_data["n_faces"])
+        owner_flux[n_interior:] = np.einsum(
+            "ij,ij->i",
+            self.velocity[self.mesh_data["owners"][n_interior:]],
+            self.geo_data["face_area_vector"][n_interior:],
+        )
+        update_velocity_boundaries(
+            self.velocity, owner_flux, self.boundaries, self.mesh_data, self.geo_data
+        )
+
+    def _initialize_mesh_motion(self) -> None:
+        """Place a moving mesh at its start pose and impose its boundary motion."""
+        self.mesh_motion = None
+        motion = self.case.mesh_motion
+        if motion is None:
+            return
+        previous_surface = np.array(self.geo_data["face_area_vector"])
+        self.mesh_motion = RigidMeshMotion(motion, self)
+        self._carry_face_fluxes(previous_surface)
+        self.mesh_motion.update_boundaries(self)
+        self.volumetric_face_flux_old[:] = self.volumetric_face_flux
+        self.volumetric_face_flux_older[:] = self.volumetric_face_flux
+        self._invalidate_derived_fields()
+        self._publish_state()
+        # An elastically mounted body starts from the fluid force of the initial fields.
+        self.mesh_motion.accept(self.time, self)
+        self._invalidate_derived_fields()
+
+    def _carry_face_fluxes(
+        self, previous_surface: np.ndarray, *, include_current: bool = True
+    ) -> None:
+        """Carry the stored face fluxes onto faces rotated by the mesh motion."""
+        if np.array_equal(previous_surface, self.geo_data["face_area_vector"]):
+            return
+        levels = [
+            (self.volumetric_face_flux_old, self.velocity_old),
+            (self.volumetric_face_flux_older, self.velocity_older),
+        ]
+        if include_current:
+            levels.append((self.volumetric_face_flux, self.velocity))
+        for flux, velocity in levels:
+            self.mesh_motion.reexpress_flux(flux, velocity, previous_surface)
+
+    def move_mesh(self, time_step_size: float) -> None:
+        """Place a moving mesh at the end ``time + time_step_size`` of the next step.
+
+        :meth:`solve_step` calls this itself. A coupling driver calls it
+        first when boundary data must be evaluated on the end-of-step
+        geometry. Repeated calls for the same step do nothing; the pose is
+        always advanced from the accepted pose, so a different step size
+        replaces an earlier placement. A static mesh is unaffected.
+        """
+        if self.mesh_motion is None:
+            return
+        target = self.time + float(time_step_size)
+        if self.mesh_motion.time == target:
+            return
+        with self.profiler.section("move mesh"):
+            previous_mesh_flux = self.mesh_motion.mesh_face_flux.copy()
+            previous_surface = self.mesh_motion.move_to(target)
+            # The convecting flux starts from the flux relative to the mesh, a
+            # scalar carried with the faces: it is exact for fluid moving with the
+            # mesh, for still fluid around a steadily rotating mesh, and for
+            # steady translation. The history fluxes keep their Rhie-Chow part.
+            self.volumetric_face_flux += self.mesh_motion.mesh_face_flux - previous_mesh_flux
+            self._carry_face_fluxes(previous_surface, include_current=False)
+        with self.profiler.section("update mesh boundaries"):
+            self.mesh_motion.update_boundaries(self)
+        self._invalidate_derived_fields()
+        self._publish_state()
+
+    def _initialize_algorithm(self) -> None:
+        """Create the PIMPLE pressure--velocity algorithm."""
+        params = self._configuration.algorithm_parameters()
+        params["_linear_backend"] = self._configuration.numerics.execution.linear_backend
+        params["_parallel_context"] = self.parallel
+        params["_logger"] = self.logger
+        params["_profiler"] = self.profiler
+        self.algorithm = pimple_solver.PIMPLESolver(
+            self.mesh_data, self.geo_data, self.boundaries, params
+        )
+
+    def set_initial_velocity(self, values: np.ndarray) -> None:
+        """Set a cell-centred initial velocity and rebuild dependent state.
+
+        The pressure keeps its current values; see :meth:`set_initial_state`,
+        which this calls without a pressure.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            Finite interior velocity field with shape ``(n_cells, 3)`` in
+            m/s. In partitioned mode this is the local owned-plus-halo view
+            expected by the selected solver.
+
+        Raises
+        ------
+        RuntimeError
+            If a physical step has already been committed or the solver is
+            terminal after a failed evolution.
+        ValueError
+            If the shape or values are not finite.
+        """
+        self.set_initial_state(values)
+
+    def set_initial_state(
+        self, velocity: np.ndarray, kinematic_pressure: np.ndarray | None = None
+    ) -> None:
+        """Set a cell-centred initial state before the first step.
+
+        Parameters
+        ----------
+        velocity : numpy.ndarray
+            Finite interior velocity, shape ``(n_cells, 3)``, in m/s. In
+            partitioned mode this is the rank-local owned-plus-halo field;
+            owned values are exchanged so every halo is made consistent.
+        kinematic_pressure : numpy.ndarray or None
+            Finite interior ``p/rho`` field, shape ``(n_cells,)``, in m²/s².
+            ``None`` keeps the current pressure.
+
+        Raises
+        ------
+        RuntimeError
+            If a physical step has already been committed or the solver is
+            terminal after a failed evolution.
+        ValueError
+            If an array has the wrong shape or contains non-finite data. Both
+            arrays are validated before the state changes.
+
+        Notes
+        -----
+        Boundary ghosts are reconstructed from the configured boundary
+        conditions, and both BDF history levels and the face flux are reset to
+        the resulting field. This is narrower than backup loading: it supports
+        deterministic manufactured and replay starts and retains the solver's
+        own boundary reconstruction, flux construction, and time-history
+        rank assignment. One state revision is published.
+        """
+        self._ensure_evolution_usable()
+        if self._n_committed_time_steps or self.step or self._step_phase != "accepted":
+            raise RuntimeError("Initial state can only be set before the first time step")
+        n_cells = self.mesh_data["n_cells"]
+        velocity = np.asarray(velocity, dtype=np.float64)
+        if velocity.shape != (n_cells, 3) or not np.all(np.isfinite(velocity)):
+            raise ValueError(
+                f"Initial velocity must be finite with shape ({n_cells}, 3); got {velocity.shape}"
+            )
+        if kinematic_pressure is not None:
+            kinematic_pressure = np.asarray(kinematic_pressure, dtype=np.float64)
+            if kinematic_pressure.shape != (n_cells,) or not np.all(
+                np.isfinite(kinematic_pressure)
+            ):
+                raise ValueError(
+                    "Initial kinematic_pressure must be finite with one value per interior cell; "
+                    f"got {kinematic_pressure.shape}, expected ({n_cells},)"
+                )
+        self._invalidate_derived_fields()
+        self.velocity[:n_cells] = velocity
+        if self.parallel.is_partitioned:
+            self.parallel.exchange_halo(self.velocity[:n_cells])
+        self._set_velocity_ghosts()
+        self.velocity_old[:] = self.velocity
+        self.velocity_older[:] = self.velocity
+        if kinematic_pressure is not None:
+            self.kinematic_pressure[:n_cells] = kinematic_pressure
+        self.volumetric_face_flux = convection.compute_volumetric_face_flux(
+            self.velocity, self.mesh_data, self.geo_data
+        )
+        self.volumetric_face_flux_old = self.volumetric_face_flux.copy()
+        self.volumetric_face_flux_older = self.volumetric_face_flux.copy()
+        update_scalar_boundaries(
+            self.kinematic_pressure,
+            self.mesh_data,
+            self.boundaries,
+            "kinematic_pressure",
+            volumetric_face_flux=self.volumetric_face_flux,
+        )
+        self._publish_state()
+
+    def _initialize_turbulence(self) -> None:
+        """Create the configured LES model and set the initial clock."""
+        self.turbulence = create_model(
+            self._configuration.numerics.turbulence, self.mesh_data, self.geo_data
+        )
+        self.eddy_viscosity = None
+        self.time = self._configuration.run.start_time
+        self.step = 0
+        self.time_step_size = self._configuration.numerics.time_step_size
+
+    def compute_effective_viscosity(self) -> float | np.ndarray:
+        """Compute the effective viscosity (molecular + turbulent).
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Molecular kinematic viscosity, or ``nu + nu_t`` per cell when a
+            turbulence model is active, in m²/s. Partitioned results include
+            the local halo layout.
+
+        Raises
+        ------
+        FloatingPointError
+            If the turbulence model returns a non-finite or negative eddy
+            viscosity.
+
+        Notes
+        -----
+        If a turbulence model is active, computes the subgrid eddy viscosity
+        and returns ``kinematic_viscosity + eddy_viscosity``. Model failures propagate because silently
+        switching a configured simulation to laminar flow is unsafe.
+
+        Returns:
+            Effective kinematic viscosity (scalar or per-element array).
+        """
+        if self.turbulence is not None:
+            # The velocity gradient stays in the derived-field cache; the
+            # solver passes it on to the first momentum assembly of the step.
+            self.eddy_viscosity = self.turbulence.compute_eddy_viscosity(
+                self.velocity, self._velocity_gradient()
+            )
+            self.parallel.exchange_halo(self.eddy_viscosity[: self.mesh_data["n_cells"]])
+            if not np.all(np.isfinite(self.eddy_viscosity)) or np.any(self.eddy_viscosity < 0.0):
+                raise FloatingPointError("Turbulence model returned invalid eddy viscosity")
+            return self._kinematic_viscosity + self.eddy_viscosity
+        return self._kinematic_viscosity
+
+    def _ensure_evolution_usable(self) -> None:
+        """Reject continuation after a numerical candidate has failed."""
+        if self._evolution_failure is not None:
+            raise RuntimeError(
+                "FVMSolver is terminally invalid after a failed physical step; "
+                "load a compatible accepted backup before continuing"
+            ) from self._evolution_failure
+
+    def _mark_evolution_failure(self, error: BaseException) -> None:
+        """Latch the first physical-step failure and invalidate its candidate."""
+        if self._evolution_failure is None:
+            self._evolution_failure = error
+        self._step_phase = "failed"
+        self._pending_step_size = None
+        self._pending_acceptance_counters = None
+        self.run_status = RunStatus.failed
+        self.run_failure = self._evolution_failure
+        # Reporting must never replace the numerical failure.
+        with suppress(Exception):
+            self.logger.warning(f"step failed: {type(error).__name__}: {error}")
+
+    def _execute_sampler_event(self, event: OutputEvent) -> None:
+        """Dispatch one sampler event and envelope rank-local failures."""
+        with collective_phase(self.parallel.comm, f"{event} sampler output"):
+            execute_samplers(self, event)
+
+    def solve_step(self, time_step_size: float | None = None) -> dict[str, float]:
+        """Solve one transient pressure--velocity candidate without advancing time.
+
+        Parameters
+        ----------
+        time_step_size : float or None
+            Candidate duration in seconds. ``None`` uses the solver-selected
+            step. A repeated call while a candidate is pending must use the
+            same value.
+
+        Returns
+        -------
+        dict[str, float]
+            Final equation residuals of the candidate. The complete record
+            is :attr:`last_diagnostics`.
+
+        Raises
+        ------
+        RuntimeError
+            If a candidate is in an incompatible phase, or an earlier step failed.
+        AcceptanceLimitError
+            If the candidate exceeds a configured acceptance limit.
+        ValueError
+            If the requested duration is not finite and positive.
+
+        Notes
+        -----
+        A coupler may call this repeatedly for one step (an interface
+        iteration); call :meth:`accept_step` once the candidate is accepted.
+        The accepted ``velocity_old`` is the time-derivative reference of
+        every repeated solve.
+        """
+        self._ensure_evolution_usable()
+        if self.run_status in {RunStatus.not_started, RunStatus.created}:
+            self.run_status = RunStatus.running
+        if self._step_phase not in {"accepted", "candidate"}:
+            raise RuntimeError("FVM physical step is not available for another solve")
+        if self._step_phase == "candidate":
+            expected_step_size = self._pending_step_size
+            if expected_step_size is None:
+                raise RuntimeError("FVM candidate step has no time-step token")
+            if time_step_size is not None and not np.isclose(
+                float(time_step_size), expected_step_size, rtol=0.0, atol=1.0e-14
+            ):
+                raise RuntimeError(
+                    "Repeated FVM solves for one physical step must use the same time-step size"
+                )
+            step_time_step_size = expected_step_size
+        else:
+            step_time_step_size = (
+                self.time_step_size if time_step_size is None else float(time_step_size)
+            )
+            if not np.isfinite(step_time_step_size) or step_time_step_size <= 0.0:
+                raise ValueError("FVM time-step size must be finite and positive")
+            self._pending_step_size = step_time_step_size
+        self._accepted_time_step_size = float(step_time_step_size)
+        try:
+            self.move_mesh(step_time_step_size)
+
+            # Diagnostics from the previously completed step cache full-mesh
+            # Courant, velocity-gradient, and vorticity arrays.  None is valid once
+            # a new solve begins, and retaining them through momentum/pressure
+            # assembly adds roughly thirteen float64 values per local cell to the
+            # transient peak.  Release them before turbulence and PIMPLE allocate
+            # their workspaces; the solved state invalidation below remains the
+            # guard for fields requested during a re-entrant/coupled solve.
+            self._invalidate_derived_fields()
+
+            with self.profiler.section("effective viscosity"):
+                effective_viscosity = self.compute_effective_viscosity()
+            # BDF2 needs u^{n-1}; available only once at least one step is committed.
+            velocity_older_argument = (
+                self.velocity_older if self._n_committed_time_steps >= 1 else None
+            )
+            self.velocity, self.kinematic_pressure, self.volumetric_face_flux, residuals = (
+                self.algorithm.step(
+                    self.velocity,
+                    self.kinematic_pressure,
+                    self.volumetric_face_flux,
+                    self.velocity_old,
+                    step_time_step_size,
+                    density=self._configuration.numerics.transport.density,
+                    kinematic_viscosity=effective_viscosity,
+                    velocity_older=velocity_older_argument,
+                    volumetric_face_flux_old=self.volumetric_face_flux_old,
+                    volumetric_face_flux_older=(
+                        self.volumetric_face_flux_older
+                        if self._n_committed_time_steps >= 1
+                        else None
+                    ),
+                    previous_time_step_size=(
+                        self._previous_time_step_size if self._n_committed_time_steps >= 1 else None
+                    ),
+                    mesh_face_flux=(
+                        None if self.mesh_motion is None else self.mesh_motion.mesh_face_flux
+                    ),
+                    velocity_gradient=self._derived_fields.pop("velocity_gradient", None),
+                )
+            )
+            residuals = {str(name): float(value) for name, value in residuals.items()}
+            self._invalidate_derived_fields()
+            self._publish_state()
+            step_log.record_convergence(self.logger, residuals)
+
+            # Continuity (incompressibility) diagnostic: a divergence-free solution
+            # has ~0 net flux per cell.  Surfacing this makes loss of mass
+            # conservation visible instead of silent.
+            with self.profiler.section("continuity diagnostics"):
+                continuity_error = diagnostics.compute_continuity_error(
+                    self.volumetric_face_flux, self.mesh_data
+                )
+                cell_volume = self.geo_data["cell_volume"]
+                n_owned = (
+                    self.parallel.n_owned if self.parallel.is_partitioned else len(cell_volume)
+                )
+                local_max = (
+                    float(np.max(np.abs(continuity_error[:n_owned]) / cell_volume[:n_owned]))
+                    if n_owned
+                    else 0.0
+                )
+                local_sum = float(np.sum(np.abs(continuity_error[:n_owned])))
+                self.max_continuity_error = float(self.parallel.global_max(local_max))
+                self.sum_absolute_continuity_error = float(self.parallel.global_sum(local_sum))
+                step_log.record_continuity(
+                    self.logger, self.max_continuity_error, self.sum_absolute_continuity_error
+                )
+
+            with self.profiler.section("acceptance checks"):
+                self.last_diagnostics = build_step_diagnostics(self, step_time_step_size, residuals)
+                self._enforce_acceptance_limits(self.last_diagnostics)
+        except BaseException as error:
+            self._mark_evolution_failure(error)
+            raise
+        self._step_phase = "candidate"
+        return residuals
+
+    def _enforce_acceptance_limits(self, diagnostics: "StepDiagnostics") -> None:
+        """Reject nonfinite or unconverged solves using explicit immediate and sustained rules."""
+        if diagnostics.n_nonfinite_values:
+            raise NonFiniteSolutionError(
+                f"FVM step contains {diagnostics.n_nonfinite_values} non-finite field values"
+            )
+        failed = [result for result in diagnostics.linear_solves if not result.converged]
+        if failed:
+            raise RuntimeError(f"FVM step contains {len(failed)} failed linear solve(s)")
+        if diagnostics.min_eddy_viscosity is not None and diagnostics.min_eddy_viscosity < 0.0:
+            raise FloatingPointError("FVM step contains negative turbulent viscosity")
+
+        limits = self._configuration.numerics.acceptance
+        max_velocity = float(diagnostics.max_velocity_magnitude)
+        metrics = {
+            "max_continuity_error": diagnostics.max_continuity_error,
+            "max_equation_residual": max(
+                diagnostics.residuals.get("velocity", 0.0),
+                diagnostics.residuals.get("kinematic_pressure", 0.0),
+            ),
+            "max_courant_number": diagnostics.max_courant_number,
+            "max_velocity_magnitude": max_velocity,
+        }
+        warnings = []
+        trial_counters = dict(self._n_consecutive_accepted_steps)
+        for name, value in metrics.items():
+            warning = getattr(limits, f"{name}_warning")
+            abort = getattr(limits, f"{name}_abort")
+            if warning is not None and value > warning:
+                warnings.append(f"{name}={value:.6g} exceeds warning threshold {warning:.6g}")
+            if abort is not None and value > abort:
+                trial_counters[name] += 1
+            else:
+                trial_counters[name] = 0
+            if trial_counters[name] >= limits.sustained_steps:
+                raise AcceptanceLimitError(
+                    f"FVM acceptance limits rejected the step: {name}={value:.6g} "
+                    f"exceeded {abort:.6g} for {trial_counters[name]} "
+                    "consecutive accepted step(s)"
+                )
+        self._pending_acceptance_counters = trial_counters
+        self.last_diagnostics = replace(diagnostics, warnings=tuple(warnings))
+        for warning in warnings:
+            self.logger.warning(warning)
+
+    def _measure_maximum_courant_number(self, time_step_size: float) -> float:
+        """Return the global maximum CFL for the current field state."""
+        n_owned = (
+            self.parallel.n_owned if self.parallel.is_partitioned else self.mesh_data["n_cells"]
+        )
+        courant_number_field = self._courant_field(time_step_size)
+        local_maximum = float(np.max(courant_number_field[:n_owned])) if n_owned > 0 else 0.0
+        return float(self.parallel.global_max(local_maximum))
+
+    def _select_time_step_size(
+        self,
+        additional_event_schedules: Sequence = (),
+        *,
+        stop_time: float | None = None,
+    ) -> float:
+        """Select one FVM step and stop at the next event or driver deadline.
+
+        Fixed stepping reads the immutable construction value; automatic
+        stepping applies the configured maximum-Courant control. A driver can
+        provide ``stop_time`` to end its current interval exactly.
+        """
+        control = self._configuration.numerics.time_step_control
+        time_until_event = None
+        deadline_time = None
+        courant_estimate, selected = self._courant_time_step_estimate()
+
+        # Adaptive steps are distributed over time deadlines. Fixed steps are
+        # shortened only when a deadline falls before the configured step.
+        for schedule in (*self._run_event_schedules(), *additional_event_schedules):
+            next_event_time = schedule.next_time_after(self.time)
+            if next_event_time is not None:
+                distance = next_event_time - self.time
+                if time_until_event is None or distance < time_until_event:
+                    time_until_event, deadline_time = distance, float(next_event_time)
+
+        # Run-managed runs land exactly on their physical horizon.
+        end_time = float(self._configuration.run.end_time)
+        if stop_time is not None:
+            stop_time = float(stop_time)
+            if not math.isfinite(stop_time) or stop_time <= self.time:
+                raise ValueError("stop_time must be finite and later than the accepted FVM time")
+            end_time = min(end_time, stop_time)
+        remaining = float(end_time - self.time)
+        tolerance = time_tolerance(end_time)
+        if remaining > tolerance and (time_until_event is None or remaining <= time_until_event):
+            time_until_event, deadline_time = remaining, end_time
+        landing_time = None
+        if time_until_event is not None:
+            selected = (
+                min(selected, time_until_event)
+                if control is None
+                else event_aligned_time_step_size(selected, time_until_event)
+            )
+            # A step that reaches the deadline is accepted at the deadline
+            # itself, so output times keep their configured decimal value.
+            if selected >= time_until_event - time_tolerance(deadline_time):
+                landing_time = deadline_time
+        self.time_step_size = selected
+        self._selected_courant_time_step_size = courant_estimate
+        self._selected_landing_time = landing_time
+        return selected
+
+    def courant_time_step_limit(self) -> float:
+        """Return the current CFL-limited step ceiling without applying output events."""
+        if self._step_phase != "accepted":
+            raise RuntimeError("A candidate FVM step is pending; accept or restore it first")
+        return self._courant_time_step_estimate()[1]
+
+    def _courant_time_step_estimate(self) -> tuple[float, float]:
+        """Return the controller estimate and the step ceiling from the stored flow.
+
+        The estimate follows OpenFOAM's maximum-Courant update from the
+        previous estimate, which is not reduced by event alignment; otherwise
+        output events a few steps apart would hold the step below the CFL
+        target. The ceiling also limits the ratio to the last accepted step
+        to ``MAXIMUM_STEP_RATIO`` for variable-step BDF2.
+        """
+        control = self._configuration.numerics.time_step_control
+        if control is None:
+            fixed = float(self._configuration.numerics.time_step_size)
+            return fixed, fixed
+        base = float(self._courant_time_step_size)
+        current_courant_number = self._measure_maximum_courant_number(base)
+        estimate = maximum_courant_time_step_size(base, current_courant_number, control)
+        return estimate, min(estimate, MAXIMUM_STEP_RATIO * self._accepted_time_step_size)
+
+    def select_next_time_step_size(
+        self,
+        *,
+        additional_event_schedules: Sequence = (),
+        stop_time: float | None = None,
+    ) -> float:
+        """Select the next CFL-limited step, aligned with local and driver events.
+
+        A coupled driver may pass schedules owned by another solver and a
+        ``stop_time`` for the end of its current interval. The returned value
+        is stored as the current proposed step and can be passed to
+        :meth:`advance`.
+        """
+        if self._step_phase != "accepted":
+            raise RuntimeError("A candidate FVM step is pending; accept or restore it first")
+        return self._select_time_step_size(additional_event_schedules, stop_time=stop_time)
+
+    def _run_event_schedules(self) -> tuple:
+        """Return construction-time schedules that constrain adaptive steps."""
+        schedules = [self._configuration.logging.schedule]
+        if self.auto_write and self._configuration.output.schedule is not None:
+            schedules.append(self._configuration.output.schedule)
+        if self._configuration.backup.schedule is not None:
+            schedules.append(self._configuration.backup.schedule)
+        schedules.extend(sampler.schedule for sampler in self._samplers)
+        return tuple(schedules)
+
+    def apply_velocity_boundaries(self, time: float) -> None:
+        """Impose the case velocity histories at physical time ``time`` in s.
+
+        Collective under MPI. A history with ``normal_only`` prescribes the
+        normal velocity with a zero tangential normal gradient; a configured
+        slip patch returns to slip when its normal velocity reaches zero.
+        """
+        configured = {item.name: item for item in self._configuration.boundaries}
+        for index, condition in enumerate(self._configuration.velocity_boundaries):
+            velocity = condition.velocity.at(time)
+            previous = self._velocity_boundary_values.get(index)
+            if previous is not None and np.array_equal(previous, velocity):
+                continue
+            for name in condition.patches:
+                normals = self.gather_boundary_face_normal(name)
+                if condition.normal_only:
+                    normal_velocity = normals @ velocity
+                    self.set_mixed_velocity_boundary_condition(
+                        normal_velocity, np.zeros_like(normals), name
+                    )
+                    restore_slip = configured[name].velocity_type == "slip" and bool(
+                        np.all(np.abs(normal_velocity) <= 1e-12)
+                    )
+                    restore_slip = self.parallel.bcast(restore_slip, root=0)
+                    if restore_slip:
+                        boundary = self._optional_patch(name)
+                        if boundary is not None:
+                            boundary["velocity_type"] = "slip"
+                            for key in (
+                                "normal_velocity_field",
+                                "tangential_velocity_normal_gradient_field",
+                                "max_removed_normal_gradient_normal_component",
+                            ):
+                                boundary.pop(key, None)
+                else:
+                    self.set_dirichlet_velocity_boundary_condition(
+                        np.tile(velocity, (len(normals), 1)), name
+                    )
+            self._velocity_boundary_values[index] = velocity
+
+    def _backup_path(self, step: int) -> Path:
+        """Return the numbered backup of ``step`` in ``solution/fvm``."""
+        name = f"fvm_{step:06d}" if self.parallel.is_partitioned else f"fvm_{step:06d}.npz"
+        return component_directory(self.solution_dir, "fvm") / name
+
+    def start_from(self, selection: str | Path = "latest") -> bool:
+        """Select the initial state or a backup before the first step.
+
+        Parameters
+        ----------
+        selection : {'latest', 'initial'} or path, default='latest'
+            ``latest`` loads the backup with the highest step in
+            ``solution/fvm`` and starts from the initial state when there is
+            none; ``initial`` deletes the earlier output series and starts
+            from the initial state; a path loads that backup.
+
+        Returns
+        -------
+        bool
+            Whether a backup was loaded.
+        """
+        if selection == "initial":
+            with collective_phase(self.parallel.comm, "initial state selection"):
+                if (
+                    self.step
+                    or self.time != self._configuration.run.start_time
+                    or self._n_committed_time_steps
+                    or self._step_phase != "accepted"
+                    or self._restart_loaded
+                ):
+                    raise RuntimeError(
+                        "start_from('initial') requires a new FVM solver before advancing"
+                    )
+            with collective_phase(self.parallel.comm, "initial output reset"):
+                if self.parallel.is_root:
+                    reset_run_outputs(
+                        self.solution_dir,
+                        kind="fvm",
+                        samples_dir=self.samples_dir,
+                        sample_names={sampler.name for sampler in self._samplers},
+                    )
+                    self.io.rewind_histories(-1.0e100)
+            self.io.initial_run_selected = True
+            return False
+
+        selected = None
+        with collective_phase(self.parallel.comm, "restart selection"):
+            if self.parallel.is_root:
+                selected = select_backup(selection, fvm_backup_files(self.solution_dir))
+        selected = self.parallel.bcast(selected, root=0)
+        if selected is None:
+            return self.start_from("initial")
+        self.load_backup(selected)
+        self.logger.event(f"Continuing from {selected}: step {self.step}, time {self.time:.17g}")
+        return True
+
+    def run(self, *, start_from: str | Path | None = "latest") -> None:
+        """Run the case to ``RunPlan.end_time``.
+
+        Parameters
+        ----------
+        start_from : {'latest', 'initial'}, path or None, default='latest'
+            Initial-state selection passed to :meth:`start_from`; ``None``
+            keeps the current in-memory state.
+
+        Notes
+        -----
+        The run writes the initial output, advances accepted steps (or runs
+        the steady iteration), writes the final output and backup, records
+        the run status in ``solution/fvm_metadata.json`` and closes the
+        solver. It may be called once.
+
+        Raises
+        ------
+        RuntimeError, FloatingPointError
+            If a solve, an acceptance check, an output writer or a finalizer
+            fails; the first failure is raised after collective cleanup.
+        """
+        if self._run_started:
+            raise RuntimeError("FVMSolver.run() may be called only once")
+        self._run_started = True
+        self.run_status = RunStatus.running
+        self.run_failure = None
+        primary_failure: BaseException | None = None
+        run_plan = self._configuration.run
+        try:
+            if start_from is not None:
+                self.start_from(start_from)
+            self._ensure_evolution_usable()
+            restored = self._restart_loaded
+            self.apply_velocity_boundaries(self.time)
+            self.write_initial_output()
+            if start_from is not None and not restored:
+                self._save_scheduled_backup()
+            end_time = run_plan.end_time
+            tolerance = time_tolerance(end_time)
+            while self.time < end_time - tolerance:
+                self.advance()
+            final_status = RunStatus.completed
+            self.write_final_output()
+            if (
+                self._configuration.backup.write_at_end or start_from is not None
+            ) and self._step_phase == "accepted":
+                self._save_scheduled_backup()
+            self.run_status = final_status
+        except BaseException as error:
+            primary_failure = error
+            self.run_failure = error
+            self.run_status = RunStatus.failed
+        finally:
+
+            def finalize_collectively(operation: str, callback) -> None:
+                """Run one finalizer on every rank before propagating errors."""
+                nonlocal primary_failure
+                try:
+                    with collective_phase(self.parallel.comm, operation):
+                        callback()
+                except BaseException as error:
+                    if primary_failure is None:
+                        primary_failure = error
+                        self.run_failure = error
+                        self.run_status = RunStatus.failed
+
+            # Every rank enters each stage, so a failure on one rank cannot
+            # leave a peer waiting in the next MPI operation.
+            finalize_collectively("final output flush", self.flush_output)
+            finalize_collectively(
+                "solver metadata", lambda: self.io.write_run_metadata(self.run_status)
+            )
+            finalize_collectively("solver close", lambda: self.close(failure=primary_failure))
+        if primary_failure is not None:
+            raise primary_failure.with_traceback(primary_failure.__traceback__)
+
+    def advance(
+        self,
+        *,
+        defer_output: bool = False,
+        time: float | None = None,
+        time_step_size: float | None = None,
+    ) -> None:
+        """Solve and accept one time step.
+
+        The step size is the fixed or maximum-Courant size, shortened to land
+        on output events and the end time. The candidate from
+        :meth:`solve_step` is checked against the acceptance limits and
+        accepted with :meth:`accept_step`.
+
+        Parameters
+        ----------
+        defer_output : bool, default=False
+            Leave the step output to a later :meth:`write_step_output`.
+        time : float or None, default=None
+            Accepted physical time in s imposed by a driver that owns the
+            clock; it must equal ``time + time_step_size`` to round-off.
+        time_step_size : float or None, default=None
+            Step selected by a driver after calling
+            :meth:`select_next_time_step_size`. ``None`` lets the FVM select
+            its own step.
+
+        Raises
+        ------
+        RuntimeError, ValueError, FloatingPointError, AcceptanceLimitError
+            For an invalid phase, a failed solve or a rejected candidate.
+        """
+        self._ensure_evolution_usable()
+        if self._step_phase != "accepted":
+            raise RuntimeError("A candidate FVM step is pending; call accept_step() first")
+        if time_step_size is None:
+            step_time_step_size = self._select_time_step_size()
+            if time is None:
+                time = self._selected_landing_time
+        else:
+            step_time_step_size = float(time_step_size)
+            if not np.isfinite(step_time_step_size) or step_time_step_size <= 0.0:
+                raise ValueError("time_step_size must be finite and positive")
+            self.time_step_size = step_time_step_size
+        self.apply_velocity_boundaries(self.time + step_time_step_size)
+        step_number = self.step + 1
+        self.profiler.begin_step(step_number, self.time, step_time_step_size)
+        self.logger.begin_step(step_number, self.time + step_time_step_size, step_time_step_size)
+        primary_failure: BaseException | None = None
+        try:
+            self.solve_step(step_time_step_size)
+            control = self._configuration.numerics.time_step_control
+            step_log.record_courant(
+                self.logger,
+                step_time_step_size,
+                self.max_courant_number,
+                control.maximum if control is not None else None,
+            )
+            self.accept_step(defer_output=defer_output, time=time)
+        except BaseException as error:
+            primary_failure = error
+            raise
+        finally:
+            self._finish_step_timing(primary_failure)
+
+    def _finish_step_timing(self, primary_failure: BaseException | None) -> None:
+        """Close the step record of the profiler and the log."""
+        try:
+            iterations: dict[str, float] = {}
+            for result in getattr(self.algorithm, "last_linear_results", ()):
+                key = f"{result.equation or 'linear'} iterations"
+                iterations[key] = iterations.get(key, 0.0) + float(result.iterations)
+            record = self.profiler.end_step(details=iterations)
+            published = step_log.end_step(
+                self.logger, self.profiler.step_seconds, accepted=primary_failure is None
+            )
+            if record is not None and published:
+                step_log.record_profile(self.logger, record)
+        except BaseException:
+            if primary_failure is None:
+                raise
+
+    def accept_step(self, *, defer_output: bool = False, time: float | None = None) -> None:
+        """Accept the solved candidate and advance the clock.
+
+        Rolls the BDF time history of velocity and face flux, increments
+        ``step`` and ``time`` and, unless deferred, writes the step output.
+        It requires a candidate from :meth:`solve_step`.
+
+        Parameters
+        ----------
+        defer_output : bool, default=False
+            Leave the step output to a later :meth:`write_step_output`.
+        time : float or None, default=None
+            Accepted physical time in s imposed by a driver that owns the
+            clock, such as the FVM--VPM coupler. It must equal
+            ``time + time_step_size`` to round-off; ``None`` sums them.
+        """
+        if self._step_phase != "candidate":
+            raise RuntimeError("Cannot accept an FVM step before a successful solve")
+        self._ensure_evolution_usable()
+        pending_counters = self._pending_acceptance_counters
+        if pending_counters is None:
+            raise RuntimeError("FVM candidate has not passed acceptance checks")
+        summed_time = self.time + self._accepted_time_step_size
+        if time is not None and not math.isclose(
+            time, summed_time, rel_tol=1.0e-12, abs_tol=1.0e-9 * self._accepted_time_step_size
+        ):
+            raise ValueError(
+                f"Imposed FVM time {time!r} s does not follow {self.time!r} s "
+                f"by one time step of {self._accepted_time_step_size!r} s"
+            )
+        with self.profiler.section("field history"):
+            # Roll the BDF history: older <- old (u^n-1), old <- u^n+1.
+            self.velocity_older[:] = self.velocity_old[:]
+            self.velocity_old[:] = self.velocity[:]
+            self.volumetric_face_flux_older[:] = self.volumetric_face_flux_old[:]
+            self.volumetric_face_flux_old[:] = self.volumetric_face_flux[:]
+            self._n_committed_time_steps += 1
+            self.step += 1
+            self.time = summed_time if time is None else float(time)
+        if self.mesh_motion is not None:
+            with self.profiler.section("accept mesh motion"):
+                self.mesh_motion.accept(self.time, self)
+        self.io.run_metadata_written = False
+        self._previous_time_step_size = self._accepted_time_step_size
+        self._courant_time_step_size = (
+            self._accepted_time_step_size
+            if self._selected_courant_time_step_size is None
+            else self._selected_courant_time_step_size
+        )
+        self._selected_courant_time_step_size = None
+        self._selected_landing_time = None
+        self._n_consecutive_accepted_steps = pending_counters
+        self._pending_acceptance_counters = None
+        self._pending_step_size = None
+        self._step_phase = "accepted"
+
+        if not defer_output:
+            self.write_step_output()
+
+    def write_initial_output(self) -> None:
+        """Write the initial frame and the samplers with ``initial=True``.
+
+        :meth:`run` calls this before the first step; a driver that advances
+        the solver itself, such as the FVM--VPM coupler, calls it once at the
+        start of a fresh run. Both follow ``RunPlan.initial_output``. A state
+        restored from a backup already has its initial output, so the call
+        does nothing then. Collective under MPI.
+        """
+        if self._restart_loaded or not self._configuration.run.initial_output:
+            return
+        if self.auto_write:
+            self.write_vtk()
+        self._execute_sampler_event(OutputEvent.initial)
+
+    def write_final_output(self) -> None:
+        """Write the final frame and the final-only samplers of the accepted state.
+
+        :meth:`run` calls this after the last step; a driver that advances
+        the solver itself calls it once at the end of the run. Both follow
+        ``RunPlan.final_output``; a frame already written for this state is
+        not repeated. Collective under MPI.
+        """
+        if self._step_phase != "accepted":
+            raise RuntimeError("Output requires an accepted FVM state")
+        if not self._configuration.run.final_output:
+            return
+        if self.auto_write and self.io.last_vtk_state != (
+            self.step,
+            self.time,
+            self._state_revision,
+        ):
+            self.write_vtk()
+        self._execute_sampler_event(OutputEvent.final)
+
+    def write_step_output(self) -> None:
+        """Write the diagnostics and the due output of the accepted state.
+
+        A coupler may defer output during provisional boundary-coupling
+        iterations and call this once the interface converges. Provisional
+        iteration states are not written.
+        """
+        if self._step_phase != "accepted":
+            raise RuntimeError("Output requires an accepted FVM state")
+        step_time_step_size = self._accepted_time_step_size
+        with (
+            self.profiler.section("diagnostics output"),
+            collective_phase(self.parallel.comm, "diagnostics output"),
+        ):
+            self.io.write_step_diagnostics()
+
+        with self.profiler.section("samplers"):
+            self._execute_sampler_event(OutputEvent.accepted_step)
+
+        if (
+            self.turbulence is not None
+            and self.eddy_viscosity is not None
+            and self._configuration.logging.schedule.is_due(
+                self.step, self.time, step_time_step_size
+            )
+        ):
+            n_owned = (
+                self.parallel.n_owned if self.parallel.is_partitioned else self.mesh_data["n_cells"]
+            )
+            sum_eddy_viscosity = float(
+                self.parallel.global_sum(float(np.sum(self.eddy_viscosity[:n_owned])))
+            )
+            n_eddy_viscosity_values = int(self.parallel.global_sum(int(n_owned)))
+            assert self.last_diagnostics is not None
+            step_log.record_turbulence(
+                self.logger,
+                self.last_diagnostics.min_eddy_viscosity,
+                self.last_diagnostics.max_eddy_viscosity,
+                sum_eddy_viscosity / n_eddy_viscosity_values,
+                self._kinematic_viscosity,
+            )
+
+        # Physical-time events have already constrained adaptive steps.
+        output_schedule = self._configuration.output.schedule
+        if (
+            self.auto_write
+            and output_schedule is not None
+            and output_schedule.is_due(self.step, self.time, step_time_step_size)
+        ):
+            with self.profiler.section("visualization output"):
+                self.write_vtk()
+
+        backup = self._configuration.backup
+        end_time = self._configuration.run.end_time
+        end_tolerance = time_tolerance(end_time)
+        at_end = self.time >= end_time - end_tolerance
+        if (
+            backup.schedule is not None
+            and backup.schedule.is_due(self.step, self.time, step_time_step_size)
+        ) or (backup.write_at_end and at_end):
+            with self.profiler.section("restart backup"):
+                self._save_scheduled_backup()
+
+        if not self._run_started and at_end:
+            self.run_status = RunStatus.completed
+            self.io.write_run_metadata(self.run_status)
+        # The Courant, gradient and vorticity caches describe this accepted
+        # state and stay valid until solve_step() starts the next step; a
+        # coupler reads the gradient immediately.
+
+    def _save_scheduled_backup(self) -> None:
+        """Write a backup of the accepted state unless it already has one."""
+        state = (self.step, self.time, self._state_revision)
+        if self._last_backup_state != state:
+            self.save_backup()
+            self._last_backup_state = state
+
+    @property
+    def state_revision(self) -> int:
+        """Counter increased whenever the published fields change."""
+        return self._state_revision
+
+    def save_backup(self, path: str | Path | None = None) -> Path:
+        """Flush output and atomically save the accepted state for a restart.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path or None
+            Destination; ``None`` writes ``solution/fvm/fvm_{step:06d}.npz``
+            (the directory ``solution/fvm/fvm_{step:06d}`` in a partitioned
+            run).
+
+        Returns
+        -------
+        pathlib.Path
+            Path of the backup on every rank.
+
+        Notes
+        -----
+        The backup holds the configuration and mesh digests, the primary
+        fields and the time history of the time scheme. A candidate state
+        cannot be saved.
+        """
+        with collective_phase(self.parallel.comm, "FVM backup accepted state"):
+            self._ensure_evolution_usable()
+            if self._step_phase != "accepted":
+                raise RuntimeError("Cannot save a restart while an unaccepted FVM candidate exists")
+        destination = self._backup_path(self.step) if path is None else Path(path)
+        with collective_phase(self.parallel.comm, "output flush before restart"):
+            self.flush_output()
+        if self.parallel.is_partitioned:
+            saved = Path(partitioned_io.save_partitioned_solver_backup(self, destination))
+        else:
+            with collective_phase(self.parallel.comm, "restart backup"):
+                if self.parallel.is_root:
+                    backup_io.save_backup(self, destination)
+            saved = destination
+        # A restart from this backup starts without reused preconditioners.
+        self.algorithm.rebuild_preconditioners()
+        self.logger.event(f"Restart backup written: {saved}", immediate=True)
+        return saved
+
+    def load_backup(self, path: str | Path) -> None:
+        """Restore a backup of this case and rewind the output histories.
+
+        Parameters
+        ----------
+        path : str or pathlib.Path
+            Backup written by :meth:`save_backup` with the same mesh and
+            numerical configuration.
+
+        Raises
+        ------
+        ValueError, RuntimeError
+            If the backup is corrupt or incompatible, or the output rewind
+            fails on any rank.
+        """
+        with collective_phase(self.parallel.comm, "output flush before restart"):
+            self.flush_output()
+        if self.parallel.is_partitioned:
+            partitioned_io.load_partitioned_solver_backup(self, path)
+        else:
+            backup_io.load_backup(self, path)
+
+        with collective_phase(self.parallel.comm, "restart output rewind"):
+            if self.parallel.is_root:
+                self.io.rewind_histories(self.time)
+        self._restart_loaded = True
+        self._last_backup_state = (self.step, self.time, self._state_revision)
+
+    def write_vtk(self) -> None:
+        """Write the accepted state as a visualization frame.
+
+        Collective under MPI. The frame ``solution/fvm/fvm_{step:06d}.vtu``
+        (``.pvtu`` when partitioned) holds the cell-centred velocity,
+        kinematic pressure, Courant number, vorticity, cell volume and
+        size, and the eddy viscosity of an LES; it is listed in
+        ``solution/fvm.pvd``. On a moving mesh the wall patches are also
+        written at their current place, ``solution/walls/walls_{step:06d}.vtp``
+        listed in ``solution/walls.pvd``. Asynchronous writes are queued; call
+        :meth:`flush_output` to surface writer errors.
+        """
+        self.io.write_vtk()
+
+    def flush_output(self) -> None:
+        """Wait for queued visualization frames and surface writer errors."""
+        self.io.flush()
+        self.logger.flush()
+
+    def close(self, *, failure: BaseException | None = None) -> None:
+        """Close the output writers, the linear-algebra resources and the log.
+
+        Parameters
+        ----------
+        failure : BaseException or None
+            Error that ended the run, reported in the closing log record.
+
+        ``close`` is idempotent and does not change the fields. A cleanup
+        error is raised so an incomplete close is never taken for a clean one.
+        """
+        if self._closed:
+            return
+        primary_failure: BaseException | None = None
+        try:
+            self.io.close()
+        except BaseException as error:
+            primary_failure = error
+        try:
+            self.algorithm.close()
+        except BaseException as error:
+            if primary_failure is None:
+                primary_failure = error
+        if failure is not None and self.run_status not in {
+            RunStatus.failed,
+            RunStatus.unstable,
+        }:
+            self.run_status = RunStatus.failed
+        if not self.io.run_metadata_written:
+            try:
+                self.io.write_run_metadata(
+                    RunStatus.failed if primary_failure is not None else self.run_status
+                )
+            except BaseException as error:
+                if primary_failure is None:
+                    primary_failure = error
+        try:
+            step_log.close_log(
+                self.logger, status=self.run_status, failure=failure, profiler=self.profiler
+            )
+        except BaseException as error:
+            if primary_failure is None:
+                primary_failure = error
+        if primary_failure is not None:
+            raise primary_failure
+        self._closed = True
+
+    def __enter__(self) -> "FVMSolver":
+        return self
+
+    def __exit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        self.close(failure=exc_value)
+
+    def evaluate(self, callback, *args: object, **kwargs: object) -> object:
+        """Run an analysis once on a complete, detached snapshot of the fields.
+
+        Calls ``callback(snapshot, *args, **kwargs)`` and returns its result.
+        The interior cells and physical boundary faces are gathered; the
+        callback needs no MPI calls or rank checks.
+        """
+        return analysis.evaluate(self, callback, *args, **kwargs)
+
+    def write_csv(
+        self,
+        filename: str | Path,
+        rows: Iterable[Sequence[object]],
+        *,
+        columns: Sequence[str],
+        append: bool = False,
+    ) -> None:
+        """Write a table once; a relative file name is below ``solution/``."""
+        analysis.write_csv(self, filename, rows, columns=columns, append=append)
+
+    def restore_history(self, filename: str | Path) -> bool:
+        """Rewind a case CSV history to the accepted time.
+
+        Use after :meth:`start_from` in a custom time loop, before appending
+        rows. A relative path is below ``solution/``. Rows after the accepted
+        time are deleted. Collective under MPI.
+
+        Returns
+        -------
+        bool
+            Whether the history already holds the accepted time.
+        """
+        return self.io.restore_history(filename)

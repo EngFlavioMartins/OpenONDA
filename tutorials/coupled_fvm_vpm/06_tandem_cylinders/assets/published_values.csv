@@ -1,0 +1,9 @@
+quantity,value,uncertainty,conditions,source,location,access
+"C_D,upstream",1.082,,"Re = UD/nu = 500; centre spacing P/D = 5; 3D spectral/hp DNS, span 3 pi periodic, 64 Fourier planes",Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, doi:10.1017/S0022112006000139, Table 2 (appendix A.2), N_z = 64",read-directly (table)
+"C_D,downstream",0.552,,as above,Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2, N_z = 64",read-directly (table)
+St,0.192,,as above; equal on both cylinders,Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2, N_z = 64",read-directly (table)
+"C_D,upstream",1.078,,as above with 32 Fourier planes,Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2, N_z = 32",read-directly (table)
+"C_D,downstream",0.584,,as above with 32 Fourier planes,Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2, N_z = 32",read-directly (table)
+St,0.190,,as above with 32 Fourier planes,Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2, N_z = 32",read-directly (table)
+"C_D,single",1.154,,"single cylinder, Re = 500, same method, N_z = 64",Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2",read-directly (table)
+"St,single",0.206,,"single cylinder, Re = 500, same method, N_z = 64",Papaioannou et al. (2006),"J. Fluid Mech. 558, 387-413, Table 2",read-directly (table)

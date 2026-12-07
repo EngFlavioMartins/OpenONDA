@@ -1,0 +1,11 @@
+quantity,value,uncertainty,conditions,source,location,access
+"C_L,rms",0.151,,"Re = 1000; U_r = U/(f_n D) = 6; m* = 2; zeta = 0; f_nx = f_ny (f* = 1); f_n of the springs; 3D, span 9.6 D with free-slip spanwise ends, grid 3 of 6,463,859 cells (bold); statistics after tU/D = 300",Verma & De (2022),"Phys. Fluids 34, 103616, doi:10.1063/5.0121944 (arXiv:2211.03307), Table II, grid 3",read-directly (table)
+A_y*,0.653,,"as above; A* = (y_max + |y_min|) / (2 D)",Verma & De (2022),"Phys. Fluids 34, 103616, doi:10.1063/5.0121944 (arXiv:2211.03307), Table II, grid 3",read-directly (table)
+"C_L,rms",0.149,,"as above, grid 4 of 12,330,600 cells",Verma & De (2022),"arXiv:2211.03307, Table II, grid 4",read-directly (table)
+A_y*,0.652,,"as above, grid 4 of 12,330,600 cells",Verma & De (2022),"arXiv:2211.03307, Table II, grid 4",read-directly (table)
+A_y*,0.62,0.06,"Re = 1000; U_r = 6; m* = 2.546; zeta = 0; 3D, span 9.6 D, free-slip ends",Verma & De (2022),"arXiv:2211.03307, Fig. 11(a), 3D results",read-directly (figure)
+f_y/f_n,1.0,0.05,"Re = 1000; U_r = 6; m* = 2.546; zeta = 0; 3D, span 9.6 D, free-slip ends",Verma & De (2022),"arXiv:2211.03307, Fig. 11(b), 3D results",read-directly (figure)
+A_x*,0.062,0.003,"Re = 800; U_r = 6; m* = 2.546; zeta = 0; 3D, span 9.6 D, free-slip ends; context only (other Re and m*)",Verma & De (2022),"arXiv:2211.03307, Fig. 22",read-directly (figure)
+"C_D,mean",1.59,0.02,"Re = 800; U_r = 6; m* = 2.546; zeta = 0; 3D; context only (other Re and m*)",Verma & De (2022),"arXiv:2211.03307, Fig. 22",read-directly (figure)
+f_x/f_n,2.045,0.005,"Re = 800; U_r = 6; m* = 2.546; zeta = 0; 3D; context only (other Re and m*)",Verma & De (2022),"arXiv:2211.03307, Fig. 22",read-directly (figure)
+f_y/f_n,1.022,0.003,"Re = 800; U_r = 6; m* = 2.546; zeta = 0; 3D; context only (other Re and m*)",Verma & De (2022),"arXiv:2211.03307, Fig. 22",read-directly (figure)
