@@ -94,6 +94,9 @@ PROFILE_INTERVAL = 0.15  # s, transverse wake profiles 2 D and 4 D behind the cy
 # FVM and particle fields every four coupling intervals from the start, 600 frames over 120 s:
 # a video of 20 s at 30 frames per second
 FIELD_INTERVAL = 0.2  # s
+# The full span, for the presentation videos: fields every second coupling interval, 1,200 frames over 120 s,
+# 60 per natural period: the cadence of the cube-flow video, 0.1 D/U per frame
+FULL_SPAN_FIELD_INTERVAL = 0.1  # s
 BACKUP_INTERVAL = 2.0  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 # Spanwise lines 2 and 4 D behind the rest position of the axis, in a span that holds mode A: its
@@ -197,6 +200,7 @@ def build_case(
     variant = "/".join(parts) or None
 
     half_span = 0.5 * span
+    field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
     n_layers = layer_count(span)
     mass, stiffness, damping = structure(span, reduced_velocity)
 
@@ -277,7 +281,7 @@ def build_case(
         initial_conditions=fvm.InitialFields(velocity=START_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_INTERVAL),
+            schedule=fvm.EveryTime(field_interval),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -361,7 +365,7 @@ def build_case(
             max_n_particles=round(PARTICLE_LIMIT * max(1.0, span / SPAN)),
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
+        output=vpm.Output(schedule=vpm.EveryTime(field_interval)),
         samplers=vpm.Samplers(
             (
                 # Transverse wake profiles at mid-span, fixed in the inertial frame behind the rest

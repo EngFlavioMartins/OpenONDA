@@ -103,6 +103,9 @@ SLICE_INTERVAL = 0.48  # s, mid-span FVM slices for the contour plots
 # FVM and particle fields every four coupling intervals from the start, 575 frames over 110.4 s:
 # a video of 19 s at 30 frames per second
 FIELD_INTERVAL = 0.192  # s
+# The full span, for the presentation videos: fields every second coupling interval, 1,150 frames over 110.4 s,
+# 54 per shedding period: the cadence of the cube-flow video, 0.1 D/U per frame
+FULL_SPAN_FIELD_INTERVAL = 0.096  # s
 BACKUP_INTERVAL = 1.92  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 # Spanwise lines 2 and 4 D behind each cylinder, in a span that holds mode A: its wavelength and
@@ -168,6 +171,7 @@ def build_cylinder(
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     half_span = 0.5 * span
+    field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
     n_layers = layer_count(span)
 
     # FVM domain and transfer region, centred on this cylinder
@@ -279,7 +283,7 @@ def build_cylinder(
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_INTERVAL),
+            schedule=fvm.EveryTime(field_interval),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -325,6 +329,7 @@ def build_particles(
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
     half_span = 0.5 * span
+    field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
     layer_count(span)
 
     # Diffusion stages for the particle spacing and time step
@@ -380,7 +385,7 @@ def build_particles(
             max_n_particles=round(PARTICLE_LIMIT * max(1.0, span / SPAN)),
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
+        output=vpm.Output(schedule=vpm.EveryTime(field_interval)),
         samplers=vpm.Samplers(
             (
                 # Total strength, impulse, count and fringe removal every interval
