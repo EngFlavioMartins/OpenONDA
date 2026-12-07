@@ -69,7 +69,9 @@ def _sample_fields(
     """
     evaluated = points
     if solver.output_frame is not None:
-        evaluated = np.asarray(points, dtype=np.float64) - np.asarray(solver.output_frame[0])[None, :]
+        evaluated = (
+            np.asarray(points, dtype=np.float64) - np.asarray(solver.output_frame[0])[None, :]
+        )
     velocity, gradient = compute_velocity_and_gradient_at_points(
         solver.physics,
         solver.particles,

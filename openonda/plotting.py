@@ -567,9 +567,12 @@ PRESENTATION_DIR = Path(__file__).resolve().parents[1] / "docs" / "assets" / "pr
 # $OPENONDA_RIFE, else the release unpacked in ~/opt.
 PRESENTATION_FPS = 60
 PRESENTATION_SECONDS = 10.0
-RIFE = Path(os.environ.get(
-    "OPENONDA_RIFE", Path.home() / "opt" / "rife-ncnn-vulkan-20221029-ubuntu" / "rife-ncnn-vulkan"
-))
+RIFE = Path(
+    os.environ.get(
+        "OPENONDA_RIFE",
+        Path.home() / "opt" / "rife-ncnn-vulkan-20221029-ubuntu" / "rife-ncnn-vulkan",
+    )
+)
 RIFE_MODEL = "rife-v4.6"
 _DISC_SHADER = (
     "//VTK::Color::Impl\n"
@@ -579,8 +582,9 @@ _DISC_SHADER = (
 )
 
 
-def vorticity_discs(points, vorticity, camera_position, *, radius, cut, opaque, maximum, colormap,
-                    steps=16):
+def vorticity_discs(
+    points, vorticity, camera_position, *, radius, cut, opaque, maximum, colormap, steps=16
+):
     """A VTK actor drawing `points` as discs coloured by `vorticity` on `colormap` in `steps`
     steps over [0, maximum], farthest from `camera_position` first; points at or below `cut` are
     left out."""
@@ -634,8 +638,19 @@ def write_presentation_video(
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    encode = ["-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
-              "-movflags", "+faststart", str(path)]
+    encode = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "slow",
+        "-crf",
+        "16",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(path),
+    ]
     if len(frames) >= PRESENTATION_FPS * PRESENTATION_SECONDS:
         frames_per_second = PRESENTATION_FPS
     if frame_dir is not None:
@@ -648,23 +663,60 @@ def write_presentation_video(
             per_state = math.ceil(PRESENTATION_FPS * PRESENTATION_SECONDS / (len(frames) - 1))
             if per_state > 1:
                 subprocess.run(
-                    [str(RIFE), "-i", str(frame_dir), "-o", str(interpolated), "-m",
-                     str(RIFE.parent / RIFE_MODEL), "-n", str((len(frames) - 1) * per_state + 1),
-                     "-g", "0", "-j", "1:1:1"],
-                    check=True, capture_output=True,
+                    [
+                        str(RIFE),
+                        "-i",
+                        str(frame_dir),
+                        "-o",
+                        str(interpolated),
+                        "-m",
+                        str(RIFE.parent / RIFE_MODEL),
+                        "-n",
+                        str((len(frames) - 1) * per_state + 1),
+                        "-g",
+                        "0",
+                        "-j",
+                        "1:1:1",
+                    ],
+                    check=True,
+                    capture_output=True,
                 )
                 source, rate = ["-i", str(interpolated / "%08d.png")], PRESENTATION_FPS
         subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(rate), *source,
-             "-vf", f"tpad=stop_mode=clone:stop_duration={hold}", *encode],
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-framerate",
+                str(rate),
+                *source,
+                "-vf",
+                f"tpad=stop_mode=clone:stop_duration={hold}",
+                *encode,
+            ],
             check=True,
         )
         return
     width, height = frames[0].size
     encoder = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-         "-framerate", str(frames_per_second), "-i", "-", *encode],
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{width}x{height}",
+            "-framerate",
+            str(frames_per_second),
+            "-i",
+            "-",
+            *encode,
+        ],
         stdin=subprocess.PIPE,
     )
     for frame in frames + [frames[-1]] * round(hold * frames_per_second):
@@ -684,10 +736,12 @@ def vorticity_points(fvm_data, particle_data, fvm_bounds):
     bounds = np.asarray(fvm_bounds, dtype=float)
     outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)
     points = np.vstack([np.asarray(fvm_data.cell_centers().points), particles[outside]])
-    vorticity = np.concatenate([
-        np.linalg.norm(np.asarray(fvm_data.cell_data["vorticity"]), axis=1),
-        np.linalg.norm(np.asarray(particle_data["vorticity"]), axis=1)[outside],
-    ])
+    vorticity = np.concatenate(
+        [
+            np.linalg.norm(np.asarray(fvm_data.cell_data["vorticity"]), axis=1),
+            np.linalg.norm(np.asarray(particle_data["vorticity"]), axis=1)[outside],
+        ]
+    )
     return points, vorticity
 
 
@@ -696,8 +750,10 @@ def _collection(path):
     import xml.etree.ElementTree as ET
 
     path = Path(path)
-    return {float(entry.get("timestep")): path.parent / entry.get("file")
-            for entry in ET.parse(path).getroot().iter("DataSet")}
+    return {
+        float(entry.get("timestep")): path.parent / entry.get("file")
+        for entry in ET.parse(path).getroot().iter("DataSet")
+    }
 
 
 def write_vorticity_points(solution, samples, fvm_bounds, cut, *, worker=(0, 1)):
@@ -709,7 +765,10 @@ def write_vorticity_points(solution, samples, fvm_bounds, cut, *, worker=(0, 1))
     once all files are there."""
     import pyvista as pv
 
-    fvm, particles = _collection(Path(solution) / "fvm.pvd"), _collection(Path(solution) / "vpm.pvd")
+    fvm, particles = (
+        _collection(Path(solution) / "fvm.pvd"),
+        _collection(Path(solution) / "vpm.pvd"),
+    )
     times = sorted(set(fvm) & set(particles))
     folder = Path(samples) / VORTICITY_POINTS
     folder.mkdir(parents=True, exist_ok=True)
@@ -719,7 +778,9 @@ def write_vorticity_points(solution, samples, fvm_bounds, cut, *, worker=(0, 1))
         if path.exists():
             continue
         time = times[state]
-        points, vorticity = vorticity_points(pv.read(fvm[time]), pv.read(particles[time]), fvm_bounds)
+        points, vorticity = vorticity_points(
+            pv.read(fvm[time]), pv.read(particles[time]), fvm_bounds
+        )
         drawn = vorticity > cut
         # Double precision: float32 coordinates reorder the discs of the FVM lattice that lie at
         # equal distances from a close camera, and the frames would no longer match.
@@ -732,11 +793,14 @@ def write_vorticity_points(solution, samples, fvm_bounds, cut, *, worker=(0, 1))
         print(f"  {path.name} t = {time:g}, {drawn.sum()} points", flush=True)
     files = [folder / f"points_{state:06d}.vtp" for state in range(len(times))]
     if all(path.exists() for path in files):
-        entries = "\n".join(f'    <DataSet timestep="{time!r}" file="{VORTICITY_POINTS}/{path.name}"/>'
-                            for time, path in zip(times, files))
+        entries = "\n".join(
+            f'    <DataSet timestep="{time!r}" file="{VORTICITY_POINTS}/{path.name}"/>'
+            for time, path in zip(times, files, strict=True)
+        )
         (Path(samples) / f"{VORTICITY_POINTS}.pvd").write_text(
             '<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n  <Collection>\n'
-            f"{entries}\n  </Collection>\n</VTKFile>\n")
+            f"{entries}\n  </Collection>\n</VTKFile>\n"
+        )
 
 
 def vorticity_point_states(samples):
@@ -749,4 +813,6 @@ def read_vorticity_points(path):
     import pyvista as pv
 
     mesh = pv.read(path)
-    return np.asarray(mesh.points, dtype=float), np.asarray(mesh["vorticity_magnitude"], dtype=float)
+    return np.asarray(mesh.points, dtype=float), np.asarray(
+        mesh["vorticity_magnitude"], dtype=float
+    )
