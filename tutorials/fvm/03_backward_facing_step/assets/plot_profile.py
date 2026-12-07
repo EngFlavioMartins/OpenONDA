@@ -51,7 +51,7 @@ def main():
     ax.legend()
     ax.grid(False)
     centered_subplots_adjust(fig, outer=0.100, bottom=0.20, top=0.968)
-    save_fig(fig, "step_evolution.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
+    save_fig(fig, "step_profiles.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
 
 
 if __name__ == "__main__":

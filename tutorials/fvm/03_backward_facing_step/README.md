@@ -1,37 +1,44 @@
-# Backward-facing-step flow
+# Backward-facing step
 
-Laminar flow through a 2:1 channel expansion forms a recirculation region behind the step. See [FVM units](../../../docs/fvm.md#physical-model-and-units), [boundary conditions](../../../docs/fvm.md#boundary-conditions), and [time-step controls](../../../docs/fvm.md#time-and-discretisation).
+A laminar channel flow passes a sudden 2:1 expansion. The flow separates at the step corner and reattaches downstream, enclosing a recirculation region. The case shows a parabolic inlet profile, no-slip channel walls and an adaptive time step. See [physical model and units](../../../docs/fvm.md#physical-model-and-units), [boundary conditions](../../../docs/fvm.md#boundary-conditions) and [time and discretisation](../../../docs/fvm.md#time-and-discretisation).
 
-From the repository root:
+| Quantity | Value |
+| --- | --- |
+| Step height; bulk inlet velocity | $h=1$ m; $U_b=1$ m/s |
+| Density; viscosity | 1 kg/m³; 0.01 m²/s, $Re_h=U_bh/\nu=100$ |
+| Domain | inlet channel $h\le y\le2h$ over $-4h\le x<0$; $0\le y\le2h$ over $0\le x\le20h$; one cell across the span |
+| Cells | 24 upstream and 120 downstream of the step; 16 across $2h$, 8 across the inlet |
+| Time step; end time | 0.02 s at the start, adapted up to 0.05 s; 80 s |
 
-```bash
-cd tutorials/fvm/step_profile
-./allrun.sh
-./allplot.sh
-```
+## Physics and numerical model
 
-The case runs serially on the CPU (one MPI rank).
-
-`./allrun.sh` clears previous results; `./allcontinue.sh` resumes them. Edit [setup.py](setup.py) to change the physical and mesh parameters.
-
-## Physical setup
-
-The step height is $h=1$ m. The inlet channel occupies $h\le y\le2h$ over $-4h\le x<0$; downstream, $0\le y\le2h$ over $0\le x\le20h$.
-
-The bulk inlet velocity is $U_b=1$ m/s, density is $1$ kg/m³, and $Re_h=U_bh/\nu=100$, giving $\nu=0.01$ m²/s. The inlet profile is
+The inlet profile is
 
 $$
-u(y)=6U_b\eta(1-\eta),
+u(y)=6U_b\,\eta(1-\eta),
 \qquad \eta=\frac{y-h}{h},
 \qquad v=w=0.
 $$
 
-Walls are no-slip, the outlet fixes $p/\rho=0$, and the single spanwise cell has `empty` faces. The initial field uses parabolic profiles consistent with the channel heights on each side.
+The walls are no-slip, the outlet holds $p/\rho=0$ and the span faces are `empty`. The flow starts from the fully developed channel profile on each side of the step. `N_HEIGHT` must stay even, so that the inlet channel gets half of the cells across the outlet.
 
-`N_UPSTREAM=24` and `N_DOWNSTREAM=120` set streamwise resolution. `N_HEIGHT=16` divides the full downstream height $2h$; the inlet therefore has eight cells. Keep `N_HEIGHT` even. The initial step is $0.02$ s, the maximum step is $0.05$ s, and `FINAL_TIME=12` s.
+The reattachment point $x_r$ is where the streamwise velocity in the first cell row above the lower wall changes sign from negative to positive.
 
-## Inspect reattachment
+## Run
 
-`solution/reattachment_history.csv` records the estimated $x_r/h$, near-wall reverse velocity, continuity and Courant number. `figures/step_evolution.png` shows the transient and `figures/step_comparison.png` shows the final flow.
+Run commands from this directory. The case runs on one CPU core in about a minute.
 
-Reattachment is estimated from the downstream sign change in near-wall streamwise velocity. Refine both streamwise and wall-normal spacing before interpreting $x_r/h$ as converged.
+```bash
+./allrun.sh
+./allplot.sh
+```
+
+`./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
+
+## Results
+
+![Velocity profiles behind the step](figures/step_profiles.png)
+
+![Velocity field and reattachment history](figures/step_comparison.png)
+
+`solution/reattachment_history.csv` holds $x_r/h$, the strongest reverse velocity near the wall, the largest continuity error and the largest Courant number at every step. The recirculation region grows slowly: $x_r/h$ is 3.4 at $t=10$ s, 4.6 at 30 s, 4.83 at 60 s and 4.85 at the end, 80 s. Refine the grid in both directions before you take this length as converged.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Laminar backward-facing-step flow at Re_h = 100 (FVM, PIMPLE).
 
-The body-fitted expansion targets a reattachment length x/h of about 4--5.
+The recirculation behind the step settles at a reattachment length of about 4.8 h.
 
 Run with ``python setup.py``.
 """
@@ -20,12 +20,12 @@ from assets.reattachment import history_row, write_solution_tables
 
 # Case definition
 
-CASE_NAME = "step_profile"
+CASE_NAME = "backward_facing_step"
 STEP_HEIGHT = 1.0  # step height h [m]
 MEAN_VELOCITY = 1.0  # bulk inlet velocity [m/s]
 DENSITY = 1.0  # fluid density [kg/m^3]
 REYNOLDS_NUMBER = 100.0
-FINAL_TIME = 12.0  # [s]
+FINAL_TIME = 80.0  # [s]; the reattachment length settles after about 60 s
 
 # Mesh
 UPSTREAM_LENGTH = 4.0  # upstream domain length / step height
