@@ -50,7 +50,7 @@ jobs:
       - name: Build Taichi
         run: rattler-build build --recipe conda/recipes/taichi --output-dir output -c conda-forge
       - name: Build and test OpenONDA
-        run: rattler-build build --recipe conda/recipes/openonda --output-dir output -c output -c conda-forge
+        run: rattler-build build --recipe conda/recipes/openonda --output-dir output -c "file://$PWD/output" -c conda-forge
       - uses: actions/upload-artifact@v4
         with:
           name: conda-${{ matrix.os }}
