@@ -45,7 +45,7 @@ Activate the environment in later sessions with
 This project comes included with tutorial cases that showcase the solvers' capabilities and how to set them up:
 
 ```bash
-cd tutorials/fvm/taylor_green
+cd tutorials/fvm/01_taylor_green
 ./allrun.sh     # run the simulation
 ./allplot.sh    # make the figures
 ```

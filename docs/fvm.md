@@ -4,13 +4,13 @@ The finite-volume method (FVM) solves constant-density incompressible flow on a 
 
 | To learn | Start with |
 | --- | --- |
-| Periodic flow, time and convection schemes | [Taylor–Green vortex](../tutorials/fvm/taylor_green/README.md) |
-| Wall-resolved laminar flow, skin friction | [Flat-plate boundary layer](../tutorials/fvm/boundary_layer/README.md) |
-| Inlet/outlet flow, separation and reattachment | [Backward-facing step](../tutorials/fvm/step_profile/README.md) |
-| Bluff-body shedding, force coefficients | [Square cylinder](../tutorials/fvm/cube_flow/README.md) |
-| Meshing around an STL body | [STL body](../tutorials/fvm/cartesian_mesher/README.md) |
-| Far-field boundaries, surface pressure | [NACA 0012 airfoil](../tutorials/fvm/airfoil_flow/README.md) |
-| Moving meshes, prescribed body motion | [Oscillating cylinder](../tutorials/fvm/oscillating_cylinder/README.md) |
+| Periodic flow, time and convection schemes | [Taylor–Green vortex](../tutorials/fvm/01_taylor_green/README.md) |
+| Wall-resolved laminar flow, skin friction | [Flat-plate boundary layer](../tutorials/fvm/02_boundary_layer/README.md) |
+| Inlet/outlet flow, separation and reattachment | [Backward-facing step](../tutorials/fvm/03_backward_facing_step/README.md) |
+| Bluff-body shedding, force coefficients | [Square cylinder](../tutorials/fvm/04_square_cylinder/README.md) |
+| Meshing around an STL body | [STL body](../tutorials/fvm/05_stl_body/README.md) |
+| Far-field boundaries, surface pressure | [NACA 0012 airfoil](../tutorials/fvm/06_naca0012_airfoil/README.md) |
+| Moving meshes, prescribed body motion | [Oscillating cylinder](../tutorials/fvm/07_oscillating_cylinder/README.md) |
 | LES, MPI parallel runs, grid studies | [Cube reference flow](../tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/README.md) |
 
 ## Physical model and units
@@ -87,7 +87,7 @@ with fvm.FVMSolver(case) as solver:
 | `CartesianMesher` | Octree mesh of a `BoxDomain` around closed `STLSurface` bodies, projected onto the surfaces. |
 | `ExtrudedCartesianMesher` | Planar section of a `CartesianMesher` mesh, extruded through given span `levels`: body-fitted 2-D meshes. |
 
-`CartesianMesher` refines with `BoxRefinement` regions and `PatchRefinement` on a named surface, and adds one automatic wrapper layer at walls. Cell sizes are $H/2^\ell$ with $H$ the background `max_cell_size`: a patch target selects the first size at or below the request, a box target a size strictly below it. `CartesianMesher.effective_cell_size(target)` previews the result. The [STL body](../tutorials/fvm/cartesian_mesher/README.md) shows a complete mesher; the [cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) shows an extruded body-fitted 2-D mesh.
+`CartesianMesher` refines with `BoxRefinement` regions and `PatchRefinement` on a named surface, and adds one automatic wrapper layer at walls. Cell sizes are $H/2^\ell$ with $H$ the background `max_cell_size`: a patch target selects the first size at or below the request, a box target a size strictly below it. `CartesianMesher.effective_cell_size(target)` previews the result. The [STL body](../tutorials/fvm/05_stl_body/README.md) shows a complete mesher; the [cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) shows an extruded body-fitted 2-D mesh.
 
 `CartesianMesher` puts wall vertices on the sharp edges between surface patches and on the sharp edges that divide one surface into regions: edges across which the surface turns by more than 45°, such as the rim of a flat cap or the two edges of a blunt trailing edge. Until the wall projection each region is meshed as a patch of its own, so the wall faces follow its edges instead of cutting across them, also on a part thinner than one wall cell: a straight NACA 0018 section of 0.35 m chord and 0.2 m span with flat end caps and a flat 7.4 mm base at 95 % of the chord, pitched 17° and tilted 7° against the grid, meshes with 0.025 m wall cells.
 
@@ -99,7 +99,7 @@ For an FVM–VPM coupling, declare the outer faces as coupling patches: `BoxPatc
 
 A generated mesh is saved next to the case as `assets/<name>_mesh.npz` (with a `.vtu` copy for ParaView) and reused while its inputs are unchanged. The solver checks cell volumes and closure on construction.
 
-Refine wall-normal spacing where viscous shear matters; the [flat plate](../tutorials/fvm/boundary_layer/README.md) uses a stretched wall-normal grid.
+Refine wall-normal spacing where viscous shear matters; the [flat plate](../tutorials/fvm/02_boundary_layer/README.md) uses a stretched wall-normal grid.
 
 ## Boundary conditions
 
@@ -107,13 +107,13 @@ Every mesh patch needs a `BoundaryConfig` with the same name.
 
 | Constructor | Physical condition | Tutorial |
 | --- | --- | --- |
-| `inlet(name, [U, V, W])` | Prescribed velocity, zero normal pressure gradient | [Backward-facing step](../tutorials/fvm/step_profile/README.md) |
-| `outlet(name, kinematic_pressure=0)` | Pressure datum, zero-gradient outflow velocity | [Square cylinder](../tutorials/fvm/cube_flow/README.md) |
-| `wall(name)` | Stationary no-slip wall | [Flat plate](../tutorials/fvm/boundary_layer/README.md) |
-| `slip(name)` | Impermeable, shear-free boundary | [STL body](../tutorials/fvm/cartesian_mesher/README.md) |
-| `freestream(name, [U, V, W])` | Far field split by the stream direction: upstream faces ($\mathbf{U}_\infty\cdot\mathbf{n}<0$) take the freestream velocity, downstream faces the pressure datum with zero-gradient outflow and the freestream on reverse flow | [Airfoil](../tutorials/fvm/airfoil_flow/README.md) |
-| `cyclic(name, neighbour)` | Periodic pair; declare both directions | [Taylor–Green](../tutorials/fvm/taylor_green/README.md) |
-| `empty(name)` | Span faces of a one-cell 2-D mesh | [Backward-facing step](../tutorials/fvm/step_profile/README.md) |
+| `inlet(name, [U, V, W])` | Prescribed velocity, zero normal pressure gradient | [Backward-facing step](../tutorials/fvm/03_backward_facing_step/README.md) |
+| `outlet(name, kinematic_pressure=0)` | Pressure datum, zero-gradient outflow velocity | [Square cylinder](../tutorials/fvm/04_square_cylinder/README.md) |
+| `wall(name)` | Stationary no-slip wall | [Flat plate](../tutorials/fvm/02_boundary_layer/README.md) |
+| `slip(name)` | Impermeable, shear-free boundary | [STL body](../tutorials/fvm/05_stl_body/README.md) |
+| `freestream(name, [U, V, W])` | Far field split by the stream direction: upstream faces ($\mathbf{U}_\infty\cdot\mathbf{n}<0$) take the freestream velocity, downstream faces the pressure datum with zero-gradient outflow and the freestream on reverse flow | [Airfoil](../tutorials/fvm/06_naca0012_airfoil/README.md) |
+| `cyclic(name, neighbour)` | Periodic pair; declare both directions | [Taylor–Green](../tutorials/fvm/01_taylor_green/README.md) |
+| `empty(name)` | Span faces of a one-cell 2-D mesh | [Backward-facing step](../tutorials/fvm/03_backward_facing_step/README.md) |
 
 A time-dependent inflow uses `VelocityRamp(initial=..., final=..., start_time=..., end_time=...)`, attached to patches through `FVMCase(velocity_boundaries=(VelocityBoundary(...),))`. With `normal_only=True` the ramp prescribes only the normal velocity, so a slip patch can carry a transient transverse inflow; the [cylinder reference](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/reference_flow/README.md) uses one to trigger shedding.
 
@@ -179,9 +179,9 @@ with the mesh velocity $\mathbf{U}_\mathrm{m}=\mathbf{V}+\boldsymbol{\Omega}\tim
 | `empty` | Must stay in its plane: a 2-D mesh translates in-plane and rotates about the span axis |
 | `cyclic` | The periodic pair moves together |
 
-Volume output writes the moved mesh, and a `ForceSampler` moment centre moves with the mesh. Restarts restore the mesh position. The [oscillating cylinder](../tutorials/fvm/oscillating_cylinder/README.md) shows a complete case.
+Volume output writes the moved mesh, and a `ForceSampler` moment centre moves with the mesh. Restarts restore the mesh position. The [oscillating cylinder](../tutorials/fvm/07_oscillating_cylinder/README.md) shows a complete case.
 
-A far-field `freestream` boundary keeps its pressure split fixed while the stream relative to its faces keeps its direction, so wake vortices crossing a static far field do not switch it. When the far field moves with an oscillating body the relative stream turns with the motion; in still fluid it is the mesh motion itself, and the whole far field switches between inflow and outflow conditions every half period. The switching disturbs the forces. For a moving far field, prefer a fixed `inlet` upstream and a fixed-pressure outlet downstream, as in the [oscillating cylinder](../tutorials/fvm/oscillating_cylinder/README.md), or a fixed zero velocity on a distant boundary around a body oscillating in still fluid.
+A far-field `freestream` boundary keeps its pressure split fixed while the stream relative to its faces keeps its direction, so wake vortices crossing a static far field do not switch it. When the far field moves with an oscillating body the relative stream turns with the motion; in still fluid it is the mesh motion itself, and the whole far field switches between inflow and outflow conditions every half period. The switching disturbs the forces. For a moving far field, prefer a fixed `inlet` upstream and a fixed-pressure outlet downstream, as in the [oscillating cylinder](../tutorials/fvm/07_oscillating_cylinder/README.md), or a fixed zero velocity on a distant boundary around a body oscillating in still fluid.
 
 Converge each step with outer correctors around an accelerating body. With one pass, PISO neglects the neighbour-velocity corrections, which are not small where the wall cells are thin, $\nu\Delta t/\Delta y^2>1$; on a moving mesh the pass also lags the motion of the faces. For a cylinder oscillating in still fluid (Wang 1968, $\beta=300$, $KC=0.5$, 128×60 O-grid):
 
