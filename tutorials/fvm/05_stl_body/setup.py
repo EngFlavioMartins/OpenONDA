@@ -2,7 +2,7 @@
 """STL-to-Cartesian FVM tutorial to copy and run.
 
 Run ``python setup.py`` from this directory. Through the ordinary public API it builds
-the mesh, writes ``assets/cartesian_mesher_mesh.npz`` and its ``.vtu`` view, and advances
+the mesh, writes ``assets/stl_body_mesh.npz`` and its ``.vtu`` view, and advances
 the short inlet/wall flow case for twenty steps.
 """
 
@@ -50,7 +50,7 @@ def create_fvm_case() -> fvm.FVMCase:
     """Return the inlet/wall flow around the meshed STL object."""
     every_twenty_steps = fvm.EverySteps(20)
     return fvm.FVMCase(
-        name="cartesian_mesher",
+        name="stl_body",
         directory=CASE_DIR,
         numerics=fvm.Numerics(
             time_step_size=0.01,

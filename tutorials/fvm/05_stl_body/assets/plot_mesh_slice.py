@@ -23,7 +23,7 @@ def last_frame(collection: Path) -> tuple[float, Path]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--solution", type=Path, default=Path("solution/fvm.pvd"))
-    parser.add_argument("--output", type=Path, default=Path("figures/cartesian_mesher_slice.png"))
+    parser.add_argument("--output", type=Path, default=Path("figures/stl_body_slice.png"))
     parser.add_argument("--dpi", type=int, default=theme.DEFAULT_DPI)
     args = parser.parse_args()
 
