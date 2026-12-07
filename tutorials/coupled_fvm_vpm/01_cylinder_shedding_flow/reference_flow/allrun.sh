@@ -3,8 +3,14 @@ set -e
 
 cd "$(dirname "$0")"
 
-# Remove previous output and simulate every case from t = 0.
-./allclean.sh
+# A run never replaces an earlier one: delete that first with ./allclean.sh --all or
+# ./allclean.sh --case_name <name>.
+if [ -n "$(find -L solution samples -mindepth 1 -maxdepth 1 2> /dev/null)" ]; then
+    echo "solution/ or samples/ holds an earlier run: delete it first with ./allclean.sh" >&2
+    exit 1
+fi
+
+# Simulate every case from t = 0.
 
 # Same-mesh references of the coupled study (allrun.sh one level up). Each coupled run is compared
 # with the FVM-only run on its cells and step; the step is refined with the cells,

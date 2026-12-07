@@ -1,16 +1,17 @@
 # Learning with the tutorials
 
-The tutorials are the main way to learn OpenONDA. As in OpenFOAM, each case is a small, self-contained directory that sets up one physical problem. Run it as it is, compare its figures with those in its README (`allrun.sh` clears the local `figures/` until `allplot.sh` draws them again), then change it. Work through them roughly in the order below; each step adds a few new solver features. The case directories are under `tutorials/fvm`, `tutorials/vpm` and `tutorials/coupled_fvm_vpm`.
+The tutorials are the main way to learn OpenONDA. As in OpenFOAM, each case is a small, self-contained directory that sets up one physical problem. Run it as it is, compare its figures with those in its README (`allplot.sh` draws them again over the ones in git), then change it. Work through them roughly in the order below; each step adds a few new solver features. The case directories are under `tutorials/fvm`, `tutorials/vpm` and `tutorials/coupled_fvm_vpm`.
 
 ## Anatomy of a case
 
 ```text
 case/
 ├── setup.py        physical constants, mesh or particles, solver settings
-├── allrun.sh       clean, then run the case (and its variants)
+├── allrun.sh       run the case (and its variants); stops if an earlier run is there
 ├── allcontinue.sh  resume from the latest backup
 ├── allplot.sh      write the figures
-├── allclean.sh     delete solution/, samples/ and figures/
+├── allclean.sh     --case_name <name>: delete solution/<name>/ and samples/<name>/;
+│                   --all: delete solution/, samples/ and figures/
 ├── assets/         geometry, initial conditions, plot scripts, ParaView state
 └── README.md       the physics, the parameters and what to look for
 ```
