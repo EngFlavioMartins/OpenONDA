@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Von Karman vortex street behind a square cylinder at Re = 100 (FVM).
 
-The quasi-two-dimensional body-fitted case targets St = 0.140--0.150 and
-mean Cd = 1.45--1.58 at 5% blockage.
+The quasi-two-dimensional body-fitted case is compared with published values,
+St = 0.140-0.146 and mean Cd = 1.48-1.53 (assets/references/square_cylinder_re100.csv).
 
 Run with ``python setup.py``.
 """
@@ -18,7 +18,7 @@ from assets.mesh_square import square_cylinder_mesh
 
 # Case definition
 
-CASE_NAME = "cube_flow"
+CASE_NAME = "square_cylinder"
 SIDE = 1.0  # side length of the square cylinder [m]
 FREESTREAM_VELOCITY = 1.0  # inflow speed [m/s]
 DENSITY = 1.0  # fluid density [kg/m^3]

@@ -63,21 +63,23 @@ def load_forces_csv(solution_dir):
 
 
 def strouhal_from_lift(t, cl):
-    """Dominant lift frequency (Hz) from the second half of the signal."""
+    """Lift frequency (Hz) from the upward zero crossings of the last third of the signal.
+
+    The period between crossings, interpolated linearly, resolves the frequency far better than
+    an FFT of a record only a few periods long.
+    """
     n = len(t)
     if n < 32:
         return None
-    t2, cl2 = t[n // 2 :], cl[n // 2 :]
+    t2, cl2 = t[2 * n // 3 :], cl[2 * n // 3 :]
     if np.ptp(cl2) < 1e-6:
         return None
-    tu = np.linspace(t2[0], t2[-1], len(t2))
-    clu = np.interp(tu, t2, cl2)
-    clu -= clu.mean()
-    freqs = np.fft.rfftfreq(len(tu), tu[1] - tu[0])
-    amp = np.abs(np.fft.rfft(clu))
-    if amp[1:].max() < 1e-8:
+    cl2 = cl2 - cl2.mean()
+    up = np.flatnonzero((cl2[:-1] < 0.0) & (cl2[1:] >= 0.0))
+    if len(up) < 3:
         return None
-    return float(freqs[1:][np.argmax(amp[1:])])
+    crossing = t2[up] - cl2[up] * (t2[up + 1] - t2[up]) / (cl2[up + 1] - cl2[up])
+    return float((len(crossing) - 1) / (crossing[-1] - crossing[0]))
 
 
 def save_fig(fig, name, figures_dir, dpi=None, figure_format="png"):

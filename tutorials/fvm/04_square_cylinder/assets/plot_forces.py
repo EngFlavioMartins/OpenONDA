@@ -49,7 +49,7 @@ def main():
             *ref["drag_coefficient"],
             color=COLORS["reference"],
             alpha=0.25,
-            label=f"literature: {ref['drag_coefficient'][0]:.2g}-{ref['drag_coefficient'][1]:.2g}",
+            label=f"published: {ref['drag_coefficient'][0]:.2f}-{ref['drag_coefficient'][1]:.2f}",
         )
         ax.legend(loc="upper right")
     ax.set_ylabel("drag coefficient")
@@ -60,18 +60,18 @@ def main():
     ax.plot(t[developed], lift_coefficient[developed], color=COLORS["fvm"], linewidth=0.9)
     label = rf"$C_{{L,\mathrm{{rms}}}}$ = {lift_coefficient_rms:.2g}"
     if strouhal_number is not None:
-        label += f"\n$St$ = {strouhal_number:.2g}"
+        label += f"\n$St$ = {strouhal_number:.3f}"
         if "strouhal_number" in ref:
-            label += f" (ref {ref['strouhal_number'][0]:.2g}-{ref['strouhal_number'][1]:.2g})"
+            label += f" (published {ref['strouhal_number'][0]:.3f}-{ref['strouhal_number'][1]:.3f})"
     print(label)
     ax.set_ylabel("lift coefficient")
     ax.set_xlabel("t [s]")
     ax.grid(False)
 
     centered_subplots_adjust(fig, outer=0.18, bottom=0.12, top=0.93, hspace=0.30)
-    save_fig(fig, "forces_cube.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
+    save_fig(fig, "square_cylinder_forces.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
 
-    print(f"  cube: mean drag_coefficient = {drag_coefficient_mean:.4f}", end="")
+    print(f"  square cylinder: mean drag_coefficient = {drag_coefficient_mean:.4f}", end="")
     if "drag_coefficient" in ref:
         lo, hi = ref["drag_coefficient"]
         print(

@@ -53,7 +53,7 @@ def main():
     ax.set_aspect("equal")
 
     centered_subplots_adjust(plt.gcf(), outer=0.16, bottom=0.22, top=0.84)
-    save_fig(fig, "cube_vorticity_street.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
+    save_fig(fig, "square_cylinder_vorticity.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
 
 
 if __name__ == "__main__":

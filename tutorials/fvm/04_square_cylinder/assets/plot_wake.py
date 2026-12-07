@@ -51,7 +51,7 @@ def main():
     ax.grid(False)
 
     centered_subplots_adjust(plt.gcf(), outer=0.16, bottom=0.20, top=0.96)
-    save_fig(fig, "cube_wake_centreline.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
+    save_fig(fig, "square_cylinder_wake.png", FIGURES_DIR, dpi=args.dpi, figure_format=args.format)
 
     rev = x[ux < 0.0]
     if rev.size:
