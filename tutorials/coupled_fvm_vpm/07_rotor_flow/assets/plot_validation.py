@@ -31,6 +31,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
+try:
+    from . import blockage_correction  # python -m assets.plot_validation
+except ImportError:
+    import blockage_correction  # noqa: E402  python assets/plot_validation.py
+
 CASE_DIR = Path(__file__).resolve().parents[1]
 ASSETS = Path(__file__).resolve().parent
 ROTOR_RADIUS = 0.447  # m
@@ -96,18 +101,26 @@ def figure_coefficients(samples, figures, start):
         return f"waits for {samples / 'blade_forces.csv'}"
     time, thrust, power = history
     reference = published()
+    free_stream = blockage_correction.corrected(reference["power coefficient"], reference["thrust coefficient"])
     results = {name: revolution_means(time, values, start) for name, values in (("C_P", power), ("C_T", thrust))}
     if any(value is None for value in results.values()):
         return f"no whole revolution after t = {start:g} s yet (record to {time[-1]:.4f} s)"
-    figure, axes = plt.subplots(1, 2, figsize=(16 / 2.54, 7 / 2.54), constrained_layout=True)
+    figure, axes = plt.subplots(1, 2, figsize=(16 / 2.54, 9 / 2.54), layout="constrained")
     for axis, (name, key) in zip(axes, (("C_P", "power coefficient"), ("C_T", "thrust coefficient"))):
         mean, error, n = results[name]
         axis.bar([0], [mean], yerr=[error], color="C0", label=f"FVM-VPM, {n} revolutions")
-        axis.bar([1], [reference[key]], color="0.6", label="measured, Bartl et al. (2018) Table 2")
-        axis.set_xticks([0, 1], ["FVM-VPM", "measured"])
+        axis.bar([1], [reference[key]], color="0.6", label="measured in the tunnel, Bartl et al. (2018) Table 2")
+        # The same measurement corrected to free stream (assets/blockage_correction.py): the bar spans
+        # Barnsley-Wellicome to Glauert
+        index = 0 if name == "C_P" else 1
+        bounds = sorted(values[index] for values in free_stream.values())
+        axis.bar([2], [bounds[1] - bounds[0]], bottom=[bounds[0]], color="0.85", edgecolor="0.4",
+                 label="corrected to free stream, Glauert to Barnsley-Wellicome")
+        axis.set_xticks([0, 1, 2], ["FVM-VPM", "tunnel", "free stream"])
         axis.set_ylabel(f"${name[0]}_{name[2]}$")
-        print(f"{name}: {mean:.4f} +- {error:.4f} over {n} revolutions; measured {reference[key]:g}")
-    axes[0].legend(fontsize=7, loc="lower center")
+        print(f"{name}: {mean:.4f} +- {error:.4f} over {n} revolutions; measured {reference[key]:g}, "
+              f"free stream {bounds[0]:.3f}-{bounds[1]:.3f}")
+    figure.legend(*axes[0].get_legend_handles_labels(), fontsize=7, loc="outside lower center")
     figures.mkdir(parents=True, exist_ok=True)
     figure.savefig(figures / "validation_coefficients.png", dpi=200)
     plt.close(figure)
@@ -166,7 +179,13 @@ def figure_wake(samples, figures, start):
             if measured is not None:
                 data = read_table(measured)
                 marker = "o" if line == "horizontal" else "s"
-                axes[0, column].plot(data["r_over_R"], data["velocity_deficit"], "k" + marker,
+                # Deficit against the measured bypass speed (mean of u for |r| >= 1.5 R), so that the
+                # acceleration of the tunnel bypass (1.03-1.13 U_ref at 6 D) does not count as a
+                # deficit error of the free-stream run; k stays over U_ref
+                speed = 1.0 - data["velocity_deficit"]
+                outside = np.abs(data["r_over_R"]) >= 1.5
+                bypass = speed[outside].mean() if outside.any() else 1.0
+                axes[0, column].plot(data["r_over_R"], 1.0 - speed / bypass, "k" + marker,
                                      markersize=2.5, fillstyle="none", label=f"measured {line}")
                 axes[1, column].plot(data["r_over_R"], data["tke"], "k" + marker, markersize=2.5,
                                      fillstyle="none")
@@ -175,7 +194,7 @@ def figure_wake(samples, figures, start):
     if not drawn:
         plt.close(figure)
         return f"waits for wake lines after t = {start:g} s in {samples}"
-    axes[0, 0].set_ylabel(r"$(U_\infty-\overline{u})/U_\infty$")
+    axes[0, 0].set_ylabel(r"$1-\overline{u}/U_\mathrm{bypass}$")
     axes[1, 0].set_ylabel(r"$k/U_\infty^2$")
     axes[0, 0].legend(fontsize=6)
     missing = [s for s in STATIONS if all(measured_profile(s, line) is None for line in LINES)]
