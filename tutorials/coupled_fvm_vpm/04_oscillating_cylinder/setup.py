@@ -73,6 +73,14 @@ FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 FULL_SPAN_FVM_CORES = 12  # the Workstation's 12 cores
+# The full span on the 12 GB GPU: particles of 0.06 m across 9.6 D would number about 3.3 M and
+# need about 14 GB, so the full span takes the spacing of case 06, 0.08 m (about 1.4 M), and a
+# wall cell three octree levels finer, 0.01 m, finer than the short span's; the FVM step keeps the
+# wall Courant number of the short span
+FULL_SPAN_CELL_SIZE = 0.08  # m
+FULL_SPAN_WALL_CELL_SIZE = 0.01  # m
+FULL_SPAN_FVM_TIME_STEP = 0.05 / 15  # s
+FULL_SPAN_FVM_SUBSTEPS = 15  # coupling interval 0.05 s, as the short span
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
@@ -104,17 +112,17 @@ TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.5  # s
 # Spanwise lines 2 and 4 D behind the rest position of the axis, in a span that holds mode A: its
 # wavelength and that of mode B, and the spanwise correlation
-SPANWISE_LINE_SPACING = 0.03  # m, half the particle spacing
+SPANWISE_LINE_SPACING = 0.04  # m, half the particle spacing of the full span
 
 CYLINDER_STL = CASE_DIR / "assets/cylinder_long.stl"
 CYLINDER_HALF_LENGTH = 1.5  # m, of CYLINDER_STL
 
 
-def layer_count(span):
+def layer_count(span, cell_size=CELL_SIZE):
     """Number of interface cells across ``span``, which has to be a whole number of them."""
-    n_layers = round(span / CELL_SIZE)
-    if n_layers < 1 or abs(n_layers * CELL_SIZE - span) > 1.0e-9 * span:
-        raise ValueError(f"the span {span:g} m is not a whole number of {CELL_SIZE:g} m cells")
+    n_layers = round(span / cell_size)
+    if n_layers < 1 or abs(n_layers * cell_size - span) > 1.0e-9 * span:
+        raise ValueError(f"the span {span:g} m is not a whole number of {cell_size:g} m cells")
     return n_layers
 
 
@@ -203,8 +211,13 @@ def build_case(
     variant = "/".join(parts) or None
 
     half_span = 0.5 * span
-    field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
-    n_layers = layer_count(span)
+    full = span != SPAN
+    field_interval = FULL_SPAN_FIELD_INTERVAL if full else FIELD_INTERVAL
+    cell_size = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
+    wall_cell_size = FULL_SPAN_WALL_CELL_SIZE if full else WALL_CELL_SIZE
+    fvm_time_step = FULL_SPAN_FVM_TIME_STEP if full else FVM_TIME_STEP
+    fvm_substeps = FULL_SPAN_FVM_SUBSTEPS if full else FVM_SUBSTEPS
+    n_layers = layer_count(span, cell_size)
     mass, stiffness, damping = structure(span, reduced_velocity)
 
     # FVM domain, transfer region and coupling interval.
@@ -214,16 +227,16 @@ def build_case(
         -BOX_SIDE * DIAMETER,
         BOX_SIDE * DIAMETER,
     )
-    inset = TRANSFER_INSET * CELL_SIZE
+    inset = TRANSFER_INSET * cell_size
     transfer_region = (
         fvm_domain_bounds[0] + inset,
         fvm_domain_bounds[1] - inset,
         fvm_domain_bounds[2] + inset,
         fvm_domain_bounds[3] - inset,
     )
-    coupling_time_step_size = FVM_SUBSTEPS * FVM_TIME_STEP
+    coupling_time_step_size = fvm_substeps * fvm_time_step
     # Choose enough diffusion stages for the particle spacing and time step.
-    fourier_number = kinematic_viscosity * coupling_time_step_size / CELL_SIZE**2
+    fourier_number = kinematic_viscosity * coupling_time_step_size / cell_size**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
 
     # Mesh a slab through the long cylinder, then extrude its section across the span in
@@ -240,14 +253,14 @@ def build_case(
     )
     slab = msh.CartesianMesher(
         domain=msh.BoxDomain(
-            bounds=(*fvm_domain_bounds, -SLAB_HALF_CELLS * CELL_SIZE, SLAB_HALF_CELLS * CELL_SIZE),
+            bounds=(*fvm_domain_bounds, -SLAB_HALF_CELLS * cell_size, SLAB_HALF_CELLS * cell_size),
             patches=patches,
         ),
         surfaces=(msh.STLSurface(cylinder_surface(span), patch="cylinder"),),
-        max_cell_size=CELL_SIZE,
-        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
-        cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("cylinder", WALL_CELL_SIZE),),
+        max_cell_size=cell_size,
+        # The exact lattice is anchored at the finest size; the interface keeps cell_size cells
+        cell_size_anchor=wall_cell_size,
+        patch_refinements=(msh.PatchRefinement("cylinder", wall_cell_size),),
         surface_may_cross_domain_boundary=True,
     )
     mesh = msh.ExtrudedCartesianMesher(
@@ -265,7 +278,7 @@ def build_case(
         # A longer span meshes differently: its own stored mesh
         mesh_name=None if span == SPAN else f"coupled_elastic_cylinder_span{span / DIAMETER:g}D",
         numerics=fvm.Numerics(
-            time_step_size=FVM_TIME_STEP,
+            time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
             schemes=fvm.DiscretizationConfig(
                 convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
@@ -347,11 +360,11 @@ def build_case(
                 vpm.FMMInduction(), z_min=-half_span, z_max=half_span
             ),
             viscous=vpm.ViscousConfig.gbd(
-                particle_spacing=CELL_SIZE,
+                particle_spacing=cell_size,
                 padding=max(5.0, diffusion_stages + 1.0),
                 kinematic_viscosity=kinematic_viscosity,
                 threshold_mode="absolute",
-                threshold=VORTICITY_FLOOR * CELL_SIZE**3,
+                threshold=VORTICITY_FLOOR * cell_size**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
                 # Remeshing leaves a divergent part in the lattice vorticity, which stretching
                 # amplifies in the three-dimensional wake: without the projection the
