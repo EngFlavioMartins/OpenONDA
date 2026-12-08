@@ -4,7 +4,7 @@
 Reads every coupled run in solution/sensitivity_analysis/<name> and the FVM-only references in
 reference_flow/samples/h<cell>_dt<step>, and writes PNG figures to figures/:
 
-    forces, velocity_profiles,     1. selected setup D3 against the FVM-only reference
+    forces, velocity_profiles,     1. run D3 against the FVM-only reference
     vorticity_profiles
     error_overview                 2. error of C_D, St and C_L rms of every run, with the window
                                       uncertainty as error bars
@@ -19,8 +19,8 @@ reference_flow/samples/h<cell>_dt<step>, and writes PNG figures to figures/:
 A run belongs to the study when it uses the current wall transfer: its coupler configuration has
 the near-wall circulation bounds (0.97, 1.03) of 37d7d7e3. Older runs in the same folder are
 listed and skipped. The settings of a run are read from its metadata, not from its name; a run
-enters the group of the one setting in which it differs from the selected setup D3 (the paper labels and roles
-are in assets/cases.json: the study baseline is D5, and the box study selects D3). A figure whose runs are
+enters the group of the one setting in which it differs from run D3 (the paper labels and roles
+are in assets/cases.json; the study baseline is A). A figure whose runs are
 missing, or have not reached the end of the statistics window, is skipped with a message.
 
 The error of a run is Q_coupled / Q_FVM - 1 against the FVM-only run with the same cells and FVM
@@ -65,9 +65,9 @@ FREESTREAM_SPEED = 1.0  # m/s
 REFERENCE_HEIGHT = 32.0  # m, distance between the slip walls of the FVM-only domain
 CURRENT_TRANSFER_BOUNDS = [0.97, 1.03]  # near-wall ratio bounds of the current wall transfer
 
-# The selected setup D3 (allrun.sh, first line): h = 0.04 m, dt_FVM = 0.008 s, N = 5, box margin 2.4 D,
+# Settings of run D3 (allrun.sh): h = 0.04 m, dt_FVM = 0.008 s, N = 5, box margin 2.4 D,
 # inset 8.75 particle spacings, particle spacing h, iterations to 1e-5 with linear extrapolation.
-SELECTED = {
+D3_SETTINGS = {
     "N": 5,
     "cell": 0.04,
     "fvm_step": 0.008,
@@ -100,7 +100,7 @@ STATISTIC_STYLES = {
     "CL": dict(color=COLORS["amber"], marker="D"),
 }
 GROUPS = {
-    "selected": ("D3, selected setup", COLORS["black"]),
+    "D3": ("D3", COLORS["black"]),
     "N": ("coupling interval", COLORS["teal"]),
     "B": ("coupling iterations", COLORS["amber"]),
     "D": ("box margin", COLORS["green"]),
@@ -238,10 +238,10 @@ def run_settings(directory):
 
 
 def differences(settings):
-    """Settings in which a run differs from the selected setup D3. The box margin is snapped to the cells of
+    """Settings in which a run differs from run D3. The box margin is snapped to the cells of
     the run's mesh, so it and the transfer inset count as unchanged within one cell."""
     changed = set()
-    for key, value in SELECTED.items():
+    for key, value in D3_SETTINGS.items():
         if isinstance(value, str):
             same = settings[key] == value
         elif key == "margin":
@@ -256,10 +256,10 @@ def differences(settings):
 
 
 def group_of(settings):
-    """Study group of a run: the one setting in which it differs from the selected setup D3."""
+    """Study group of a run: the one setting in which it differs from run D3."""
     changed = differences(settings)
     if not changed:
-        return "selected"
+        return "D3"
     if changed == {"N"}:
         return "N"
     if changed <= set(ITERATION_KEYS):
@@ -287,15 +287,15 @@ def label_of(run):
 def setting_label(run):
     s = run["settings"]
     group = run["group"]
-    if group == "selected":
-        return "(selected)"
+    if group == "D3":
+        return run["run"]  # label_of then shows the paper label alone
     if group == "N":
         return rf"$N={s['N']}$"
     if group == "B":
         if s["max_iterations"] == 1:
             return "one pass"
         text = rf"tol. $10^{{{int(round(np.log10(s['tolerance'])))}}}$"
-        if s["extrapolation"] != SELECTED["extrapolation"]:
+        if s["extrapolation"] != D3_SETTINGS["extrapolation"]:
             return f"{s['extrapolation']} first estimate"
         return text
     if group == "D":
@@ -428,7 +428,7 @@ def long_runs(runs_dir=RUNS_DIR):
             settings = run_settings(directory)
         except (FileNotFoundError, KeyError):
             continue
-        if settings["current"] and group_of(settings) == "selected":
+        if settings["current"] and group_of(settings) == "D3":
             out[directory.name] = read_forces(directory)
     return out
 
@@ -627,7 +627,7 @@ def statistic_legend(figure, keys=STATISTICS, extra=()):
                   columnspacing=0.8, handletextpad=0.3)
 
 
-GROUP_ORDER = ("selected", "N", "B", "D", "I", "H", "P", "other")
+GROUP_ORDER = ("D3", "N", "B", "D", "I", "H", "P", "other")
 
 
 def ordered(runs):
@@ -710,7 +710,7 @@ def convergence_panel(axis, series, variable, uncertainty, xlabel):
 
 def figure_interval(runs, uncertainty, figure_dir):
     """3. Temporal convergence: |error| against the coupling interval N dt."""
-    series = sorted((r for r in runs if r["group"] in ("selected", "N") and r["error"]),
+    series = sorted((r for r in runs if r["group"] in ("D3", "N") and r["error"]),
                     key=lambda r: r["settings"]["interval"])
     if len(series) < 2:
         return f"needs run D3 and at least one N run, has {len(series)}"
@@ -719,7 +719,7 @@ def figure_interval(runs, uncertainty, figure_dir):
     centered_subplots_adjust(figure, outer=0.14, bottom=0.15, top=0.74)
     convergence_panel(axis, series, "interval", uncertainty, r"coupling interval $N\Delta t\,U_\infty/D$")
     axis.set_ylabel(r"$|$error$|$ ($\%$)")
-    step = SELECTED["fvm_step"]
+    step = D3_SETTINGS["fvm_step"]
     top = axis.secondary_xaxis("top", functions=(lambda t: t / step, lambda n: n * step))
     top.set_xticks([r["settings"]["N"] for r in series], [f"{r['settings']['N']}" for r in series])
     top.xaxis.set_minor_formatter(NullFormatter())
@@ -733,7 +733,7 @@ def figure_cell_size(runs, uncertainty, figure_dir):
     """4. Spatial convergence at the fixed interval, and the particle-spacing pair."""
     series = sorted((r for r in runs if r["error"] and np.isclose(r["settings"]["interval"], FIXED_INTERVAL)
                      and r["group"] in ("H", "N")), key=lambda r: r["settings"]["cell"])
-    pair = [r for r in runs if r["error"] and r["group"] in ("selected", "P")]
+    pair = [r for r in runs if r["error"] and r["group"] in ("D3", "P")]
     if len(series) < 2 and len(pair) < 2:
         return f"needs two cell sizes at {FIXED_INTERVAL} s ({len(series)} done) or the spacing pair ({len(pair)} done)"
     set_thesis_style()
@@ -761,9 +761,9 @@ def figure_cell_size(runs, uncertainty, figure_dir):
 
 def figure_domain(runs, uncertainty, figure_dir):
     """5. Error against the box margin and against the transfer inset."""
-    margin = sorted((r for r in runs if r["error"] and r["group"] in ("selected", "D")),
+    margin = sorted((r for r in runs if r["error"] and r["group"] in ("D3", "D")),
                     key=lambda r: r["settings"]["margin"])
-    inset = sorted((r for r in runs if r["error"] and r["group"] in ("selected", "I")),
+    inset = sorted((r for r in runs if r["error"] and r["group"] in ("D3", "I")),
                    key=lambda r: r["settings"]["inset"])
     if len(margin) < 2 and len(inset) < 2:
         return f"needs a margin or inset run next to run D3 (margin {len(margin)}, inset {len(inset)} done)"
@@ -788,7 +788,7 @@ def figure_domain(runs, uncertainty, figure_dir):
 
 def figure_iterations(runs, uncertainty, figure_dir):
     """6. Error and mean coupling-iteration count against the tolerance."""
-    series = [r for r in ordered(runs) if r["error"] and r["group"] in ("selected", "B")]
+    series = [r for r in ordered(runs) if r["error"] and r["group"] in ("D3", "B")]
     if len(series) < 2:
         return f"needs an iteration run next to run D3 ({len(series)} done)"
     set_thesis_style()
@@ -803,7 +803,7 @@ def figure_iterations(runs, uncertainty, figure_dir):
     axes[0].set_ylabel(r"error ($\%$)")
     axes[1].set_ylabel("mean iterations")
     axes[1].set_ylim(0, max(2.0, 1.15 * max(r["iterations"] for r in series)))
-    labels = [r"tol. $10^{-5}$ (D3)" if r["group"] == "selected" else r["label"] for r in series]
+    labels = [r"tol. $10^{-5}$ (D3)" if r["group"] == "D3" else r["label"] for r in series]
     axes[1].set_xticks(range(len(series)), labels, rotation=90)
     axes[1].set_xlim(-0.6, len(series) - 0.4)
     statistic_legend(figure)
@@ -931,20 +931,20 @@ def main():
     print(f"Saved: {figure_dir / 'study_summary.csv'}")
 
     done = [r for r in runs if r["error"]]
-    selected_runs = [r for r in runs if r["group"] == "selected"]
-    selected = max(selected_runs, key=lambda r: r["end"]) if selected_runs else None
-    if selected is None or selected["reference"] is None:
+    d3_runs = [r for r in runs if r["group"] == "D3"]
+    d3 = max(d3_runs, key=lambda r: r["end"]) if d3_runs else None
+    if d3 is None or d3["reference"] is None:
         print("figure 1 (forces, profiles): waits for run D3")
-    elif selected["end"] < steady_start + MINIMUM_STEADY_LENGTH:
+    elif d3["end"] < steady_start + MINIMUM_STEADY_LENGTH:
         print(f"figure 1 (forces, profiles): waits for run D3 to reach "
-              f"{steady_start + MINIMUM_STEADY_LENGTH:g} s (t = {selected['end']:.1f} s)")
+              f"{steady_start + MINIMUM_STEADY_LENGTH:g} s (t = {d3['end']:.1f} s)")
     else:
-        figure_forces(selected, figure_dir, steady_start)
-        figure_profiles(selected, "velocity_x", "velocity_profiles",
+        figure_forces(d3, figure_dir, steady_start)
+        figure_profiles(d3, "velocity_x", "velocity_profiles",
                         (r"$\bar u/U_\infty$", r"$\Delta\bar u/U_\infty$ ($\%$)",
                          r"$u'_\mathrm{rms}/U_\infty$", r"$\Delta u'_\mathrm{rms}/U_\infty$ ($\%$)"),
                         100, ([0.5, 1.0], [0.0, 0.2]), figure_dir, steady_start)
-        figure_profiles(selected, "vorticity_z", "vorticity_profiles",
+        figure_profiles(d3, "vorticity_z", "vorticity_profiles",
                         (r"$\bar\omega_z D/U_\infty$", r"$\Delta\bar\omega_z D/U_\infty$",
                          r"$\omega'_\mathrm{rms}D/U_\infty$", r"$\Delta\omega'_\mathrm{rms}D/U_\infty$"),
                         1, ([-1.0, 0.0, 1.0], [0.0, 1.0, 2.0]), figure_dir, steady_start)

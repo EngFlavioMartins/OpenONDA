@@ -8,9 +8,9 @@ cd "$(dirname "$0")"
 # labels, groups and roles are those of the paper, listed in one map beside the run data:
 # ~/openonda_runs/coupled_fvm_vpm/01_cylinder_shedding_flow/assets/cases.json.
 #
-# The study starts from the baseline D5, the largest FVM box (margin 4.0 D, a conservative first
-# guess). The box group D1-D5 is compared with D5 and selects D3 (margin 2.4 D). The groups
-# H, B, N, I and P each change one setting of the selected setup D3: h = 0.04 m cells and
+# The baseline of the study is A, the largest FVM box (margin 4.0 D). The box runs D1-D4 are
+# compared with A. The groups H, B, N, I and P each change one setting of run D3
+# (margin 2.4 D): h = 0.04 m cells and
 # particles, dt_FVM = 0.008 s, N = 5, FVM box margin 2.4 D, transfer inset 8.75 cells, coupling
 # iterations to the tolerance 1e-5 from a linear first estimate. Every error is measured against
 # the FVM-only reference (reference_flow/allrun.sh). Runs end at t = 55 s unless noted (the stored
@@ -22,10 +22,10 @@ cd "$(dirname "$0")"
 run() { python setup.py --box-margin 2.4 --transfer-inset 8.75 --end-time 55 "$@"; }
 
 # D. FVM box margin upstream and sideways (the downstream face 2 D farther): how far the particle
-# boundary data can come from the body. D5 is the baseline of the study; D3 is the selected setup,
+# boundary data can come from the body. A is the baseline of the study; D3 is
 # run to 100 s: its 40-55 s window against its later whole periods measures the uncertainty of the
 # statistics window of every other run.
-python setup.py --box-margin 4.0 --fvm-substeps 5 --transfer-inset 8.75 --end-time 55 --name D5_box4.0_sub5_inset8.75
+python setup.py --box-margin 4.0 --fvm-substeps 5 --transfer-inset 8.75 --end-time 55 --name A_box4.0_sub5_inset8.75
 run --fvm-substeps 5 --end-time 100 --name D3_box2.4_sub5_inset8.75
 for pair in D1:1.6 D2:2.0 D4:3.2; do
     label=${pair%%:*}; margin=${pair##*:}

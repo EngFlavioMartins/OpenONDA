@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase-averaged velocity and vorticity of the FVM-only reference and the coupled selected setup D3, and
+"""Phase-averaged velocity and vorticity of the FVM-only reference and the coupled run D3, and
 their difference, in 12 bins of the shedding phase over every saved frame from 55 s on.
 
 Writes figures/{velocity,vorticity}_fields/phase<bin>.png and
@@ -33,14 +33,14 @@ WINDOW = (-1.5, 9.5, -1.5, 1.5)  # m
 SPACING = 0.02  # m, comparison lattice
 DEVELOPED_SHEDDING = STEADY_START  # s, start of the phase averages
 
-# Matched FVM-only reference, and the coupled run D3 (selected setup): FVM in the box, particles in the
+# Matched FVM-only reference, and the coupled run D3: FVM in the box, particles in the
 # outer wake
-SELECTED_DIR = CASE_DIR / "solution/sensitivity_analysis/D3_box2.4_sub5_inset8.75"
+D3_DIR = CASE_DIR / "solution/sensitivity_analysis/D3_box2.4_sub5_inset8.75"
 REFERENCE = CASE_DIR / "reference_flow/solution/h0.04_dt0.008/fvm.pvd"
-COUPLED_FVM = SELECTED_DIR / "solution/fvm.pvd"
-COUPLED_VPM = SELECTED_DIR / "solution/vpm.pvd"
+COUPLED_FVM = D3_DIR / "solution/fvm.pvd"
+COUPLED_VPM = D3_DIR / "solution/vpm.pvd"
 REFERENCE_FORCES = CASE_DIR / "reference_flow/samples/h0.04_dt0.008/forces_history.csv"
-COUPLED_FORCES = SELECTED_DIR / "samples/forces_history.csv"
+COUPLED_FORCES = D3_DIR / "samples/forces_history.csv"
 
 # Field labels, colour maps, and difference scales.
 QUANTITIES = {

@@ -11,9 +11,9 @@ A no-slip cylinder sheds a planar vortex street. The FVM resolves the wall and t
 | Cell and particle spacing | 0.04 m |
 | FVM step; coupling interval | 0.008 s; 0.04 s ($N=5$ substeps) |
 
-## Selected setup D3
+## Default setup
 
-The defaults of `setup.py` are the selected setup D3 of the study. The study itself starts from the baseline D5 (box margin 4.0 D), see below.
+The defaults of `setup.py` are the settings of run D3 of the study. The baseline of the study is A (box margin 4.0 D), see below.
 
 | Setting | Value |
 | --- | --- |
@@ -50,11 +50,11 @@ Run commands from this directory.
 
 ## The study
 
-The study starts from the baseline D5, the largest FVM box. The box group D1–D5 is compared with D5 and selects D3. Every run of the groups H, B, N, I and P holds the selected setup D3 and changes one setting. Labels, groups and roles are listed in one map, `~/openonda_runs/coupled_fvm_vpm/01_cylinder_shedding_flow/assets/cases.json`. Apart from D3, which runs to $tU_\infty/D=100$, every run ends at 55 (the stored runs were continued to 100).
+The baseline of the study is A, the largest FVM box. The box runs D1–D4 are compared with A. Every run of the groups H, B, N, I and P holds the settings of D3 and changes one of them. Labels, groups and roles are listed in one map, `~/openonda_runs/coupled_fvm_vpm/01_cylinder_shedding_flow/assets/cases.json`. Apart from D3, which runs to $tU_\infty/D=100$, every run ends at 55 (the stored runs were continued to 100).
 
 | Group | Runs | What it measures |
 | --- | --- | --- |
-| D, FVM box margin | D5 (4.0 $D$, baseline of the study), D1 (1.6), D2 (2.0), D3 (2.4, selected), D4 (3.2) | how far from the body the particles can supply the boundary data; D3 also gives the uncertainty of the statistics window |
+| D, FVM box margin | A (4.0 $D$, baseline of the study), D1 (1.6), D2 (2.0), D3 (2.4), D4 (3.2) | how far from the body the particles can supply the boundary data; D3 also gives the uncertainty of the statistics window |
 | N, coupling interval | N1, N2, N3, N6: $N=1$, 2, 3, 6 | the error added at each transfer, from a transfer every FVM step to $N=6$, near the interval at which the particle-strain limit starts to shorten the interval |
 | B, coupling iterations | B1 one pass (`_k1`); B2, B3 tolerance $10^{-3}$ (`_tol1e-3`) and $10^{-4}$ (`_tol1e-4`), linear first estimate; B4 tolerance $10^{-5}$, constant first estimate (`_const`) | the error of an unconverged coupling, against the converged-coupling limit |
 | I, transfer inset | I4, I14: 4, 14 cells | how close to the outer FVM boundary the FVM vorticity can be handed to the particles |

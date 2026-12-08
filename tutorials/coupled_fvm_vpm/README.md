@@ -17,7 +17,7 @@ All paths are relative to this folder. On the workstation it is
 | `figures/` of every case (PNG and CSV summaries) | yes |
 | `figure_data/` (data files of the paper and thesis figure scripts) | yes |
 | Run metadata and coupler logs inside `solution/` | yes |
-| Particle frames of the cylinder run D3, the selected setup (`.../D3_box2.4_sub5_inset8.75/solution/vpm/`) | yes |
+| Particle frames of the cylinder run D3 (`.../D3_box2.4_sub5_inset8.75/solution/vpm/`) | yes |
 | All other raw output in `solution/` (FVM fields, particle frames, backups) | no, workstation only |
 
 A figure that needs raw cube or wing particle frames must be drawn on the workstation, or its
@@ -31,8 +31,8 @@ Folder `01_cylinder_shedding_flow/`. Every coupled run is in
 `vpm_transverse_x4.csv`). Run names: `<label>_box<margin>_sub<N>_inset<cells>[_suffix]`, with the paper label first
 (`box` = FVM box margin, `sub` = FVM steps per coupling interval N, `inset` = transfer inset). The
 labels, groups and roles are in `01_cylinder_shedding_flow/assets/cases.json`: the study starts from
-the baseline D5 (largest box); the box group selects D3, around which the groups H, B, N, I, P vary
-one setting each.
+the baseline A (largest box); the box runs D1-D4 are compared with A, and the groups H, B, N, I, P
+each change one setting of D3.
 
 Between 25 and 28 Nov every run was continued from its backup at t = 55 s to t = 100 s, so that the
 runs are compared over their steady shedding periods; its data up to t = 55 s is unchanged (a copy is
@@ -41,7 +41,7 @@ divide 100 s end at their last whole interval, t = 99.984 s.
 
 | Done | Group | Variation | `<run>` | End time |
 |---|---|---|---|---|
-| [x] | D, selected setup | margin 2.4 (N = 5, inset 8.75) | `D3_box2.4_sub5_inset8.75` | 100 s |
+| [x] | D | margin 2.4 (N = 5, inset 8.75) | `D3_box2.4_sub5_inset8.75` | 100 s |
 | [x] | N, interval | N = 1 | `N1_box2.4_sub1_inset8.75` | 100 s |
 | [x] | N | N = 2 | `N2_box2.4_sub2_inset8.75` | 100 s |
 | [x] | N | N = 3 | `N3_box2.4_sub3_inset8.75` | 99.984 s |
@@ -53,7 +53,7 @@ divide 100 s end at their last whole interval, t = 99.984 s.
 | [x] | D, box margin | margin 1.6 | `D1_box1.6_sub5_inset8.75` | 100 s |
 | [x] | D | margin 2.0 | `D2_box2.0_sub5_inset8.75` | 100 s |
 | [x] | D | margin 3.2 | `D4_box3.2_sub5_inset8.75` | 100 s |
-| [x] | D, baseline of the study | margin 4.0 | `D5_box4.0_sub5_inset8.75` | 100 s |
+| [x] | A, baseline of the study | margin 4.0 | `A_box4.0_sub5_inset8.75` | 100 s |
 | [x] | I, transfer inset | inset 4 | `I4_box2.4_sub5_inset4` | 100 s |
 | [x] | I | inset 14 | `I14_box2.4_sub5_inset14` | 100 s |
 | [x] | H, FVM cell size | cell 0.08, interval 0.048 s | `H1_box2.4_sub3_inset8.75_h0.08` | 99.984 s |
@@ -146,7 +146,7 @@ scripts of the two repositories; see `figure_data/README.md`.
 
 | Done | Figure data | State |
 |---|---|---|
-| [x] | Cylinder run D3, selected setup (paper Figures 1, 4, 6, 7; thesis cylinder wake t = 10, 20, 40, 100) | from run D3 |
+| [x] | Cylinder run D3 (paper Figures 1, 4, 6, 7; thesis cylinder wake t = 10, 20, 40, 100) | from run D3 |
 | [x] | Wing comparison (paper `wing_comparison`, `wing_wake`, `wake_profiles`; thesis `naca4412_wing`) | from the final wing run, window 36–48 (paper redrawn 22 Nov) |
 | [x] | Paper `cylinder_study` | re-extracted on 17 Nov from all 18 runs (paper repository, `figures/common/cylinder_study/`); the copy in `figure_data/` is older |
 | [x] | Configurations (paper `case_configurations`) | domains from the `setup.py` parameters, no particles (19 Nov) |
