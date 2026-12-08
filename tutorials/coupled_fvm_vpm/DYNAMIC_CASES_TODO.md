@@ -107,7 +107,20 @@ Found 2 Dec while reading `openonda/vpm/turbulence/spectral_cusp.py` (3df58b35):
 - [x] Renumber 06 ↔ 07 (folders, docs links, part2_analysis, coupled README) — case READMEs, run report and paper notes still to update
 - [x] 3D set-up of 04, 05, 06 (setup.py written; extruded section, slip span, Smagorinsky FVM, spectral-cusp VPM, spanwise-modulated start-up vortex) — sizes to confirm with pre-runs
 - [x] reference_flow/ removed from 04, 05, 06 (published data instead); published_values.csv rewritten
-- [ ] Rotor (07): leave as is; it waits
+- [x] Rotor (07) no longer waits (8 Dec): case chosen and set up. NTNU Blind Test model turbine (D = 0.894 m, three S826 blades,
+  geometry of BT5 invitation Table C.1 = BT1 Table 3) at U = 10 m/s, λ = 6; reference C_P 0.468, C_T 0.893 (Bartl et al. 2018
+  WES 3:329, Table 2, inflow A); wake traverses at 1, 3, 5 D (horizontal and diagonal). One square FVM box turning with all three
+  blades (three blade boxes need root cuts of 28-45 % of R and a solver change for the blade azimuths; README), no hub/nacelle,
+  h = 12 mm, blade cells 1.5 mm, leading/trailing-edge boxes 0.75 mm, coupling interval = FVM step 5e-5 s, end 0.9 s
+  (19.2 rev, 18,000 intervals), statistics 0.65-0.9 s (5.3 rev). Blade 0 alone meshes to 652k cells (three blades ~1.18 M).
+  reference_flow/ and the VLM comparison removed.
+- [ ] Rotor (07) before 12 Dec on the Workstation (commands in its README):
+  - [ ] mesh: the one-blade mesh still fails the last check (6 sliver cells, centres 0.01-0.05 mm inside the blade at the
+    leading-edge apex r = 0.21/0.31 m and the root transition r = 0.054 m); `setup.py --mesh-only` prints the places;
+    three blades need ~25-35 GB RAM
+  - [ ] pre-run (`setup.py --pre-run`, 10 intervals): s/interval, particles, GPU. Estimate 32 s/step with 3 PIMPLE passes
+    = ~7 days (over budget), ~5 days with `--outer-correctors 2`: decide on the pre-run (README, cost)
+  - [ ] start the run; ~130-150 GB on the 4 TB drive
 - [ ] Output in every run: forces every coupling interval (≥ 100 per period, FFT-ready), motion, wake lines, backups, 500 field frames over the last periods (≥ 300 frames for 10 s at 30 fps), transfer diagnostics; all intervals whole multiples of the coupling interval
 - [ ] Run length: transient + ≥ 10 periods of steady state for statistics
 - [x] **2 Dec chain lost to GPU OOM**: 04 died at t = 17.2 s, 05 at 2.4 s, 06 at 6.9 s, all in the spectral-cusp cuFFT plan, while the 05 planar test and the interface-placement queue.sh runs shared the 6 GB GPU. Fix e87d11d7: a cusp step without device memory is redone on the host (identical result). Chain restarted 4 Dec: waits until no interface_placement job runs, then 04 (continued from t = 16 s), 05, 06, 06 heaving from scratch, one GPU job at a time

@@ -9,9 +9,9 @@ The coupled solver splits the flow where each method is strongest. The finite-vo
 | [NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | A finite cambered wing with capped tips at $10^\circ$ and $Re=1000$, meshed body-fitted from an analytical STL, with LES in both solvers. |
 | [Oscillating cylinder](../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | A cylinder on springs in $x$ and $y$, vortex-induced vibration at $Re=6400$ and 8300 (points B1 and B2 of Martins and Avila 2019); the FVM domain moves with it. |
 | [Pitching airfoil](../tutorials/coupled_fvm_vpm/05_pitching_airfoil/README.md) | A NACA 0012 airfoil pitching about its quarter chord at $Re=1000$; the FVM domain turns with it. |
-| [Wind turbine with meshed blades](../tutorials/coupled_fvm_vpm/07_rotor_flow/README.md) | The VLM rotor of `tutorials/vpm/06_rotor_flow` with meshed blades in a rotating FVM domain; its README says what still blocks a run. |
+| [Wind turbine](../tutorials/coupled_fvm_vpm/07_rotor_flow/README.md) | The NTNU Blind Test model turbine (D = 0.894 m, three S826 blades) at $\lambda=6$: meshed blades in one rotating FVM box, the wake carried by the particles to 6 D, LES in both solvers. |
 
-Each case has an FVM-only `reference_flow` that solves the same problem on a large domain. Read the [FVM](fvm.md) and [VPM](vpm.md) guides first.
+Cases 01 to 03 have an FVM-only `reference_flow` that solves the same problem on a large domain; cases 04 to 07 are compared with published data. Read the [FVM](fvm.md) and [VPM](vpm.md) guides first.
 
 ## Adaptive time steps
 

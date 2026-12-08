@@ -8,20 +8,20 @@
       "period_standard_deviation_s": 0.0
     },
     "relative_errors": {
-      "mean": 6.629469889385398e-05,
-      "harmonic_1_amplitude": 8.416575689821719e-05,
-      "harmonic_2_amplitude": 0.0016831126005697103,
-      "harmonic_3_amplitude": 0.0005345160012132366
+      "mean": 6.629469889353678e-05,
+      "harmonic_1_amplitude": 8.416575689858727e-05,
+      "harmonic_2_amplitude": 0.0016831126005726709,
+      "harmonic_3_amplitude": 0.000534516001220002
     },
     "recovered_within_0.5_percent": true,
     "two_percent_change": {
-      "first": 0.3005049337801709,
-      "second": 0.30650493323664485,
-      "difference": 0.005999999456473948,
-      "combined_standard_error": 0.00033844613624337146,
+      "first": 0.3005049337801718,
+      "second": 0.3065049332366458,
+      "difference": 0.005999999456474003,
+      "combined_standard_error": 0.000338446136243327,
       "unit": "1"
     },
-    "difference_over_combined_standard_error": 17.72807786512723,
+    "difference_over_combined_standard_error": 17.72807786512972,
     "reported_as_difference": true,
     "passed": true
   },

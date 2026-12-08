@@ -288,8 +288,10 @@ def build_case(end_time=None, compute_device="auto"):
                     )
                     for x in (2.0, 4.0)
                 ),
-                # Particle invariants after every coupling interval
-                vpm.FlowIntegralsSampler(),
+                # Particle invariants at the force cadence
+                vpm.FlowIntegralsSampler(
+                    schedule=vpm.EveryTime(FORCE_INTERVALS * coupling_time_step_size)
+                ),
             )
         ),
         logging=vpm.LoggingConfig(console=False),

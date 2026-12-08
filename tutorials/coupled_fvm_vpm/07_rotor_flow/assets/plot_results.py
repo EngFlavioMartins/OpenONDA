@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Rotor with meshed blades: the coupled run against the VLM rotor of the same planform.
+"""NTNU Blind Test rotor: rotor and blade loads, phase averages, spectra, wake lines and coupling
+diagnostics of the coupled run.
 
-Reads the coupled run in samples/ and solution/, the VLM rotor in
-../../vpm/06_rotor_flow/samples/rotor/ and the analysis of the run in analysis/S3/, and writes
-PNG figures to figures/:
+Reads the run in samples/ and solution/ and its analysis in analysis/S3/, and writes PNG figures
+to figures/ (the comparison with the measurements is ``assets/plot_validation.py``):
 
     forces                thrust and power coefficients of the rotor against time, the statistics
                           window shaded
@@ -12,19 +12,18 @@ PNG figures to figures/:
                           cycle-to-cycle band
     blade_azimuth         thrust and power of each blade against its azimuth over the window
     spectra               power spectral densities of rotor thrust and power over the window
-    wake_profiles         mean and rms of the axial and swirl velocity on the streamwise lines at
-                          r/R = 0.25 and 0.65
+    wake_profiles         mean and rms of the axial and swirl velocity on the streamwise lines
+                          through the tip path and mid blade, r/R = 1 and 0.5
     circulation_budget    net circulation of the particles and its residual
     coupling_diagnostics  residuals, coupling iterations, near-wall circulation ratio and boundary
                           mismatch per coupling interval
 
 The coefficients use the rotor disk, C_T = T/(rho U^2 pi R^2 / 2) and C_P = P/(rho U^3 pi R^2 / 2),
-with P the shaft power the fluid delivers, as the VLM rotor. A figure whose data are missing is
-skipped with a message.
+with P the shaft power the fluid delivers. A figure whose data are missing is skipped with a
+message.
 
 Usage, from the case directory:
-    python -m assets.plot_results [--case-dir DIR] [--comparison-dir DIR] [--analysis DIR]
-        [--figures DIR]
+    python -m assets.plot_results [--case-dir DIR] [--analysis DIR] [--figures DIR]
 """
 
 import math
@@ -39,13 +38,12 @@ import plots  # noqa: E402
 from plots import Curve, Panel, panel  # noqa: E402
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-VLM_DIR = CASE_DIR.parents[1] / "vpm/06_rotor_flow"
 ANALYSIS = "S3"
 
-ROTOR_RADIUS = 6.0  # m
-FREESTREAM_SPEED = 7.0  # m/s
-AIR_DENSITY = 1.225  # kg/m^3
-ANGULAR_VELOCITY = 7.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s, tip-speed ratio 7
+ROTOR_RADIUS = 0.447  # m
+FREESTREAM_SPEED = 10.0  # m/s
+AIR_DENSITY = 1.2  # kg/m^3
+ANGULAR_VELOCITY = 6.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s, tip-speed ratio 6
 PERIOD = 2.0 * math.pi / ANGULAR_VELOCITY  # s, one revolution
 THRUST_SCALE = 1.0 / (0.5 * AIR_DENSITY * FREESTREAM_SPEED**2 * math.pi * ROTOR_RADIUS**2)
 POWER_SCALE = THRUST_SCALE / FREESTREAM_SPEED
@@ -54,7 +52,7 @@ BLADES = ("blade_0", "blade_1", "blade_2")
 # Blade b starts at 120 b degrees about +x and the rotor turns about -x, so in the sense of
 # rotation it trails blade 0 by 120 b degrees
 BLADE_OFFSETS = {blade: -120.0 * index for index, blade in enumerate(BLADES)}
-LABELS = {"coupled": "FVM-VPM", "comparison": "VLM"}
+LABELS = {"coupled": "FVM-VPM"}
 
 ROTOR = [
     panel(r"$C_T$", "rotor.thrust_coefficient"),
@@ -77,7 +75,7 @@ BLADE_PANELS = [
     ),
 ]
 SPECTRA = [panel(rf"PSD of {item.ylabel}", item.curves[0].signal) for item in ROTOR]
-LINES = {"streamwise_r025": "$r/R=0.25$", "streamwise_r065": "$r/R=0.65$"}
+LINES = {"streamwise_tip": "$r/R=1$", "streamwise_mid": "$r/R=0.5$"}
 # The lines lie at z = 0 and y = r, where the swirl is the z velocity
 QUANTITIES = {
     "velocity_x": (r"$\overline{u}/U_\infty$", r"$u'/U_\infty$", FREESTREAM_SPEED),
@@ -159,16 +157,9 @@ def figure_blade_azimuth(analysis, path):
 
 
 def main():
-    parser = plots.run_parser(
-        __doc__,
-        CASE_DIR,
-        None,
-        None,
-        comparison_help="case folder of the VLM rotor (default: ../../vpm/06_rotor_flow)",
-    )
+    parser = plots.run_parser(__doc__, CASE_DIR, None, None)
     arguments = parser.parse_args()
     case_dir = arguments.case_dir.resolve()
-    vlm_dir = (arguments.comparison_dir or VLM_DIR).resolve()
     analysis = plots.Analysis(arguments.analysis or case_dir / "analysis" / ANALYSIS)
     figures = arguments.figures or CASE_DIR / "figures"
     solution = case_dir / "solution"
@@ -178,17 +169,11 @@ def main():
         "coupled": histories(
             case_dir / "samples/blade_forces.csv", ("total_force_x", "rotational_power")
         ),
-        "comparison": histories(
-            vlm_dir / "samples/rotor/vlm_surface_forces.csv", ("force_x", "rotational_power")
-        ),
     }
     if not series["coupled"]:
         print(f"forces: waits for {case_dir / 'samples/blade_forces.csv'}")
         return
-    print(
-        f"Coupled run in {case_dir / 'samples'}, VLM rotor in {vlm_dir / 'samples/rotor'}; "
-        f"analysis {analysis.folder}"
-    )
+    print(f"Coupled run in {case_dir / 'samples'}; analysis {analysis.folder}")
     window = analysis.window()
     for name, panels in (("forces", ROTOR), ("blade_forces", BLADE_PANELS)):
         plots.figure_histories(

@@ -1,0 +1,18 @@
+{
+ "source": "Schottler, Bartl and Muehle (2018), Wind tunnel experiments on wind turbine wakes in yaw, data set, Zenodo, doi:10.5281/zenodo.1193656 (CC-BY-NC-4.0); the data of Bartl et al. (2018), Wind Energ. Sci. 3, 329-343, doi:10.5194/wes-3-329-2018",
+ "url": "https://zenodo.org/records/1193656",
+ "retrieved": "2026-12-08",
+ "case": "NTNU rotor (D = 0.894 m, the BT1-BT5 rotor) on the LARS1 rig, no turbulence grid (inflow A: uniform, TI = 0.23 %), u_ref = 10 m/s, lambda = 6.0, yaw 0; rotor 1.788 m (2 D) from the test-section inlet, hub height 0.82 m (documentation Sect. 2.1); blockage 13 % (documentation Table 3)",
+ "files": {
+  "bartl2018_nogrid_x6D_yaw0_plane.csv": {
+   "content": "the full measurement plane x/D = 6 behind the rotor: 357 points, y (vertical, up positive) = -720..720 mm and z (horizontal) = -900..900 mm, step 90 mm; (0, 0) = rotor centre (documentation Sect. 3.1)",
+   "columns": "y_mm, z_mm, u_mean_ms = Umean (streamwise mean, m/s), v_mean_ms = Vmean (vertical mean, m/s), uu_m2s2 = NormalStress_uu, vv_m2s2 = NormalStress_vv, uv_m2s2 = ShearStress_uv (m^2/s^2)",
+   "access": "structure NTNU.NoGrid.D6.zero of data/all_means.mat inside Archive.zip, read with HTTP range requests (member at offset 559, 564 kB) and a MAT-5 parser in the browser; values rounded to 5-6 significant digits (u to 6). Spot-checked against the full double values at (y, z) = (-720, 0), (0, 0), (450, 90): equal to the printed digits",
+   "derived_quantities": "TKE1 = (uu + vv)/2, TKE2 = 3/2 uu, TKE3 = (uu + 2 vv)/2 (all_means.mat; verified on the stored values: TKE2 is 3/2 uu although the documentation's Eq. (7) prints 2/3); the two-component LDA has no w, so k is estimated: rotor_wake.py uses TKE3 (w'^2 taken = v'^2), the estimate the authors plot (plot_means.m)",
+   "normalisation": "divide by u_ref = 10 m/s (the paper normalises by u_ref measured upstream); note the bypass flow is accelerated by the blockage: u = 10.3-11.3 m/s at |z| >= 0.9 D",
+   "uncertainty": "mean u within +-1 %, TKE within +-2 % (95 % confidence, Muehle et al. 2018 WES 3:883 Sect. 2 for the same LDA set-up); positions +-1 mm"
+  }
+ },
+ "what_is_not_here": "BT1 profiles at x/D = 1, 3, 5 (Krogstad and Eriksen 2013, paywalled; see ../rotor_performance/data/literature_status.json). For inflow A the open dataset has x/D = 6 only (documentation Table 1: 'none / 3D: none').",
+ "extracted": "8 Dec 2026"
+}

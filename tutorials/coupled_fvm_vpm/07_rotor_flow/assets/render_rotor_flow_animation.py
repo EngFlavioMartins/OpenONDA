@@ -1,4 +1,4 @@
-"""Animate the wake of the rotor with meshed blades, with its thrust and power coefficients.
+"""Animate the wake of the NTNU Blind Test rotor, with its thrust and power coefficients.
 
 python -m assets.render_rotor_flow_animation               the README gallery GIF, 800 x 500, of
                                                            the last two revolutions, in
@@ -12,8 +12,8 @@ python -m assets.render_rotor_flow_animation presentation  a 1920 x 1080 H.264 v
 --case-dir names the case folder of the run, --output a folder for the GIF or the video and its
 frames, and --limit N renders only N states spread over the animation, for a quick look. One saved
 state is one frame, without interpolation. The GIF draws the FVM vorticity on the plane z = 0
-through the rotor axis and the particles outside the turning FVM disk as spheres; the video draws
-the FVM cells and those particles as vorticity discs. The blades and the disk turn with the
+through the rotor axis and the particles outside the turning FVM box as spheres; the video draws
+the FVM cells and those particles as vorticity discs. The blades and the box turn with the
 azimuth of the rotor, the time integral of its angular velocity.
 """
 
@@ -42,29 +42,29 @@ GIF_NAME = "rotor_flow"
 VIDEO_NAME = "coupled_rotor_flow"  # rotor_flow.mp4 is the VLM rotor's
 BLADES = tuple(CASE_DIR / "assets" / f"blade_{index}.stl" for index in range(3))
 
-ROTOR_RADIUS = 6.0  # [m]
-FREESTREAM_SPEED = 7.0  # [m/s]
-AIR_DENSITY = 1.225  # [kg/m^3]
-ANGULAR_VELOCITY = 7.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # [rad/s], tip-speed ratio 7
+ROTOR_RADIUS = 0.447  # [m]
+FREESTREAM_SPEED = 10.0  # [m/s]
+AIR_DENSITY = 1.2  # [kg/m^3]
+ANGULAR_VELOCITY = 6.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # [rad/s], tip-speed ratio 6
 PERIOD = 2.0 * math.pi / ANGULAR_VELOCITY  # [s]
 REFERENCE_FORCE = 0.5 * AIR_DENSITY * FREESTREAM_SPEED**2 * math.pi * ROTOR_RADIUS**2  # [N]
-FVM_DISK = (-3.8, 4.8, -10.0, 10.0, -10.0, 10.0)  # [m], in the frame of the rotor, as setup.py
+FVM_DISK = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # [m], the turning box, as setup.py
 GIF_REVOLUTIONS = 2  # at the end of the run
 
 IMAGE_SIZE = (800, 500)  # [px]
 RENDER_SCALE = 2  # GIF: render at twice the size, then downsample smoothly
 FRAMES_PER_SECOND = 20  # GIF: saved states per second
-VIDEO_FRAMES_PER_SECOND = 50  # video: saved states per second, 500 states in 10 s
+VIDEO_FRAMES_PER_SECOND = 30  # video: saved states per second, 400 states in 13 s
 VIEW_DIRECTION = (
     -0.6,
     -1.0,
     0.7,
-)  # toward the camera, from upstream of the rotor, as the VLM rotor
-OMEGA_MAX = 8.0  # [1/s], the tip vortices; the blade boundary layers saturate
+)  # toward the camera, from upstream of the rotor
+OMEGA_MAX = 150.0  # [1/s], about 7 U/R: the tip vortices; the blade boundary layers saturate
 OPACITY = np.concatenate([np.zeros(4), np.linspace(0.3, 1.0, 12)])  # GIF plane, 16 colour steps
 # Each frame is a figure 5 in tall at height / 5 dpi; `text` scales the gallery font sizes for a
 # 1080p slide. `distance` is the camera distance, `shift` and `drop` the focal point right of and
-# below the wake centre, per extent of the final wake, as the VLM rotor.
+# below the wake centre, per extent of the final wake.
 FORMATS = {
     "gif": dict(
         size=IMAGE_SIZE,
@@ -89,9 +89,9 @@ FORMATS = {
 }
 # Video: vorticity discs (openonda.plotting), transparent below DISC_CUT and opaque from
 # DISC_OPAQUE, 0.8 of the particle spacing and of the FVM cells of the tip vortices
-PARTICLE_DISC_RADIUS = 0.8 * 0.2  # [m]
-FVM_DISC_RADIUS = 0.8 * 0.05  # [m]
-DISC_CUT, DISC_OPAQUE = 2.4, 6.4  # [1/s]
+PARTICLE_DISC_RADIUS = 0.8 * 0.012  # [m]
+FVM_DISC_RADIUS = 0.8 * 0.003  # [m]
+DISC_CUT, DISC_OPAQUE = 45.0, 120.0  # [1/s], about 2 and 5.4 U/R
 
 # README gallery style: white DejaVu Serif text on black, a stepped blue vorticity scale
 GALLERY_STYLE = {
@@ -168,7 +168,7 @@ def camera(bounds: np.ndarray, distance: float, shift: float, drop: float) -> di
 
 
 def outside_disk(points: np.ndarray, turned: float) -> np.ndarray:
-    """Whether points lie outside the FVM disk, which has turned by ``turned`` degrees about +x:
+    """Whether points lie outside the FVM box, which has turned by ``turned`` degrees about +x:
     the points are turned back into the frame of the rotor."""
     radians = np.radians(-turned)
     y = np.cos(radians) * points[:, 1] - np.sin(radians) * points[:, 2]
@@ -179,7 +179,7 @@ def outside_disk(points: np.ndarray, turned: float) -> np.ndarray:
 
 
 def wake_particles(path: Path, turned: float) -> pv.PolyData:
-    """Particles outside the FVM disk with their vorticity magnitude."""
+    """Particles outside the FVM box with their vorticity magnitude."""
     particles = pv.read(path)
     points = np.asarray(particles.points)
     outside = outside_disk(points, turned) if particles.n_points else np.zeros(0, dtype=bool)
@@ -198,7 +198,7 @@ def fvm_plane(path: Path) -> pv.PolyData:
 
 
 def disc_actors(fvm_file: Path, particle_file: Path, turned: float, view) -> list:
-    """The FVM cells and the particles outside the disk as vorticity discs, each with its size."""
+    """The FVM cells and the particles outside the box as vorticity discs, each with its size."""
     fvm = pv.read(fvm_file)
     cloud = wake_particles(particle_file, turned)
     actors = []
@@ -227,7 +227,7 @@ def disc_actors(fvm_file: Path, particle_file: Path, turned: float, view) -> lis
 
 
 def render_scene(plotter, plane, cloud, blades, turned, view, discs=None):
-    """Render one frame of the FVM plane, the particles, the disk and the blades turned by
+    """Render one frame of the FVM plane, the particles, the box and the blades turned by
     ``turned`` degrees, returning its RGB image; the video draws the discs instead of the plane
     and the particle spheres."""
     plotter.clear()
@@ -251,7 +251,7 @@ def render_scene(plotter, plane, cloud, blades, turned, view, discs=None):
                 **field,
             )
     disk = pv.Box(bounds=FVM_DISK).extract_feature_edges().rotate_x(turned, point=(0, 0, 0))
-    plotter.add_mesh(disk.tube(radius=0.06), color="#d9d9d9", smooth_shading=True)
+    plotter.add_mesh(disk.tube(radius=0.004), color="#d9d9d9", smooth_shading=True)
     for blade in blades:
         plotter.add_mesh(
             blade.rotate_x(turned, point=(0, 0, 0)), color="#9c9c9c", smooth_shading=True
@@ -369,7 +369,7 @@ def main() -> None:
     blades = [pv.read(path) for path in BLADES]
     span = (times[0], times[-1])
 
-    # One view for every frame, set by the final wake and the disk
+    # One view for every frame, set by the final wake and the box
     final = pv.read(particles[times[-1]])
     bounds = np.array(final.bounds) if final.n_points else np.array(FVM_DISK)
     bounds[::2] = np.minimum(bounds[::2], FVM_DISK[::2])

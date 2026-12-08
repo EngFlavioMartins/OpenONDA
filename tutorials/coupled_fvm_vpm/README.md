@@ -137,7 +137,7 @@ Coupled samples: `forces_history.csv`; slices `fvm_slice_x2`, `fvm_slice_z0`, `v
 | [ ] | 04 | `04_oscillating_cylinder/` | not run: no data |
 | [ ] | 05 | `05_pitching_airfoil/` | not run: no data |
 | [ ] | 06 | `06_tandem_cylinders/` | not run: no data |
-| [ ] | 07 | `07_rotor_flow/` | waits: too heavy for the laptop |
+| [ ] | 07 | `07_rotor_flow/` | set up (NTNU Blind Test turbine, 8 Dec); mesh and pre-run on the Workstation pending, run from about 12 Dec |
 
 ## Data files of the paper and thesis figures
 

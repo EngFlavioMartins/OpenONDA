@@ -95,6 +95,7 @@ def _specification(mesher: CartesianMesher | ExtrudedCartesianMesher) -> dict[st
             "min_cell_size",
             "cell_size_anchor",
             "surface_may_cross_domain_boundary",
+            "inside_centre_tolerance",
         )
     }
     data["type"] = "cartesian"

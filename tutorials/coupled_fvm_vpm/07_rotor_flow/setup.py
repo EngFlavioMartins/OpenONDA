@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Coupled FVM–VPM flow through a three-bladed wind turbine with fully meshed blades.
+"""Coupled FVM–VPM flow through the NTNU "Blind Test" model wind turbine at its design point.
 
-The rotor is the one of the VLM tutorial ``tutorials/vpm/06_rotor_flow``: the
-same blade planform, twist, radius, wind speed, tip-speed ratio, time step,
-end time and wake sampling, so that power and blade forces compare blade for
-blade. The blades carry a NACA 0018 thickness and are meshed inside a flat box,
-a disk normal to the rotor axis, which turns with the rotor; the vortex
-particles carry the wake in the inertial frame.
+Three blades of the NREL S826 airfoil, D = 0.894 m, in a uniform stream of 10 m/s at the
+tip-speed ratio 6, the operating point of Blind Test 1 (Krogstad and Sætran, NTNU 2011): the
+power and thrust coefficients measured on this rotor in that inflow (Bartl et al. 2018, Table 2)
+are the reference, and the wake is sampled on the Blind Test 1 traverses 1, 3 and 5 diameters
+downstream. The
+blades are meshed in one box that turns with the rotor; the vortex particles carry the wake in
+the inertial frame to 6 D, with an outflow fringe beyond. Both solvers are LES: the FVM with the
+equilibrium Smagorinsky model, the particles with the spectral eddy viscosity of the Kraichnan
+cusp on the diffusion lattice.
+
+``--end-time`` shortens the run; ``--pre-run`` runs the ten-interval test into ``pre_run/``;
+``--check`` builds and checks the configuration without meshing or running; ``--coarse N``
+coarsens every length of the mesh and the particles by 2^N, and thickens the blades by 2^N so
+that they stay over two cells thick, into its own output and mesh: a check of the set-up on a
+small machine, not a flow to compare.
 """
 
 import argparse
@@ -20,161 +29,211 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from assets.blade_surface import trailing_edge_boxes, write_blade_stl
+from assets.blade_geometry import (
+    HUB_RADIUS,
+    TIP_RADIUS,
+    blade_triangles,
+    check_closed,
+    write_blade_stl,
+)
 
 CASE_DIR = Path(__file__).resolve().parent
-# The VLM blade, planform and twist: a copy of tutorials/vpm/06_rotor_flow/assets/blade.json
-BLADE_FILE = CASE_DIR / "assets/blade.json"
 
-# Operating point, as the VLM rotor
-FREESTREAM_SPEED = 7.0  # m/s, along +x
-TIP_SPEED_RATIO = 7.0
-ROTOR_RADIUS = 6.0  # m
+# Operating point of Blind Test 1
+FREESTREAM_SPEED = 10.0  # m/s, along +x
+TIP_SPEED_RATIO = 6.0
+ROTOR_RADIUS = TIP_RADIUS  # m, D = 0.894 m
+DIAMETER = 2.0 * ROTOR_RADIUS
+AIR_DENSITY = 1.2  # kg/m^3
 KINEMATIC_VISCOSITY = 1.5e-5  # m^2/s
-AIR_DENSITY = 1.225  # kg/m^3
-ANGULAR_VELOCITY = TIP_SPEED_RATIO * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s
-BLADE_AZIMUTHS = (0.0, 120.0, 240.0)  # degrees about the rotor axis
-BLADE_THICKNESS = 0.18  # chord fraction (NACA 0018), keeps the tip over two cells thick
-N_SECTION_POINTS = 61  # per surface of a blade section
+ANGULAR_VELOCITY = TIP_SPEED_RATIO * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s, 134.2
+REVOLUTION = 2.0 * math.pi / ANGULAR_VELOCITY  # s, 0.0468
+BLADE_AZIMUTHS = (0.0, 120.0, 240.0)  # degrees about +x; the rotor turns about -x
 
-# Time, as the VLM rotor: the coupling interval is its particle step
-COUPLING_TIME_STEP = 0.006  # s
-END_TIME = 15.0  # s
-# FVM and particle fields every three coupling intervals over the last 500 of them before the end,
-# 9 s or about twelve revolutions, for a video of over 8 s at 60 frames per second
-FIELD_SAMPLE_INTERVAL = 0.018  # s, 43 per revolution, as the wake planes
-FIELD_FRAMES = 500
-WAKE_SAMPLE_INTERVAL = 0.018  # s, wake planes and lines, 43 per revolution
-WAKE_SAMPLE_START = 7.5  # s, the second half of the run
-BACKUP_INTERVAL = 0.12  # s, every 20 coupling intervals; every backup is kept
-FVM_SUBSTEPS = 12  # per coupling interval; the tip cells see Courant numbers near one
-# MPI workers of the FVM, for its 36 pressure solves per coupling interval
+# Resolution. The particle spacing equals the cells on the coupling faces; the whole surface of
+# each blade takes cells four octree levels finer. The flat trailing-edge base, 0.9 mm on the
+# outer blade, is 1.2 blade cells wide: the wall projection inverts the wall layer over a base
+# narrower than its cells. Refinement boxes over the leading and trailing edges only, with
+# coarser cells between, are not usable on the turned blades: an axis-aligned box face crosses
+# a blade at 120 or 240 degrees obliquely, and the change of cell size along that line left
+# irregular wall edges (README, mesh).
+CELL_SIZE = 0.012  # m, D / 75
+BLADE_CELL_SIZE = CELL_SIZE / 16  # m, 0.75 mm: 35 cells along the tip chord, 108 at the root
+
+# The FVM box, in the coordinates of the rotor at t = 0 (it turns with the rotor). Each face lies
+# the transfer layout, an inset of 5 h and the blending ramp to 6 h (11 h = 0.132 m), plus a
+# clearance from the blades: 0.045 m past the tips in every direction of the turning box, 0.048 m
+# upstream of the leading edges and 0.07 m (0.9 root chords) downstream of the trailing edges.
+# The blades span x = -0.0124 to 0.0375 m. Faces on the 12 mm lattice.
+TRANSFER_INSET = 5.0  # particle spacings from the outer FVM boundary to the transfer surface
+BOX_BOUNDS = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # m
+
+# Time. A blade wall may move at most a quarter particle spacing per coupling interval relative to
+# the particles next to it, or the particle wall projection stops the run (coupler/geometry.py):
+# a particle that the moving blade covers is moved to its nearest surface, by up to the smaller
+# of the blade travel and its half thickness. The half thickness exceeds h/4 = 3 mm inboard of
+# r = 0.26 m, where the blade moves at 35 m/s: the interval is at most 8.6e-5 s. The FVM step is
+# set by the tip, which meets the air at 61 m/s: 5e-5 s gives a Courant number of 4 in the
+# 0.75 mm blade cells there (the trailing-edge cells of the earlier box layout had the same),
+# with three outer PIMPLE passes. One FVM step per coupling interval.
+FVM_TIME_STEP = 5.0e-5  # s
+FVM_SUBSTEPS = 1
+COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 936 per revolution
+SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
+# End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
+# 2018, x/D = 6), at about 0.76 s (spin-up plus a wake speed of 0.75 U); the statistics window
+# runs from 0.85 s to 1.05 s, 4.3 revolutions or 2.3 D/U. 22.4 revolutions in all, 21,000
+# intervals, the most that fits the six-day slot with two PIMPLE passes (README, cost)
+END_TIME = 1.05  # s
+STATISTICS_START = 0.85  # s
+PRE_RUN_INTERVALS = 10
+OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the pre-run is too slow
+
+# Output, whole multiples of the coupling interval
+FORCE_INTERVAL = COUPLING_TIME_STEP  # blade forces, torque and power every interval
+MOTION_INTERVAL = 10 * COUPLING_TIME_STEP
+# Fields every ten intervals (3.85 degrees of rotation) over the last 400 frames, the last 0.2 s
+# or 4.3 revolutions, for a video of 13 s at 30 frames per second
+FIELD_INTERVAL = 10 * COUPLING_TIME_STEP  # s
+FIELD_FRAMES = 400
+WAKE_LINE_INTERVAL = 10 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 94 per revolution
+WAKE_PLANE_INTERVAL = 40 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
+WAKE_SAMPLE_START = 0.8  # s
+INTEGRALS_INTERVAL = 20 * COUPLING_TIME_STEP  # s, particle invariants
+BACKUP_INTERVAL = 0.025  # s, every 500 intervals; the coupler keeps every backup
+TRANSFER_DIAGNOSTIC_INTERVALS = 200
 FVM_CORES = 8
 
-# FVM disk and mesh
-CELL_SIZE = 0.2  # m, at the coupling interface; also the particle spacing
-BLADE_CELL_SIZE = 0.0125  # m, four octree levels finer at the blade walls
-# m, at the flat trailing-edge bases, 7.4 mm wide at the tip and 12.7 mm at the root: the wall
-# layer over a base narrower than its cells inverts in the wall projection
-TRAILING_EDGE_CELL_SIZE = BLADE_CELL_SIZE / 2
-# m, radius from which the bases are refined; inboard the base is one blade cell wide, and
-# refinement boxes that cut the root cap leave the octree surface non-manifold
-TRAILING_EDGE_REFINEMENT_START = 1.5
-# FVM disk, laid out as the cylinder calibration of Part I: each face lies at the side clearance plus
-# the depth of the transfer layout from the nearest wall, the layout being the inset 8.75 h and the
-# blending ramp to 6 h, 2.95 m in all. The side clearance is 0.6 m, three cells (the wall band of
-# the circulation budget) and 1.3 mean chords (the calibrated 1.3 D); downstream it is two root
-# chords longer, as the cylinder's 2 D. The blades span x = -0.205 to 0.056 m. Sideways the tip
-# vortices sweep every azimuth of the turning disk at r = 6-6.5 m, so the side faces lie at
-# 6.5 + 0.55 + 2.95 = 10 m.
-DISK_BOUNDS = (-3.8, 4.8, -10.0, 10.0, -10.0, 10.0)  # m, in the frame of the rotor
+# Particles
+# Inertial frame. The turning box reaches r = 0.88 m at its corners; the wake to 7 D, one
+# diameter past the last measured station, then an outflow fringe over 1.5 D
+VPM_DOMAIN = (-0.6, 8.5 * DIAMETER, -1.2, 1.2, -1.2, 1.2)  # m
+OUTFLOW_FRINGE = 1.5 * DIAMETER  # m
+VORTICITY_FLOOR = 0.1  # 1/s, about 0.01 U/D: weak diffused particles are removed
+TRANSFER_REMOVAL_THRESHOLD = 0.5  # 1/s, about 0.05 U/D, the default of the U = D = 1 cases
+CORE_RADIUS_RATIO = 1.05
+# FMM workspace 1.2 GiB per million of capacity, plus about 1 GiB of pool: 2.5 million keeps the
+# particle solver near 4.5 GB of the GPU; the run stops cleanly when the lattice needs more
+PARTICLE_LIMIT = 2_500_000
 
-# VPM wake
-VPM_DOMAIN = (-6.0, 60.0, -16.0, 16.0, -16.0, 16.0)  # m, holds the turning disk (corners at r = 14.1 m)
-OUTFLOW_FRINGE = 15.0  # m, smooth vorticity removal near the downstream boundary
-VORTICITY_FLOOR = 0.05  # 1/s, remove weak diffused particles
-PARTICLE_LIMIT = 600_000
-CORE_RADIUS_RATIO = 1.0
-
-# Sampling, as the VLM rotor
-STREAMWISE_STATIONS = (("025", 0.25), ("065", 0.65))
-WAKE_PLANE_DIAMETERS = (0, 1, 2)
-TRANSFER_DIAGNOSTIC_INTERVAL = 0.6  # s
+# Wake sampling at the Blind Test traverses: horizontal and vertical lines through the axis and
+# the two diagonals, 1, 3 and 5 D downstream (Blind Test 1), and 6 D (open data of Bartl et al.
+# 2018, Zenodo 1193656), over +-1 D
+WAKE_STATIONS = (1, 3, 5, 6)  # x / D
+TRAVERSES = {"horizontal": (0.0, 1.0, 0.0), "vertical": (0.0, 0.0, 1.0)}
+TRAVERSES["diagonal"] = (0.0, math.sqrt(0.5), math.sqrt(0.5))
+TRAVERSES["antidiagonal"] = (0.0, math.sqrt(0.5), -math.sqrt(0.5))
+TRAVERSE_HALF_LENGTH = DIAMETER  # m
+TRAVERSE_SPACING = 0.004  # m
+PLANE_HALF_WIDTH = 0.7  # m
+PLANE_SPACING = 0.006  # m, half the particle spacing
+# Streamwise lines through the tip path and the mid blade, from the rotor to 6 D
+STREAMWISE_RADII = (("tip", 1.0), ("mid", 0.5))
 
 
-def build_case(end_time=END_TIME, compute_device="auto"):
-    """Return the FVM case, the particle case and the coupling settings."""
-    fvm_time_step = COUPLING_TIME_STEP / FVM_SUBSTEPS
-    field_start = max(0.0, end_time - FIELD_FRAMES * FIELD_SAMPLE_INTERVAL)
-    rotor_motion = fvm.RotatingMotion(
-        angular_speed=-ANGULAR_VELOCITY,
-        rotation_axis=(1.0, 0.0, 0.0),
-        acceleration_time=2.0 * math.pi / ANGULAR_VELOCITY,
-    )
+def resolution(coarse=0):
+    """Particle spacing and blade cells, each coarsened by 2^coarse."""
+    scale = 2.0**coarse
+    return CELL_SIZE * scale, BLADE_CELL_SIZE * scale
 
-    # The blades as closed surfaces on the chord lines of the VLM blade
+
+def box_bounds(coarse=0):
+    """The FVM box: the blades, the clearances and the transfer layout of the spacing."""
+    h = resolution(coarse)[0]
+    layout = (TRANSFER_INSET + 6.0) * h
+    extra = layout - (TRANSFER_INSET + 6.0) * CELL_SIZE
+    lower = np.array(BOX_BOUNDS[::2]) - extra
+    upper = np.array(BOX_BOUNDS[1::2]) + extra
+    # Faces on the lattice of the spacing
+    lower = np.floor(lower / h + 1e-9) * h
+    upper = np.ceil(upper / h - 1e-9) * h
+    return tuple(float(value) for pair in zip(lower, upper) for value in pair)
+
+
+def time_steps(coarse=0):
+    """FVM step and coupling interval, both scaled with the cells."""
+    scale = 2.0**coarse
+    return FVM_TIME_STEP * scale, COUPLING_TIME_STEP * scale
+
+
+def build_case(
+    end_time=END_TIME,
+    compute_device="auto",
+    coarse=0,
+    projection=False,
+    pre_run=False,
+    cores=FVM_CORES,
+    outer_correctors=OUTER_CORRECTORS,
+):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    The run writes to solution/ and samples/; a coarse run to their ``coarse<N>/``, a pre-run
+    test to their ``pre_run/`` (or ``coarse<N>_pre_run/``), so that it never blocks ./allrun.sh.
+    """
+    h, blade_cell = resolution(coarse)
+    fvm_step, interval = time_steps(coarse)
+    variant = None if coarse == 0 else f"coarse{coarse}"
+    if pre_run:
+        variant = "pre_run" if variant is None else f"{variant}_pre_run"
+    mesh_name = None if coarse == 0 else f"coupled_rotor_coarse{coarse}"
+    bounds = box_bounds(coarse)
+    field_interval = FIELD_INTERVAL * 2.0**coarse
+    field_start = max(0.0, end_time - FIELD_FRAMES * field_interval)
+
+    # The three blades, closed STL surfaces at their azimuths
     surfaces = tuple(
         msh.STLSurface(
             write_blade_stl(
-                CASE_DIR / f"assets/blade_{index}.stl",
-                BLADE_FILE,
-                BLADE_THICKNESS,
-                N_SECTION_POINTS,
+                CASE_DIR / f"assets/blade_{index}{'' if coarse == 0 else f'_coarse{coarse}'}.stl",
                 azimuth,
+                2.0**coarse,
+                2.0**coarse,
             ),
             patch=f"blade_{index}",
         )
         for index, azimuth in enumerate(BLADE_AZIMUTHS)
     )
-    patches = msh.BoxPatches(
-        xmin="numericalBoundary",
-        xmax="numericalBoundary",
-        ymin="numericalBoundary",
-        ymax="numericalBoundary",
-        zmin="numericalBoundary",
-        zmax="numericalBoundary",
-        # All six faces form the coupling interface, meshed as exact Cartesian planes.
-        coupling=("numericalBoundary",),
-    )
     mesh = msh.CartesianMesher(
-        domain=msh.BoxDomain(
-            bounds=DISK_BOUNDS,
-            patches=patches,
-        ),
+        domain=msh.BoxDomain(bounds=bounds, patches=msh.BoxPatches.coupled("numericalBoundary")),
         surfaces=surfaces,
-        max_cell_size=CELL_SIZE,
-        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
-        cell_size_anchor=TRAILING_EDGE_CELL_SIZE,
-        patch_refinements=tuple(
-            msh.PatchRefinement(surface.patch, BLADE_CELL_SIZE) for surface in surfaces
-        ),
-        refinements=tuple(
-            msh.BoxRefinement(
-                f"blade_{index}_trailing_edge_{piece}", bounds, TRAILING_EDGE_CELL_SIZE
-            )
-            for index, azimuth in enumerate(BLADE_AZIMUTHS)
-            for piece, bounds in enumerate(
-                trailing_edge_boxes(
-                    BLADE_FILE,
-                    BLADE_THICKNESS,
-                    N_SECTION_POINTS,
-                    azimuth,
-                    TRAILING_EDGE_CELL_SIZE,
-                    TRAILING_EDGE_REFINEMENT_START,
-                )
-            )
-        ),
+        max_cell_size=h,
+        # The exact lattice is anchored at the finest size; the interface keeps h cells
+        cell_size_anchor=blade_cell,
+        patch_refinements=tuple(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
+    )
+    rotor_motion = fvm.RotatingMotion(
+        angular_speed=-ANGULAR_VELOCITY, rotation_axis=(1.0, 0.0, 0.0), acceleration_time=SPIN_UP
     )
 
     flow = fvm.FVMCase(
         name="coupled_rotor",
         directory=CASE_DIR,
+        variant=variant,
+        mesh_name=mesh_name,
         numerics=fvm.Numerics(
-            time_step_size=fvm_time_step,
-            transport=fvm.TransportConfig(
-                density=AIR_DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY
+            time_step_size=fvm_step,
+            transport=fvm.TransportConfig(density=AIR_DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
+            schemes=fvm.DiscretizationConfig(
+                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
             ),
-            schemes=fvm.DiscretizationConfig(time_scheme="backward"),
             linear=fvm.LinearSolverConfig(
-                pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
             ),
-            # Three outer passes converge the steps of the turning mesh
-            pimple=fvm.PimpleConfig(
-                n_outer_correctors=3, velocity_relaxation=0.7, pressure_relaxation=0.3
-            ),
+            # Three outer passes converge the steps of the turning mesh at tip Courant numbers of 2
+            pimple=fvm.PimpleConfig(n_outer_correctors=outer_correctors, velocity_relaxation=0.7, pressure_relaxation=0.3),
             turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=(FREESTREAM_SPEED, 0.0, 0.0)),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_SAMPLE_INTERVAL, start_time=field_start),
+            schedule=fvm.EveryTime(field_interval, start_time=field_start),
             compression="lz4",
             ghost_layers=0,
         ),
         samplers=fvm.Samplers(
             (
-                # Thrust, torque and power of each blade; coefficients on the disk area
+                # Force, moment about the rotor centre and shaft power of each blade
                 fvm.ForceSampler(
                     patch_names=[surface.patch for surface in surfaces],
                     reference_velocity=FREESTREAM_SPEED,
@@ -182,10 +241,10 @@ def build_case(end_time=END_TIME, compute_device="auto"):
                     reference_length=ROTOR_RADIUS,
                     moment_centre=(0.0, 0.0, 0.0),
                     file_name="blade_forces",
-                    schedule=fvm.EveryTime(COUPLING_TIME_STEP),
+                    schedule=fvm.EveryTime(interval),
                 ),
-                # Rotor speed, with the spin-up
-                fvm.MotionSampler(schedule=fvm.EveryTime(COUPLING_TIME_STEP)),
+                # Rotor speed and angle, with the spin-up
+                fvm.MotionSampler(schedule=fvm.EveryTime(MOTION_INTERVAL * 2.0**coarse)),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
@@ -200,97 +259,193 @@ def build_case(end_time=END_TIME, compute_device="auto"):
             # Walls on the turning mesh turn with it
             *(fvm.BoundaryConfig.wall(surface.patch) for surface in surfaces),
         ),
-        # The whole disk turns with the rotor, spinning up over one revolution as the VLM rotor
         mesh_motion=fvm.MeshMotion(rotor_motion),
-        cores=FVM_CORES,
+        cores=cores,
     )
 
-    plane_half_width = 0.65 * (2.0 * ROTOR_RADIUS)
-    sample_spacing = ROTOR_RADIUS / 36
-    plane_schedule = vpm.EveryTime(WAKE_SAMPLE_INTERVAL, start_time=WAKE_SAMPLE_START)
+    lines = vpm.EveryTime(WAKE_LINE_INTERVAL * 2.0**coarse, start_time=WAKE_SAMPLE_START)
+    planes = vpm.EveryTime(WAKE_PLANE_INTERVAL * 2.0**coarse, start_time=WAKE_SAMPLE_START)
+    samplers = [
+        # Particle invariants and the strength the fringe removed
+        vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL * 2.0**coarse)),
+    ]
+    for station in WAKE_STATIONS:
+        x = station * DIAMETER
+        for name, direction in TRAVERSES.items():
+            offset = TRAVERSE_HALF_LENGTH * np.asarray(direction)
+            samplers.append(
+                vpm.LineSampler(
+                    [x - offset[0], -offset[1], -offset[2]],
+                    [x + offset[0], offset[1], offset[2]],
+                    spacing=TRAVERSE_SPACING,
+                    include_derivatives=True,
+                    file_name=f"wake_x{station}D_{name}",
+                    schedule=lines,
+                )
+            )
+        samplers.append(
+            vpm.SurfaceSampler(
+                point=[x, 0.0, 0.0],
+                normal=[1, 0, 0],
+                bounds=[-PLANE_HALF_WIDTH, PLANE_HALF_WIDTH, -PLANE_HALF_WIDTH, PLANE_HALF_WIDTH],
+                spacing=PLANE_SPACING * 2.0**coarse,
+                file_name=f"wake_plane_x{station}D",
+                include_derivatives=True,
+                schedule=planes,
+            )
+        )
+    for name, fraction in STREAMWISE_RADII:
+        samplers.append(
+            vpm.LineSampler(
+                [0.0, fraction * ROTOR_RADIUS, 0.0],
+                [6.0 * DIAMETER, fraction * ROTOR_RADIUS, 0.0],
+                spacing=TRAVERSE_SPACING * 2.0,
+                include_derivatives=True,
+                file_name=f"streamwise_{name}",
+                schedule=lines,
+            )
+        )
+
+    # The particle domain holds the turning box at every angle
+    reach = math.ceil((math.hypot(max(bounds[2:4], key=abs), max(bounds[4:], key=abs)) + 4.0 * h) / 0.1) * 0.1
+    domain = (VPM_DOMAIN[0], VPM_DOMAIN[1], *(sign * max(VPM_DOMAIN[3], reach) for sign in (-1, 1, -1, 1)))
     particles = vpm.VPMCase(
         name="coupled_rotor",
         directory=CASE_DIR,
+        variant=variant,
         numerics=vpm.Numerics(
-            time_step_size=COUPLING_TIME_STEP,
+            time_step_size=interval,
             compute_device=compute_device,
             freestream_velocity=(FREESTREAM_SPEED, 0.0, 0.0),
             integrator=vpm.RK2(),
             induction=vpm.FMMInduction(),
             viscous=vpm.ViscousConfig.gbd(
-                particle_spacing=CELL_SIZE,
+                particle_spacing=h,
                 padding=5.0,
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
                 threshold_mode="absolute",
-                threshold=VORTICITY_FLOOR * CELL_SIZE**3,
+                threshold=VORTICITY_FLOOR * h**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
+                # Off by default: the free-space projection runs on the host every interval
+                # (README, risks); --solenoidal-projection turns it on
+                solenoidal_projection=projection,
             ),
-            turbulence=vpm.TurbulenceConfig.equilibrium_smagorinsky(),
+            # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
-                VPM_DOMAIN, outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0)
+                domain, outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0)
             ),
-            domain_bounds=VPM_DOMAIN,
+            domain_bounds=domain,
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time, state_limit_action="stop"),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_SAMPLE_INTERVAL, start_time=field_start)),
-        samplers=vpm.Samplers(
-            (
-                # Particle invariants after every coupling interval
-                vpm.FlowIntegralsSampler(),
-                # Wake planes at the disk and one and two diameters downstream
-                *(
-                    vpm.SurfaceSampler(
-                        point=[2.0 * ROTOR_RADIUS * distance, 0.0, 0.0],
-                        normal=[1, 0, 0],
-                        bounds=[
-                            -plane_half_width,
-                            plane_half_width,
-                            -plane_half_width,
-                            plane_half_width,
-                        ],
-                        spacing=sample_spacing,
-                        file_name=f"wake_{distance}D",
-                        include_derivatives=True,
-                        schedule=plane_schedule,
-                    )
-                    for distance in WAKE_PLANE_DIAMETERS
-                ),
-                # Streamwise lines at two radial stations
-                *(
-                    vpm.LineSampler(
-                        start=[-2.0 * ROTOR_RADIUS, radial_fraction * ROTOR_RADIUS, 0.0],
-                        end=[6.0 * ROTOR_RADIUS, radial_fraction * ROTOR_RADIUS, 0.0],
-                        spacing=sample_spacing,
-                        file_name=f"streamwise_r{label}",
-                        include_derivatives=True,
-                        schedule=plane_schedule,
-                    )
-                    for label, radial_fraction in STREAMWISE_STATIONS
-                ),
-            )
-        ),
+        output=vpm.Output(schedule=vpm.EveryTime(field_interval, start_time=field_start)),
+        samplers=vpm.Samplers(tuple(samplers)),
         logging=vpm.LoggingConfig(console=False),
     )
 
     coupling = coupler.CouplerConfig(
         freestream_velocity=(FREESTREAM_SPEED, 0.0, 0.0),
-        transfer_diagnostic_interval_steps=round(TRANSFER_DIAGNOSTIC_INTERVAL / COUPLING_TIME_STEP),
+        transfer_inset_spacings=TRANSFER_INSET,
+        transfer_removal_threshold=TRANSFER_REMOVAL_THRESHOLD,
+        transfer_diagnostic_interval_steps=TRANSFER_DIAGNOSTIC_INTERVALS,
         backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
     )
     return flow, particles, coupling
 
 
+def check(coarse=0):
+    """Check the configuration without meshing or running, and print the layout figures."""
+    h, blade_cell = resolution(coarse)
+    fvm_step, interval = time_steps(coarse)
+    bounds = np.asarray(box_bounds(coarse))
+    flow, particles, coupling = build_case(END_TIME, "cpu", coarse)
+    print(f"particle spacing {h * 1e3:g} mm, blade cells {blade_cell * 1e3:g} mm")
+    print("FVM box", bounds.round(4).tolist(), f"volume {np.prod(bounds[1::2] - bounds[::2]):.3f} m^3, "
+          f"{np.prod(bounds[1::2] - bounds[::2]) / h**3:,.0f} background cells")
+    # Blades: closed surfaces, inside the replacement region with the clearances
+    points = []
+    for azimuth in BLADE_AZIMUTHS:
+        faces = blade_triangles(azimuth, 2.0**coarse, 2.0**coarse)
+        volume, _ = check_closed(faces)
+        points.append(faces.reshape(-1, 3))
+        print(f"blade at {azimuth:5.1f} deg: {len(faces)} triangles, closed and outward, {volume * 1e6:.2f} cm^3")
+    points = np.vstack(points)
+    lower, upper = points.min(axis=0), points.max(axis=0)
+    coupling.validate_transfer_region(bounds, h, False)
+    inner = np.asarray(coupling.transfer_region(bounds, h, False))
+    start, end = coupling.blend_depths(h)
+    replacement = inner + np.repeat([1.0], 6) * np.tile([end, -end], 3)
+    print("transfer region", inner.round(4).tolist(), f"replacement region from {end / h:g} h below it")
+    gaps = np.concatenate((lower - replacement[::2], replacement[1::2] - upper))
+    print("clearance of the blades inside the replacement region (x-, y-, z-, x+, y+, z+) [m]:",
+          gaps.round(4).tolist())
+    # Every pose: the tips sweep the circle r = R about the axis
+    radial = min(-bounds[2], bounds[3], -bounds[4], bounds[5]) - (TRANSFER_INSET + 6.0) * h - ROTOR_RADIUS
+    print(f"tip clearance inside the replacement region in every direction: {radial:.4f} m")
+    face_gap = min(np.min(lower - bounds[::2]), np.min(bounds[1::2] - upper))
+    print(f"blades {face_gap / h:.1f} background cells from the nearest coupling face (at least 8)")
+    if face_gap < 8 * h or np.any(gaps <= 0.0) or radial <= 0.0:
+        raise SystemExit("the blades leave the replacement region or come too near a coupling face")
+    # Wall motion per interval against a quarter particle spacing
+    print(f"coupling interval {interval:.3e} s, FVM step {fvm_step:.3e} s; "
+          f"tip moves {ANGULAR_VELOCITY * ROTOR_RADIUS * interval * 1e3:.2f} mm per interval, "
+          f"quarter spacing {0.25 * h * 1e3:.2f} mm")
+    tip_speed = math.hypot(ANGULAR_VELOCITY * ROTOR_RADIUS, FREESTREAM_SPEED)
+    print(f"tip Courant number {tip_speed * fvm_step / blade_cell:.2f} in the blade cells")
+    corner = np.hypot(bounds[3], bounds[5])
+    print(f"box corners reach r = {corner:.3f} m; particle domain {VPM_DOMAIN}")
+    print(f"{END_TIME / interval:,.0f} coupling intervals to {END_TIME:g} s, {END_TIME / REVOLUTION:.1f} revolutions")
+    print(f"FVM case {flow.name!r}: {len(flow.boundaries)} patches; blades from the hub radius "
+          f"{HUB_RADIUS} m (no hub body); particle case {particles.name!r}")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--end-time", type=float, default=None,
+                        help=f"end time [s], default {END_TIME:g}")
+    parser.add_argument(
+        "--pre-run",
+        action="store_true",
+        help=f"the pre-run test: {PRE_RUN_INTERVALS} coupling intervals into solution/pre_run/",
+    )
     parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
+    parser.add_argument("--coarse", type=int, default=0,
+                        help="coarsen cells, particles and steps by 2^N, into solution/coarseN/")
+    parser.add_argument("--solenoidal-projection", action="store_true",
+                        help="project the diffusion lattice onto its divergence-free part every interval")
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
+    parser.add_argument("--outer-correctors", type=int, default=OUTER_CORRECTORS,
+                        help=f"PIMPLE outer passes per FVM step, default {OUTER_CORRECTORS}")
+    parser.add_argument("--check", action="store_true",
+                        help="check the configuration and print the layout; no meshing, no run")
+    parser.add_argument("--mesh-only", action="store_true",
+                        help="build and store the FVM mesh, then stop")
     arguments = parser.parse_args()
-    flow, particles, coupling = build_case(arguments.end_time, arguments.compute_device)
+    end_time = END_TIME if arguments.end_time is None else arguments.end_time
+    if arguments.pre_run:
+        end_time = PRE_RUN_INTERVALS * time_steps(arguments.coarse)[1]
+    if arguments.check:
+        check(arguments.coarse)
+        raise SystemExit(0)
+    flow, particles, coupling = build_case(
+        end_time,
+        arguments.compute_device,
+        arguments.coarse,
+        arguments.solenoidal_projection,
+        arguments.pre_run,
+        arguments.cores,
+        arguments.outer_correctors,
+    )
+    if arguments.mesh_only:
+        from assets.premesh import build_and_store
+
+        build_and_store(flow)
+        raise SystemExit(0)
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")

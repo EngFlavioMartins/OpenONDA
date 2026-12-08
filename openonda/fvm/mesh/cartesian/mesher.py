@@ -681,6 +681,14 @@ class CartesianMesher:
         becomes the largest compatible spacing not exceeding ``max_cell_size``,
         and the outer domain expands to background-cell planes. Embedded surface
         coordinates are never scaled or translated.
+    inside_centre_tolerance : float, default=0.15
+        Fraction of the finest cell size at a surface (its patch refinement, or
+        the boundary size, or a finer box that overlaps it) by which a fluid-cell
+        centre may lie inside that surface. The wall faces are flat chords of the
+        surface and lie inside it where it curves within one wall cell; a thin
+        wall cell there can have its centre inside by a small fraction of a cell.
+        Deeper centres stop the build. ``0`` refuses every centre inside. The
+        accepted centres are counted in ``surface_conformance``.
 
     Coupling boxes
     --------------
@@ -714,6 +722,7 @@ class CartesianMesher:
         patch_refinements: tuple[PatchRefinement, ...] = (),
         surface_may_cross_domain_boundary: bool = False,
         cell_size_anchor: float | None = None,
+        inside_centre_tolerance: float = 0.15,
     ) -> None:
         """Validate and retain meshing intent without generating a mesh.
 
@@ -740,6 +749,9 @@ class CartesianMesher:
             raise ValueError("boundary_cell_size must not exceed max_cell_size")
         if not isinstance(surface_may_cross_domain_boundary, bool):
             raise TypeError("surface_may_cross_domain_boundary must be a bool")
+        inside_centre_tolerance = float(inside_centre_tolerance)
+        if not math.isfinite(inside_centre_tolerance) or not 0.0 <= inside_centre_tolerance < 0.5:
+            raise ValueError("inside_centre_tolerance must lie in [0, 0.5)")
         if min_cell_size is not None:
             min_cell_size = float(min_cell_size)
             if not math.isfinite(min_cell_size) or min_cell_size <= 0.0:
@@ -942,6 +954,7 @@ class CartesianMesher:
         self.refinements = refinements
         self.patch_refinements = patch_refinements
         self.surface_may_cross_domain_boundary = surface_may_cross_domain_boundary
+        self.inside_centre_tolerance = inside_centre_tolerance
         self._report: GenerationReport | None = None
 
     @property
@@ -989,6 +1002,23 @@ class CartesianMesher:
             else _additional_level
         )
         return conversion(self.background_cell_size, requested)
+
+    def _finest_cell_size_at(self, surface: STLSurface) -> float:
+        """Finest nominal cell size at ``surface``: its patch refinement or the boundary
+        size, or a finer box refinement whose box overlaps the surface bounds."""
+        sizes = [
+            self.effective_cell_size(item.cell_size)
+            for item in self.patch_refinements
+            if item.patch == surface.patch
+        ] or [self.effective_cell_size(self.boundary_cell_size)]
+        for box in self.refinements:
+            if all(
+                box.bounds[2 * axis] <= surface.bounds[2 * axis + 1]
+                and surface.bounds[2 * axis] <= box.bounds[2 * axis + 1]
+                for axis in range(3)
+            ):
+                sizes.append(self.background_cell_size / (2 ** self._size_level(box.cell_size, strict=True)))
+        return float(min(sizes))
 
     def _cfmesh_size_reports(self) -> tuple[SizeReport, ...]:
         """Report the same control levels used by the production octree."""
@@ -1241,6 +1271,7 @@ class CartesianMesher:
             centres = validate_no_fluid_cell_centres_inside_surface(
                 geometry["cell_centre"],
                 surface.triangles,
+                self.inside_centre_tolerance * self._finest_cell_size_at(surface),
             )
             surface_conformance[surface.patch] = {**wall, **centres}
         quality["surface_conformance"] = surface_conformance
