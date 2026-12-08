@@ -72,7 +72,8 @@ FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
 FVM_OUTER_CORRECTORS = 2
 FVM_CORES = 4  # per domain
-FULL_SPAN_FVM_CORES = 8  # per domain: 16 of the Workstation's 24 threads
+FULL_SPAN_FVM_CORES = 12  # per domain: the domains are solved one after the other, on the
+# Workstation's 12 cores
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
 VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
@@ -108,6 +109,9 @@ FIELD_INTERVAL = 0.192  # s
 FULL_SPAN_FIELD_INTERVAL = 0.096  # s
 BACKUP_INTERVAL = 1.92  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
+# Particle integrals of the full span every ten coupling intervals: their Fourier box spans the
+# whole wake, and evaluating it every interval took a fifth of the run
+FULL_SPAN_INTEGRALS_INTERVAL = 0.48  # s
 # Spanwise lines 2 and 4 D behind each cylinder, in a span that holds mode A: its wavelength and
 # that of mode B, and the spanwise correlation
 SPANWISE_LINE_SPACING = 0.04  # m, half the particle spacing
@@ -389,7 +393,11 @@ def build_particles(
         samplers=vpm.Samplers(
             (
                 # Total strength, impulse, count and fringe removal every interval
-                vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(coupling_time_step)),
+                vpm.FlowIntegralsSampler(
+                    schedule=vpm.EveryTime(
+                        coupling_time_step if span == SPAN else FULL_SPAN_INTEGRALS_INTERVAL
+                    )
+                ),
                 # Transverse lines 2 and 4 D behind each cylinder, at mid-span
                 *(
                     vpm.LineSampler(

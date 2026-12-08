@@ -72,7 +72,7 @@ SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
-FULL_SPAN_FVM_CORES = 16  # of the Workstation's 24 threads
+FULL_SPAN_FVM_CORES = 12  # the Workstation's 12 cores
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
@@ -99,6 +99,9 @@ FIELD_INTERVAL = 0.2  # s
 FULL_SPAN_FIELD_INTERVAL = 0.1  # s
 BACKUP_INTERVAL = 2.0  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
+# Particle integrals of the full span every ten coupling intervals: their Fourier box spans the
+# whole wake, and evaluating it every interval took a fifth of the run
+FULL_SPAN_INTEGRALS_INTERVAL = 0.5  # s
 # Spanwise lines 2 and 4 D behind the rest position of the axis, in a span that holds mode A: its
 # wavelength and that of mode B, and the spanwise correlation
 SPANWISE_LINE_SPACING = 0.03  # m, half the particle spacing
@@ -394,7 +397,9 @@ def build_case(
                     for distance in ((2.0, 4.0) if span >= MODE_WAVELENGTHS[0] * DIAMETER else ())
                 ),
                 # Particle invariants after every coupling interval
-                vpm.FlowIntegralsSampler(),
+                vpm.FlowIntegralsSampler(
+                    **({} if span == SPAN else {"schedule": vpm.EveryTime(FULL_SPAN_INTEGRALS_INTERVAL)})
+                ),
             )
         ),
         logging=vpm.LoggingConfig(console=False),
