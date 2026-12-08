@@ -221,9 +221,11 @@ def compose(image, time, forces, layout):
             cax=bar,
             ticks=(0.0, VORTICITY_MAX),
         )
-        bar.set_yticklabels(["0", f"{VORTICITY_MAX:g}"], fontsize=30 * text)
+        # The scale's text is larger than the rest unless the layout sets "bar_font" [pt].
+        bar_font = layout.get("bar_font", 30 * text)
+        bar.set_yticklabels(["0", f"{VORTICITY_MAX:g}"], fontsize=bar_font)
         bar.tick_params(direction="out", length=10 * text, width=1.5)
-        bar.set_title(r"$|\omega|$ [1/s]", fontsize=30 * text, pad=28 * text, x=0.2)
+        bar.set_title(r"$|\omega|$ [1/s]", fontsize=bar_font, pad=bar_font * 28 / 30, x=0.2)
 
         inset = figure.add_axes(layout["inset"])
         inset.set_facecolor("none")
