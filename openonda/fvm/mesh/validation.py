@@ -849,24 +849,44 @@ def validate_wall_vertex_conformance(
 def validate_no_fluid_cell_centres_inside_surface(
     cell_centres: np.ndarray,
     surface_triangles: np.ndarray,
-) -> dict[str, int]:
-    """Reject fluid-cell centres classified strictly inside a closed surface.
+    tolerance: float = 0.0,
+) -> dict[str, int | float]:
+    """Reject fluid-cell centres classified inside a closed surface by more than ``tolerance``.
 
     This is intentionally a point-classification check rather than a proxy
     based on the surface bounding box.  It catches cells left inside a curved
     body when a staircase or incomplete recovery stage is returned.
+
+    The wall faces of the mesh are flat chords of the surface: where the
+    surface curves within one wall cell (a rounded leading edge, the corners of
+    a blunt base) they lie inside it, and a thin wall cell can have its centre
+    between them and the surface. ``tolerance`` (m) accepts centres at most that
+    far from the surface; deeper ones are still refused. The default, 0, refuses
+    every centre inside. The returned record counts the accepted centres and
+    gives the depth of the deepest one (m).
     """
     from .surface_classification import SurfaceIndex
 
     values = np.asarray(cell_centres, dtype=np.float64)
     if values.ndim != 2 or values.shape[1] != 3 or not np.all(np.isfinite(values)):
         raise MeshValidationError("cell_centres must have shape (n, 3) and contain finite values")
+    tolerance = float(tolerance)
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise MeshValidationError("tolerance must be finite and non-negative")
     index = SurfaceIndex.build(np.asarray(surface_triangles, dtype=np.float64))
-    inside = index.is_inside(values)
-    bad = np.flatnonzero(inside)
+    inside = np.flatnonzero(index.is_inside(values))
+    depths = np.array([index.nearest_point(values[cell])[1] for cell in inside], dtype=np.float64)
+    bad = inside[depths > tolerance]
     if bad.size:
         raise MeshValidationError(
-            f"{bad.size} fluid-cell centres are inside the input surface; "
+            f"{bad.size} fluid-cell centres are inside the input surface by more than "
+            f"{tolerance:.3g} m (deepest {float(depths.max()):.3g} m); "
             f"first cell ids {bad[:10].tolist()}"
         )
-    return {"cell_count": int(len(values)), "inside_count": 0}
+    return {
+        "cell_count": int(len(values)),
+        "inside_count": 0,
+        "accepted_inside_count": int(inside.size),
+        "max_accepted_inside_depth": float(depths.max()) if inside.size else 0.0,
+        "inside_tolerance": tolerance,
+    }
