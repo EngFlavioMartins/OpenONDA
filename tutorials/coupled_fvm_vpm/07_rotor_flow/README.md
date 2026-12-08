@@ -185,7 +185,7 @@ nohup ./allrun.sh > run.log 2>&1 &
 
 ## Results
 
-`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the statistics window from 0.85 s (4.3 revolutions). The figures that need these statistics wait for them.
+`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the last four whole revolutions, 0.843–1.030 s. The figures that need these statistics wait for them.
 
 | File | Content |
 | --- | --- |
