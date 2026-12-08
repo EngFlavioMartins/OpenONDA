@@ -4,7 +4,7 @@ The planform is Table C.1 of the Blind Test 5 invitation (Sætran et al. 2017, Z
 the same blade as Table 3 of the Blind Test 1 report, ``assets/references/ntnu_bt_blade_geometry.csv``):
 chord and twist at 30 radial stations; the section is the NREL S826 airfoil
 (``assets/references/s826_coordinates.csv``), joined to the root cylinder of
-13.5 mm diameter by a linear transition between r = 0.049 and 0.055 m. The twist is measured
+13.5 mm diameter by a transition that the table places between r = 0.049 and 0.055 m. The twist is measured
 from the rotor plane; the cylinder rows carry the flag value 120°, which this builder does not
 use (a circle has no orientation).
 
@@ -12,15 +12,22 @@ Choices the published geometry does not fix, all named here and in the README:
 
 - the sections are stacked on a straight radial line through their quarter chord (the
   cylinder through its centre);
+- the transition from the cylinder to the airfoil is a smoothstep blend between r = 0.046 and
+  0.058 m, centred on the published linear one (0.049 to 0.055 m): the linear blend swept the
+  trailing edge 24 mm aft over 6 mm of span between two kinks, and the mesh left sliver cells
+  with their centres inside the blade there; the smooth blend sweeps it less steeply (at
+  most 3.4 mm per mm of span against 4) and has no kink. It lies within 13 mm of the hub,
+  where the blade carries no measurable load;
 - the blade ends at the hub radius, r = 0.045 m, in a flat cap: the hub and nacelle are not
   meshed; it ends at R = 0.447 m in a flat cap, with the chord and twist of the last row of
   Table 3 (r = 0.4425 m) from there to the tip;
 - the trailing edge, sharp in the S826 coordinates, has a flat base: thickness is added
   linearly in chord, half on each side of the camber line, up to ``TRAILING_EDGE_BASE``
-  (0.9 mm on the outer blade, about 1.2 times the trailing-edge cells of the mesh; the mesher's
-  wall projection inverts the wall layer over a base narrower than its cells) and to
-  ``ROOT_TRAILING_EDGE_BASE`` inboard, wider than the blade cells, where no trailing-edge
-  refinement runs.
+  (0.9 mm on the outer blade, about 1.2 times the 0.75 mm blade cells; the mesher's wall
+  projection inverts the wall layer over a base narrower than its cells) and to
+  ``ROOT_TRAILING_EDGE_BASE`` (2.4 mm) inboard of r = 0.075 m, narrowing linearly to 0.9 mm
+  at r = 0.10 m. With the 0.75 mm cells a root base of 1.5 mm inverted the wall layer at the
+  root, and of 0.9 mm left a fluid-cell centre 0.22 mm inside the blade there (README, mesh).
 
 Coordinates: x along the rotor axis, downstream; blade 0 along +y; the rotor turns about -x,
 so blade 0 moves towards -z; the suction side faces downstream.
@@ -42,14 +49,13 @@ HUB_RADIUS = 0.045  # m, hub cover and nacelle diameter 90 mm (blades mount on a
 TIP_RADIUS = 0.447  # m, D = 0.894 m
 CYLINDER_DIAMETER = 0.0135  # m
 CYLINDER_END = 0.049  # m, last cylinder row of Table 3
-AIRFOIL_START = 0.055  # m, first S826 row of Table 3 (end of the linear transition)
+AIRFOIL_START = 0.055  # m, first S826 row of Table 3 (end of the published linear transition)
+ROOT_BLEND = (0.046, 0.058)  # m, smoothstep blend from the cylinder to the airfoil (not published)
+ROOT_SPANWISE_SPACING = 0.001  # m, lofted stations through the blend
 STACKING_CHORD_FRACTION = 0.25  # sections stacked on their quarter chord (not published)
 TRAILING_EDGE_BASE = 0.9e-3  # m, flat base of the outer blade
-ROOT_TRAILING_EDGE_BASE = 2.4e-3  # m, flat base inboard of TRAILING_EDGE_REFINEMENT_START
-TRAILING_EDGE_REFINEMENT_START = 0.075  # m, refinement boxes along the base from here outward
-TRAILING_EDGE_AFT_FRACTION = 0.85  # the refinement boxes cover the chord from here to the base
-LEADING_EDGE_FRACTION = 0.05  # boxes of the same cells cover the chord from the leading edge to here
-TRAILING_EDGE_BOX_MARGIN = 3.0  # cells by which a box reaches past the strip it covers
+ROOT_TRAILING_EDGE_BASE = 2.4e-3  # m, flat base inboard of BASE_BLEND_START
+BASE_BLEND_START = 0.075  # m, the base narrows from the root value from here outward
 BASE_BLEND_END = 0.10  # m, the base narrows linearly from the root value to the outer value
 N_SECTION_POINTS = 97  # points per surface (lower and upper) of a section
 SPANWISE_SPACING = 0.004  # m, largest distance between lofted stations
@@ -115,7 +121,7 @@ def circle_section(base, diameter=CYLINDER_DIAMETER, n_points=N_SECTION_POINTS):
 def base_width(radius, base_scale=1.0):
     """Width of the flat trailing-edge base at ``radius``, m; ``base_scale`` widens it for the
     coarse check meshes of ``setup.py --coarse``."""
-    fraction = np.clip((radius - TRAILING_EDGE_REFINEMENT_START) / (BASE_BLEND_END - TRAILING_EDGE_REFINEMENT_START), 0.0, 1.0)
+    fraction = np.clip((radius - BASE_BLEND_START) / (BASE_BLEND_END - BASE_BLEND_START), 0.0, 1.0)
     return base_scale * (ROOT_TRAILING_EDGE_BASE + fraction * (TRAILING_EDGE_BASE - ROOT_TRAILING_EDGE_BASE))
 
 
@@ -158,31 +164,35 @@ def section_outline(radius, base_scale=1.0, thickness_scale=1.0):
         # transition does not turn
         return placed(lower, upper, CYLINDER_DIAMETER, table_twist[first], 0.5)
 
-    if radius <= CYLINDER_END:
+    if radius <= ROOT_BLEND[0]:
         return cylinder_at()
-    if radius >= AIRFOIL_START:
+    if radius >= ROOT_BLEND[1]:
         return airfoil_at(radius)
-    fraction = (radius - CYLINDER_END) / (AIRFOIL_START - CYLINDER_END)
-    start, end = cylinder_at(), airfoil_at(AIRFOIL_START)
+    # Smoothstep in radius: no kink in the trailing edge at either end of the blend
+    s = (radius - ROOT_BLEND[0]) / (ROOT_BLEND[1] - ROOT_BLEND[0])
+    fraction = s * s * (3.0 - 2.0 * s)
+    start, end = cylinder_at(), airfoil_at(max(radius, AIRFOIL_START))
     start[:, 1] = end[:, 1] = radius
     return (1.0 - fraction) * start + fraction * end
 
 
 def station_radii():
     """Lofted stations: the rows of Table 3 inside the blade, the transition ends, the hub and
-    tip radii and the start of the trailing-edge refinement, filled to ``SPANWISE_SPACING``."""
+    tip radii and the ends of the base blend, filled to ``SPANWISE_SPACING``
+    (``ROOT_SPANWISE_SPACING`` through the root blend)."""
     table_radius = read_planform()[0]
     marks = np.unique(
         np.concatenate(
             (
-                [HUB_RADIUS, CYLINDER_END, AIRFOIL_START, TRAILING_EDGE_REFINEMENT_START, BASE_BLEND_END, TIP_RADIUS],
+                [HUB_RADIUS, *ROOT_BLEND, AIRFOIL_START, BASE_BLEND_START, BASE_BLEND_END, TIP_RADIUS],
                 table_radius[(table_radius > HUB_RADIUS) & (table_radius < TIP_RADIUS)],
             )
         )
     )
     radii = [marks[0]]
     for start, end in zip(marks[:-1], marks[1:]):
-        n = max(1, int(np.ceil((end - start) / SPANWISE_SPACING)))
+        spacing = ROOT_SPANWISE_SPACING if end <= ROOT_BLEND[1] + 1e-12 else SPANWISE_SPACING
+        n = max(1, int(np.ceil((end - start) / spacing)))
         radii.extend(np.linspace(start, end, n + 1)[1:])
     return np.array(radii)
 
@@ -266,52 +276,6 @@ def write_blade_stl(path, azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1
     lines.append(f"endsolid {name}")
     write_text_atomic(Path(path), "\n".join(lines) + "\n")
     return Path(path)
-
-
-def trailing_edge_boxes(azimuth_degrees, cell_size, base_scale=1.0, thickness_scale=1.0):
-    """Axis-aligned boxes that together cover the thin aft part of one blade, from
-    ``TRAILING_EDGE_AFT_FRACTION`` of the chord to the flat base, from
-    ``TRAILING_EDGE_REFINEMENT_START`` to the tip.
-
-    The S826 is less than two blade cells thick over its last fifth of chord, not at the base
-    alone: boxes along the base only left irregular wall connections where that wedge meets the
-    base. Boxes of the same cells cover the first ``LEADING_EDGE_FRACTION`` of the chord too:
-    with blade cells alone, single fluid cells along the leading edge kept their centre inside
-    the blade. The strip between two stations is cut into pieces no longer than eight cells along
-    the span; each box bounds one piece and reaches ``TRAILING_EDGE_BOX_MARGIN`` cells past it.
-    Boxes stop short of the root cap.
-    """
-    radii = station_radii()
-    radii = radii[radii >= TRAILING_EDGE_REFINEMENT_START]
-    rings = [
-        rotate_about_axis(section_outline(r, base_scale, thickness_scale), azimuth_degrees) for r in radii
-    ]
-    n_outline = len(rings[0])
-    x = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, N_SECTION_POINTS)))
-    boxes = []
-    for part in (x >= TRAILING_EDGE_AFT_FRACTION, x <= LEADING_EDGE_FRACTION):
-        # Lower-surface points of the part and the upper-surface points at the same chord positions
-        lower = np.flatnonzero(part)
-        upper = (n_outline - lower) % n_outline
-        strips = np.array([np.vstack((ring[lower], ring[upper])) for ring in rings])
-        boxes.extend(_strip_boxes(strips, cell_size))
-    return tuple(boxes)
-
-
-def _strip_boxes(strips, cell_size):
-    """Boxes covering a chordwise strip between consecutive stations, in pieces of at most eight
-    cells along the span, each reaching ``TRAILING_EDGE_BOX_MARGIN`` cells past its piece."""
-    margin = TRAILING_EDGE_BOX_MARGIN * cell_size
-    boxes = []
-    for root, tip in zip(strips[:-1], strips[1:]):
-        n_pieces = max(1, int(np.ceil(np.linalg.norm(tip[-1] - root[-1]) / (8.0 * cell_size))))
-        for piece in range(n_pieces):
-            corners = np.vstack(
-                [root + (tip - root) * fraction for fraction in (piece / n_pieces, (piece + 1) / n_pieces)]
-            )
-            lower_corner, upper_corner = corners.min(axis=0) - margin, corners.max(axis=0) + margin
-            boxes.append(tuple(float(value) for pair in zip(lower_corner, upper_corner) for value in pair))
-    return boxes
 
 
 def blade_summary():

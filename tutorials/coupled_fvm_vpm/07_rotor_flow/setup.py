@@ -34,7 +34,6 @@ from assets.blade_geometry import (
     TIP_RADIUS,
     blade_triangles,
     check_closed,
-    trailing_edge_boxes,
     write_blade_stl,
 )
 
@@ -51,13 +50,15 @@ ANGULAR_VELOCITY = TIP_SPEED_RATIO * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s, 1
 REVOLUTION = 2.0 * math.pi / ANGULAR_VELOCITY  # s, 0.0468
 BLADE_AZIMUTHS = (0.0, 120.0, 240.0)  # degrees about +x; the rotor turns about -x
 
-# Resolution. The particle spacing equals the cells on the coupling faces; the blades take cells
-# three octree levels finer, their leading edges and flat trailing-edge bases four (the base, 0.9 mm on the
-# outer blade, is 1.2 trailing-edge cells wide: the wall projection inverts the wall layer over
-# a base narrower than its cells).
+# Resolution. The particle spacing equals the cells on the coupling faces; the whole surface of
+# each blade takes cells four octree levels finer. The flat trailing-edge base, 0.9 mm on the
+# outer blade, is 1.2 blade cells wide: the wall projection inverts the wall layer over a base
+# narrower than its cells. Refinement boxes over the leading and trailing edges only, with
+# coarser cells between, are not usable on the turned blades: an axis-aligned box face crosses
+# a blade at 120 or 240 degrees obliquely, and the change of cell size along that line left
+# irregular wall edges (README, mesh).
 CELL_SIZE = 0.012  # m, D / 75
-BLADE_CELL_SIZE = CELL_SIZE / 8  # m, 1.5 mm: 17 cells along the tip chord, 54 at the root
-TRAILING_EDGE_CELL_SIZE = CELL_SIZE / 16  # m
+BLADE_CELL_SIZE = CELL_SIZE / 16  # m, 0.75 mm: 35 cells along the tip chord, 108 at the root
 
 # The FVM box, in the coordinates of the rotor at t = 0 (it turns with the rotor). Each face lies
 # the transfer layout, an inset of 5 h and the blending ramp to 6 h (11 h = 0.132 m), plus a
@@ -72,9 +73,9 @@ BOX_BOUNDS = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # m
 # a particle that the moving blade covers is moved to its nearest surface, by up to the smaller
 # of the blade travel and its half thickness. The half thickness exceeds h/4 = 3 mm inboard of
 # r = 0.26 m, where the blade moves at 35 m/s: the interval is at most 8.6e-5 s. The FVM step is
-# set by the tip, which meets the air at 61 m/s: 5e-5 s gives a Courant number of 2 in the
-# blade cells there (4 in the trailing-edge cells), as the earlier rotor ran with three outer
-# PIMPLE passes. One FVM step per coupling interval.
+# set by the tip, which meets the air at 61 m/s: 5e-5 s gives a Courant number of 4 in the
+# 0.75 mm blade cells there (the trailing-edge cells of the earlier box layout had the same),
+# with three outer PIMPLE passes. One FVM step per coupling interval.
 FVM_TIME_STEP = 5.0e-5  # s
 FVM_SUBSTEPS = 1
 COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 936 per revolution
@@ -131,9 +132,9 @@ STREAMWISE_RADII = (("tip", 1.0), ("mid", 0.5))
 
 
 def resolution(coarse=0):
-    """Particle spacing and blade and trailing-edge cells, each coarsened by 2^coarse."""
+    """Particle spacing and blade cells, each coarsened by 2^coarse."""
     scale = 2.0**coarse
-    return CELL_SIZE * scale, BLADE_CELL_SIZE * scale, TRAILING_EDGE_CELL_SIZE * scale
+    return CELL_SIZE * scale, BLADE_CELL_SIZE * scale
 
 
 def box_bounds(coarse=0):
@@ -169,7 +170,7 @@ def build_case(
     The run writes to solution/ and samples/; a coarse run to their ``coarse<N>/``, a pre-run
     test to their ``pre_run/`` (or ``coarse<N>_pre_run/``), so that it never blocks ./allrun.sh.
     """
-    h, blade_cell, trailing_cell = resolution(coarse)
+    h, blade_cell = resolution(coarse)
     fvm_step, interval = time_steps(coarse)
     variant = None if coarse == 0 else f"coarse{coarse}"
     if pre_run:
@@ -179,7 +180,7 @@ def build_case(
     field_interval = FIELD_INTERVAL * 2.0**coarse
     field_start = max(0.0, end_time - FIELD_FRAMES * field_interval)
 
-    # The three blades, closed STL surfaces at their azimuths, and the boxes along their bases
+    # The three blades, closed STL surfaces at their azimuths
     surfaces = tuple(
         msh.STLSurface(
             write_blade_stl(
@@ -197,13 +198,8 @@ def build_case(
         surfaces=surfaces,
         max_cell_size=h,
         # The exact lattice is anchored at the finest size; the interface keeps h cells
-        cell_size_anchor=trailing_cell,
+        cell_size_anchor=blade_cell,
         patch_refinements=tuple(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
-        refinements=tuple(
-            msh.BoxRefinement(f"blade_{index}_trailing_edge_{piece}", box, trailing_cell)
-            for index, azimuth in enumerate(BLADE_AZIMUTHS)
-            for piece, box in enumerate(trailing_edge_boxes(azimuth, trailing_cell, 2.0**coarse, 2.0**coarse))
-        ),
     )
     rotor_motion = fvm.RotatingMotion(
         angular_speed=-ANGULAR_VELOCITY, rotation_axis=(1.0, 0.0, 0.0), acceleration_time=SPIN_UP
@@ -360,12 +356,11 @@ def build_case(
 
 def check(coarse=0):
     """Check the configuration without meshing or running, and print the layout figures."""
-    h, blade_cell, trailing_cell = resolution(coarse)
+    h, blade_cell = resolution(coarse)
     fvm_step, interval = time_steps(coarse)
     bounds = np.asarray(box_bounds(coarse))
     flow, particles, coupling = build_case(END_TIME, "cpu", coarse)
-    print(f"particle spacing {h * 1e3:g} mm, blade cells {blade_cell * 1e3:g} mm, "
-          f"trailing-edge cells {trailing_cell * 1e3:g} mm")
+    print(f"particle spacing {h * 1e3:g} mm, blade cells {blade_cell * 1e3:g} mm")
     print("FVM box", bounds.round(4).tolist(), f"volume {np.prod(bounds[1::2] - bounds[::2]):.3f} m^3, "
           f"{np.prod(bounds[1::2] - bounds[::2]) / h**3:,.0f} background cells")
     # Blades: closed surfaces, inside the replacement region with the clearances
@@ -397,8 +392,7 @@ def check(coarse=0):
           f"tip moves {ANGULAR_VELOCITY * ROTOR_RADIUS * interval * 1e3:.2f} mm per interval, "
           f"quarter spacing {0.25 * h * 1e3:.2f} mm")
     tip_speed = math.hypot(ANGULAR_VELOCITY * ROTOR_RADIUS, FREESTREAM_SPEED)
-    print(f"tip Courant number {tip_speed * fvm_step / blade_cell:.2f} in the blade cells, "
-          f"{tip_speed * fvm_step / trailing_cell:.2f} in the trailing-edge cells")
+    print(f"tip Courant number {tip_speed * fvm_step / blade_cell:.2f} in the blade cells")
     corner = np.hypot(bounds[3], bounds[5])
     print(f"box corners reach r = {corner:.3f} m; particle domain {VPM_DOMAIN}")
     print(f"{END_TIME / interval:,.0f} coupling intervals to {END_TIME:g} s, {END_TIME / REVOLUTION:.1f} revolutions")

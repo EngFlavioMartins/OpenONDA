@@ -71,16 +71,18 @@ def _install_reports():
                 print("  cell at", _where(point), flush=True)
         return check_geometry(mesh_data, geometry_data)
 
-    def inside(cell_centres, triangles):
-        try:
-            return check_inside(cell_centres, triangles)
-        except MeshValidationError:
-            centres = np.asarray(cell_centres)
-            found = SurfaceIndex.build(np.asarray(triangles, dtype=np.float64)).is_inside(centres)
-            print(f"{int(found.sum())} fluid-cell centres inside a blade:", flush=True)
-            for point in centres[found][:20]:
-                print("  cell at", _where(point), flush=True)
-            raise
+    def inside(cell_centres, triangles, tolerance=0.0):
+        # Every centre inside, accepted (within the tolerance) or not, with its depth
+        centres = np.asarray(cell_centres)
+        index = SurfaceIndex.build(np.asarray(triangles, dtype=np.float64))
+        found = index.is_inside(centres)
+        if found.any():
+            print(f"{int(found.sum())} fluid-cell centres inside a blade "
+                  f"(tolerance {tolerance * 1e6:.0f} um):", flush=True)
+            for point in centres[found][:200]:
+                depth = index.nearest_point(point)[1]
+                print("  cell at", _where(point), f"{depth * 1e6:.0f} um inside", flush=True)
+        return check_inside(cell_centres, triangles, tolerance)
 
     cartesian._verify_cfmesh_surface_topology = topology
     cartesian.validate_no_fluid_cell_centres_inside_surface = inside
@@ -109,5 +111,13 @@ def build_and_store(flow):
         for key in ("minimum_cell_volume", "max_non_orthogonality", "max_skewness"):
             if key in report:
                 record[key] = float(np.asarray(report[key]))
+        try:
+            conformance = report["cartesian_report"]["diagnostics"]["quality"]["surface_conformance"]
+            record["inside_centres_accepted"] = {
+                patch: [int(value["accepted_inside_count"]), round(float(value["max_accepted_inside_depth"]) * 1e6, 1)]
+                for patch, value in conformance.items()
+            }  # count and deepest (um) per blade
+        except (KeyError, TypeError):
+            pass
     print(json.dumps(record, indent=2))
     return mesh
