@@ -111,11 +111,14 @@ def figure_coefficients(samples, figures, start):
         axis.bar([0], [mean], yerr=[error], color="C0", label=f"FVM-VPM, {n} revolutions")
         axis.bar([1], [reference[key]], color="0.6", label="measured in the tunnel, Bartl et al. (2018) Table 2")
         # The same measurement corrected to free stream (assets/blockage_correction.py): the bar spans
-        # Barnsley-Wellicome to Glauert
+        # the three corrections, the markers show each
         index = 0 if name == "C_P" else 1
-        bounds = sorted(values[index] for values in free_stream.values())
+        estimates = [values[index] for values in free_stream.values()]
+        bounds = (min(estimates), max(estimates))
         axis.bar([2], [bounds[1] - bounds[0]], bottom=[bounds[0]], color="0.85", edgecolor="0.4",
-                 label="corrected to free stream, Glauert to Barnsley-Wellicome")
+                 label="corrected to free stream: range of the three corrections")
+        for marker, (label, values) in zip("v^o", free_stream.items()):
+            axis.plot([2], [values[index]], "k" + marker, markersize=4, fillstyle="none", label=label)
         axis.set_xticks([0, 1, 2], ["FVM-VPM", "tunnel", "free stream"])
         axis.set_ylabel(f"${name[0]}_{name[2]}$")
         print(f"{name}: {mean:.4f} +- {error:.4f} over {n} revolutions; measured {reference[key]:g}, "

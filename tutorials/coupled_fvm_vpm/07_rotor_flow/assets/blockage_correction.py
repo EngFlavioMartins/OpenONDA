@@ -14,6 +14,15 @@ reference:
 
 Both give C_P,F = C_P,T (U_T/U_F)^3 and C_T,F = C_T,T (U_T/U_F)^2.
 
+A third estimate scales the measurement with the blockage effect that Sarlak, Mikkelsen, Sarmast
+and Sørensen (2016, Renew. Energy 93, 340-352, doi:10.1016/j.renene.2016.01.101) found for this
+rotor with an actuator-line LES between symmetry walls: at lambda = 6, C_P 0.54 and C_T 0.83 at
+B = 0.2, and C_P 0.50 and C_T 0.80 at B = 0.02 (their Figs 13 and 14, digitised to +-0.01; the
+digitised values and the PDF are in Paper 2, figures/rotor_performance/data/source/). Interpolated
+linearly in B to 0.128, their effect is 4.6 % on C_P and 2.2 % on C_T, far below the two disc
+corrections (14-22 % and 10-15 %). Their B = 0.2 case misses the measurement by +0.07 in C_P and
+-0.05 in C_T, so only the ratio is used, and it carries the +-0.01 of the digitisation.
+
 ``python -m assets.blockage_correction`` prints both for the published operating point.
 """
 import math
@@ -47,22 +56,38 @@ def barnsley_wellicome(thrust_coefficient, blockage):
     return u1 + thrust_coefficient / (4.0 * u1), tuple(float(s) for s in speeds)
 
 
+# Sarlak et al. (2016), lambda = 6: (blockage, C_P, C_T), digitised from Figs 13 and 14 (+-0.01)
+SARLAK_2016 = ((0.02, 0.50, 0.80), (0.2, 0.54, 0.83))
+
+
+def sarlak_ratios(blockage):
+    """Free-stream over tunnel C_P and C_T from the LES of Sarlak et al. (2016), interpolated
+    linearly in the blockage between their B = 0.02 and 0.2 and taken to B = 0.02 as free stream."""
+    (b0, cp0, ct0), (b1, cp1, ct1) = SARLAK_2016
+    weight = (blockage - b0) / (b1 - b0)
+    return cp0 / (cp0 + weight * (cp1 - cp0)), ct0 / (ct0 + weight * (ct1 - ct0))
+
+
 def corrected(power_coefficient, thrust_coefficient, blockage=ROTOR_AREA / TUNNEL_AREA):
-    """Free-stream C_P and C_T for each correction: {name: (C_P, C_T, U_F/U_T)}."""
+    """Free-stream C_P and C_T for each correction: {name: (C_P, C_T, U_F/U_T or None)}."""
     ratios = {
         "Glauert": glauert(thrust_coefficient, blockage),
         "Barnsley-Wellicome": barnsley_wellicome(thrust_coefficient, blockage)[0],
     }
-    return {
+    result = {
         name: (power_coefficient / ratio**3, thrust_coefficient / ratio**2, ratio)
         for name, ratio in ratios.items()
     }
+    power_ratio, thrust_ratio = sarlak_ratios(blockage)
+    result["Sarlak et al. (2016) LES"] = (power_coefficient * power_ratio, thrust_coefficient * thrust_ratio, None)
+    return result
 
 
 if __name__ == "__main__":
     blockage = ROTOR_AREA / TUNNEL_AREA
     print(f"blockage {blockage:.4f}")
     for name, (cp, ct, ratio) in corrected(0.468, 0.893).items():
-        print(f"{name}: U_F/U_T {ratio:.4f}, C_P {cp:.3f}, C_T {ct:.3f}")
+        speed = "" if ratio is None else f"U_F/U_T {ratio:.4f}, "
+        print(f"{name}: {speed}C_P {cp:.3f}, C_T {ct:.3f}")
     print("bypass speed of the channel disc u4/U_T: "
           f"{barnsley_wellicome(0.893, blockage)[1][2]:.3f}")
