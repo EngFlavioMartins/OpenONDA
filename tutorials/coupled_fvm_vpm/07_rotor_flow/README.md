@@ -1,6 +1,6 @@
 # NTNU Blind Test model wind turbine at $\lambda=6$
 
-The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and Sætran, NTNU 2011, Blind Test 1), D = 0.894 m with NREL S826 blades, in a uniform stream of 10 m/s at its design tip-speed ratio 6. The blades are meshed inside one FVM box that turns with the rotor; the vortex particles carry the wake in the inertial frame to six diameters, with an outflow fringe beyond. Both solvers are large-eddy simulations. Power and thrust are compared with the coefficients measured on this rotor in the Blind Test 1 inflow (Bartl et al. 2018), and the wake is sampled on the Blind Test traverses 1, 3 and 5 diameters downstream.
+The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and Sætran, NTNU 2011, Blind Test 1), D = 0.894 m with NREL S826 blades, in a uniform stream of 10 m/s at its design tip-speed ratio 6. The blades are meshed inside one FVM box that turns with the rotor; the vortex particles carry the wake in the inertial frame to seven diameters, with an outflow fringe beyond. Both solvers are large-eddy simulations. Power and thrust are compared with the coefficients measured on this rotor in the Blind Test 1 inflow (Bartl et al. 2018), and the wake is sampled on the Blind Test traverses 1, 3 and 5 diameters downstream and at 6 diameters, where Bartl et al. (2018) published the measured wake plane as open data.
 
 | Quantity | Value |
 | --- | --- |
@@ -11,8 +11,8 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
 | Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 1.5 mm on the blades; 0.75 mm in boxes over the first 5 % and the last 15 % of the chord from r = 0.075 m |
 | FVM step; coupling interval | $5\times10^{-5}$ s, one FVM step per interval, 936 per revolution |
-| Particle domain | $[-0.6,6.705]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 7.5 D), outflow fringe over the last 1.5 D |
-| End time; statistics window | 0.9 s, 19.2 revolutions, 18,000 intervals; 0.65–0.9 s, 5.3 revolutions |
+| Particle domain | $[-0.6,7.599]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 8.5 D), outflow fringe over the last 1.5 D |
+| End time; statistics window | 1.05 s, 22.4 revolutions, 21,000 intervals; 0.85–1.05 s, 4.3 revolutions (the start-up vortex passes 6 D at about 0.76 s) |
 
 ## Physics and numerical model
 
@@ -64,7 +64,7 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 **Solenoidal projection.** The GBD solenoidal projection (`gbd(solenoidal_projection=True)`) works in free space, but it runs on the host every interval: 0.7–3.3 s per interval on the lattices of the rings tutorial, against a budget of about 20 s per interval for the whole step. It is off by default; `--solenoidal-projection` turns it on if the divergence of the wake grows, as it did in cases 04 and 05.
 
-**Particle domain.** The domain holds the turning box at every angle (corners at r = 0.88 m). The outflow fringe removes the wake beyond 6 D.
+**Particle domain.** The domain holds the turning box at every angle (corners at r = 0.88 m). The outflow fringe removes the wake beyond 7 D, one diameter past the last measured station.
 
 **Hub, nacelle and tower.** None is modelled. The blades start at the radius of the 90 mm hub cover in a flat cap, so the root vortex sheds there into free stream instead of along a nacelle. The effects on validation:
 
@@ -99,7 +99,7 @@ The mesher's last check still refuses the present settings; see Verification.
 
 The geometry files are copies of `paper2_literature/figures/rotor_performance/data/` (8 Dec 2026), as are the Bartl et al. files. Table 3 of the Blind Test 1 report (Krogstad and Lund) has the same chord and twist; the Blind Test 5 invitation states that its rotor is that of turbine T2, the rotor of Blind Tests 1–4. Bartl et al. measured on this rotor in the same NTNU tunnel. Their inflow A is the low-turbulence uniform inflow of Blind Test 1. The torque was measured on a separate rig with bearing friction subtracted, and no blockage correction was applied. The Blind Test 1 measurements themselves (Krogstad and Eriksen 2013, *Renew. Energy* 50, 325–333) are behind a paywall and only plotted. A later study quotes them as $C_P=0.45$, $C_T=0.9$ (arXiv:2406.09993, Sect. 3), consistent with Table 2 within the rounding.
 
-No tabulated wake traverses of Blind Test 1 were found. `assets/plot_validation.py` overlays measured profiles when they are added as `assets/references/bt1_wake_x<N>D_<line>.csv` (columns `r_over_R,velocity_deficit,tke`, $r$ signed along the line, deficit $1-u/U_\infty$, $k/U_\infty^2$).
+No tabulated wake traverses of Blind Test 1 were found (the report's old address gives 404, the Wayback Machine has no copy, and Krogstad and Eriksen 2013 is behind a paywall). The measured wake at 6 D comes from the open data of Bartl et al. (2018), Zenodo [doi:10.5281/zenodo.1193656](https://doi.org/10.5281/zenodo.1193656) (CC-BY-NC-4.0), file `all_means.mat`, case `NTNU.NoGrid.D6.zero`: the same rotor at $\lambda=6$ in inflow A, a 17 × 21 two-component LDA grid at 90 mm spacing. `assets/references/bartl2018_wake_x6D_horizontal.csv` and `_vertical.csv` hold its lines through the rotor centre, with $k=(\overline{u'u'}+2\overline{v'v'})/2$ because the LDA has no third component; provenance in `bartl2018_wake.json`. `assets/plot_validation.py` also overlays Blind Test 1 profiles when they are added as `assets/references/bt1_wake_x<N>D_<line>.csv` (columns `r_over_R,velocity_deficit,tke`, $r$ signed along the line, deficit $1-u/U_\infty$, $k/U_\infty^2$). The measured bypass flow at 6 D runs at 1.03–1.13 $U_\mathrm{ref}$ from the tunnel blockage, which the unbounded particle domain does not have.
 
 ## Run
 
@@ -120,16 +120,16 @@ The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cell
 | Item | Value |
 | --- | --- |
 | FVM cells | 389,376 background. Blade 0 alone meshed to 652,265 cells, 263k more than the background. Three blades: about **1.18 M** |
-| FVM step; steps per revolution; total | 5e-5 s; 936; 18,000 |
+| FVM step; steps per revolution; total | 5e-5 s; 936; 21,000 |
 | FVM time per step | 32 s at 2.7e-5 s per cell-step, with three PIMPLE passes; about 22 s with two (pressure solves scale with the passes); 75 s at the pessimistic rate |
-| Particles | about 1–1.5 M at 5 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
+| Particles | about 1.5–2 M with the wake to 7 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
 | Particle time per interval | not measured at this size: 2–3 s assumed (FMM, GBD and transfer of about 390k lattice nodes on the GPU) |
 | GPU memory | FMM workspace 1.21 GiB per million capacity × 2.5 M + about 1 GiB pool = about 4.0–4.5 GB, within 5 GB |
-| Wall time, three passes | 6.6 days FVM + 0.4–0.6 days particles ≈ **7 days**: over the six-day budget |
-| Wall time, two passes | 4.6 + 0.4–0.6 ≈ **5.0–5.2 days** |
+| Wall time, three passes | 7.8 days FVM + 0.5–0.7 days particles ≈ **8.5 days**: over the six-day budget |
+| Wall time, two passes | 5.3 + 0.5–0.7 ≈ **5.8–6.0 days**: the budget |
 | Meshing | Blade 0 alone: 11 GB of RAM in one process, 636 s to the last check. Three blades: probably 25–35 GB; about 30–60 min if the time scales with the blades. The earlier rotor took 3.4 h. |
 
-The pre-run measures the real rate. Multiply its seconds per interval (the later intervals, without start-up) by 18,000:
+The pre-run measures the real rate. Multiply its seconds per interval (the later intervals, without start-up) by 21,000:
 
 1. **Under 5.5 days:** run as set.
 2. **Over 5.5 days:** repeat the pre-run with `--outer-correctors 2`. Compare the largest Courant number and the blade forces of the last intervals with the three-pass pre-run. If they agree to a few per cent, run with two passes (`./allrun.sh --outer-correctors 2`).
@@ -139,7 +139,7 @@ The pre-run measures the real rate. Multiply its seconds per interval (the later
 
 Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 10 intervals. The wake is sampled from 0.6 s:
 
-- traverses at x/D = 1, 3 and 5 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 10 intervals, 94 per revolution;
+- traverses at x/D = 1, 3, 5 and 6 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 10 intervals, 94 per revolution;
 - planes at the same stations (±0.7 m at 6 mm) every 40 intervals;
 - streamwise lines at r/R = 1 and 0.5 to 6 D.
 
@@ -192,8 +192,8 @@ nohup ./allrun.sh > run.log 2>&1 &
 | `figures/forces`, `blade_forces`, `phase_average`, `blade_azimuth`, `spectra` | Rotor and blade $C_T$ and $C_P$ against revolutions; phase averages over one revolution; blade loads against azimuth; spectra against the rotation frequency |
 | `figures/wake_profiles` | Mean and rms of the axial and swirl velocity on the streamwise lines through the tip path and the mid blade |
 | `figures/circulation_budget`, `coupling_diagnostics` | Net particle circulation with the strength the fringe removed; coupling residuals, near-wall circulation ratio and boundary mismatch per side of the turning box |
-| `figures/validation_coefficients` | Revolution means of $C_P$ and $C_T$ after 0.65 s with their standard error, against Bartl et al. (2018) Table 2 |
-| `figures/validation_wake` | Mean velocity deficit and $k/U_\infty^2$ on the horizontal and diagonal traverses at x/D = 1, 3 and 5, with measured profiles when they are in `assets/references/` |
+| `figures/validation_coefficients` | Revolution means of $C_P$ and $C_T$ after 0.85 s with their standard error, against Bartl et al. (2018) Table 2 |
+| `figures/validation_wake` | Mean velocity deficit and $k/U_\infty^2$ on the horizontal and vertical traverses at x/D = 1, 3, 5 and 6, with the measured profiles of `assets/references/` (6 D now; 1, 3 and 5 D when the Blind Test 1 traverses are added) |
 | `assets/rotor_flow.gif` | The last revolutions: FVM vorticity on the plane through the axis, particle vorticity outside the box, the blades |
 
 The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$, the definitions of Bartl et al. The power $P=\mathbf{M}\cdot\boldsymbol{\Omega}$ is the shaft power the fluid delivers, and $T$ is the thrust of the blades alone.

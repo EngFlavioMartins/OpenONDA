@@ -79,11 +79,12 @@ FVM_TIME_STEP = 5.0e-5  # s
 FVM_SUBSTEPS = 1
 COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 936 per revolution
 SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
-# End time: the start-up vortex reaches 5 D at about 0.6 s (wake speed 0.75 U); the statistics
-# window runs from 0.65 s to 0.9 s, 5.3 revolutions. 19.2 revolutions in all, 18,000 intervals,
-# to keep the run within six days (README, cost)
-END_TIME = 0.9  # s
-STATISTICS_START = 0.65  # s
+# End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
+# 2018, x/D = 6), at about 0.76 s (spin-up plus a wake speed of 0.75 U); the statistics window
+# runs from 0.85 s to 1.05 s, 4.3 revolutions or 2.3 D/U. 22.4 revolutions in all, 21,000
+# intervals, the most that fits the six-day slot with two PIMPLE passes (README, cost)
+END_TIME = 1.05  # s
+STATISTICS_START = 0.85  # s
 PRE_RUN_INTERVALS = 10
 OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the pre-run is too slow
 
@@ -94,18 +95,18 @@ MOTION_INTERVAL = 10 * COUPLING_TIME_STEP
 # or 4.3 revolutions, for a video of 13 s at 30 frames per second
 FIELD_INTERVAL = 10 * COUPLING_TIME_STEP  # s
 FIELD_FRAMES = 400
-WAKE_LINE_INTERVAL = 10 * COUPLING_TIME_STEP  # s, traverses at 1, 3 and 5 D, 94 per revolution
-WAKE_PLANE_INTERVAL = 40 * COUPLING_TIME_STEP  # s, planes at 1, 3 and 5 D, 23 per revolution
-WAKE_SAMPLE_START = 0.6  # s
+WAKE_LINE_INTERVAL = 10 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 94 per revolution
+WAKE_PLANE_INTERVAL = 40 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
+WAKE_SAMPLE_START = 0.8  # s
 INTEGRALS_INTERVAL = 20 * COUPLING_TIME_STEP  # s, particle invariants
 BACKUP_INTERVAL = 0.025  # s, every 500 intervals; the coupler keeps every backup
 TRANSFER_DIAGNOSTIC_INTERVALS = 200
 FVM_CORES = 8
 
 # Particles
-# Inertial frame. The turning box reaches r = 0.88 m at its corners; the wake to 6 D, then an
-# outflow fringe over 1.5 D
-VPM_DOMAIN = (-0.6, 7.5 * DIAMETER, -1.2, 1.2, -1.2, 1.2)  # m
+# Inertial frame. The turning box reaches r = 0.88 m at its corners; the wake to 7 D, one
+# diameter past the last measured station, then an outflow fringe over 1.5 D
+VPM_DOMAIN = (-0.6, 8.5 * DIAMETER, -1.2, 1.2, -1.2, 1.2)  # m
 OUTFLOW_FRINGE = 1.5 * DIAMETER  # m
 VORTICITY_FLOOR = 0.1  # 1/s, about 0.01 U/D: weak diffused particles are removed
 TRANSFER_REMOVAL_THRESHOLD = 0.5  # 1/s, about 0.05 U/D, the default of the U = D = 1 cases
@@ -115,8 +116,9 @@ CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_500_000
 
 # Wake sampling at the Blind Test traverses: horizontal and vertical lines through the axis and
-# the two diagonals, 1, 3 and 5 D downstream, over +-1 D
-WAKE_STATIONS = (1, 3, 5)  # x / D
+# the two diagonals, 1, 3 and 5 D downstream (Blind Test 1), and 6 D (open data of Bartl et al.
+# 2018, Zenodo 1193656), over +-1 D
+WAKE_STATIONS = (1, 3, 5, 6)  # x / D
 TRAVERSES = {"horizontal": (0.0, 1.0, 0.0), "vertical": (0.0, 0.0, 1.0)}
 TRAVERSES["diagonal"] = (0.0, math.sqrt(0.5), math.sqrt(0.5))
 TRAVERSES["antidiagonal"] = (0.0, math.sqrt(0.5), -math.sqrt(0.5))

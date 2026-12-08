@@ -38,10 +38,10 @@ FREESTREAM_SPEED = 10.0  # m/s
 AIR_DENSITY = 1.2  # kg/m^3
 ANGULAR_VELOCITY = 6.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s
 REVOLUTION = 2.0 * math.pi / ANGULAR_VELOCITY  # s
-STATISTICS_START = 0.65  # s, as setup.py
+STATISTICS_START = 0.85  # s, as setup.py
 DISK_FORCE = 0.5 * AIR_DENSITY * FREESTREAM_SPEED**2 * math.pi * ROTOR_RADIUS**2  # N
-STATIONS = (1, 3, 5)
-LINES = ("horizontal", "diagonal")
+STATIONS = (1, 3, 5, 6)
+LINES = ("horizontal", "vertical")
 
 
 def read_table(path):
@@ -138,6 +138,16 @@ def line_statistics(path, start):
     return position, deficit, tke, len(time)
 
 
+def measured_profile(station, line):
+    """Measured profile at x/D = station along a line: the Blind Test 1 traverses (bt1_*) when
+    they are added, or the open plane of Bartl et al. 2018 at 6 D (bartl2018_*)."""
+    for prefix in ("bt1", "bartl2018"):
+        path = ASSETS / "references" / f"{prefix}_wake_x{station}D_{line}.csv"
+        if path.is_file():
+            return path
+    return None
+
+
 def figure_wake(samples, figures, start):
     figure, axes = plt.subplots(2, len(STATIONS), figsize=(18 / 2.54, 10 / 2.54), sharey="row",
                                 constrained_layout=True)
@@ -152,8 +162,8 @@ def figure_wake(samples, figures, start):
                     axes[0, column].plot(position, deficit, "C0" + style, label=f"FVM-VPM {line}")
                     axes[1, column].plot(position, tke, "C0" + style)
                     drawn = True
-            measured = ASSETS / "references" / f"bt1_wake_x{station}D_{line}.csv"
-            if measured.is_file():
+            measured = measured_profile(station, line)
+            if measured is not None:
                 data = read_table(measured)
                 marker = "o" if line == "horizontal" else "s"
                 axes[0, column].plot(data["r_over_R"], data["velocity_deficit"], "k" + marker,
@@ -168,8 +178,9 @@ def figure_wake(samples, figures, start):
     axes[0, 0].set_ylabel(r"$(U_\infty-\overline{u})/U_\infty$")
     axes[1, 0].set_ylabel(r"$k/U_\infty^2$")
     axes[0, 0].legend(fontsize=6)
-    if not any((ASSETS / "references" / f"bt1_wake_x{s}D_{line}.csv").is_file() for s in STATIONS for line in LINES):
-        print("validation_wake: no measured wake profiles in assets/references/ (bt1_wake_x<N>D_<line>.csv)")
+    missing = [s for s in STATIONS if all(measured_profile(s, line) is None for line in LINES)]
+    if missing:
+        print(f"validation_wake: no measured profiles at x/D = {missing} in assets/references/")
     figures.mkdir(parents=True, exist_ok=True)
     figure.savefig(figures / "validation_wake.png", dpi=200)
     plt.close(figure)

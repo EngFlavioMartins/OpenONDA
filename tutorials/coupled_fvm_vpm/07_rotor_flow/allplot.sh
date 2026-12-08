@@ -11,8 +11,8 @@ python -m assets.plot_results
 python -m assets.plot_validation
 
 # The animation in assets/ is redrawn only from a finished run.
-if python -c "import numpy as np, sys; t = np.genfromtxt('samples/blade_forces.csv', delimiter=',', names=True, dtype=None, encoding='utf-8')['time']; sys.exit(int(t[-1] < 0.9 - 1e-6))" 2>/dev/null; then
+if python -c "import numpy as np, sys; t = np.genfromtxt('samples/blade_forces.csv', delimiter=',', names=True, dtype=None, encoding='utf-8')['time']; sys.exit(int(t[-1] < 1.05 - 1e-6))" 2>/dev/null; then
     python -m assets.render_rotor_flow_animation
 else
-    echo "animation: waits for the coupled run to reach t = 0.9 s"
+    echo "animation: waits for the coupled run to reach t = 1.05 s"
 fi
