@@ -137,7 +137,7 @@ The pre-run measures the real rate. Multiply its seconds per interval (the later
 
 ### Output and disk
 
-Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 10 intervals. The wake is sampled from 0.6 s:
+Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 10 intervals. The wake is sampled from 0.8 s:
 
 - traverses at x/D = 1, 3, 5 and 6 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 10 intervals, 94 per revolution;
 - planes at the same stations (±0.7 m at 6 mm) every 40 intervals;
@@ -185,7 +185,7 @@ nohup ./allrun.sh > run.log 2>&1 &
 
 ## Results
 
-`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the last 5 revolutions. The figures that need these statistics wait for them.
+`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the statistics window from 0.85 s (4.3 revolutions). The figures that need these statistics wait for them.
 
 | File | Content |
 | --- | --- |

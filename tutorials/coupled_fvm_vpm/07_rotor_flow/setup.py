@@ -61,7 +61,7 @@ TRAILING_EDGE_CELL_SIZE = CELL_SIZE / 16  # m
 
 # The FVM box, in the coordinates of the rotor at t = 0 (it turns with the rotor). Each face lies
 # the transfer layout, an inset of 5 h and the blending ramp to 6 h (11 h = 0.132 m), plus a
-# clearance from the blades: 0.045 m past the tips in every direction of the turning box, 0.047 m
+# clearance from the blades: 0.045 m past the tips in every direction of the turning box, 0.048 m
 # upstream of the leading edges and 0.07 m (0.9 root chords) downstream of the trailing edges.
 # The blades span x = -0.0124 to 0.0375 m. Faces on the 12 mm lattice.
 TRANSFER_INSET = 5.0  # particle spacings from the outer FVM boundary to the transfer surface
