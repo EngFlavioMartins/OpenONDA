@@ -1,0 +1,36 @@
+{
+ "source": "Bartl, Muehle, Schottler, Saetran, Peinke, Adaramola and Hoelling (2018), Wind tunnel experiments on wind turbine wakes in yaw: effects of inflow turbulence and shear, Wind Energ. Sci. 3, 329-343, doi:10.5194/wes-3-329-2018 (CC-BY-4.0)",
+ "url": "https://wes.copernicus.org/articles/3/329/2018/",
+ "retrieved": "2026-12-08",
+ "turbine": "NTNU rotor D = 0.894 m, NREL S826 blades, the rotor of BT1-BT5 (same blades as Table C.1 of the BT5 invitation); here mounted on the LARS1 rig; NTNU closed-return tunnel 2.71 m x 1.81 m, blockage 12.8 %",
+ "operating_point_of_case_07": "inflow A: uniform, TI = 0.23 %, u_ref = 10.0 m/s, lambda = 6.0, yaw 0 (the BT1 inflow: low-turbulence uniform tunnel flow)",
+ "definitions": "C_P = P/(1/8 rho pi D^2 u_ref^3), C_T = F_T/(1/8 rho pi D^2 u_ref^2) with u_ref measured upstream (definitions as printed in Bartl et al. 2018 WES 3:489, same group and rig); power measured with an HBM T20WN torque transducer on a separate rig, bearing friction subtracted; thrust from a six-component force balance; no blockage correction applied ('no correction models have been applied', WES 3:489 Sect. 2)",
+ "files": {
+  "bartl2018_table2_operating_point.csv": {
+   "table": "Table 2 'Turbine performance (C_P and C_T) at the optimal operating point (lambda = 6.0) for different yaw angles and inflow conditions'",
+   "access": "printed values, typed from the JATS XML of the article",
+   "inflows": "A: TI 0.23 %, uniform; B: TI 10.0 %, uniform (grid); C: TI 10.0 %, shear alpha = 0.11 (Table 1 of the paper)"
+  },
+  "bartl2018_inflowA_cp_digitised.csv / bartl2018_inflowA_ct_digitised.csv": {
+   "figure": "Fig. 3 'Operating conditions of the model wind turbine: (a) power coefficient C_P and (b) thrust coefficient C_T for different turbine yaw angels and inflow conditions', series 'gamma = 0, inflow A' (dark green line, left-pointing triangles)",
+   "access": "digitised from the raster figure https://wes.copernicus.org/articles/3/329/2018/wes-3-329-2018-f03.png (2067 x 611 px): for every pixel column the topmost run of green pixels (G > R+40, G > B+40) was taken (the gamma = 0 curve lies above the gamma = 30 curve, which has a lighter green); points more than 0.02 (C_P) or 0.03 (C_T) from the running median over +-0.35 lambda were discarded (they belong to the gamma = 30 curve where the gamma = 0 line is hidden by the red and blue series); the rest were binned at the given lambda (+-0.15) and the median kept; pixel_columns = number of columns in the bin. Lambda = 5.67 for C_T is a hand-picked visible stretch (columns at lambda 5.64-5.68) because the bin at 5.5 caught the gamma = 30 curve. Lambda = 6.0 is hidden under the open operating-point markers and is left out; use Table 2 there.",
+   "axis_calibration": {
+    "panel a": "gridlines (light grey pixel columns/rows) at lambda = 2..12 -> x = 191.5, 280, 368, 456.5, 544.5, 633 px (44.15 px per unit, lambda = 0 at 103.2 px); C_P = 0.1..0.5 -> y = 432.5 .. 96.5 px (840 px per unit, C_P = 0 at 516.5 px, the x axis)",
+    "panel b": "lambda gridlines 944.5..1391.5 px (44.7 px per unit, lambda = 0 at 855 px, the y axis); C_T = 0..1.4 -> y = 515..11 px (360 px per unit)"
+   },
+   "uncertainty": "C_P +-0.005, C_T +-0.01, lambda +-0.05 (one pixel is 0.0012 in C_P, 0.0028 in C_T, 0.023 in lambda; the line is 2-5 px wide and the marker fills bias the topmost run); bins with pixel_columns <= 3 (C_P at lambda 9.5 and 10.5; C_T at 1.5, 5.67, 6.5) are less certain, about +-0.01 (C_P) and +-0.02 (C_T)",
+   "check_against_text": {
+    "C_P at lambda = 6, Table 2 (inflow A, gamma 0)": 0.468,
+    "C_P digitised peak": "0.469 at lambda 5.5 and 0.470 in the columns at lambda 5.61-5.70; 0.458 at 6.5: consistent with 0.468 at 6 within 0.005",
+    "C_T at lambda = 6, Table 2": 0.893,
+    "C_T of the open operating-point triangle in Fig. 3b, read with the same calibration": "0.894 (marker centre y = 193 px)",
+    "C_T of the digitised green curve interpolated to lambda = 6": "about 0.87 (0.837 at 5.67, 0.926 at 6.5)",
+    "note": "the calibration reproduces Table 2 for the operating-point marker (0.894 vs 0.893); the performance curve itself passes about 0.02 below that marker at lambda = 6. The paper does not explain the difference (the curve and the operating points may be separate runs; power was measured on a separate rig). Use Table 2 for the lambda = 6 reference and the curve for the shape."
+   }
+  }
+ },
+ "extracted": "8 Dec 2026",
+ "other_printed_values": {
+  "Zenodo 1193656 data_documentation.pdf, Table 3": "c_T = 0.87 for the NTNU turbine (D = 0.894 m, TSR 6, blockage 13 %), 'measured at gamma = 0 and corrected for the thrust on tower and support structures'; inflow not stated in that table. This matches the digitised Fig. 3b curve at lambda = 6 (about 0.87) and Table 2 inflow B (0.870), and is 0.023 below Table 2 inflow A (0.893). Whether Table 2 of WES 3:329 includes or excludes the tower/nacelle drag is not stated in the paper."
+ }
+}

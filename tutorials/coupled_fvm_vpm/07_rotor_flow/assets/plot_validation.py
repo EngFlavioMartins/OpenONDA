@@ -1,143 +1,194 @@
 #!/usr/bin/env python3
-"""Rotor with meshed blades against the ideal rotor, written to figures/validation.png.
+"""The coupled NTNU Blind Test rotor against the measured power and thrust (Bartl et al. 2018) and
+the Blind Test 1 wake traverses.
 
-This rotor has no measurements; the figure sets the mean thrust and power coefficients of the
-coupled run and of the VLM rotor beside two theoretical bounds, drawn as lines and labelled as
-theory:
+Writes to figures/:
 
-    Betz limit          one-dimensional momentum theory: C_P = 16/27 at C_T = 8/9
-    Glauert optimum     the ideal rotor with wake rotation at the tip-speed ratio of the case,
-                        lambda = 7, without the annuli inside the hub radius, r/R < 1/6: at each
-                        local speed ratio x = lambda r/R the axial induction a solves
-                        x^2 = (1 - a)(4a - 1)^2/(1 - 3a), the tangential one is
-                        a' = (1 - 3a)/(4a - 1), and C_P = (8/lambda^2) int a'(1 - a) x^3 dx,
-                        C_T = (8/lambda^2) int a(1 - a) x dx (Glauert 1935)
+    validation_coefficients  mean C_P and C_T over the statistics window, with the standard
+                             error of the revolution means, against assets/published_values.csv
+    validation_wake          mean velocity deficit (U - u)/U and turbulent kinetic energy k/U^2
+                             along the Blind Test traverses 1, 3 and 5 D downstream (horizontal
+                             and diagonal lines through the axis), against the measured profiles
+                             when assets/references/bt1_wake_x<N>D_<line>.csv are there
 
-Both bounds are for infinitely many blades without profile drag; three blades with drag stay below
-them. Our values are the window means of the analysis (summary.json in analysis/S3/) with their
-standard errors from the cycle scatter; without an analysis they are computed here from the samples
-the same way.
+The measured wake profiles are not tabulated in the Blind Test reports: give them as
+``assets/references/bt1_wake_x1D_horizontal.csv`` etc., columns ``r_over_R,velocity_deficit,tke`` (r signed
+along the line, tke = k/U^2), with their source in the README. Without them the computed
+profiles are drawn alone.
 
 Usage, from the case directory:
-    python -m assets.plot_validation [--case-dir DIR] [--comparison-dir DIR] [--figures DIR]
+    python -m assets.plot_validation [--case-dir DIR] [--figures DIR] [--start TIME]
 """
 
 import argparse
+import csv
+import math
 from pathlib import Path
-import sys
 
-from matplotlib.lines import Line2D
-import numpy as np
-from scipy.optimize import brentq
+import matplotlib
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "part2_analysis"))
-
-import analyse  # noqa: E402
-from assets.plot_results import ANALYSIS, LABELS, ROTOR_RADIUS, VLM_DIR  # noqa: E402
-import plots  # noqa: E402
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-TIP_SPEED_RATIO = 7.0
-HUB_RADIUS = 1.0  # m
-BETZ = {"thrust": 8.0 / 9.0, "power": 16.0 / 27.0}
-POSITIONS = {"comparison": 0.0, "coupled": 1.0}
-THEORY_LABELS = {
-    "Betz limit": "Betz limit (theory)",
-    "Glauert optimum": r"Glauert optimum, $\lambda=7$ (theory)",
-}
-THEORY_STYLES = {
-    "Betz limit": {"color": plots.COLORS["text"], "linestyle": "--"},
-    "Glauert optimum": {"color": plots.COLORS["text"], "linestyle": ":"},
-}
+ASSETS = Path(__file__).resolve().parent
+ROTOR_RADIUS = 0.447  # m
+FREESTREAM_SPEED = 10.0  # m/s
+AIR_DENSITY = 1.2  # kg/m^3
+ANGULAR_VELOCITY = 6.0 * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s
+REVOLUTION = 2.0 * math.pi / ANGULAR_VELOCITY  # s
+STATISTICS_START = 0.65  # s, as setup.py
+DISK_FORCE = 0.5 * AIR_DENSITY * FREESTREAM_SPEED**2 * math.pi * ROTOR_RADIUS**2  # N
+STATIONS = (1, 3, 5)
+LINES = ("horizontal", "diagonal")
 
 
-def glauert_optimum(tip_speed_ratio, hub_fraction, points=2001):
-    """Thrust and power coefficients of Glauert's optimum rotor from the hub to the tip."""
-    x = np.linspace(hub_fraction * tip_speed_ratio, tip_speed_ratio, points)
-    # The optimum axial induction lies between 1/4 (x -> 0) and 1/3 (x -> infinity)
-    a = np.array(
-        [
-            brentq(
-                lambda a, x=x: (1 - a) * (4 * a - 1) ** 2 / (1 - 3 * a) - x**2,
-                0.25 + 1e-12,
-                1.0 / 3.0 - 1e-12,
-            )
-            for x in x
-        ]
-    )
-    tangential = (1 - 3 * a) / (4 * a - 1)
-    scale = 8.0 / tip_speed_ratio**2
-    return {
-        "thrust": scale * np.trapezoid(a * (1 - a) * x, x),
-        "power": scale * np.trapezoid(tangential * (1 - a) * x**3, x),
-    }
+def read_table(path):
+    data = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
+    return data
+
+
+def published():
+    with open(ASSETS / "published_values.csv", newline="") as handle:
+        return {row["quantity"]: float(row["value"]) for row in csv.DictReader(handle)}
+
+
+def rotor_coefficients(samples):
+    """Times and rotor C_T and C_P from samples/blade_forces.csv, summed over the blades."""
+    path = samples / "blade_forces.csv"
+    if not path.is_file():
+        return None
+    data = read_table(path)
+    names = data.dtype.names
+    patch_column = "patch" if "patch" in names else ("patch_name" if "patch_name" in names else None)
+    if patch_column is None:
+        time = data["time"]
+        return time, data["total_force_x"] / DISK_FORCE, data["rotational_power"] / (DISK_FORCE * FREESTREAM_SPEED)
+    times, thrust, power = None, 0.0, 0.0
+    for patch in np.unique(data[patch_column]):
+        rows = data[data[patch_column] == patch]
+        _, keep = np.unique(rows["time"][::-1], return_index=True)
+        rows = rows[len(rows) - 1 - keep]
+        if times is None:
+            times = rows["time"]
+        thrust = thrust + np.interp(times, rows["time"], rows["total_force_x"])
+        power = power + np.interp(times, rows["time"], rows["rotational_power"])
+    return times, thrust / DISK_FORCE, power / (DISK_FORCE * FREESTREAM_SPEED)
+
+
+def revolution_means(time, values, start):
+    """Means over the whole revolutions after ``start``, and the standard error of their mean."""
+    n = math.floor((time[-1] - start) / REVOLUTION + 1e-9)
+    if n < 1:
+        return None
+    means = [
+        values[(time >= start + k * REVOLUTION) & (time < start + (k + 1) * REVOLUTION)].mean()
+        for k in range(n)
+    ]
+    error = np.std(means, ddof=1) / math.sqrt(n) if n > 1 else float("nan")
+    return float(np.mean(means)), float(error), n
+
+
+def figure_coefficients(samples, figures, start):
+    history = rotor_coefficients(samples)
+    if history is None:
+        return f"waits for {samples / 'blade_forces.csv'}"
+    time, thrust, power = history
+    reference = published()
+    results = {name: revolution_means(time, values, start) for name, values in (("C_P", power), ("C_T", thrust))}
+    if any(value is None for value in results.values()):
+        return f"no whole revolution after t = {start:g} s yet (record to {time[-1]:.4f} s)"
+    figure, axes = plt.subplots(1, 2, figsize=(16 / 2.54, 7 / 2.54), constrained_layout=True)
+    for axis, (name, key) in zip(axes, (("C_P", "power coefficient"), ("C_T", "thrust coefficient"))):
+        mean, error, n = results[name]
+        axis.bar([0], [mean], yerr=[error], color="C0", label=f"FVM-VPM, {n} revolutions")
+        axis.bar([1], [reference[key]], color="0.6", label="measured, Bartl et al. (2018) Table 2")
+        axis.set_xticks([0, 1], ["FVM-VPM", "measured"])
+        axis.set_ylabel(f"${name[0]}_{name[2]}$")
+        print(f"{name}: {mean:.4f} +- {error:.4f} over {n} revolutions; measured {reference[key]:g}")
+    axes[0].legend(fontsize=7, loc="lower center")
+    figures.mkdir(parents=True, exist_ok=True)
+    figure.savefig(figures / "validation_coefficients.png", dpi=200)
+    plt.close(figure)
+    return None
+
+
+def line_statistics(path, start):
+    """Signed position along the line in R, mean deficit and k/U^2 over the samples after ``start``."""
+    data = read_table(path)
+    names = data.dtype.names
+    data = data[data["time"] >= start]
+    if len(data) == 0:
+        return None
+    points = np.stack([data[c] for c in ("x", "y", "z")], axis=1)
+    time = np.unique(data["time"])
+    n_points = len(data) // len(time)
+    points = points[:n_points]
+    velocity = np.stack([data[f"velocity_{c}"] for c in "xyz"], axis=1).reshape(len(time), n_points, 3)
+    radial = points[:, 1:]
+    direction = radial[-1] - radial[0]
+    direction /= np.linalg.norm(direction)
+    position = radial @ direction / ROTOR_RADIUS
+    mean = velocity.mean(axis=0)
+    fluctuation = velocity - mean
+    tke = 0.5 * (fluctuation**2).sum(axis=2).mean(axis=0) / FREESTREAM_SPEED**2
+    deficit = (FREESTREAM_SPEED - mean[:, 0]) / FREESTREAM_SPEED
+    del names
+    return position, deficit, tke, len(time)
+
+
+def figure_wake(samples, figures, start):
+    figure, axes = plt.subplots(2, len(STATIONS), figsize=(18 / 2.54, 10 / 2.54), sharey="row",
+                                constrained_layout=True)
+    drawn = False
+    for column, station in enumerate(STATIONS):
+        for style, line in zip(("-", "--"), LINES):
+            path = samples / f"wake_x{station}D_{line}.csv"
+            if path.is_file():
+                result = line_statistics(path, start)
+                if result is not None:
+                    position, deficit, tke, n = result
+                    axes[0, column].plot(position, deficit, "C0" + style, label=f"FVM-VPM {line}")
+                    axes[1, column].plot(position, tke, "C0" + style)
+                    drawn = True
+            measured = ASSETS / "references" / f"bt1_wake_x{station}D_{line}.csv"
+            if measured.is_file():
+                data = read_table(measured)
+                marker = "o" if line == "horizontal" else "s"
+                axes[0, column].plot(data["r_over_R"], data["velocity_deficit"], "k" + marker,
+                                     markersize=2.5, fillstyle="none", label=f"measured {line}")
+                axes[1, column].plot(data["r_over_R"], data["tke"], "k" + marker, markersize=2.5,
+                                     fillstyle="none")
+        axes[0, column].set_title(f"$x/D={station}$")
+        axes[1, column].set_xlabel(r"$r/R$ along the traverse")
+    if not drawn:
+        plt.close(figure)
+        return f"waits for wake lines after t = {start:g} s in {samples}"
+    axes[0, 0].set_ylabel(r"$(U_\infty-\overline{u})/U_\infty$")
+    axes[1, 0].set_ylabel(r"$k/U_\infty^2$")
+    axes[0, 0].legend(fontsize=6)
+    if not any((ASSETS / "references" / f"bt1_wake_x{s}D_{line}.csv").is_file() for s in STATIONS for line in LINES):
+        print("validation_wake: no measured wake profiles in assets/references/ (bt1_wake_x<N>D_<line>.csv)")
+    figures.mkdir(parents=True, exist_ok=True)
+    figure.savefig(figures / "validation_wake.png", dpi=200)
+    plt.close(figure)
+    return None
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    parser.add_argument(
-        "--case-dir",
-        type=Path,
-        default=CASE_DIR,
-        help="case folder of the coupled run (default: this case)",
-    )
-    parser.add_argument(
-        "--comparison-dir",
-        type=Path,
-        default=VLM_DIR,
-        help="case folder of the VLM rotor (default: ../../vpm/06_rotor_flow)",
-    )
-    parser.add_argument("--figures", type=Path, default=CASE_DIR / "figures", help="output folder")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--case-dir", type=Path, default=CASE_DIR)
+    parser.add_argument("--figures", type=Path, default=None)
+    parser.add_argument("--start", type=float, default=STATISTICS_START, help="start of the statistics [s]")
     arguments = parser.parse_args()
-    case_dir = arguments.case_dir.resolve()
-    analysis = plots.Analysis(case_dir / "analysis" / ANALYSIS)
-    summaries = plots.run_statistics(
-        analysis,
-        analyse.runs()["S3"],
-        {
-            "coupled": case_dir / "samples",
-            "comparison": arguments.comparison_dir.resolve() / "samples/rotor",
-        },
-    )
-    theory = {
-        "Betz limit": BETZ,
-        "Glauert optimum": glauert_optimum(TIP_SPEED_RATIO, HUB_RADIUS / ROTOR_RADIUS),
-    }
-    for name, values in theory.items():
-        print(f"{name}: C_T = {values['thrust']:.3f}, C_P = {values['power']:.3f}")
-    for side, summary in summaries.items():
-        if summary is None:
-            print(f"validation: waits for the {side} statistics")
-
-    figure, axes = plots.subplots(
-        1, 2, height_cm=7.5, sharex=False, wspace=0.5, top_cm=plots.legend_height(4, 2)
-    )
-    for axis, (name, symbol) in zip(
-        axes[0], (("thrust", r"$C_T$"), ("power", r"$C_P$")), strict=True
+    samples = arguments.case_dir / "samples"
+    figures = arguments.figures or arguments.case_dir / "figures"
+    for name, message in (
+        ("validation_coefficients", figure_coefficients(samples, figures, arguments.start)),
+        ("validation_wake", figure_wake(samples, figures, arguments.start)),
     ):
-        for bound, values in theory.items():
-            axis.axhline(values[name], linewidth=plots.LINE_WIDTH, **THEORY_STYLES[bound])
-        for side, summary in summaries.items():
-            plots.our_marker(
-                axis, POSITIONS[side], plots.value(summary, f"rotor.{name}_coefficient.mean"), side
-            )
-        axis.set_xlim(-0.6, 1.6)
-        axis.set_xticks([])
-        axis.minorticks_off()
-        axis.set_ylim(0.0, 1.0)
-        axis.set_ylabel(f"mean {symbol}")
-    handles = [
-        Line2D([], [], linewidth=plots.LINE_WIDTH, label=THEORY_LABELS[bound], **style)
-        for bound, style in THEORY_STYLES.items()
-    ]
-    handles += [
-        Line2D([], [], linestyle="none", label=LABELS[side], **plots.SIDE_MARKERS[side])
-        for side in ("comparison", "coupled")
-    ]
-    plots.top_legend(figure, handles, ncol=2)
-    plots.save(figure, arguments.figures / "validation")
+        print(f"{name}: {message}" if message else f"{name}: written")
 
 
 if __name__ == "__main__":

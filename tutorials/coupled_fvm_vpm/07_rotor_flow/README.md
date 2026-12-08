@@ -1,61 +1,218 @@
-# Wind turbine with meshed blades
+# NTNU Blind Test model wind turbine at $\lambda=6$
 
-The three-bladed turbine of the [VLM rotor tutorial](../../vpm/06_rotor_flow/README.md) with its blades fully meshed: the same planform, twist, radius, wind, tip-speed ratio, spin-up, time step, end time and wake sampling, so that power and blade forces compare blade for blade; only the blade model differs. The FVM resolves the blades inside a flat box, a disk normal to the rotor axis, which turns with the rotor; the vortex particles carry the wake in the inertial frame. The [reference flow](reference_flow/README.md) meshes the blades and the wake to two diameters downstream with the FVM alone.
+The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and Sætran, NTNU 2011, Blind Test 1), D = 0.894 m with NREL S826 blades, in a uniform stream of 10 m/s at its design tip-speed ratio 6. The blades are meshed inside one FVM box that turns with the rotor; the vortex particles carry the wake in the inertial frame to six diameters, with an outflow fringe beyond. Both solvers are large-eddy simulations. Power and thrust are compared with the coefficients measured on this rotor in the Blind Test 1 inflow (Bartl et al. 2018), and the wake is sampled on the Blind Test traverses 1, 3 and 5 diameters downstream.
 
 | Quantity | Value |
 | --- | --- |
-| Rotor | $R=6$ m, hub radius 1 m, three blades 120° apart, no hub body |
-| Blades | Chord lines of `assets/blade.json`, a copy of the VLM blade file `../../vpm/06_rotor_flow/assets/blade.json` (0.6 m at the root, 0.35 m at the tip, twist of the VLM design), with a NACA 0018 thickness cut to a flat base at 95 % of the chord; closed at root and tip |
-| Wind; air | $U_\infty=7$ m/s along $+x$; $\rho=1.225$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s |
-| Rotation | $\lambda=\Omega R/U_\infty=7$, $\Omega=8.167$ rad/s about $-x$, sin² spin-up over one revolution |
-| FVM disk | $[-3.8,4.8]\times[-10,10]\times[-10,10]$ m in the frame of the rotor |
-| Cell and particle spacing | 0.2 m at the interface; 0.0125 m at the blades and 0.00625 m along their flat trailing-edge bases from 1.5 m radius |
-| FVM step; coupling interval | 0.0005 s; 0.006 s (the VLM particle step) |
-| End time; output | 15 s; fields every 0.018 s over the last 9 s (500 frames, about twelve revolutions), wake planes and lines every 0.018 s from 7.5 s, backups every 0.12 s |
+| Rotor | $D=0.894$ m ($R=0.447$ m), three blades 120° apart, pitch 0, turning counter-clockwise seen from upstream (about $-x$) |
+| Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from the hub cover, r = 0.045 m, to the tip, flat caps at both ends; no hub, nacelle or tower |
+| Wind; air | $U_\infty=10$ m/s along $+x$, uniform, no inflow turbulence; $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s; tip chord Reynolds number $1.05\times10^5$ |
+| Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first revolution |
+| FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
+| Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 1.5 mm on the blades; 0.75 mm in boxes over the first 5 % and the last 15 % of the chord from r = 0.075 m |
+| FVM step; coupling interval | $5\times10^{-5}$ s, one FVM step per interval, 936 per revolution |
+| Particle domain | $[-0.6,6.705]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 7.5 D), outflow fringe over the last 1.5 D |
+| End time; statistics window | 0.9 s, 19.2 revolutions, 18,000 intervals; 0.65–0.9 s, 5.3 revolutions |
 
 ## Physics and numerical model
 
-The blade surfaces are generated at setup from the copied VLM blade file (`assets/blade_surface.py`): each of its 23 radial stations gives a chord line, the NACA 0018 thickness is laid off normal to it in the plane of the station, the section ends in a flat base at 95 % of the chord, and the sections are lofted and capped. The 18 % section keeps the blade tip more than two cells thick; with 12 % the 0.04 m tip collapsed cells in the mesher's wall projection. Three STL files, one per blade, become the wall patches `blade_0`, `blade_1` and `blade_2`.
+**Geometry.** The planform and section are the published ones; the builder `assets/blade_geometry.py` lofts each blade from the 30 stations of the table and adds only what the table does not fix. Each of these additions is a choice:
 
-The disk is a coupling box with all six faces on the particle interface, meshed as exact Cartesian planes, with the blades four octree levels finer and their trailing-edge bases five. Its faces follow the layout of the [cylinder calibration](../01_cylinder_shedding_flow/README.md): each lies at the side clearance plus the depth of the transfer layout from the nearest wall. The layout, an inset of 8.75 h and a blending ramp to 6 h, is 2.95 m deep at h = 0.2 m. The side clearance is 0.6 m, three cells (the wall band of the circulation budget) and 1.3 mean chords (the calibrated 1.3 D), and two root chords more downstream, as the cylinder's 2 D. Sideways the tip vortices sweep every azimuth of the turning disk at r = 6-6.5 m, so the side faces lie 10 m from the axis. The whole mesh turns with `fvm.RotatingMotion`, the rigid ALE form of [moving meshes](../../../docs/fvm.md#moving-meshes); the coupling geometry is kept in the turning body coordinates and the particles stay in the inertial frame ([moving bodies](../../../docs/coupling.md#moving-bodies)). The relative flow at the blade tips, about 50 m/s, sets the FVM step: with twelve substeps per coupling interval the tip Courant number is about 2 in the 0.0125 m blade cells, and the largest over all cells was 3.1-3.5 from the fifth interval of a ten-interval test on (8.4 in the first), with three outer PIMPLE passes. Both solvers use the equilibrium Smagorinsky closure, as the [cube](../02_cube_flow/README.md); the VLM rotor uses the Smagorinsky closure in its wake alone. The particle domain holds the disk at every angle, with an outflow fringe at its downstream end.
+- **Stacking.** The sections are stacked on a straight radial line through their quarter chord, and the cylinder through its centre.
+- **Root.** The root cylinder carries the twist of the first S826 station, a flag value in the table.
+- **Tip.** Beyond the last station (r = 0.4425 m) the blade keeps that chord and twist to the tip, where it is cut straight.
+- **Trailing edge.** The sharp S826 trailing edge gets a flat base of 0.9 mm (2.4 mm inboard of r = 0.075 m, narrowing to 0.9 mm at r = 0.10 m). The thickness is added linearly in chord, half on each side of the camber line. The mesher's wall projection inverts the wall layer over a base narrower than about 1.2 of its cells.
 
-## Status
+The builder writes `assets/blade_0.stl`, `blade_1.stl` and `blade_2.stl` at setup. Each surface is checked to be closed: every edge has its opposite, and the surface is outward-oriented with positive volume. Each blade has 43,228 triangles and 94.4 cm³.
 
-A run on 29 Nov with a disk of $[-2.4,2.4]\times[-9,9]\times[-9,9]$ m stopped at t = 0.522 s, when the FVM and particle velocities on the downstream face differed by 0.1 U_inf rms. That disk was thinner than the transfer layout: the blending weight reached one only 2.95 m inside each face, so no particle was ever replaced by FVM vorticity, and the circulation budget, a sum over the replacement region, checked nothing. The coupler now refuses such a layout when a case starts. The disk was then laid out as above; the blade walls and the 0.6 m band around them now lie where the blending weight is one. The flat trailing-edge bases, 7.4 mm wide at the tip and 12.7 mm at the root, are narrower than the 0.025 m blade cells first chosen, which left inverted wall-layer cells on them; the blades now take 0.0125 m cells and boxes of 0.00625 m cells follow each base from 1.5 m radius. Inboard the base is one blade cell wide, and boxes that cut the root cap leave the octree surface non-manifold.
+| r (m) | Chord (mm) | Thickness (mm) | Cells along the chord |
+| --- | --- | --- | --- |
+| 0.0675 (root of the S826) | 81.4 | 12.0 | 54 |
+| 0.25 (mid) | 43.3 | 6.4 | 29 |
+| 0.4425 (tip) | 25.9 | 3.9 | 17, and 2.6 across the thickness |
 
-A ten-interval test of this layout (1 Dec, 775,483 FVM cells) replaced the particles inside the disk at every interval: at the ninth the particle count went from 9,899 before the transfer to 129,350 after it. The rms velocity mismatch on the downstream face fell from 4.0e-4 to 2.5e-4 U_ref, where the 29 Nov run started at 2.4e-3 and grew. With eight FVM ranks on four physical cores and the particles on the CPU an interval took 598-626 s when no other run shared the cores, and up to 1,715 s when one did.
+**Layout: one box for the rotor.** The rotor sits in one square box that turns with it (`fvm.RotatingMotion` about $-x$), with the blades as three wall patches `blade_0`–`blade_2`. The particles stay in the inertial frame, and the coupling geometry is kept in the turning body coordinates ([moving bodies](../../../docs/coupling.md#moving-bodies)). Three boxes, one per blade, were the preferred layout, but they do not fit for two reasons.
+
+1. **They would have to cut the blades at the root.** The replacement regions of several FVM domains must stay apart, and a wall must keep 8 background cells from every coupling face. Near the axis the three blade boxes then overlap unless each starts a root cut away from the axis:
+
+   | $h$ | Root cut (m) | Share of $R$ | Thrust lost inside the cut (BEM) | Power lost inside the cut (BEM) |
+   | --- | --- | --- | --- | --- |
+   | 6 mm | 0.126 | 28 % | 4.6 % | 6.1 % |
+   | 8 mm | 0.152 | 34 % | 7.6 % | 10.0 % |
+   | 10 mm | 0.176 | 39 % | 10.9 % | 14.2 % |
+   | 12 mm | 0.202 | 45 % | – | – |
+
+   The BEM uses the XFoil polar of the Blind Test 5 invitation. The cut would also move the root vortex and the hub-region deficit that the wake traverses measure.
+
+2. **The blade azimuths would need a solver change.** `RotatingMotion` has no starting angle. Placing blades 1 and 2 at 120° and 240° through `MeshMotion` rotates their meshes, but the coupler takes the placed coordinates as body coordinates (`coupler/frame.py`). Their boxes would then not be axis-aligned in the coupler's frame.
+
+The single box needs no solver change and keeps the whole blade and its root vortex. Its cost is the background cells between the blades.
+
+**Box size.** Each face lies at the transfer layout plus a clearance from the blades. The layout is an inset of 5 h and a blending ramp to 6 h, 11 h = 0.132 m in all. The 8.75 h inset of the cylinder calibration would make the box 1.6 times larger; the documented inset study gives a lift error of −1.67 % at 4 h against −1.42 % at 8.75 h. The clearances are:
+
+- 0.045 m past the tip in every direction of the turning box;
+- 0.048 m upstream of the leading edges;
+- 0.07 m (0.9 root chords) downstream of the trailing edges.
+
+The blades lie 14.7 background cells from the nearest face. `python setup.py --check` checks the layout with the coupler's own `validate_transfer_region` and prints these figures.
+
+**Coupling interval.** A blade wall may move at most a quarter particle spacing per coupling interval relative to the particles next to it. Otherwise the particle wall projection stops the run with `WallCorrectionTooLargeError`. A covered particle moves by at most the smaller of the blade travel and the local half thickness, and the binding radius is r ≈ 0.26 m: there the half thickness is still 3 mm = h/4 and the blade moves at 35 m/s. The interval must therefore stay below 8.6e-5 s. With 5e-5 s the tip moves 3.0 mm per interval, but its half thickness is 2 mm.
+
+**FVM step.** The relative flow at the tip is 61 m/s, so a step of 5e-5 s gives a Courant number of 2.0 in the blade cells and 4.1 in the trailing-edge cells. The earlier rotor ran at a tip Courant number of about 2 with three outer PIMPLE passes, and this case keeps the three passes. Because the coupling interval is already this short, it takes one FVM step.
+
+**Turbulence models.** The FVM uses the equilibrium Smagorinsky model. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`TurbulenceConfig.spectral_cusp()`), the GBD-based LES.
+
+**Solenoidal projection.** The GBD solenoidal projection (`gbd(solenoidal_projection=True)`) works in free space, but it runs on the host every interval: 0.7–3.3 s per interval on the lattices of the rings tutorial, against a budget of about 20 s per interval for the whole step. It is off by default; `--solenoidal-projection` turns it on if the divergence of the wake grows, as it did in cases 04 and 05.
+
+**Particle domain.** The domain holds the turning box at every angle (corners at r = 0.88 m). The outflow fringe removes the wake beyond 6 D.
+
+**Hub, nacelle and tower.** None is modelled. The blades start at the radius of the 90 mm hub cover in a flat cap, so the root vortex sheds there into free stream instead of along a nacelle. The effects on validation:
+
+- **At x/D = 1** the measured deficit near the axis includes the nacelle and tower wake, which this case does not have. Compare inside $|r|/R\lesssim0.2$ with that in mind.
+- **Thrust.** The measured $C_T$ may include the drag of the nacelle and tower (Bartl et al. do not say). The open dataset of the same rotor gives $c_T=0.87$ after subtracting it (inflow not stated), against 0.893 in Table 2.
+- **Power.** Only the root annulus is affected. By the BEM above, the blade inboard of r = 0.126 m carries 6 % of the power, and the part next to the hub cover carries a small fraction of that.
+
+**Tunnel.** The tunnel walls are not modelled either. The rotor fills 12.8 % of the tunnel section and the measurements are not corrected for it, so $C_P$ and $C_T$ measured in the tunnel are expected to lie above their free-stream values by a few per cent. Sarlak et al. (2016) find blockage effects above a ratio of 0.05 near the design $\lambda$.
+
+**Resolution, where it is short.** The S826 runs at a chord Reynolds number of about $10^5$. The laminar boundary layer at the tip trailing edge is about 0.4 mm thick (about 1 mm if turbulent), less than one 1.5 mm blade cell. There is no wall model. The first-cell centre lies at $y^+\approx55$ (mid blade) to 100 (tip) for laminar skin friction, and up to about 165 at the tip for turbulent friction. The 0.75 mm cells of the leading- and trailing-edge boxes halve this over the first 5 % and the last 15 % of the chord. The boundary layer, its laminar separation bubble and the skin friction are therefore not resolved: the blade drag, and with it $C_P$, carries an error of several per cent. $C_T$ and the near-wake circulation are set mostly by the pressure loading, which 17–54 cells along the chord capture better. The particle spacing of 12 mm puts 4.5 particles across the root chord and about 37 across the rotor radius. The tip vortices, whose cores are a few millimetres in the experiment, are carried at the scale $h$ and diffuse faster than measured over 5 D. This case resolves the wake deficit and its recovery, not the tip-vortex cores.
+
+**Mesh.** `CartesianMesher` builds the octree mesh: background cells $h$, `PatchRefinement` to 1.5 mm on each blade, and `BoxRefinement` to 0.75 mm in axis-aligned boxes (at most 8 cells along the span, reaching 3 cells past the strip they cover) over the last 15 % and the first 5 % of the chord, from r = 0.075 m to the tip. The settings came from one-blade meshes at full resolution, listed under Verification. Each failure below was found by one of the mesher's checks, and each fix moved the next one somewhere else:
+
+- **Aft boxes.** Base-only boxes left wall faces sharing two edges on the thin aft wedge (x/c = 0.88, r = 0.265 m). Boxes from 75 % or 90 % of the chord left irregular wall edges at r ≈ 0.09 m.
+- **Root base.** A root base of 1.8 mm (1.2 blade cells) left cells of non-positive volume at the trailing edge near r = 0.07 m. Boxes from r = 0.06 m left an irregular wall edge at r = 0.077 m.
+- **Leading edge.** Without the leading-edge boxes, 21 fluid cells along the leading edge kept their centre inside the blade.
+
+The mesher's last check still refuses the present settings; see Verification.
+
+`python setup.py --mesh-only` (`assets/premesh.py`) prints the place of every defect that these checks find.
+
+## Reference data
+
+| File | Content | Source | How it was read |
+| --- | --- | --- | --- |
+| `assets/published_values.csv` | $C_P=0.468$ and $C_T=0.893$ at $\lambda=6$, yaw 0, inflow A (uniform, TI 0.23 %, $u_\mathrm{ref}=10$ m/s), with their definitions and conditions | Bartl, Mühle, Schottler, Sætran, Peinke, Adaramola and Hölling (2018), *Wind Energ. Sci.* 3, 329–343, [doi:10.5194/wes-3-329-2018](https://doi.org/10.5194/wes-3-329-2018) (CC-BY-4.0): Table 2 | printed values |
+| `assets/references/bartl2018_table2_operating_point.csv` | All of Table 2: inflows A, B and C, yaw 0 and ±30° | as above | printed values |
+| `assets/references/bartl2018_inflowA_cp_digitised.csv`, `_ct_digitised.csv` | $C_P(\lambda)$ and $C_T(\lambda)$, yaw 0, inflow A | as above, Fig. 3 | digitised from the raster figure (±0.005 in $C_P$, ±0.01 in $C_T$); method, calibration and the check against Table 2 in `bartl2018.json` |
+| `assets/references/ntnu_bt_blade_geometry.csv` | Chord and twist of the blade at 30 radii | Sætran, Mühle, Bartl, Schottler, Hölling and Adaramola (2018), Invitation to Blind Test 5, Zenodo, [doi:10.5281/zenodo.1218555](https://doi.org/10.5281/zenodo.1218555): Table C.1, the blade of turbine T2, used in Blind Tests 1–4 | text layer of the PDF, typed and compared with an independent parse; provenance in `ntnu_bt_geometry.json` |
+| `assets/references/s826_coordinates.csv` | NREL S826 coordinates | as above, Table B.1 (Somers 2005, NREL/SR-500-36344) | as above |
+| `assets/references/ntnu_bt_geometry.json`, `bartl2018.json` | Provenance: sources, retrieval dates, hub, nacelle, tower and tunnel dimensions, notes | | |
+
+The geometry files are copies of `paper2_literature/figures/rotor_performance/data/` (8 Dec 2026), as are the Bartl et al. files. Table 3 of the Blind Test 1 report (Krogstad and Lund) has the same chord and twist; the Blind Test 5 invitation states that its rotor is that of turbine T2, the rotor of Blind Tests 1–4. Bartl et al. measured on this rotor in the same NTNU tunnel. Their inflow A is the low-turbulence uniform inflow of Blind Test 1. The torque was measured on a separate rig with bearing friction subtracted, and no blockage correction was applied. The Blind Test 1 measurements themselves (Krogstad and Eriksen 2013, *Renew. Energy* 50, 325–333) are behind a paywall and only plotted. A later study quotes them as $C_P=0.45$, $C_T=0.9$ (arXiv:2406.09993, Sect. 3), consistent with Table 2 within the rounding.
+
+No tabulated wake traverses of Blind Test 1 were found. `assets/plot_validation.py` overlays measured profiles when they are added as `assets/references/bt1_wake_x<N>D_<line>.csv` (columns `r_over_R,velocity_deficit,tke`, $r$ signed along the line, deficit $1-u/U_\infty$, $k/U_\infty^2$).
 
 ## Run
 
-Run commands from this directory.
+Run commands from this directory. `./allrun.sh` starts from $t=0$ and refuses to overwrite an earlier run; `./allcontinue.sh` resumes the latest accepted coupled backup; `./allclean.sh --case_name <name>` or `--all` deletes results.
+
+| Command | What it does |
+| --- | --- |
+| `python setup.py --check` | Writes the STLs, checks that they are closed and that the layout is accepted, and prints clearances, Courant numbers and wall travel. Takes 15 s; no meshing. |
+| `python setup.py --mesh-only` | Builds the mesh and stores it as `assets/coupled_rotor_mesh.npz` with its input hash; the run then finds it in the cache. |
+| `python setup.py --pre-run` | Runs 10 coupling intervals into `solution/pre_run/` and `samples/pre_run/`, which `./allrun.sh` ignores. |
+| `python setup.py --coarse N` | Coarsens every length by $2^N$ and thickens the blades by $2^N$, into `coarseN/`: a set-up check, not a flow. |
+| `--end-time`, `--cores`, `--compute-device`, `--solenoidal-projection` | As named. |
+
+### Cost
+
+The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cells, 38 s per interval of 5 steps, 2.7e-5 s per cell per step with three PIMPLE passes and 8 ranks. The pessimistic figure comes from the 1 Dec test of the earlier rotor: 775k cells, 12 steps in about 600 s, 6.4e-5 s per cell per step, with 8 ranks on four physical cores and the particles on the CPU. Here every FVM step is a coupling interval, so the coupling overhead is not shared across substeps as in case 05.
+
+| Item | Value |
+| --- | --- |
+| FVM cells | 389,376 background. Blade 0 alone meshed to 652,265 cells, 263k more than the background. Three blades: about **1.18 M** |
+| FVM step; steps per revolution; total | 5e-5 s; 936; 18,000 |
+| FVM time per step | 32 s at 2.7e-5 s per cell-step, with three PIMPLE passes; about 22 s with two (pressure solves scale with the passes); 75 s at the pessimistic rate |
+| Particles | about 1–1.5 M at 5 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
+| Particle time per interval | not measured at this size: 2–3 s assumed (FMM, GBD and transfer of about 390k lattice nodes on the GPU) |
+| GPU memory | FMM workspace 1.21 GiB per million capacity × 2.5 M + about 1 GiB pool = about 4.0–4.5 GB, within 5 GB |
+| Wall time, three passes | 6.6 days FVM + 0.4–0.6 days particles ≈ **7 days**: over the six-day budget |
+| Wall time, two passes | 4.6 + 0.4–0.6 ≈ **5.0–5.2 days** |
+| Meshing | Blade 0 alone: 11 GB of RAM in one process, 636 s to the last check. Three blades: probably 25–35 GB; about 30–60 min if the time scales with the blades. The earlier rotor took 3.4 h. |
+
+The pre-run measures the real rate. Multiply its seconds per interval (the later intervals, without start-up) by 18,000:
+
+1. **Under 5.5 days:** run as set.
+2. **Over 5.5 days:** repeat the pre-run with `--outer-correctors 2`. Compare the largest Courant number and the blade forces of the last intervals with the three-pass pre-run. If they agree to a few per cent, run with two passes (`./allrun.sh --outer-correctors 2`).
+3. **Still too slow:** `--end-time 0.85` (4.3 revolutions of statistics), or a coarser layout: $h=14$ mm, which needs new mesh settings.
+
+### Output and disk
+
+Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 10 intervals. The wake is sampled from 0.6 s:
+
+- traverses at x/D = 1, 3 and 5 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 10 intervals, 94 per revolution;
+- planes at the same stations (±0.7 m at 6 mm) every 40 intervals;
+- streamwise lines at r/R = 1 and 0.5 to 6 D.
+
+The particle invariants are written every 20 intervals. 400 FVM and particle frames are written every 10 intervals over the last 0.2 s (4.3 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.025 s; the coupler keeps every backup.
+
+The run takes about **130–150 GB**: FVM frames about 80 GB, particle frames about 40 GB, backups about 16 GB, planes and lines about 4 GB. `solution/` and `samples/` therefore go to the 4 TB drive; the mesh (`assets/coupled_rotor_mesh.npz`, a few hundred MB) stays with the case.
+
+### Workstation: mesh, pre-run and run
+
+The run uses a frozen copy of the solver: a detached worktree, no branch. The case is copied to the run folder.
 
 ```bash
-./allrun.sh
-(cd reference_flow && ./allrun.sh)
+# 1. Frozen solver at the commit that holds this case
+cd ~/Projects/OpenONDA && git fetch origin
+hash=$(git rev-parse --short origin/development)
+mkdir -p ~/openonda_work
+git worktree add --detach ~/openonda_work/solver_$hash $hash
+
+# 2. Run folder; big outputs on the 4 TB drive (the internal disk has about 60 GB free)
+mkdir -p ~/openonda_runs/dynamic_cases
+cp -r ~/openonda_work/solver_$hash/tutorials/coupled_fvm_vpm/07_rotor_flow ~/openonda_runs/dynamic_cases/
+cd ~/openonda_runs/dynamic_cases/07_rotor_flow
+mkdir -p /run/media/flavio/Backup-4TB/openonda_live/07_rotor_flow/{solution,samples}
+ln -s /run/media/flavio/Backup-4TB/openonda_live/07_rotor_flow/solution solution
+ln -s /run/media/flavio/Backup-4TB/openonda_live/07_rotor_flow/samples samples
+export PYTHONPATH=~/openonda_work/solver_$hash
+
+# 3. Check the layout (15 s), then mesh (hours; watch the RAM with free -g)
+python setup.py --check
+NUMBA_NUM_THREADS=8 nohup python setup.py --mesh-only > mesh.log 2>&1 &
+
+# 4. Pre-run test: 10 intervals into solution/pre_run/. Note the seconds per interval in
+#    solution/pre_run/coupler.log, the particle count, the largest Courant number in the FVM log
+#    and the GPU memory (nvidia-smi --query-gpu=memory.used --format=csv -l 5 in a second terminal)
+python setup.py --pre-run > pre_run.log 2>&1
+
+# 5. The run (5-7 days; see Cost for the outer passes)
+./allclean.sh --case_name pre_run
+nohup ./allrun.sh > run.log 2>&1 &
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.03 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU. Meshing took 3.4 h (12,374 s) on eight CPUs in the 1 Dec test; the mesh is cached in `assets/`.
+`./allcontinue.sh` resumes a stopped run from its latest backup with the same `PYTHONPATH`.
 
 ## Results
 
-`./allplot.sh` writes PNG figures to `figures/`, the coupled rotor against the VLM rotor. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py); the figures that need them wait for it. `--case-dir` and `--comparison-dir` read runs kept elsewhere.
+`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the last 5 revolutions. The figures that need these statistics wait for them.
 
 | File | Content |
 | --- | --- |
-| `figures/forces` | Thrust and power coefficients of the rotor against revolutions, coupled against VLM, the statistics window shaded |
-| `figures/blade_forces` | Thrust and power coefficients of each blade against revolutions |
-| `figures/phase_average` | Rotor thrust and power over one revolution in 64 bins, with the cycle-to-cycle standard deviation as a band |
-| `figures/blade_azimuth` | Thrust and power of each blade against its azimuth over the window, in the sense of rotation from the starting position of blade 0 |
-| `figures/spectra` | Power spectral densities of rotor thrust and power over the window, against the rotation frequency |
-| `figures/wake_profiles` | Mean and rms of the axial and swirl velocity on the streamwise lines at $r/R=0.25$ and 0.65 |
-| `figures/circulation_budget` | Net circulation of the particle set (with the strength the outflow fringe removed), and with the FVM regions added, against its expected value, zero; and its residual over the total absolute strength of the particles |
-| `figures/coupling_diagnostics` | Per coupling interval: residuals of the last coupling iteration against the tolerance, coupling iterations, near-wall circulation ratio of the vorticity transfer within its bounds, rms velocity mismatch at the FVM boundary per side of the turning disk with the maximum |
-| `figures/validation` | Mean $C_T$ and $C_P$ of both rotors against the Betz limit and Glauert's optimum rotor at $\lambda=7$ without the hub annuli, theoretical bounds for infinitely many blades without drag; this rotor has no measurements |
-| `assets/rotor_flow.gif` | The last two revolutions: FVM vorticity on the plane $z=0$ through the axis, particle vorticity outside the turning disk, the blades, with the thrust and power |
-| `samples/blade_forces.csv` | Pressure, viscous and total force, moment about the rotor centre and `rotational_power`, `translational_power`, `power` of each blade patch every 0.006 s, as the VLM `vlm_surface_forces.csv` |
-| `samples/flow_integrals.csv`, `samples/wake_*D.pvd`, `samples/streamwise_r*.csv` | Particle invariants, wake planes at 0, 1 and 2 diameters and streamwise lines at $r/R=0.25$ and 0.65, as the VLM case |
-| `solution/fvm.pvd`, `solution/vpm.pvd` | Turning FVM fields and particle states |
+| `figures/forces`, `blade_forces`, `phase_average`, `blade_azimuth`, `spectra` | Rotor and blade $C_T$ and $C_P$ against revolutions; phase averages over one revolution; blade loads against azimuth; spectra against the rotation frequency |
+| `figures/wake_profiles` | Mean and rms of the axial and swirl velocity on the streamwise lines through the tip path and the mid blade |
+| `figures/circulation_budget`, `coupling_diagnostics` | Net particle circulation with the strength the fringe removed; coupling residuals, near-wall circulation ratio and boundary mismatch per side of the turning box |
+| `figures/validation_coefficients` | Revolution means of $C_P$ and $C_T$ after 0.65 s with their standard error, against Bartl et al. (2018) Table 2 |
+| `figures/validation_wake` | Mean velocity deficit and $k/U_\infty^2$ on the horizontal and diagonal traverses at x/D = 1, 3 and 5, with measured profiles when they are in `assets/references/` |
+| `assets/rotor_flow.gif` | The last revolutions: FVM vorticity on the plane through the axis, particle vorticity outside the box, the blades |
 
-`python -m assets.render_rotor_flow_animation presentation` writes `docs/assets/presentation/coupled_rotor_flow.mp4`, a 1920 × 1080 video of every saved state with the FVM cells and particles as vorticity discs, as the [presentation videos](../../../docs/visualization.md#presentation-videos) of the other cases.
+The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$, the definitions of Bartl et al. The power $P=\mathbf{M}\cdot\boldsymbol{\Omega}$ is the shaft power the fluid delivers, and $T$ is the thrust of the blades alone.
 
-The coefficients use $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$ with $P=\mathbf{M}\cdot\boldsymbol{\Omega}$ the shaft power the fluid delivers, the definitions of the VLM case.
+### Verification on 8 Dec (container, 15 GB RAM, no GPU)
+
+- **Configuration.** `python setup.py --help` and `--check` run, and the coupler accepts the transfer layout (`validate_transfer_region`). The three STLs are closed and outward, 94.4 cm³ each. The blades lie 14.7 cells from the coupling faces, and the tip moves 3.0 mm per interval against the wall-guard limit of 3.0 mm, with a half thickness of 2 mm there.
+- **Plots and analysis.** `assets/plot_validation.py` reads synthetic per-blade forces correctly; the plot scripts wait cleanly without data. `part2_analysis/checks.py` passes 3 of 3 with S3 redefined for this case.
+- **Mesh of blade 0 alone at full resolution.** 652,265 cells, 11 GB, 636 s single-process. It passes the surface-topology check and the wall projection. It fails the last check: **6 fluid-cell centres lie inside the blade, 0.01–0.05 mm from its surface**. These are sliver cells:
+  - three at the leading-edge apex, at r = 0.215 and 0.308 m;
+  - three at the trailing edge of the root transition, at r = 0.054 m.
+
+  The mesh is therefore not yet usable. Blades 1 and 2, whose boxes cut the rotated blades obliquely, and the three-blade mesh could not be tried in 15 GB.
+- **Not run here.** The coupled pre-run (no mesh) and the coarse checks: at $2h$ and $4h$ the blades are thinner than two cells, and their meshes fail the topology check even with the blades thickened.
+
+**To do on the Workstation before the run (12 Dec):**
+
+1. Run `python setup.py --mesh-only`, which prints where each defect lies. If the sliver cells remain, try in turn:
+   - smoothing the root transition: the published linear transition from the cylinder to the S826 flares the trailing edge over 6 mm of span;
+   - moving the leading-edge boxes forward or back by a few per cent of the chord;
+   - as a last resort, asking whether the mesher's inside-surface check should accept centres within a small fraction of a cell from the wall.
+2. Run the pre-run.

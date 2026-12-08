@@ -5,7 +5,7 @@ python analyse.py <run> --case-dir DIR [--comparison-case-dir DIR]
     [--record DIR ...] [--comparison-record DIR ...] [--frequency F]
     [--end-time T] [--window-periods N] [--start-after T]
 
-Runs: S1 (case 05), S2 (case 04), S3 (case 07 against the VLM rotor), S4a (case 06,
+Runs: S1 (case 05), S2 (case 04), S3 (case 07, the NTNU Blind Test rotor), S4a (case 06,
 both cylinders fixed) and S4b (case 06, the downstream cylinder heaving at
 ``--frequency``). Cases 04 to 06 have no comparison run: their published values are
 in the ``assets/published_values.csv`` of each case. ``--case-dir`` is the case folder of the
@@ -96,6 +96,7 @@ class Run:
     start_after: float | None = None  # or over whole cycles after this time
     length: float = 1.0  # m, body length for Strouhal numbers and positions
     speed: float = 1.0  # m/s, freestream
+    density: float = 1.225  # kg/m^3, for the rotor coefficients
     span: float = 1.0  # m, depth of the slab
     section_area: float = 0.0  # m^2, for the circulation of a turning body
     natural_period: float | None = None  # s, elastic cylinder
@@ -137,36 +138,21 @@ def runs() -> dict[str, Run]:
             kind="rotor",
             samples="samples",
             solution="solution",
-            comparison_name="vlm_rotor",
-            comparison_samples="../../vpm/06_rotor_flow/samples/rotor",
-            comparison_solution="../../vpm/06_rotor_flow/solution/rotor",
-            # Blade forces of the FVM patches against the VLM surfaces of the same names; the
-            # wake planes of both runs are saved as surfaces (.vts) and the lines common to
-            # both are analysed
+            # The NTNU Blind Test rotor against the measurements (assets/plot_validation.py);
+            # no comparison run
+            comparison_name=None,
+            comparison_samples=None,
             bodies=[
-                Body(
-                    f"blade_{index}",
-                    "blade_forces.csv",
-                    "vlm_surface_forces.csv",
-                    patch=f"blade_{index}",
-                    comparison_patch=f"blade_{index}",
-                    comparison_columns={
-                        "force_x": "total_force_x",
-                        "force_y": "total_force_y",
-                        "force_z": "total_force_z",
-                    },
-                )
+                Body(f"blade_{index}", "blade_forces.csv", patch=f"blade_{index}")
                 for index in range(3)
             ],
-            lines=[
-                Line(f"streamwise_r{s}", f"streamwise_r{s}.csv", f"streamwise_r{s}.csv")
-                for s in ("025", "065")
-            ],
-            frequency=7.0 * 7.0 / 6.0 / (2.0 * math.pi),
-            end_time=15.0,
-            window_periods=6,
-            length=12.0,
-            speed=7.0,
+            lines=[Line(f"streamwise_{s}", f"streamwise_{s}.csv", None) for s in ("tip", "mid")],
+            frequency=6.0 * 10.0 / 0.447 / (2.0 * math.pi),
+            end_time=0.9,
+            window_periods=5,
+            length=0.894,
+            speed=10.0,
+            density=1.2,
         ),
         "S4a": Run(
             name="S4a",
@@ -678,7 +664,7 @@ def analyse_side(run: Run, side: str, samples: Path, tables: dict, files: list[P
         for body_name, (forces, _) in data.items():
             values = forces.set_index("time")[["total_force_x", "rotational_power"]]
             total = values if total is None else total.add(values, fill_value=0.0)
-        reference_force = 0.5 * 1.225 * run.speed**2 * math.pi * (run.length / 2) ** 2
+        reference_force = 0.5 * run.density * run.speed**2 * math.pi * (run.length / 2) ** 2
         time = total.index.to_numpy()
         signal_rows(
             "rotor.thrust_coefficient",

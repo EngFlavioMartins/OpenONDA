@@ -1,0 +1,117 @@
+{
+ "source": "Saetran, Muehle, Bartl, Schottler, Hoelling and Adaramola (2018), Invitation to the 2017 'Blind test 5' workshop - The wake behind a yawed wind turbine, Zenodo, doi:10.5281/zenodo.1218555 (report dated Feb. 2017; CC-BY-4.0)",
+ "url": "https://zenodo.org/records/1218555/files/Invitation_Blind_test_5.pdf",
+ "file_md5": "5c865f58ba69c4bf60cf78d58b2c8615 (Invitation_Blind_test_5.pdf, 2.1 MB, 22 pages)",
+ "retrieved": "2026-12-08",
+ "why_this_source": "The BT1 report (Blind_test1_report.pdf, Krogstad and Lund) is no longer online (home.hvl.no URL gives 404; the BT4 invitation at sintef.no/globalassets/project/nowitech/events/bt4_invitation2015.pdf also gives 404). The BT5 invitation states (Sect. 1.1.1-1.1.2) that the three-bladed rotor of LARS1 has 'exactly the same geometry and diameter D = 0.894 m as the model turbine T2', and that T2 'was utilized in all four previous blind tests' (BT1-BT4). Its Table C.1 is therefore the blade of the BT1 rotor.",
+ "access": "text layer of the PDF read with pdf.js (no OCR, no digitisation); every table was typed once and then compared programmatically with an independent parse of the same text layer: identical (geometry 30 rows x 4, polar 45 rows x 3)",
+ "files": {
+  "ntnu_bt_blade_geometry.csv": {
+   "table": "Table C.1 'NTNU blade chord length and twist angle distribution as function of the blade radius' (Appendix C.1, p. 20)",
+   "columns": "r_m: radius of the element [m] (from the rotor axis); chord_m [m]; twist_deg: twist angle with respect to the rotor plane [deg]; section: cylinder / transition / S826; element: element number 1-30 of the table",
+   "notes": [
+    "Elements 1-3 are the circular cylinder (diameter = chord 0.0135 m) that fixes the blade to the hub; the table flags them with twist 120 deg, which is a marker, not a geometric twist ('This section has been identified in the table by setting the twist angle to 120 deg'); most of this section lies inside the hub.",
+    "Between the last circular section (element 3, r = 0.049 m) and the first S826 element a linear transition is used (Sect. 2.1); element 4 (r = 0.055 m, c = 0.0495 m, twist 38 deg) is labelled 'transition' here, which is our reading of that sentence, not a label in the table.",
+    "Twist is measured with respect to the rotor plane (Sect. 2.1); blade pitch beta = 0 deg in all test cases (Sect. 3).",
+    "The last element is at r = 0.4425 m; tip radius R = D/2 = 0.447 m (blades cut straight at the tip, Bartl and Saetran 2017 Sect. 2.1). Blade length l = 0.413 m from the hub surface (Sect. 1.1.1).",
+    "Rotation: counter-clockwise seen from upstream (Bartl and Saetran 2017; Zenodo 1193656 documentation Table 3)."
+   ]
+  },
+  "s826_coordinates.csv": {
+   "table": "Table B.1 'Coordinates of the NREL S826 airfoil' (Appendix B.1, p. 19), originally from Somers (2005), NREL/SR-500-36344",
+   "columns": "x_over_c, y_over_c, surface (upper = suction side, 34 points, LE to TE; lower = pressure side, 32 points, LE to TE)",
+   "check": "maximum thickness of the interpolated contour 0.1400 c at x/c = 0.34 (S826 is a 14 % thick airfoil); identical to Table B of the Zenodo 1193656 data documentation (same coordinates, 5 decimals)"
+  },
+  "s826_polar_xfoil_re1e5_bt5.csv": {
+   "table": "Table D.1 'Lift and drag coefficients of the S826 airfoil calculated for Re = 1.0e5 using XFoil' (Appendix D.1, p. 21)",
+   "columns": "alpha_deg, cl, cd (the L/D column of the table is not kept; cl/cd reproduces it to its printed digits)",
+   "notes": "the 'standard set' recommended by the organisers for blind tests 4-5 (Sect. 2.1); Re = 1e5 is the tip chord Reynolds number at lambda = 6, U = 10 m/s; XFoil settings (Ncrit) not stated in the invitation"
+  },
+  "s826_polar_xfoil_re1e5_ncrit9_zenodo1193656.csv": {
+   "source": "Schottler, Bartl and Muehle (2018), 'Wind tunnel experiments on wind turbine wakes in yaw', Zenodo, doi:10.5281/zenodo.1193656 (CC-BY-NC-4.0), file turbine_data/xf-s826-nr-100000.txt inside Archive.zip",
+   "columns": "alpha_deg, cl, cd, cdp, cm (XFOIL 6.96, Re = 0.100e6, Ncrit = 9, xtrf = 1, Mach 0; Top_Xtr/Bot_Xtr columns dropped)",
+   "access": "the zip member was read directly with HTTP range requests on the Zenodo file (3.6 GB archive, member 7 kB) and inflated in the browser; values copied verbatim",
+   "notes": "a different XFoil polar from Table D.1 (alpha -9.5 to 15.75 deg only); keep both, they bracket the XFoil uncertainty"
+  }
+ },
+ "hub_nacelle_tower": {
+  "figure": "Figure A.2 'Geometry details of NTNU model wind turbine T2' (Appendix A.2, p. 17), dimensions in mm read from the vector drawing (printed dimension labels, not scaled)",
+  "rotor_diameter_m": 0.894,
+  "tip_radius_m": 0.447,
+  "blade_root_hub_diameter_m": {
+   "value": 0.068,
+   "source": "Sect. 1.1.1: blades 'directly mounted on the hub with the diameters D_hub,LARS1 = D_hub,T2 = 0.068 m'"
+  },
+  "spinner_and_nacelle_diameter_m": {
+   "value": 0.09,
+   "source": "Fig. A.2 Detail A/B and side view: diameter 90 (hub cover and cylindrical nacelle)"
+  },
+  "spinner_shape": "'almost semi-spherical hub cover at the front' (Sect. 1.1.2); exact contour only on request from the organisers (Excel file); the CAD (IGES) of T2 is in Zenodo 1193656 Archive.zip, turbine_data/NTNU_T2_turbine.IGS (824 kB, not copied here)",
+  "spinner_tip_to_rotor_plane_m": {
+   "value": 0.097,
+   "source": "Fig. A.2 side view, dimension 97 from the hub-cover nose to the blade (rotor) plane"
+  },
+  "rotor_plane_to_nacelle_rear_m": {
+   "value": 0.572,
+   "source": "Fig. A.2: 527 (rotor plane to the start of the rounded rear end) + 45 (rear end, radius R45)"
+  },
+  "rotor_plane_to_tower_axis_m": {
+   "value": 0.097,
+   "source": "Fig. A.2: 97 from the rotor plane to the tower axis, then 430 to the start of the rounded rear end (97 + 430 = 527)"
+  },
+  "tower": {
+   "source": "Fig. A.2 front and side views",
+   "diameters_mm_top_to_bottom": [
+    51,
+    61,
+    82,
+    102,
+    51
+   ],
+   "segment_lengths_mm_top_to_bottom": [
+    139,
+    161,
+    239,
+    192,
+    100,
+    15
+   ],
+   "hub_height_in_drawing_mm": 940,
+   "note": "the drawing shows the rig standing on its base plate (940 mm to the axis); in the tunnel the rig stands on the force balance below the floor and the hub height is set per experiment: 0.817 m in BT4 (Bartl and Saetran 2017), 0.890 m in BT5 (invitation Table 3), 0.82 m in Zenodo 1193656 documentation Sect. 2.1. The BT1 hub height could not be checked (BT1 report not available)."
+  },
+  "nacelle_tower_junction": "Fig. A.2 Detail B: fairing 130 mm long at its top, 90 mm at the tower, heights 29 and 18 mm below the nacelle; tower top diameter 51 mm"
+ },
+ "wind_tunnel": {
+  "source": "BT5 invitation Sect. 1.3 and Table 1; identical in Zenodo 1193656 documentation Table 2",
+  "width_m": 2.71,
+  "length_m": 11.15,
+  "height_m_vs_distance_from_inlet": [
+   [
+    0.0,
+    1.801
+   ],
+   [
+    2.81,
+    1.801
+   ],
+   [
+    5.621,
+    1.813
+   ],
+   [
+    8.435,
+    1.842
+   ],
+   [
+    11.15,
+    1.851
+   ]
+  ],
+  "roof": "flexible, adjusted for zero pressure gradient at 10 m/s",
+  "blockage": "rotor swept area / tunnel cross-section = 12.8 % (Bartl et al. 2018 WES 3:329 Sect. 2.1); 13 % in Zenodo 1193656 documentation Table 3",
+  "rotor_position_from_inlet_m": "1.788 (2.0 D) for LARS1 in BT5 and in Zenodo 1193656; BT1 position (3.66 m in the task statement) could not be checked against the BT1 report",
+  "air_density_kg_m3": 1.2,
+  "tip_chord_reynolds_number": "about 1.0e5 (BT5 invitation Sect. 1.4.3: lambda u_ref c_tip / nu); 1.1e5 in Zenodo documentation Table 3 (effective velocity)"
+ },
+ "extracted": "8 Dec 2026"
+}

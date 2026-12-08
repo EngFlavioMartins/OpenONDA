@@ -60,9 +60,9 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Elastically mounted cylinder](../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | Three-dimensional vortex-induced vibration with two degrees of freedom at $Re=1000$ | A body driven by the fluid force, a moving FVM domain, particles in the moving frame, a ramped start, LES in both solvers |
 | [Heaving and pitching airfoil](../tutorials/coupled_fvm_vpm/05_pitching_airfoil/README.md) | NACA 0012 heaving and pitching at $Re=1000$, three-dimensional | A heaving and turning FVM domain, coupling geometry in body coordinates, superposed motions |
 | [Tandem cylinders](../tutorials/coupled_fvm_vpm/06_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, three-dimensional | Two FVM domains sharing one particle wake, optionally one of them heaving |
-| [Wind turbine with meshed blades](../tutorials/coupled_fvm_vpm/07_rotor_flow/README.md) | The VLM turbine with resolved blades | A rotating FVM disk, blade surfaces lofted from the VLM blade, power and blade forces against the VLM rotor |
+| [Wind turbine](../tutorials/coupled_fvm_vpm/07_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$, $Re_c\approx10^5$ at the tip | One FVM box turning with three meshed blades, blade surfaces lofted from a published planform and airfoil, power, thrust and wake traverses against wind-tunnel measurements |
 
-Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 to 06 are compared with published three-dimensional simulations, listed in their `assets/published_values.csv`, and the wind turbine with the VLM rotor.
+Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 to 06 are compared with published three-dimensional simulations and the wind turbine with wind-tunnel measurements, each listed in its `assets/published_values.csv`.
 
 ## Variants
 
