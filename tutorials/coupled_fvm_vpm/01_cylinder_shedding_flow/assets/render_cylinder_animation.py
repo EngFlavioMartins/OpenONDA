@@ -5,7 +5,7 @@ python -m assets.render_cylinder_animation presentation  a 1920 x 1080 H.264 vid
                                                          docs/assets/presentation/, one frame per
                                                          saved state; its frames are kept in
                                                          solution/presentation_frames/ of the
-                                                         baseline run
+                                                         run D3 (selected setup)
 """
 
 from pathlib import Path
@@ -28,9 +28,9 @@ from openonda.plotting import (
 )
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-BASELINE_DIR = CASE_DIR / "solution/sensitivity_analysis/box2.4_sub5_inset8.75"  # baseline run
-SOLUTION_DIR = BASELINE_DIR / "solution"
-FORCES = BASELINE_DIR / "samples" / "forces_history.csv"
+SELECTED_DIR = CASE_DIR / "solution/sensitivity_analysis/D3_box2.4_sub5_inset8.75"  # selected setup D3 (the study baseline is D5, assets/cases.json)
+SOLUTION_DIR = SELECTED_DIR / "solution"
+FORCES = SELECTED_DIR / "samples" / "forces_history.csv"
 OUTPUT = CASE_DIR / "figures" / "cylinder_shedding.gif"
 PRESENTATION = PRESENTATION_DIR / "cylinder_shedding.mp4"
 PRESENTATION_FRAMES = SOLUTION_DIR / "presentation_frames"

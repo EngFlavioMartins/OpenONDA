@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Phase-averaged velocity and vorticity of the FVM-only reference and the coupled baseline, and
+"""Phase-averaged velocity and vorticity of the FVM-only reference and the coupled selected setup D3, and
 their difference, in 12 bins of the shedding phase over every saved frame from 55 s on.
 
 Writes figures/{velocity,vorticity}_fields/phase<bin>.png and
-figures/auxiliary/field_differences.csv. Waits, with a message, until the baseline reaches 67 s,
+figures/auxiliary/field_differences.csv. Waits, with a message, until run D3 reaches 67 s,
 as the force and profile figures of assets/plot_study.py do. Called by allplot.sh.
 """
 
@@ -33,14 +33,14 @@ WINDOW = (-1.5, 9.5, -1.5, 1.5)  # m
 SPACING = 0.02  # m, comparison lattice
 DEVELOPED_SHEDDING = STEADY_START  # s, start of the phase averages
 
-# Matched FVM-only reference, and the baseline coupled run: FVM in the box, particles in the
+# Matched FVM-only reference, and the coupled run D3 (selected setup): FVM in the box, particles in the
 # outer wake
-BASELINE_DIR = CASE_DIR / "solution/sensitivity_analysis/box2.4_sub5_inset8.75"
+SELECTED_DIR = CASE_DIR / "solution/sensitivity_analysis/D3_box2.4_sub5_inset8.75"
 REFERENCE = CASE_DIR / "reference_flow/solution/h0.04_dt0.008/fvm.pvd"
-COUPLED_FVM = BASELINE_DIR / "solution/fvm.pvd"
-COUPLED_VPM = BASELINE_DIR / "solution/vpm.pvd"
+COUPLED_FVM = SELECTED_DIR / "solution/fvm.pvd"
+COUPLED_VPM = SELECTED_DIR / "solution/vpm.pvd"
 REFERENCE_FORCES = CASE_DIR / "reference_flow/samples/h0.04_dt0.008/forces_history.csv"
-COUPLED_FORCES = BASELINE_DIR / "samples/forces_history.csv"
+COUPLED_FORCES = SELECTED_DIR / "samples/forces_history.csv"
 
 # Field labels, colour maps, and difference scales.
 QUANTITIES = {
@@ -188,11 +188,11 @@ def phase_sums(frames, fields_of, phase):
 def main():
     needed = STEADY_START + MINIMUM_STEADY_LENGTH
     if not (COUPLED_FORCES.exists() and COUPLED_FVM.exists() and COUPLED_VPM.exists()):
-        print("field figures: wait for the baseline run")
+        print("field figures: wait for run D3")
         return
     end = np.genfromtxt(COUPLED_FORCES, delimiter=",", names=True)["time"][-1]
     if end < needed:
-        print(f"field figures: wait for the baseline to reach {needed:g} s (t = {end:.1f} s)")
+        print(f"field figures: wait for run D3 to reach {needed:g} s (t = {end:.1f} s)")
         return
     reference_times, reference_paths = saved_frames(REFERENCE)
     fvm_times, fvm_paths = saved_frames(COUPLED_FVM)

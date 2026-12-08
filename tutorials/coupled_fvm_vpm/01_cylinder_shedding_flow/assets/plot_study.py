@@ -4,7 +4,7 @@
 Reads every coupled run in solution/sensitivity_analysis/<name> and the FVM-only references in
 reference_flow/samples/h<cell>_dt<step>, and writes PNG figures to figures/:
 
-    forces, velocity_profiles,     1. baseline against the FVM-only reference
+    forces, velocity_profiles,     1. selected setup D3 against the FVM-only reference
     vorticity_profiles
     error_overview                 2. error of C_D, St and C_L rms of every run, with the window
                                       uncertainty as error bars
@@ -19,7 +19,8 @@ reference_flow/samples/h<cell>_dt<step>, and writes PNG figures to figures/:
 A run belongs to the study when it uses the current wall transfer: its coupler configuration has
 the near-wall circulation bounds (0.97, 1.03) of 37d7d7e3. Older runs in the same folder are
 listed and skipped. The settings of a run are read from its metadata, not from its name; a run
-enters the group of the one setting in which it differs from the baseline. A figure whose runs are
+enters the group of the one setting in which it differs from the selected setup D3 (the paper labels and roles
+are in assets/cases.json: the study baseline is D5, and the box study selects D3). A figure whose runs are
 missing, or have not reached the end of the statistics window, is skipped with a message.
 
 The error of a run is Q_coupled / Q_FVM - 1 against the FVM-only run with the same cells and FVM
@@ -51,6 +52,11 @@ from openonda.plotting import validation_subplots
 CASE_DIR = Path(__file__).resolve().parents[1]
 RUNS_DIR = CASE_DIR / "solution/sensitivity_analysis"
 REFERENCE_DIR = CASE_DIR / "reference_flow/samples"
+# Paper label of each run folder: the one label map of the study, beside the run data
+# (~/openonda_runs/coupled_fvm_vpm/01_cylinder_shedding_flow/assets/cases.json; folder = <label>_<settings>).
+CASES_FILE = RUNS_DIR.resolve().parents[1] / "assets/cases.json"
+PAPER_LABEL = ({c["folder"]: c["label"] for c in json.loads(CASES_FILE.read_text())["cases"]}
+               if CASES_FILE.exists() else {})
 REFERENCE_SOLUTION_DIR = CASE_DIR / "reference_flow/solution"
 FIGURE_DIR = CASE_DIR / "figures"
 
@@ -59,9 +65,9 @@ FREESTREAM_SPEED = 1.0  # m/s
 REFERENCE_HEIGHT = 32.0  # m, distance between the slip walls of the FVM-only domain
 CURRENT_TRANSFER_BOUNDS = [0.97, 1.03]  # near-wall ratio bounds of the current wall transfer
 
-# The baseline (allrun.sh, first line): h = 0.04 m, dt_FVM = 0.008 s, N = 5, box margin 2.4 D,
+# The selected setup D3 (allrun.sh, first line): h = 0.04 m, dt_FVM = 0.008 s, N = 5, box margin 2.4 D,
 # inset 8.75 particle spacings, particle spacing h, iterations to 1e-5 with linear extrapolation.
-BASELINE = {
+SELECTED = {
     "N": 5,
     "cell": 0.04,
     "fvm_step": 0.008,
@@ -75,11 +81,11 @@ BASELINE = {
 ITERATION_KEYS = ("max_iterations", "tolerance", "extrapolation")
 FIXED_INTERVAL = 0.048  # s, coupling interval of the cell-size series
 
-# Every study run reaches 55 s, so runs are compared over 40-55 s. The baseline continues to
+# Every study run reaches 55 s, so runs are compared over 40-55 s. Run D3 continues to
 # 100 s; its forces and profiles use the whole periods from 55 s on.
 STUDY_WINDOW = (40.0, 55.0)
 STEADY_START = 55.0
-MINIMUM_STEADY_LENGTH = 12.0  # s, two periods: the baseline figures wait for this much past 55 s
+MINIMUM_STEADY_LENGTH = 12.0  # s, two periods: the D3 figures wait for this much past 55 s
 
 STATISTICS = ("CD", "St", "CL_rms")
 ALL_STATISTICS = ("CD", "CL", "St", "CL_rms")
@@ -94,12 +100,12 @@ STATISTIC_STYLES = {
     "CL": dict(color=COLORS["amber"], marker="D"),
 }
 GROUPS = {
-    "baseline": ("baseline", COLORS["black"]),
-    "T": ("coupling interval", COLORS["teal"]),
-    "M": ("coupling iterations", COLORS["amber"]),
+    "selected": ("D3, selected setup", COLORS["black"]),
+    "N": ("coupling interval", COLORS["teal"]),
+    "B": ("coupling iterations", COLORS["amber"]),
     "D": ("box margin", COLORS["green"]),
     "I": ("transfer inset", COLORS["blue"]),
-    "S": ("cell size", COLORS["red"]),
+    "H": ("cell size", COLORS["red"]),
     "P": ("particle spacing", COLORS["gray"]),
     "other": ("other", COLORS["strong_gray"]),
 }
@@ -232,10 +238,10 @@ def run_settings(directory):
 
 
 def differences(settings):
-    """Settings in which a run differs from the baseline. The box margin is snapped to the cells of
+    """Settings in which a run differs from the selected setup D3. The box margin is snapped to the cells of
     the run's mesh, so it and the transfer inset count as unchanged within one cell."""
     changed = set()
-    for key, value in BASELINE.items():
+    for key, value in SELECTED.items():
         if isinstance(value, str):
             same = settings[key] == value
         elif key == "margin":
@@ -250,14 +256,14 @@ def differences(settings):
 
 
 def group_of(settings):
-    """Study group of a run: the one setting in which it differs from the baseline."""
+    """Study group of a run: the one setting in which it differs from the selected setup D3."""
     changed = differences(settings)
     if not changed:
-        return "baseline"
+        return "selected"
     if changed == {"N"}:
-        return "T"
+        return "N"
     if changed <= set(ITERATION_KEYS):
-        return "M"
+        return "B"
     if changed == {"margin"}:
         return "D"
     if changed == {"inset"}:
@@ -265,31 +271,38 @@ def group_of(settings):
     if np.isclose(settings["interval"], FIXED_INTERVAL) and "cell" in changed and changed <= {
         "cell", "fvm_step", "N", "particle_spacing"
     }:
-        return "S"
+        return "H"
     if changed == {"particle_spacing"}:
         return "P"
     return "other"
 
 
 def label_of(run):
+    """Paper label of the run (cases.json), followed by the setting that its group changes."""
+    text = setting_label(run)
+    label = PAPER_LABEL.get(run["run"])
+    return f"{label} {text}" if label and text != run["run"] else (label or text)
+
+
+def setting_label(run):
     s = run["settings"]
     group = run["group"]
-    if group == "baseline":
-        return "baseline"
-    if group == "T":
+    if group == "selected":
+        return "(selected)"
+    if group == "N":
         return rf"$N={s['N']}$"
-    if group == "M":
+    if group == "B":
         if s["max_iterations"] == 1:
             return "one pass"
         text = rf"tol. $10^{{{int(round(np.log10(s['tolerance'])))}}}$"
-        if s["extrapolation"] != BASELINE["extrapolation"]:
+        if s["extrapolation"] != SELECTED["extrapolation"]:
             return f"{s['extrapolation']} first estimate"
         return text
     if group == "D":
         return rf"margin ${s['margin']:g}D$"
     if group == "I":
         return rf"inset ${s['inset']:g}h$"
-    if group == "S":
+    if group == "H":
         return rf"$h={s['cell']:g}$ m"
     if group == "P":
         return rf"$h_p={s['particle_spacing']:g}$ m"
@@ -407,7 +420,7 @@ def read_runs(runs_dir, references, window):
 
 
 def long_runs(runs_dir=RUNS_DIR):
-    """Force histories of the references and the coupled baseline (the window uncertainty)."""
+    """Force histories of the references and the coupled run D3 (the window uncertainty)."""
     out = {f"FVM {d.name}": read_forces(d) for d in sorted(REFERENCE_DIR.glob("h*_dt*"))
            if (d / "forces_history.csv").exists()}
     for directory in sorted(p for p in Path(runs_dir).glob("*/") if (p / "samples").exists()):
@@ -415,7 +428,7 @@ def long_runs(runs_dir=RUNS_DIR):
             settings = run_settings(directory)
         except (FileNotFoundError, KeyError):
             continue
-        if settings["current"] and group_of(settings) == "baseline":
+        if settings["current"] and group_of(settings) == "selected":
             out[directory.name] = read_forces(directory)
     return out
 
@@ -614,7 +627,7 @@ def statistic_legend(figure, keys=STATISTICS, extra=()):
                   columnspacing=0.8, handletextpad=0.3)
 
 
-GROUP_ORDER = ("baseline", "T", "M", "D", "I", "S", "P", "other")
+GROUP_ORDER = ("selected", "N", "B", "D", "I", "H", "P", "other")
 
 
 def ordered(runs):
@@ -697,16 +710,16 @@ def convergence_panel(axis, series, variable, uncertainty, xlabel):
 
 def figure_interval(runs, uncertainty, figure_dir):
     """3. Temporal convergence: |error| against the coupling interval N dt."""
-    series = sorted((r for r in runs if r["group"] in ("baseline", "T") and r["error"]),
+    series = sorted((r for r in runs if r["group"] in ("selected", "N") and r["error"]),
                     key=lambda r: r["settings"]["interval"])
     if len(series) < 2:
-        return f"needs the baseline and at least one N run, has {len(series)}"
+        return f"needs run D3 and at least one N run, has {len(series)}"
     set_thesis_style()
     figure, axis = plt.subplots(figsize=(WIDTH, 9.5 * CM))
     centered_subplots_adjust(figure, outer=0.14, bottom=0.15, top=0.74)
     convergence_panel(axis, series, "interval", uncertainty, r"coupling interval $N\Delta t\,U_\infty/D$")
     axis.set_ylabel(r"$|$error$|$ ($\%$)")
-    step = BASELINE["fvm_step"]
+    step = SELECTED["fvm_step"]
     top = axis.secondary_xaxis("top", functions=(lambda t: t / step, lambda n: n * step))
     top.set_xticks([r["settings"]["N"] for r in series], [f"{r['settings']['N']}" for r in series])
     top.xaxis.set_minor_formatter(NullFormatter())
@@ -719,8 +732,8 @@ def figure_interval(runs, uncertainty, figure_dir):
 def figure_cell_size(runs, uncertainty, figure_dir):
     """4. Spatial convergence at the fixed interval, and the particle-spacing pair."""
     series = sorted((r for r in runs if r["error"] and np.isclose(r["settings"]["interval"], FIXED_INTERVAL)
-                     and r["group"] in ("S", "T")), key=lambda r: r["settings"]["cell"])
-    pair = [r for r in runs if r["error"] and r["group"] in ("baseline", "P")]
+                     and r["group"] in ("H", "N")), key=lambda r: r["settings"]["cell"])
+    pair = [r for r in runs if r["error"] and r["group"] in ("selected", "P")]
     if len(series) < 2 and len(pair) < 2:
         return f"needs two cell sizes at {FIXED_INTERVAL} s ({len(series)} done) or the spacing pair ({len(pair)} done)"
     set_thesis_style()
@@ -748,12 +761,12 @@ def figure_cell_size(runs, uncertainty, figure_dir):
 
 def figure_domain(runs, uncertainty, figure_dir):
     """5. Error against the box margin and against the transfer inset."""
-    margin = sorted((r for r in runs if r["error"] and r["group"] in ("baseline", "D")),
+    margin = sorted((r for r in runs if r["error"] and r["group"] in ("selected", "D")),
                     key=lambda r: r["settings"]["margin"])
-    inset = sorted((r for r in runs if r["error"] and r["group"] in ("baseline", "I")),
+    inset = sorted((r for r in runs if r["error"] and r["group"] in ("selected", "I")),
                    key=lambda r: r["settings"]["inset"])
     if len(margin) < 2 and len(inset) < 2:
-        return f"needs a margin or inset run next to the baseline (margin {len(margin)}, inset {len(inset)} done)"
+        return f"needs a margin or inset run next to run D3 (margin {len(margin)}, inset {len(inset)} done)"
     set_thesis_style()
     figure, axes = plt.subplots(1, 2, sharey=True, figsize=(WIDTH, 8.0 * CM))
     centered_subplots_adjust(figure, outer=0.12, bottom=0.18, top=0.86, wspace=0.1)
@@ -775,9 +788,9 @@ def figure_domain(runs, uncertainty, figure_dir):
 
 def figure_iterations(runs, uncertainty, figure_dir):
     """6. Error and mean coupling-iteration count against the tolerance."""
-    series = [r for r in ordered(runs) if r["error"] and r["group"] in ("baseline", "M")]
+    series = [r for r in ordered(runs) if r["error"] and r["group"] in ("selected", "B")]
     if len(series) < 2:
-        return f"needs an iteration run next to the baseline ({len(series)} done)"
+        return f"needs an iteration run next to run D3 ({len(series)} done)"
     set_thesis_style()
     figure, axes = plt.subplots(2, 1, sharex=True, figsize=(WIDTH, 12.0 * CM),
                                 gridspec_kw={"height_ratios": (1.6, 1)})
@@ -790,7 +803,7 @@ def figure_iterations(runs, uncertainty, figure_dir):
     axes[0].set_ylabel(r"error ($\%$)")
     axes[1].set_ylabel("mean iterations")
     axes[1].set_ylim(0, max(2.0, 1.15 * max(r["iterations"] for r in series)))
-    labels = [r"tol. $10^{-5}$ (baseline)" if r["group"] == "baseline" else r["label"] for r in series]
+    labels = [r"tol. $10^{-5}$ (D3)" if r["group"] == "selected" else r["label"] for r in series]
     axes[1].set_xticks(range(len(series)), labels, rotation=90)
     axes[1].set_xlim(-0.6, len(series) - 0.4)
     statistic_legend(figure)
@@ -893,7 +906,7 @@ def main():
     parser.add_argument("--figures", type=Path, default=FIGURE_DIR, help="output folder")
     parser.add_argument("--window", type=float, nargs=2, default=STUDY_WINDOW, help="statistics window [s]")
     parser.add_argument("--steady-start", type=float, default=STEADY_START,
-                        help="start of the baseline force and profile statistics [s]")
+                        help="start of the D3 force and profile statistics [s]")
     arguments = parser.parse_args()
     window, steady_start, figure_dir = tuple(arguments.window), arguments.steady_start, arguments.figures
 
@@ -918,20 +931,20 @@ def main():
     print(f"Saved: {figure_dir / 'study_summary.csv'}")
 
     done = [r for r in runs if r["error"]]
-    baselines = [r for r in runs if r["group"] == "baseline"]
-    baseline = max(baselines, key=lambda r: r["end"]) if baselines else None
-    if baseline is None or baseline["reference"] is None:
-        print("figure 1 (forces, profiles): waits for the baseline run")
-    elif baseline["end"] < steady_start + MINIMUM_STEADY_LENGTH:
-        print(f"figure 1 (forces, profiles): waits for the baseline to reach "
-              f"{steady_start + MINIMUM_STEADY_LENGTH:g} s (t = {baseline['end']:.1f} s)")
+    selected_runs = [r for r in runs if r["group"] == "selected"]
+    selected = max(selected_runs, key=lambda r: r["end"]) if selected_runs else None
+    if selected is None or selected["reference"] is None:
+        print("figure 1 (forces, profiles): waits for run D3")
+    elif selected["end"] < steady_start + MINIMUM_STEADY_LENGTH:
+        print(f"figure 1 (forces, profiles): waits for run D3 to reach "
+              f"{steady_start + MINIMUM_STEADY_LENGTH:g} s (t = {selected['end']:.1f} s)")
     else:
-        figure_forces(baseline, figure_dir, steady_start)
-        figure_profiles(baseline, "velocity_x", "velocity_profiles",
+        figure_forces(selected, figure_dir, steady_start)
+        figure_profiles(selected, "velocity_x", "velocity_profiles",
                         (r"$\bar u/U_\infty$", r"$\Delta\bar u/U_\infty$ ($\%$)",
                          r"$u'_\mathrm{rms}/U_\infty$", r"$\Delta u'_\mathrm{rms}/U_\infty$ ($\%$)"),
                         100, ([0.5, 1.0], [0.0, 0.2]), figure_dir, steady_start)
-        figure_profiles(baseline, "vorticity_z", "vorticity_profiles",
+        figure_profiles(selected, "vorticity_z", "vorticity_profiles",
                         (r"$\bar\omega_z D/U_\infty$", r"$\Delta\bar\omega_z D/U_\infty$",
                          r"$\omega'_\mathrm{rms}D/U_\infty$", r"$\Delta\omega'_\mathrm{rms}D/U_\infty$"),
                         1, ([-1.0, 0.0, 1.0], [0.0, 1.0, 2.0]), figure_dir, steady_start)

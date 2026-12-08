@@ -17,7 +17,7 @@ All paths are relative to this folder. On the workstation it is
 | `figures/` of every case (PNG and CSV summaries) | yes |
 | `figure_data/` (data files of the paper and thesis figure scripts) | yes |
 | Run metadata and coupler logs inside `solution/` | yes |
-| Particle frames of the baseline cylinder run (`.../box2.4_sub5_inset8.75/solution/vpm/`) | yes |
+| Particle frames of the cylinder run D3, the selected setup (`.../D3_box2.4_sub5_inset8.75/solution/vpm/`) | yes |
 | All other raw output in `solution/` (FVM fields, particle frames, backups) | no, workstation only |
 
 A figure that needs raw cube or wing particle frames must be drawn on the workstation, or its
@@ -28,8 +28,11 @@ data extracted there into `figure_data/` first.
 Folder `01_cylinder_shedding_flow/`. Every coupled run is in
 `01_cylinder_shedding_flow/solution/sensitivity_analysis/<run>/`, with its sampled data in
 `<run>/samples/` (`forces_history.csv`, `fvm_transverse_x2.csv`, `vpm_transverse_x2.csv`,
-`vpm_transverse_x4.csv`). Run names: `box` = FVM box margin, `sub` = FVM steps per coupling
-interval (N), `inset` = transfer inset.
+`vpm_transverse_x4.csv`). Run names: `<label>_box<margin>_sub<N>_inset<cells>[_suffix]`, with the paper label first
+(`box` = FVM box margin, `sub` = FVM steps per coupling interval N, `inset` = transfer inset). The
+labels, groups and roles are in `01_cylinder_shedding_flow/assets/cases.json`: the study starts from
+the baseline D5 (largest box); the box group selects D3, around which the groups H, B, N, I, P vary
+one setting each.
 
 Between 25 and 28 Nov every run was continued from its backup at t = 55 s to t = 100 s, so that the
 runs are compared over their steady shedding periods; its data up to t = 55 s is unchanged (a copy is
@@ -38,30 +41,30 @@ divide 100 s end at their last whole interval, t = 99.984 s.
 
 | Done | Group | Variation | `<run>` | End time |
 |---|---|---|---|---|
-| [x] | baseline | N = 5, margin 2.4, inset 8.75 | `box2.4_sub5_inset8.75` | 100 s |
-| [x] | T, interval | N = 1 | `box2.4_sub1_inset8.75` | 100 s |
-| [x] | T | N = 2 | `box2.4_sub2_inset8.75` | 100 s |
-| [x] | T | N = 3 | `box2.4_sub3_inset8.75` | 99.984 s |
-| [x] | T | N = 6 | `box2.4_sub6_inset8.75` | 99.984 s |
-| [x] | M, transfer iteration | one pass | `box2.4_sub5_inset8.75_k1` | 100 s |
-| [x] | M | tolerance 1e-3 | `box2.4_sub5_inset8.75_tol1e-3` | 100 s |
-| [x] | M | tolerance 1e-4 | `box2.4_sub5_inset8.75_tol1e-4` | 100 s |
-| [x] | M | constant 1e-5 | `box2.4_sub5_inset8.75_const` | 100 s |
-| [x] | D, box margin | margin 1.6 | `box1.6_sub5_inset8.75` | 100 s |
-| [x] | D | margin 2.0 | `box2.0_sub5_inset8.75` | 100 s |
-| [x] | D | margin 3.2 | `box3.2_sub5_inset8.75` | 100 s |
-| [x] | D | margin 4.0 | `box4.0_sub5_inset8.75` | 100 s |
-| [x] | I, transfer inset | inset 4 | `box2.4_sub5_inset4` | 100 s |
-| [x] | I | inset 14 | `box2.4_sub5_inset14` | 100 s |
-| [x] | S, FVM cell size | cell 0.08, interval 0.048 s | `box2.4_sub3_inset8.75_h0.08` | 99.984 s |
-| [x] | S | cell 0.06, interval 0.048 s | `box2.4_sub4_inset8.75_h0.06` | 99.984 s |
-| [x] | P, particle spacing | spacing 0.08 | `box2.4_sub5_inset8.75_hp0.08` | 100 s |
+| [x] | D, selected setup | margin 2.4 (N = 5, inset 8.75) | `D3_box2.4_sub5_inset8.75` | 100 s |
+| [x] | N, interval | N = 1 | `N1_box2.4_sub1_inset8.75` | 100 s |
+| [x] | N | N = 2 | `N2_box2.4_sub2_inset8.75` | 100 s |
+| [x] | N | N = 3 | `N3_box2.4_sub3_inset8.75` | 99.984 s |
+| [x] | N | N = 6 | `N6_box2.4_sub6_inset8.75` | 99.984 s |
+| [x] | B, transfer iteration | one pass | `B1_box2.4_sub5_inset8.75_k1` | 100 s |
+| [x] | B | tolerance 1e-3 | `B2_box2.4_sub5_inset8.75_tol1e-3` | 100 s |
+| [x] | B | tolerance 1e-4 | `B3_box2.4_sub5_inset8.75_tol1e-4` | 100 s |
+| [x] | B | constant 1e-5 | `B4_box2.4_sub5_inset8.75_const` | 100 s |
+| [x] | D, box margin | margin 1.6 | `D1_box1.6_sub5_inset8.75` | 100 s |
+| [x] | D | margin 2.0 | `D2_box2.0_sub5_inset8.75` | 100 s |
+| [x] | D | margin 3.2 | `D4_box3.2_sub5_inset8.75` | 100 s |
+| [x] | D, baseline of the study | margin 4.0 | `D5_box4.0_sub5_inset8.75` | 100 s |
+| [x] | I, transfer inset | inset 4 | `I4_box2.4_sub5_inset4` | 100 s |
+| [x] | I | inset 14 | `I14_box2.4_sub5_inset14` | 100 s |
+| [x] | H, FVM cell size | cell 0.08, interval 0.048 s | `H1_box2.4_sub3_inset8.75_h0.08` | 99.984 s |
+| [x] | H | cell 0.06, interval 0.048 s | `H2_box2.4_sub4_inset8.75_h0.06` | 99.984 s |
+| [x] | P, particle spacing | spacing 0.08 | `P2_box2.4_sub5_inset8.75_hp0.08` | 100 s |
 
 Fully meshed references, in `01_cylinder_shedding_flow/reference_flow/samples/<name>/`:
 
 | Done | Reference | `<name>` |
 |---|---|---|
-| [x] | cell 0.04, the baseline reference | `h0.04_dt0.008` |
+| [x] | cell 0.04, the selected reference (grid study) | `h0.04_dt0.008` |
 | [x] | cell 0.03, 0.06, 0.08 (mesh convergence) | `h0.03_dt0.006`, `h0.06_dt0.012`, `h0.08_dt0.016` |
 | [x] | wide far field, for margin 3.2 | `h0.04_dt0.008_fb3.2` |
 | [x] | wide far field, for margin 4.0 | `h0.04_dt0.008_fb4.0` |
@@ -143,7 +146,7 @@ scripts of the two repositories; see `figure_data/README.md`.
 
 | Done | Figure data | State |
 |---|---|---|
-| [x] | Cylinder baseline (paper Figures 1, 4, 6, 7; thesis cylinder wake t = 10, 20, 40, 100) | from the final baseline run |
+| [x] | Cylinder run D3, selected setup (paper Figures 1, 4, 6, 7; thesis cylinder wake t = 10, 20, 40, 100) | from run D3 |
 | [x] | Wing comparison (paper `wing_comparison`, `wing_wake`, `wake_profiles`; thesis `naca4412_wing`) | from the final wing run, window 36–48 (paper redrawn 22 Nov) |
 | [x] | Paper `cylinder_study` | re-extracted on 17 Nov from all 18 runs (paper repository, `figures/common/cylinder_study/`); the copy in `figure_data/` is older |
 | [x] | Configurations (paper `case_configurations`) | domains from the `setup.py` parameters, no particles (19 Nov) |
