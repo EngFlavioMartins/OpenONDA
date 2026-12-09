@@ -9,7 +9,7 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Wind; air | $U_\infty=10$ m/s along $+x$, uniform, no inflow turbulence; $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s; tip chord Reynolds number $1.05\times10^5$ |
 | Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first revolution |
 | FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
-| Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 1.5 mm on the blades; 0.75 mm in boxes over the first 5 % and the last 15 % of the chord from r = 0.075 m |
+| Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 0.75 mm over the whole surface of each blade |
 | FVM step; coupling interval | $5\times10^{-5}$ s, one FVM step per interval, 936 per revolution |
 | Particle domain | $[-0.6,7.599]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 8.5 D), outflow fringe over the last 1.5 D |
 | End time; statistics window | 1.05 s, 22.4 revolutions, 21,000 intervals; 0.85–1.05 s, 4.3 revolutions (the start-up vortex passes 6 D at about 0.76 s) |
@@ -58,7 +58,7 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 **Coupling interval.** A blade wall may move at most a quarter particle spacing per coupling interval relative to the particles next to it. Otherwise the particle wall projection stops the run with `WallCorrectionTooLargeError`. A covered particle moves by at most the smaller of the blade travel and the local half thickness, and the binding radius is r ≈ 0.26 m: there the half thickness is still 3 mm = h/4 and the blade moves at 35 m/s. The interval must therefore stay below 8.6e-5 s. With 5e-5 s the tip moves 3.0 mm per interval, but its half thickness is 2 mm.
 
-**FVM step.** The relative flow at the tip is 61 m/s, so a step of 5e-5 s gives a Courant number of 2.0 in the blade cells and 4.1 in the trailing-edge cells. The earlier rotor ran at a tip Courant number of about 2 with three outer PIMPLE passes, and this case keeps the three passes. Because the coupling interval is already this short, it takes one FVM step.
+**FVM step.** The relative flow at the tip is 61 m/s, so a step of 5e-5 s gives a Courant number of 4.1 in the 0.75 mm blade cells. The earlier rotor ran at a tip Courant number of about 2 with three outer PIMPLE passes; this case keeps three passes by default, and the pre-run decides whether two are enough (Cost). Because the coupling interval is already this short, it takes one FVM step.
 
 **Turbulence models.** The FVM uses the equilibrium Smagorinsky model. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`TurbulenceConfig.spectral_cusp()`), the GBD-based LES.
 
@@ -74,15 +74,15 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 **Tunnel.** The tunnel walls are not modelled either. The rotor fills 12.8 % of the tunnel section and the measurements are not corrected for it, so $C_P$ and $C_T$ measured in the tunnel are expected to lie above their free-stream values by a few per cent. Sarlak et al. (2016) find blockage effects above a ratio of 0.05 near the design $\lambda$.
 
-**Resolution, where it is short.** The S826 runs at a chord Reynolds number of about $10^5$. The laminar boundary layer at the tip trailing edge is about 0.4 mm thick (about 1 mm if turbulent), less than one 1.5 mm blade cell. There is no wall model. The first-cell centre lies at $y^+\approx55$ (mid blade) to 100 (tip) for laminar skin friction, and up to about 165 at the tip for turbulent friction. The 0.75 mm cells of the leading- and trailing-edge boxes halve this over the first 5 % and the last 15 % of the chord. The boundary layer, its laminar separation bubble and the skin friction are therefore not resolved: the blade drag, and with it $C_P$, carries an error of several per cent. $C_T$ and the near-wake circulation are set mostly by the pressure loading, which 17–54 cells along the chord capture better. The particle spacing of 12 mm puts 4.5 particles across the root chord and about 37 across the rotor radius. The tip vortices, whose cores are a few millimetres in the experiment, are carried at the scale $h$ and diffuse faster than measured over 5 D. This case resolves the wake deficit and its recovery, not the tip-vortex cores.
+**Resolution, where it is short.** The S826 runs at a chord Reynolds number of about $10^5$. The laminar boundary layer at the tip trailing edge is about 0.4 mm thick (about 1 mm if turbulent), about half a 0.75 mm blade cell. There is no wall model. With 0.75 mm cells the first-cell centre lies at $y^+\approx27$ (mid blade) to 50 (tip) for laminar skin friction, and up to about 80 at the tip for turbulent friction. The boundary layer, its laminar separation bubble and the skin friction are therefore not resolved: the blade drag, and with it $C_P$, carries an error of several per cent. $C_T$ and the near-wake circulation are set mostly by the pressure loading, which 35–108 cells along the chord capture better. The particle spacing of 12 mm puts 4.5 particles across the root chord and about 37 across the rotor radius. The tip vortices, whose cores are a few millimetres in the experiment, are carried at the scale $h$ and diffuse faster than measured over 5 D. This case resolves the wake deficit and its recovery, not the tip-vortex cores.
 
-**Mesh.** `CartesianMesher` builds the octree mesh: background cells $h$, `PatchRefinement` to 1.5 mm on each blade, and `BoxRefinement` to 0.75 mm in axis-aligned boxes (at most 8 cells along the span, reaching 3 cells past the strip they cover) over the last 15 % and the first 5 % of the chord, from r = 0.075 m to the tip. The settings came from one-blade meshes at full resolution, listed under Verification. Each failure below was found by one of the mesher's checks, and each fix moved the next one somewhere else:
+**Mesh.** `CartesianMesher` builds the octree mesh: background cells $h$ and `PatchRefinement` to 0.75 mm over the whole surface of each blade. The settings came from one-blade and three-blade meshes at full resolution, listed under Verification. Each failure below was found by one of the mesher's checks:
 
-- **Aft boxes.** Base-only boxes left wall faces sharing two edges on the thin aft wedge (x/c = 0.88, r = 0.265 m). Boxes from 75 % or 90 % of the chord left irregular wall edges at r ≈ 0.09 m.
-- **Root base.** A root base of 1.8 mm (1.2 blade cells) left cells of non-positive volume at the trailing edge near r = 0.07 m. Boxes from r = 0.06 m left an irregular wall edge at r = 0.077 m.
-- **Leading edge.** Without the leading-edge boxes, 21 fluid cells along the leading edge kept their centre inside the blade.
-
-The mesher's last check still refuses the present settings; see Verification.
+- **Refinement boxes.** The first layout put 1.5 mm cells on the blades and axis-aligned boxes of 0.75 mm cells over the first 5 % and the last 15 % of the chord. It meshed blade 0, which lies along $y$, but blades 1 and 2 left 9–15 irregular wall edges each (30 in the three-blade mesh), every one on a box face: an axis-aligned face crosses a blade turned by 120° or 240° obliquely, and the change of cell size along that line breaks the wall. One cell size over the whole blade removes every such crossing.
+- **Earlier box layouts (blade 0).** Base-only boxes left wall faces sharing two edges on the thin aft wedge (x/c = 0.88, r = 0.265 m); boxes from 75 % or 90 % of the chord left irregular wall edges at r ≈ 0.09 m; without the leading-edge boxes, 21 fluid cells along the leading edge kept their centre inside the blade.
+- **Root transition.** The published linear blend from the cylinder to the S826 between r = 0.049 and 0.055 m swept the trailing edge 24 mm aft over 6 mm of span between two kinks, and left sliver cells there. It is now a smoothstep blend between r = 0.046 and 0.058 m (`assets/blade_geometry.py`).
+- **Root base.** With 0.75 mm cells, a root base of 1.5 mm inverted the wall layer at the root of blade 0, and one of 0.9 mm left a fluid-cell centre 0.22 mm inside the blade; the base stays 2.4 mm inboard of r = 0.075 m. A smooth (PCHIP) spanwise planform with a 0.9 mm base everywhere left 26–103 centres inside each blade.
+- **Centres inside the blade.** The wall faces are flat chords of the curved surface, so at the leading edge (radius about 0.3 mm) and at the corners of the root base they lie slightly inside it, and a thin wall cell can have its centre between its wall face and the surface. 8, 3 and 2 such centres remain on blades 0, 1 and 2, 0–106 µm inside against 750 µm cells, and every geometry change above moved them rather than removing them. The mesher accepts centres up to `inside_centre_tolerance` = 0.15 of the finest cell at the surface (112 µm here) and refuses deeper ones ([mesh checks](../../../docs/fvm.md)); `--mesh-only` prints each centre and its depth.
 
 `python setup.py --mesh-only` (`assets/premesh.py`) prints the place of every defect that these checks find.
 
@@ -121,20 +121,20 @@ The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cell
 
 | Item | Value |
 | --- | --- |
-| FVM cells | 389,376 background. Blade 0 alone meshed to 652,265 cells, 263k more than the background. Three blades: about **1.18 M** |
+| FVM cells | **1,321,142** (389,376 background; about 310k per blade) |
 | FVM step; steps per revolution; total | 5e-5 s; 936; 21,000 |
-| FVM time per step | 32 s at 2.7e-5 s per cell-step, with three PIMPLE passes; about 22 s with two (pressure solves scale with the passes); 75 s at the pessimistic rate |
+| FVM time per step | 36 s at 2.7e-5 s per cell-step, with three PIMPLE passes; about 24 s with two (pressure solves scale with the passes); 85 s (three passes) or 56 s (two) at the pessimistic rate |
 | Particles | about 1.5–2 M with the wake to 7 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
 | Particle time per interval | not measured at this size: 2–3 s assumed (FMM, GBD and transfer of about 390k lattice nodes on the GPU) |
 | GPU memory | FMM workspace 1.21 GiB per million capacity × 2.5 M + about 1 GiB pool = about 4.0–4.5 GB, within 5 GB |
-| Wall time, three passes | 7.8 days FVM + 0.5–0.7 days particles ≈ **8.5 days**: over the six-day budget |
-| Wall time, two passes | 5.3 + 0.5–0.7 ≈ **5.8–6.0 days**: the budget |
-| Meshing | Blade 0 alone: 11 GB of RAM in one process, 636 s to the last check. Three blades: probably 25–35 GB; about 30–60 min if the time scales with the blades. The earlier rotor took 3.4 h. |
+| Wall time, three passes | 8.7 days FVM + 0.5–0.7 days particles ≈ **9.3 days**: over the budget |
+| Wall time, two passes | 5.8 + 0.5–0.7 ≈ **6.3–6.5 days**; 14 days at the pessimistic rate |
+| Meshing | Three blades: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); `assets/coupled_rotor_mesh.npz` is 82 MB. One blade alone: 5.5 GB, 35–55 min |
 
 The pre-run measures the real rate. Multiply its seconds per interval (the later intervals, without start-up) by 21,000:
 
 1. **Under 5.5 days:** run as set.
-2. **Over 5.5 days:** repeat the pre-run with `--outer-correctors 2`. Compare the largest Courant number and the blade forces of the last intervals with the three-pass pre-run. If they agree to a few per cent, run with two passes (`./allrun.sh --outer-correctors 2`).
+2. **Over 5.5 days** (expected at 1.32 M cells): repeat the pre-run with `--outer-correctors 2`. Compare the largest Courant number and the blade forces of the last intervals with the three-pass pre-run. If they agree to a few per cent, run with two passes (`./allrun.sh --outer-correctors 2`).
 3. **Still too slow:** `--end-time 0.85` (4.3 revolutions of statistics), or a coarser layout: $h=14$ mm, which needs new mesh settings.
 
 ### Output and disk
@@ -208,13 +208,11 @@ The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac
   - three at the leading-edge apex, at r = 0.215 and 0.308 m;
   - three at the trailing edge of the root transition, at r = 0.054 m.
 
-  The mesh is therefore not yet usable. Blades 1 and 2, whose boxes cut the rotated blades obliquely, and the three-blade mesh could not be tried in 15 GB.
+  That layout was replaced; see the Workstation entry below.
 - **Not run here.** The coupled pre-run (no mesh) and the coarse checks: at $2h$ and $4h$ the blades are thinner than two cells, and their meshes fail the topology check even with the blades thickened.
 
-**To do on the Workstation before the run (12 Dec):**
+### Verification on 8–9 Dec (Workstation, CPU only)
 
-1. Run `python setup.py --mesh-only`, which prints where each defect lies. If the sliver cells remain, try in turn:
-   - smoothing the root transition: the published linear transition from the cylinder to the S826 flares the trailing edge over 6 mm of span;
-   - moving the leading-edge boxes forward or back by a few per cent of the chord;
-   - as a last resort, asking whether the mesher's inside-surface check should accept centres within a small fraction of a cell from the wall.
-2. Run the pre-run.
+- **Mesh, single blades.** With the box layout, blades 1 and 2 alone failed the surface-topology check at the box faces (19 and 11 defects, 4 min, 3 GB each). With 0.75 mm over the whole blade, all three blades pass the topology check and the wall projection; the remaining centres inside the blade are those under Mesh.
+- **Mesh, three blades.** 1,321,142 cells, 4.30 M faces, 15.0 GB, 86.5 min (`python setup.py --mesh-only`, 8 threads). Centres inside, accepted: blade 0: 8, deepest 49 µm; blade 1: 3, 106 µm; blade 2: 2, 48 µm. `--check` reports a tip Courant number of 4.1 in the blade cells.
+- **Not yet run.** The pre-run.
