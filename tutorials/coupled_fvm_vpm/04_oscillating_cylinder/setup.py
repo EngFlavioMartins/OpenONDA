@@ -72,14 +72,12 @@ SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
-FULL_SPAN_FVM_CORES = 12  # the Workstation's 12 cores
-# The full span on the 12 GB GPU: particles of 0.06 m across 9.6 D would number about 3.3 M and
-# need about 14 GB, so the full span takes the spacing of case 06, 0.08 m (about 1.4 M), and a
-# wall cell three octree levels finer, 0.01 m, finer than the short span's. The FVM step stays
-# 0.005 s, a wall Courant number of about 0.75: with 15 steps per interval (0.5) the FVM took
-# 105 of every 120 s
-FULL_SPAN_CELL_SIZE = 0.08  # m
-FULL_SPAN_WALL_CELL_SIZE = 0.01  # m
+FULL_SPAN_FVM_CORES = 24  # a DelftBlue GPU node's share
+# The full span keeps the grid of the short span: particles and interface cells of 0.06 m, a
+# 0.015 m wall cell and the 0.005 s FVM step. It carries about 3.3 M particles and 1.7 M FVM cells,
+# about 14 GB on the GPU: a 32 or 80 GB card (DelftBlue), not the Workstation's 12 GB
+FULL_SPAN_CELL_SIZE = 0.06  # m
+FULL_SPAN_WALL_CELL_SIZE = 0.015  # m
 FULL_SPAN_FVM_TIME_STEP = 0.005  # s
 FULL_SPAN_FVM_SUBSTEPS = 10  # coupling interval 0.05 s, as the short span
 
@@ -113,7 +111,7 @@ TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.5  # s
 # Spanwise lines 2 and 4 D behind the rest position of the axis, in a span that holds mode A: its
 # wavelength and that of mode B, and the spanwise correlation
-SPANWISE_LINE_SPACING = 0.04  # m, half the particle spacing of the full span
+SPANWISE_LINE_SPACING = 0.03  # m, half the particle spacing
 
 CYLINDER_STL = CASE_DIR / "assets/cylinder_long.stl"
 CYLINDER_HALF_LENGTH = 1.5  # m, of CYLINDER_STL
