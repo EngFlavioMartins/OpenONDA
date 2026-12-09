@@ -75,12 +75,13 @@ FVM_CORES = 8
 FULL_SPAN_FVM_CORES = 12  # the Workstation's 12 cores
 # The full span on the 12 GB GPU: particles of 0.06 m across 9.6 D would number about 3.3 M and
 # need about 14 GB, so the full span takes the spacing of case 06, 0.08 m (about 1.4 M), and a
-# wall cell three octree levels finer, 0.01 m, finer than the short span's; the FVM step keeps the
-# wall Courant number of the short span
+# wall cell three octree levels finer, 0.01 m, finer than the short span's. The FVM step stays
+# 0.005 s, a wall Courant number of about 0.75: with 15 steps per interval (0.5) the FVM took
+# 105 of every 120 s
 FULL_SPAN_CELL_SIZE = 0.08  # m
 FULL_SPAN_WALL_CELL_SIZE = 0.01  # m
-FULL_SPAN_FVM_TIME_STEP = 0.05 / 15  # s
-FULL_SPAN_FVM_SUBSTEPS = 15  # coupling interval 0.05 s, as the short span
+FULL_SPAN_FVM_TIME_STEP = 0.005  # s
+FULL_SPAN_FVM_SUBSTEPS = 10  # coupling interval 0.05 s, as the short span
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
