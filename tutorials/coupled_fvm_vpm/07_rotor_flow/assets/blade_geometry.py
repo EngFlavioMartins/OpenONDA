@@ -34,6 +34,8 @@ so blade 0 moves towards -z; the suction side faces downstream.
 """
 
 import csv
+import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -274,8 +276,38 @@ def write_blade_stl(path, azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1
         lines += [f"      vertex {x:.9e} {y:.9e} {z:.9e}" for x, y, z in triangle]
         lines += ["    endloop", "  endfacet"]
     lines.append(f"endsolid {name}")
-    write_text_atomic(Path(path), "\n".join(lines) + "\n")
-    return Path(path)
+    text = "\n".join(lines) + "\n"
+    path = Path(path)
+    # Every MPI rank of a run executes setup.py. Replacing the same file from all ranks raced on a
+    # parallel file system (a rank read the STL mid-replace), so only the first rank writes, and
+    # only when the content differs; the others wait for the file to hold the same text.
+    if _read_text(path) == text:
+        return path
+    if _mpi_rank() == 0:
+        write_text_atomic(path, text)
+        return path
+    deadline = time.monotonic() + 300.0
+    while time.monotonic() < deadline:
+        if _read_text(path) == text:
+            return path
+        time.sleep(0.5)
+    raise RuntimeError(f"{path} was not written by rank 0 within 300 s")
+
+
+def _read_text(path):
+    try:
+        return path.read_text()
+    except (FileNotFoundError, OSError, UnicodeDecodeError):
+        return None
+
+
+def _mpi_rank():
+    """Rank of this process from the launcher's environment (Open MPI, MPICH/PMI, Slurm), 0 if none."""
+    for name in ("OMPI_COMM_WORLD_RANK", "PMI_RANK", "PMIX_RANK", "SLURM_PROCID"):
+        value = os.environ.get(name)
+        if value is not None and value.strip().isdigit():
+            return int(value)
+    return 0
 
 
 def blade_summary():
