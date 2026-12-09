@@ -148,8 +148,8 @@ def runs() -> dict[str, Run]:
             ],
             lines=[Line(f"streamwise_{s}", f"streamwise_{s}.csv", None) for s in ("tip", "mid")],
             frequency=6.0 * 10.0 / 0.447 / (2.0 * math.pi),
-            end_time=1.05,
-            window_periods=4,  # revolutions 18-22, 0.843-1.030 s, the whole revolutions nearest the 0.85-1.05 s window of setup.py
+            end_time=1.25,
+            window_periods=8,  # revolutions 18-26, 0.843-1.217 s, the whole revolutions nearest the 0.85-1.25 s window of setup.py
             length=0.894,
             speed=10.0,
             density=1.2,

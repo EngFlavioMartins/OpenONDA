@@ -87,9 +87,10 @@ COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 8e-5 s, 585 per revoluti
 SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
 # End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
 # 2018, x/D = 6), at about 0.76 s (spin-up plus a wake speed of 0.75 U); the statistics window
-# runs from 0.85 s to 1.05 s, 4.3 revolutions or 2.3 D/U. 22.4 revolutions in all: 13,125
-# coupling intervals of 26,250 FVM steps (README, cost)
-END_TIME = 1.05  # s
+# runs from 0.85 s to 1.25 s, 8.5 revolutions or 4.5 D/U (the analysis takes the whole
+# revolutions 18-26, 0.843-1.217 s). 26.7 revolutions in all: 15,625 coupling intervals of
+# 31,250 FVM steps (README, cost)
+END_TIME = 1.25  # s
 STATISTICS_START = 0.85  # s
 PRE_RUN_INTERVALS = 10
 OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the pre-run is too slow

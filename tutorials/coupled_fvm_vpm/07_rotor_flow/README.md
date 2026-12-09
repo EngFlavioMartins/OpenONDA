@@ -12,7 +12,7 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 0.75 mm over the whole surface of each blade |
 | FVM step; coupling interval | $4\times10^{-5}$ s, 1,170 per revolution; two FVM steps per interval of $8\times10^{-5}$ s, 585 per revolution |
 | Particle domain | $[-0.6,7.599]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 8.5 D), outflow fringe over the last 1.5 D |
-| End time; statistics window | 1.05 s, 22.4 revolutions, 13,125 intervals, 26,250 FVM steps; 0.85–1.05 s, 4.3 revolutions (the start-up vortex passes 6 D at about 0.76 s) |
+| End time; statistics window | 1.25 s, 26.7 revolutions, 15,625 intervals, 31,250 FVM steps; 0.85–1.25 s, 8.5 revolutions or 4.5 $D/U_\infty$ (the start-up vortex passes 6 D at about 0.76 s); the analysis takes the whole revolutions 18–26, 0.843–1.217 s |
 
 ## Physics and numerical model
 
@@ -117,20 +117,20 @@ Run commands from this directory. `./allrun.sh` starts from $t=0$ and refuses to
 
 ### Cost
 
-The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cells, 38 s per interval of 5 steps, 2.7e-5 s per cell per step with three PIMPLE passes and 8 ranks. The pessimistic figure comes from the 1 Dec test of the earlier rotor: 775k cells, 12 steps in about 600 s, 6.4e-5 s per cell per step, with 8 ranks on four physical cores and the particles on the CPU. Here a coupling interval holds two FVM steps, so the coupling overhead is shared by two steps only (case 05: five). The pre-run of 9 Dec (Verification) measured, at 5e-5 s and one step per interval with two PIMPLE passes: FVM 18–26 s per step, transfer 20–24 s per interval (15 s of it gathering the FVM velocity and its gradient on rank 0), particles 5–10 s, samplers about 3 s.
+The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cells, 38 s per interval of 5 steps, 2.7e-5 s per cell per step with three PIMPLE passes and 8 ranks. The pessimistic figure comes from the 1 Dec test of the earlier rotor: 775k cells, 12 steps in about 600 s, 6.4e-5 s per cell per step, with 8 ranks on four physical cores and the particles on the CPU. Here a coupling interval holds two FVM steps, so the coupling overhead is shared by two steps only (case 05: five). The pre-run of 9 Dec (Verification) measured, at 5e-5 s and one step per interval with two PIMPLE passes: FVM 18–26 s per step, transfer 20–24 s per interval, particles 5–10 s, samplers about 3 s. 15 s of the transfer went to turning the velocity gradient of every cell into the rotor axes, one 3 × 3 product per cell; since OpenONDA commit `687b997` it takes 0.5 s, and the transfer about 6 s per transfer.
 
 | Item | Value |
 | --- | --- |
 | FVM cells | **1,321,142** (389,376 background; about 310k per blade) |
-| FVM step; steps per revolution; total | 4e-5 s; 1,170; 26,250 (13,125 coupling intervals) |
+| FVM step; steps per revolution; total | 4e-5 s; 1,170; 31,250 (15,625 coupling intervals) |
 | FVM time per step | 22 s measured with two PIMPLE passes and 8 ranks (pre-run, 18–26 s); about 33 s with three |
 | Particles | about 1.5–2 M with the wake to 7 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
-| Time per interval besides the FVM | transfer 20 s, particles 7 s (170k particles; it grows with them), samplers 3 s: about 30 s (pre-run) |
+| Time per interval besides the FVM | transfer about 6 s (20 s before the gradient fix), particles 7 s (170k particles; it grows with them), samplers 3 s: about 16 s |
 | GPU memory | 2.6 GB in the pre-run (170k particles); the estimate for 2.5 M is 4.0–4.5 GB |
-| Wall time, two passes, Workstation | 26,250 × 22 s + 13,125 × 30 s ≈ **11.2 days** (one step of 5e-5 s per interval: 12.6 days); about 9.1 days if the gather took 1 s; the FVM alone 6.7 days. More ranks (DelftBlue) shorten the FVM part |
+| Wall time, two passes, Workstation | 15,625 intervals × (2 × 18–22 s FVM + 16 s) ≈ **9.4–10.9 days** (the FVM alone 6.5–8.0 days); 13.4 days before the gradient fix. More ranks (DelftBlue) shorten the FVM part |
 | Meshing | Three blades: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); `assets/coupled_rotor_mesh.npz` is 82 MB. One blade alone: 5.5 GB, 35–55 min |
 
-The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 13,125. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 0.85` (4.3 revolutions of statistics).
+The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 15,625. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 1.05` (4.3 revolutions of statistics, and `end_time=1.05`, `window_periods=4` for S3 in `part2_analysis/analyse.py`).
 
 ### Output and disk
 
@@ -140,9 +140,9 @@ Forces, moment about the rotor centre and `rotational_power` of each blade are w
 - planes at the same stations (±0.7 m at 6 mm) every 25 intervals, 23 per revolution;
 - streamwise lines at r/R = 1 and 0.5 to 6 D.
 
-The particle invariants are written every 12 intervals. 400 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.19 s (4.1 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
+The particle invariants are written every 12 intervals. 400 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.19 s, 1.058–1.25 s (4.1 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
 
-The run takes about **130–150 GB**: FVM frames about 80 GB, particle frames about 40 GB, backups about 16 GB, planes and lines about 4 GB. `solution/` and `samples/` therefore go to the 4 TB drive; the mesh (`assets/coupled_rotor_mesh.npz`, a few hundred MB) stays with the case.
+The run takes about **140–160 GB**: FVM frames about 80 GB, particle frames about 40 GB, backups about 20 GB (52 of them), planes and lines about 7 GB. `solution/` and `samples/` therefore go to the 4 TB drive; the mesh (`assets/coupled_rotor_mesh.npz`, a few hundred MB) stays with the case.
 
 ### Workstation: mesh, pre-run and run
 
@@ -189,7 +189,7 @@ nohup ./allrun.sh --outer-correctors 2 > run.log 2>&1 &
 
 ## Results
 
-`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the last four whole revolutions, 0.843–1.030 s. The figures that need these statistics wait for them.
+`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the whole revolutions 18–26, 0.843–1.217 s. The figures that need these statistics wait for them.
 
 | File | Content |
 | --- | --- |
