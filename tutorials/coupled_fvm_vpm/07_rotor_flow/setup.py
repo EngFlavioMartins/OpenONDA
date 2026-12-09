@@ -34,6 +34,8 @@ from assets.blade_geometry import (
     TIP_RADIUS,
     blade_triangles,
     check_closed,
+    section_outline,
+    station_radii,
     write_blade_stl,
 )
 
@@ -72,18 +74,21 @@ BOX_BOUNDS = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # m
 # the particles next to it, or the particle wall projection stops the run (coupler/geometry.py):
 # a particle that the moving blade covers is moved to its nearest surface, by up to the smaller
 # of the blade travel and its half thickness. The half thickness exceeds h/4 = 3 mm inboard of
-# r = 0.26 m, where the blade moves at 35 m/s: the interval is at most 8.6e-5 s. The FVM step is
-# set by the tip, which meets the air at 61 m/s: 5e-5 s gives a Courant number of 4 in the
-# 0.75 mm blade cells there (the trailing-edge cells of the earlier box layout had the same),
-# with three outer PIMPLE passes. One FVM step per coupling interval.
-FVM_TIME_STEP = 5.0e-5  # s
-FVM_SUBSTEPS = 1
-COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 936 per revolution
+# r = 0.26 m, where the blade moves at 35 m/s: the interval is at most 8.6e-5 s (--check computes
+# the largest correction along the span, 2.94 mm at r = 0.27 m for 8e-5 s). The coupling interval
+# holds two FVM steps of 4e-5 s: the transfer of every interval costs about as much as one FVM
+# step (pre-run of 9 Dec), so two steps per interval save about a tenth of the run against one
+# step of 5e-5 s. The tip meets the air at 61 m/s: 4e-5 s gives a Courant number of 3.3 in the
+# 0.75 mm blade cells there, and about 13 in the partial wall cells at the corners of the outer
+# trailing-edge base, where the flow turns round the corner (README, FVM step).
+FVM_TIME_STEP = 4.0e-5  # s, 1,170 per revolution
+FVM_SUBSTEPS = 2
+COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 8e-5 s, 585 per revolution
 SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
 # End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
 # 2018, x/D = 6), at about 0.76 s (spin-up plus a wake speed of 0.75 U); the statistics window
-# runs from 0.85 s to 1.05 s, 4.3 revolutions or 2.3 D/U. 22.4 revolutions in all, 21,000
-# intervals, the most that fits the six-day slot with two PIMPLE passes (README, cost)
+# runs from 0.85 s to 1.05 s, 4.3 revolutions or 2.3 D/U. 22.4 revolutions in all: 13,125
+# coupling intervals of 26,250 FVM steps (README, cost)
 END_TIME = 1.05  # s
 STATISTICS_START = 0.85  # s
 PRE_RUN_INTERVALS = 10
@@ -91,17 +96,17 @@ OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the 
 
 # Output, whole multiples of the coupling interval
 FORCE_INTERVAL = COUPLING_TIME_STEP  # blade forces, torque and power every interval
-MOTION_INTERVAL = 10 * COUPLING_TIME_STEP
-# Fields every ten intervals (3.85 degrees of rotation) over the last 400 frames, the last 0.2 s
-# or 4.3 revolutions, for a video of 13 s at 30 frames per second
-FIELD_INTERVAL = 10 * COUPLING_TIME_STEP  # s
+MOTION_INTERVAL = 6 * COUPLING_TIME_STEP
+# Fields every six intervals (4.8e-4 s, 3.7 degrees of rotation) over the last 400 frames, the
+# last 0.19 s or 4.1 revolutions, for a video of 13 s at 30 frames per second
+FIELD_INTERVAL = 6 * COUPLING_TIME_STEP  # s
 FIELD_FRAMES = 400
-WAKE_LINE_INTERVAL = 10 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 94 per revolution
-WAKE_PLANE_INTERVAL = 40 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
-WAKE_SAMPLE_START = 0.8  # s
-INTEGRALS_INTERVAL = 20 * COUPLING_TIME_STEP  # s, particle invariants
-BACKUP_INTERVAL = 0.025  # s, every 500 intervals; the coupler keeps every backup
-TRANSFER_DIAGNOSTIC_INTERVALS = 200
+WAKE_LINE_INTERVAL = 6 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 98 per revolution
+WAKE_PLANE_INTERVAL = 25 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
+WAKE_SAMPLE_START = 0.8  # s, interval 10,000
+INTEGRALS_INTERVAL = 12 * COUPLING_TIME_STEP  # s, particle invariants
+BACKUP_INTERVAL = 0.024  # s, every 300 intervals; the coupler keeps every backup
+TRANSFER_DIAGNOSTIC_INTERVALS = 125  # 0.01 s
 FVM_CORES = 8
 
 # Particles
@@ -391,6 +396,32 @@ def check(coarse=0):
     print(f"coupling interval {interval:.3e} s, FVM step {fvm_step:.3e} s; "
           f"tip moves {ANGULAR_VELOCITY * ROTOR_RADIUS * interval * 1e3:.2f} mm per interval, "
           f"quarter spacing {0.25 * h * 1e3:.2f} mm")
+    # The particle wall correction of an interval: at most the smaller of the blade travel and its
+    # half thickness, at every radius; the coupler stops the run above a quarter spacing
+    radii = station_radii()
+    half_thickness = []
+    for radius in radii:
+        outline = section_outline(radius, 2.0**coarse, 2.0**coarse)
+        n_chord = (len(outline) + 1) // 2
+        lower = outline[:n_chord]
+        upper = np.vstack((outline[:1], outline[-1 : n_chord - 1 : -1]))
+        half_thickness.append(0.5 * np.max(np.linalg.norm(upper - lower, axis=1)))
+    correction = np.minimum(ANGULAR_VELOCITY * radii * interval, half_thickness)
+    worst = int(np.argmax(correction))
+    print(f"largest particle wall correction per interval {correction[worst] * 1e3:.2f} mm at "
+          f"r = {radii[worst]:.3f} m, limit {0.25 * h * 1e3:.2f} mm")
+    if correction[worst] > 0.25 * h:
+        if coarse == 0:
+            raise SystemExit("the coupling interval lets the blades move particles by over a quarter spacing")
+        # The thickened coarse blades exceed it by a few per cent near r = 0.28 m: the coupler stops
+        # a coarse check there only if a particle lies where the blade sweeps
+        print("warning: over the quarter spacing in this coarse check")
+    # Output cadences on whole coupling intervals
+    for name in ("END_TIME", "STATISTICS_START", "WAKE_SAMPLE_START", "BACKUP_INTERVAL", "FIELD_INTERVAL",
+                 "WAKE_LINE_INTERVAL", "WAKE_PLANE_INTERVAL", "INTEGRALS_INTERVAL", "MOTION_INTERVAL"):
+        count = globals()[name] / COUPLING_TIME_STEP
+        if abs(count - round(count)) > 1e-6:
+            raise SystemExit(f"{name} is not a whole number of coupling intervals ({count:.4f})")
     tip_speed = math.hypot(ANGULAR_VELOCITY * ROTOR_RADIUS, FREESTREAM_SPEED)
     print(f"tip Courant number {tip_speed * fvm_step / blade_cell:.2f} in the blade cells")
     corner = np.hypot(bounds[3], bounds[5])

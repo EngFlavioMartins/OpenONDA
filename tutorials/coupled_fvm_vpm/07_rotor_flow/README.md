@@ -10,9 +10,9 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first revolution |
 | FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
 | Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 0.75 mm over the whole surface of each blade |
-| FVM step; coupling interval | $5\times10^{-5}$ s, one FVM step per interval, 936 per revolution |
+| FVM step; coupling interval | $4\times10^{-5}$ s, 1,170 per revolution; two FVM steps per interval of $8\times10^{-5}$ s, 585 per revolution |
 | Particle domain | $[-0.6,7.599]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 8.5 D), outflow fringe over the last 1.5 D |
-| End time; statistics window | 1.05 s, 22.4 revolutions, 21,000 intervals; 0.85–1.05 s, 4.3 revolutions (the start-up vortex passes 6 D at about 0.76 s) |
+| End time; statistics window | 1.05 s, 22.4 revolutions, 13,125 intervals, 26,250 FVM steps; 0.85–1.05 s, 4.3 revolutions (the start-up vortex passes 6 D at about 0.76 s) |
 
 ## Physics and numerical model
 
@@ -56,9 +56,9 @@ The single box needs no solver change and keeps the whole blade and its root vor
 
 The blades lie 14.7 background cells from the nearest face. `python setup.py --check` checks the layout with the coupler's own `validate_transfer_region` and prints these figures.
 
-**Coupling interval.** A blade wall may move at most a quarter particle spacing per coupling interval relative to the particles next to it. Otherwise the particle wall projection stops the run with `WallCorrectionTooLargeError`. A covered particle moves by at most the smaller of the blade travel and the local half thickness, and the binding radius is r ≈ 0.26 m: there the half thickness is still 3 mm = h/4 and the blade moves at 35 m/s. The interval must therefore stay below 8.6e-5 s. With 5e-5 s the tip moves 3.0 mm per interval, but its half thickness is 2 mm.
+**Coupling interval.** A blade wall may move at most a quarter particle spacing per coupling interval relative to the particles next to it. Otherwise the particle wall projection stops the run with `WallCorrectionTooLargeError`. A covered particle moves by at most the smaller of the blade travel and the local half thickness, and the binding radius is r ≈ 0.26 m: there the half thickness is still 3 mm = h/4 and the blade moves at 35 m/s. The interval must therefore stay below 8.6e-5 s. It is 8e-5 s and holds two FVM steps; `--check` computes the largest correction along the span, 2.94 mm at r = 0.27 m. The tip moves 4.8 mm per interval, but its half thickness is 2 mm. Two steps per interval share the cost of the transfer, about 20 s per interval in the pre-run.
 
-**FVM step.** The relative flow at the tip is 61 m/s, so a step of 5e-5 s gives a Courant number of 4.1 in the 0.75 mm blade cells. The earlier rotor ran at a tip Courant number of about 2 with three outer PIMPLE passes; this case keeps three passes by default, and the pre-run decides whether two are enough (Cost). Because the coupling interval is already this short, it takes one FVM step.
+**FVM step.** The relative flow at the tip is 61 m/s, so a step of 4e-5 s gives a Courant number of 3.3 in the 0.75 mm blade cells. The largest Courant numbers lie elsewhere: in the partial wall cells (a tenth to a quarter of a full cell) at the corners of the flat trailing-edge base, where the flow turns round the corner at up to 2.5 times the local speed. In the pre-run, with the blades still at rest, they carried 5–6 at 5e-5 s; at full speed they reach about 13 at 4e-5 s along the outer base, in one or two rows of cells. The earlier rotor ran at a tip Courant number of about 2 with three outer PIMPLE passes; this case runs two (Cost), and the first 0.05 s of the run is the check (Run, spin-up check).
 
 **Turbulence models.** The FVM uses the equilibrium Smagorinsky model. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`TurbulenceConfig.spectral_cusp()`), the GBD-based LES.
 
@@ -117,35 +117,30 @@ Run commands from this directory. `./allrun.sh` starts from $t=0$ and refuses to
 
 ### Cost
 
-The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cells, 38 s per interval of 5 steps, 2.7e-5 s per cell per step with three PIMPLE passes and 8 ranks. The pessimistic figure comes from the 1 Dec test of the earlier rotor: 775k cells, 12 steps in about 600 s, 6.4e-5 s per cell per step, with 8 ranks on four physical cores and the particles on the CPU. Here every FVM step is a coupling interval, so the coupling overhead is not shared across substeps as in case 05.
+The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cells, 38 s per interval of 5 steps, 2.7e-5 s per cell per step with three PIMPLE passes and 8 ranks. The pessimistic figure comes from the 1 Dec test of the earlier rotor: 775k cells, 12 steps in about 600 s, 6.4e-5 s per cell per step, with 8 ranks on four physical cores and the particles on the CPU. Here a coupling interval holds two FVM steps, so the coupling overhead is shared by two steps only (case 05: five). The pre-run of 9 Dec (Verification) measured, at 5e-5 s and one step per interval with two PIMPLE passes: FVM 18–26 s per step, transfer 20–24 s per interval (15 s of it gathering the FVM velocity and its gradient on rank 0), particles 5–10 s, samplers about 3 s.
 
 | Item | Value |
 | --- | --- |
 | FVM cells | **1,321,142** (389,376 background; about 310k per blade) |
-| FVM step; steps per revolution; total | 5e-5 s; 936; 21,000 |
-| FVM time per step | 36 s at 2.7e-5 s per cell-step, with three PIMPLE passes; about 24 s with two (pressure solves scale with the passes); 85 s (three passes) or 56 s (two) at the pessimistic rate |
+| FVM step; steps per revolution; total | 4e-5 s; 1,170; 26,250 (13,125 coupling intervals) |
+| FVM time per step | 22 s measured with two PIMPLE passes and 8 ranks (pre-run, 18–26 s); about 33 s with three |
 | Particles | about 1.5–2 M with the wake to 7 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
-| Particle time per interval | not measured at this size: 2–3 s assumed (FMM, GBD and transfer of about 390k lattice nodes on the GPU) |
-| GPU memory | FMM workspace 1.21 GiB per million capacity × 2.5 M + about 1 GiB pool = about 4.0–4.5 GB, within 5 GB |
-| Wall time, three passes | 8.7 days FVM + 0.5–0.7 days particles ≈ **9.3 days**: over the budget |
-| Wall time, two passes | 5.8 + 0.5–0.7 ≈ **6.3–6.5 days**; 14 days at the pessimistic rate |
+| Time per interval besides the FVM | transfer 20 s, particles 7 s (170k particles; it grows with them), samplers 3 s: about 30 s (pre-run) |
+| GPU memory | 2.6 GB in the pre-run (170k particles); the estimate for 2.5 M is 4.0–4.5 GB |
+| Wall time, two passes, Workstation | 26,250 × 22 s + 13,125 × 30 s ≈ **11.2 days** (one step of 5e-5 s per interval: 12.6 days); about 9.1 days if the gather took 1 s; the FVM alone 6.7 days. More ranks (DelftBlue) shorten the FVM part |
 | Meshing | Three blades: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); `assets/coupled_rotor_mesh.npz` is 82 MB. One blade alone: 5.5 GB, 35–55 min |
 
-The pre-run measures the real rate. Multiply its seconds per interval (the later intervals, without start-up) by 21,000:
-
-1. **Under 5.5 days:** run as set.
-2. **Over 5.5 days** (expected at 1.32 M cells): repeat the pre-run with `--outer-correctors 2`. Compare the largest Courant number and the blade forces of the last intervals with the three-pass pre-run. If they agree to a few per cent, run with two passes (`./allrun.sh --outer-correctors 2`).
-3. **Still too slow:** `--end-time 0.85` (4.3 revolutions of statistics), or a coarser layout: $h=14$ mm, which needs new mesh settings.
+The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 13,125. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 0.85` (4.3 revolutions of statistics).
 
 ### Output and disk
 
-Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 10 intervals. The wake is sampled from 0.8 s:
+Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 6 intervals. The wake is sampled from 0.8 s:
 
-- traverses at x/D = 1, 3, 5 and 6 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 10 intervals, 94 per revolution;
-- planes at the same stations (±0.7 m at 6 mm) every 40 intervals;
+- traverses at x/D = 1, 3, 5 and 6 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 6 intervals, 98 per revolution;
+- planes at the same stations (±0.7 m at 6 mm) every 25 intervals, 23 per revolution;
 - streamwise lines at r/R = 1 and 0.5 to 6 D.
 
-The particle invariants are written every 20 intervals. 400 FVM and particle frames are written every 10 intervals over the last 0.2 s (4.3 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.025 s; the coupler keeps every backup.
+The particle invariants are written every 12 intervals. 400 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.19 s (4.1 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
 
 The run takes about **130–150 GB**: FVM frames about 80 GB, particle frames about 40 GB, backups about 16 GB, planes and lines about 4 GB. `solution/` and `samples/` therefore go to the 4 TB drive; the mesh (`assets/coupled_rotor_mesh.npz`, a few hundred MB) stays with the case.
 
@@ -178,10 +173,17 @@ NUMBA_NUM_THREADS=8 nohup python setup.py --mesh-only > mesh.log 2>&1 &
 #    and the GPU memory (nvidia-smi --query-gpu=memory.used --format=csv -l 5 in a second terminal)
 python setup.py --pre-run > pre_run.log 2>&1
 
-# 5. The run (5-7 days; see Cost for the outer passes)
+# 5. The run (see Cost), with two outer passes
 ./allclean.sh --case_name pre_run
-nohup ./allrun.sh > run.log 2>&1 &
+nohup ./allrun.sh --outer-correctors 2 > run.log 2>&1 &
 ```
+
+**Spin-up check (stop rule).** The rotor spins up over its first revolution (0.047 s). At t = 0.05 s, interval 625, stop and inspect before letting the run continue (`./allcontinue.sh --outer-correctors 2` resumes from the backup):
+
+- the largest Courant number in `solution/coupler.log`: about 13 expected at full speed; well above 20, or still rising after the spin-up, stops the run;
+- the coupler mismatch per face side: of the order of the pre-run (velocity mismatch rms 2e-4–1.3e-3 $U_\infty$, maximum 3e-3);
+- $C_T$ and $C_P$ from `samples/blade_forces.csv`: smooth in time, with no step-to-step oscillation, rising towards 0.9 and 0.45;
+- the FVM log: no PIMPLE divergence, non-converged pressure or velocity warnings.
 
 `./allcontinue.sh` resumes a stopped run from its latest backup with the same `PYTHONPATH`.
 
@@ -214,5 +216,5 @@ The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac
 ### Verification on 8–9 Dec (Workstation, CPU only)
 
 - **Mesh, single blades.** With the box layout, blades 1 and 2 alone failed the surface-topology check at the box faces (19 and 11 defects, 4 min, 3 GB each). With 0.75 mm over the whole blade, all three blades pass the topology check and the wall projection; the remaining centres inside the blade are those under Mesh.
-- **Mesh, three blades.** 1,321,142 cells, 4.30 M faces, 15.0 GB, 86.5 min (`python setup.py --mesh-only`, 8 threads). Centres inside, accepted: blade 0: 8, deepest 49 µm; blade 1: 3, 106 µm; blade 2: 2, 48 µm. `--check` reports a tip Courant number of 4.1 in the blade cells.
-- **Not yet run.** The pre-run.
+- **Mesh, three blades.** 1,321,142 cells, 4.30 M faces, 15.0 GB, 86.5 min (`python setup.py --mesh-only`, 8 threads). Centres inside, accepted: blade 0: 8, deepest 49 µm; blade 1: 3, 106 µm; blade 2: 2, 48 µm. `--check` reports a tip Courant number of 3.3 in the blade cells at 4e-5 s.
+- **Pre-run** (9 Dec, then 5e-5 s and one step per interval, `--outer-correctors 2`, 8 ranks, beside case 04 on the GPU). 10 intervals; the later ones took 46–59 s (FVM 18–26 s, transfer 20–24 s, particles 5–10 s). GPU 2.6 GB. Largest Courant number 12.5 at the impulsive start, 5.8 at interval 10, in the partial wall cells at the trailing-edge base corners (FVM step). Coupler velocity mismatch at interval 10: mean 5.7e-4, maximum 3.0e-3 $U_\infty$; rms by side 1.8e-4 to 1.25e-3. The rotor was still nearly at rest (spin-up), so its forces are not yet the operating point.
