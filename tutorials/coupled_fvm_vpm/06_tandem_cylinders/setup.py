@@ -3,9 +3,9 @@
 
 Two cylinders of diameter D have their centres 5 D apart along the stream, the spacing and
 Reynolds number of the three-dimensional simulations of Papaioannou et al. (2006), J. Fluid
-Mech. 558, 387-413, table 2. A span of 2.08 D lies between free-slip planes; ``--span 9.44``
-runs the span of the paper, 3 pi D to 0.2 %, between free-slip planes in place of its periodic
-ends, and writes to ``span_9.44D/``. Each cylinder
+Mech. 558, 387-413, table 2. A span of 2.08 D lies between free-slip planes; ``--span 9.42``
+runs the span of the paper, 3 pi D to 0.05 %, between free-slip planes in place of its periodic
+ends, and writes to ``span_9.42D/``. Each cylinder
 carries its own FVM domain; the two domains do not touch: the particles alone carry the
 wake of the upstream cylinder across the gap to the downstream one, whose outer boundary
 takes its data from the same particle field. Both solvers are LES: the FVM with the
@@ -43,9 +43,9 @@ HEAVE_AMPLITUDE = 0.2  # D, of the downstream cylinder with --heave-frequency
 # Span between the free-slip planes
 SPAN = 2.08  # m, 26 cells
 # The span of Papaioannou et al. is 3 pi D, periodic. The slip-slab induction needs its planes on
-# lattice nodes, so the full span is 118 cells: 9.44 D, 0.2 % longer. It holds every spanwise
-# wavelength 3 pi D / n of their box, but mirror-symmetric at the planes
-FULL_SPAN = 9.44  # m, 118 cells
+# lattice nodes, so the full span is 157 cells of 0.06 m: 9.42 D, 3 pi D to 0.05 %. It holds every
+# spanwise wavelength 3 pi D / n of their box, but mirror-symmetric at the planes
+FULL_SPAN = 9.42  # m, 157 cells
 
 # Startup vortex behind each cylinder: breaks the wake symmetry and starts shedding; its
 # spanwise modulation starts the three-dimensional instability, which a planar start between
@@ -61,23 +61,30 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 CELL_SIZE = 0.08  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.02  # m, two octree levels finer, about six cells across the separating layer
 SLAB_HALF_DEPTH_CELLS = 6  # half depth of the meshing slab [cells]
-# FVM box of each cylinder, ahead of and behind its centre in D, the same for both. The boxes
-# leave a gap of 0.84 D that the particles alone cross. Each box holds the recirculation behind its
-# cylinder (1.68 D for the upstream one, measured on the full span over t = 6-15 s); its replacement
-# region, 14.75 spacings (1.18 D) inside the box, ends at 1.38 D = 0.82 L_r, beyond the shortest
-# box of the interface-placement study (X1, 0.77 L_r: drag +1.3 %, lift -0.8 % against its
-# converged box). The full placement rule, x_fr >= 1.14 L_r, would end the upstream box at 3.1 D,
-# against the downstream box at this spacing. The boxes start 1.6 D ahead of their cylinders, the
-# shortest inflow of the study. The mesher moves each face out to its lattice: both boxes come
-# out as [-1.6, 2.56] D about their centres.
-BOX_REACH = {"upstream": (1.56, 2.52), "downstream": (1.56, 2.52)}  # D
+# FVM box of each cylinder, ahead of and behind its centre in D, the same for both. On the full
+# span (0.06 m spacing) both come out 4.2 D long, [-1.62, 2.58] and [-1.64, 2.56] D about their
+# centres: the mesher moves each face out to one lattice shared by both domains, of 0.03 m, on
+# which the 5 D between the centres is not a whole number of nodes. The boxes leave a gap of 0.78 D
+# that the particles alone cross. Each holds the recirculation behind its cylinder (1.68 D behind
+# the upstream one, measured on a 9.44 D span over t = 6-15 s); its replacement region, 14.75
+# spacings (0.885 D) inside the box, ends at about 1.68 D = 1.0 L_r (the placement study's X2:
+# lift amplitude -0.6 percentage points against its converged box). The full placement rule,
+# x_fr >= 1.14 L_r, would end the upstream box at 2.8 D and leave 0.6 D. The boxes start 1.6 D
+# ahead of their cylinders, the shortest inflow of the study.
+BOX_REACH = {"upstream": (1.6, 2.56), "downstream": (1.6, 2.56)}  # D
 BOX_SIDE = 2.4  # D, to each side: the wake fluctuation on the side faces stays below 0.2 U
 FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
+# The full span on a GPU of 32 GB or more (DelftBlue): particles and interface cells of 0.06 m, a
+# 0.015 m wall cell (about eight cells across the separating layer) and the FVM step that keeps the
+# wall Courant number, eight per coupling interval of 0.048 s
+FULL_SPAN_CELL_SIZE = 0.06  # m
+FULL_SPAN_WALL_CELL_SIZE = 0.015  # m
+FULL_SPAN_FVM_TIME_STEP = 0.006  # s
+FULL_SPAN_FVM_SUBSTEPS = 8
 FVM_OUTER_CORRECTORS = 2
 FVM_CORES = 4  # per domain
-FULL_SPAN_FVM_CORES = 12  # per domain: the domains are solved one after the other, on the
-# Workstation's 12 cores
+FULL_SPAN_FVM_CORES = 24  # per domain; the domains are solved one after the other
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
 VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
@@ -118,14 +125,26 @@ TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.48  # s
 # Spanwise lines 2 and 4 D behind each cylinder, in a span that holds mode A: its wavelength and
 # that of mode B, and the spanwise correlation
-SPANWISE_LINE_SPACING = 0.04  # m, half the particle spacing
+
+
+def grid(span):
+    """Interface and particle spacing, wall cell, FVM step and FVM steps per interval of ``span``."""
+    if span == SPAN:
+        return CELL_SIZE, WALL_CELL_SIZE, FVM_TIME_STEP, FVM_SUBSTEPS
+    return (
+        FULL_SPAN_CELL_SIZE,
+        FULL_SPAN_WALL_CELL_SIZE,
+        FULL_SPAN_FVM_TIME_STEP,
+        FULL_SPAN_FVM_SUBSTEPS,
+    )
 
 
 def layer_count(span):
     """Number of interface cells across ``span``, which has to be a whole number of them."""
-    n_layers = round(span / CELL_SIZE)
-    if n_layers < 1 or abs(n_layers * CELL_SIZE - span) > 1.0e-9 * span:
-        raise ValueError(f"the span {span:g} m is not a whole number of {CELL_SIZE:g} m cells")
+    cell_size = grid(span)[0]
+    n_layers = round(span / cell_size)
+    if n_layers < 1 or abs(n_layers * cell_size - span) > 1.0e-9 * span:
+        raise ValueError(f"the span {span:g} m is not a whole number of {cell_size:g} m cells")
     return n_layers
 
 
@@ -176,7 +195,8 @@ def build_cylinder(
     span=SPAN,
 ):
     """Return the FVM case and the coupling settings of the cylinder at ``centre`` (x, y) in m."""
-    coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
+    cell_size, wall_cell_size, fvm_time_step, fvm_substeps = grid(span)
+    coupling_time_step = fvm_substeps * fvm_time_step
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     half_span = 0.5 * span
     field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
@@ -190,7 +210,7 @@ def build_cylinder(
         centre_y - BOX_SIDE * DIAMETER,
         centre_y + BOX_SIDE * DIAMETER,
     )
-    inset = TRANSFER_INSET * CELL_SIZE
+    inset = TRANSFER_INSET * cell_size
     transfer_region = (bounds[0] + inset, bounds[1] - inset, bounds[2] + inset, bounds[3] - inset)
 
     # Mesh a slab through the long cylinder, then extrude its section across the span in
@@ -217,14 +237,14 @@ def build_cylinder(
         zmax="zmax",
         coupling=("numericalBoundary",),
     )
-    slab_half_depth = SLAB_HALF_DEPTH_CELLS * CELL_SIZE
+    slab_half_depth = SLAB_HALF_DEPTH_CELLS * cell_size
     slab = msh.CartesianMesher(
         domain=msh.BoxDomain(bounds=(*bounds, -slab_half_depth, slab_half_depth), patches=patches),
         surfaces=(msh.STLSurface(surface, patch="cylinder"),),
-        max_cell_size=CELL_SIZE,
-        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
-        cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("cylinder", WALL_CELL_SIZE),),
+        max_cell_size=cell_size,
+        # The exact lattice is anchored at the finest size; the interface keeps cell_size cells
+        cell_size_anchor=wall_cell_size,
+        patch_refinements=(msh.PatchRefinement("cylinder", wall_cell_size),),
         surface_may_cross_domain_boundary=True,
     )
     mesh = msh.ExtrudedCartesianMesher(
@@ -250,7 +270,7 @@ def build_cylinder(
             (0.0, 0.0, 0.0),
             (0.0, 0.0, 1.0),
             bounds,
-            0.5 * CELL_SIZE,
+            0.5 * cell_size,
             file_name="fvm_slice_z0",
             schedule=fvm.EveryTime(SLICE_INTERVAL),
         ),
@@ -272,7 +292,7 @@ def build_cylinder(
         # A longer span meshes differently: its own stored mesh
         mesh_name=None if span == SPAN else f"{name}_span{span / DIAMETER:g}D",
         numerics=fvm.Numerics(
-            time_step_size=FVM_TIME_STEP,
+            time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
             schemes=fvm.DiscretizationConfig(
                 convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
@@ -316,8 +336,8 @@ def build_cylinder(
     coupling = coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
         transfer_region_bounds=(*transfer_region, -half_span, half_span),
-        blend_start_depth=BLEND_START * CELL_SIZE,
-        blend_end_depth=BLEND_END * CELL_SIZE,
+        blend_start_depth=BLEND_START * cell_size,
+        blend_end_depth=BLEND_END * cell_size,
         max_coupling_iterations=COUPLING_ITERATIONS,
         normal_velocity_tolerance=COUPLING_TOLERANCE,
         normal_gradient_tolerance=COUPLING_TOLERANCE,
@@ -335,13 +355,14 @@ def build_particles(
 ):
     """Return the particle case of the outer wake of both cylinders."""
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
-    coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
+    cell_size, _, fvm_time_step, fvm_substeps = grid(span)
+    coupling_time_step = fvm_substeps * fvm_time_step
     half_span = 0.5 * span
     field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
     layer_count(span)
 
     # Diffusion stages for the particle spacing and time step
-    fourier_number = kinematic_viscosity * coupling_time_step / CELL_SIZE**2
+    fourier_number = kinematic_viscosity * coupling_time_step / cell_size**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
     profiles = vpm.EveryTime(PROFILE_INTERVAL)
     spanwise_lines = ()
@@ -350,7 +371,7 @@ def build_particles(
             vpm.LineSampler(
                 (centre[0] + distance, centre[1], -half_span),
                 (centre[0] + distance, centre[1], half_span),
-                spacing=SPANWISE_LINE_SPACING,
+                spacing=0.5 * cell_size,
                 include_derivatives=True,
                 file_name=f"{name}_spanwise_x{distance:g}D",
                 schedule=profiles,
@@ -372,11 +393,11 @@ def build_particles(
                 vpm.FMMInduction(), z_min=-half_span, z_max=half_span
             ),
             viscous=vpm.ViscousConfig.gbd(
-                particle_spacing=CELL_SIZE,
+                particle_spacing=cell_size,
                 padding=max(5.0, diffusion_stages + 1.0),
                 kinematic_viscosity=kinematic_viscosity,
                 threshold_mode="absolute",
-                threshold=VORTICITY_FLOOR * CELL_SIZE**3,
+                threshold=VORTICITY_FLOOR * cell_size**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
                 # Remeshing leaves a divergent part in the lattice vorticity, which stretching
                 # amplifies in the three-dimensional wake: without the projection the
