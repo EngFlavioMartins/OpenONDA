@@ -43,6 +43,22 @@ M4_SUPPORT_SPACINGS = 2.0
 """Particle spacings beyond its remeshing region that a transfer may change: the M4' support."""
 
 
+def _rotate_tensors_to_body(tensors: np.ndarray, rotation: np.ndarray) -> np.ndarray:
+    """``rotation.T @ tensors[n] @ rotation`` for every tensor of shape ``(n, 3, 3)``.
+
+    The stacked product ``rotation.T @ tensors @ rotation`` calls one 3 x 3 matrix
+    product per tensor: 18 s for the 1.3 M cells of the rotor (case 07). The same two
+    products as two flat ``(3 n, 3) @ (3, 3)`` products take 0.5 s and, on the
+    Workstation's BLAS, give the same bits.
+    """
+    tensors = np.asarray(tensors, dtype=np.float64)
+    rotation = np.asarray(rotation, dtype=np.float64)
+    n = len(tensors)
+    # (R^T G)^T = G^T R, row by row
+    left = (tensors.transpose(0, 2, 1).reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
+    left = np.ascontiguousarray(left.transpose(0, 2, 1))
+    return (left.reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
+
 class CoupledDomain:
     """One FVM domain of a coupled run: its solver, frame, transfer and boundary data.
 
@@ -262,8 +278,7 @@ class CoupledDomain:
             # of a translating mesh are then at rest.
             velocity = frame.vectors_to_body(velocity - frame.mesh_velocity(self.fvm_solver.time))
             if frame.rotates:
-                rotation = frame.rotation()
-                gradient = rotation.T @ gradient @ rotation
+                gradient = _rotate_tensors_to_body(gradient, frame.rotation())
         gather_seconds = time.perf_counter() - started
         transfer_result = None
         with collective_phase(self._comm, "vorticity transfer"):
