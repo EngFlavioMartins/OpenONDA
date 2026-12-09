@@ -61,12 +61,15 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 CELL_SIZE = 0.08  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.02  # m, two octree levels finer, about six cells across the separating layer
 SLAB_HALF_DEPTH_CELLS = 6  # half depth of the meshing slab [cells]
-# FVM box of each cylinder, ahead of and behind its centre in D, by the interface-placement rule of
-# case 01 (docs/coupling.md): the replacement region, 14.75 spacings (1.18 D) inside the box, ends
-# behind the upstream cylinder at 2.02 D, past 1.14 recirculation lengths, and the boxes stay
-# 0.2 D apart; the downstream box starts 1.6 D ahead of its cylinder, the shortest inflow of the
-# study, and ends 3.6 D behind it
-BOX_REACH = {"upstream": (2.0, 3.2), "downstream": (1.6, 3.6)}  # D
+# FVM box of each cylinder, ahead of and behind its centre in D. The boxes leave a gap of 0.92 D
+# that the particles alone cross. The upstream box holds the whole recirculation (1.68 D, measured
+# on the full span over t = 6-15 s); its replacement region, 14.75 spacings (1.18 D) inside the
+# box, ends at 1.3 D = 0.77 L_r, the shortest box of the interface-placement study (X1: drag
+# +1.3 %, lift -0.8 % against its converged box). The full placement rule, x_fr >= 1.14 L_r, would
+# end the box at 3.1 D, against the downstream box at this spacing. The downstream box starts
+# 1.6 D ahead of its cylinder, the shortest inflow of the study. The mesher moves each face out to
+# its lattice: the boxes come out as [-2.0, 2.48] and [-1.6, 3.68] D about their centres.
+BOX_REACH = {"upstream": (2.0, 2.44), "downstream": (1.56, 3.6)}  # D
 BOX_SIDE = 2.4  # D, to each side: the wake fluctuation on the side faces stays below 0.2 U
 FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
