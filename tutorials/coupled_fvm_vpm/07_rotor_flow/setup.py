@@ -108,7 +108,9 @@ FVM_CLOSURES = {
     "smagorinsky": fvm.TurbulenceConfig.smagorinsky,
     "dns": fvm.TurbulenceConfig.dns,
 }
-FVM_CLOSURE = "equilibrium_smagorinsky"
+# WALE is the default: in the spin-up tests of 10 Dec it held C_T 0.61 and 58 W at t = 0.07 s,
+# against 0.55 and -12 W with equilibrium Smagorinsky, and its wall eddy viscosity is about zero
+FVM_CLOSURE = "wale"
 OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the pre-run is too slow
 
 # Output, whole multiples of the coupling interval
