@@ -11,7 +11,7 @@ import numpy as np
 from openonda.core.parallel import collective_phase
 from openonda.fvm.io.backup import capture_restart_state, restore_restart_state
 
-from .boundary import reference_speed
+from .boundary import face_side_rms, reference_speed
 from .reporting import domain_records
 from .vorticity_transfer import _particle_state_snapshot, _restore_particle_state
 
@@ -38,7 +38,8 @@ class CouplingIterationRow(TypedDict, total=False):
     normal_gradient_residual: float
     scaled_residual: float
     converged: bool
-    domains: dict[str, dict[str, float | bool]]
+    scaled_residual_by_side: dict[str, float]
+    domains: dict[str, dict[str, object]]
 
 
 def _read_boundary_data(coupler, *, old=False, velocity=None) -> BoundaryData:
@@ -112,11 +113,17 @@ def _residual_row(domain, updated: BoundaryData, estimate: BoundaryData, toleran
     gradient = float(
         np.sqrt(np.average(np.sum((updated[2] - estimate[2]) ** 2, axis=1), weights=face_area))
     )
+    # The same residual on each face side, scaled by the tolerances, to show where it sits
+    scaled_change = np.maximum(
+        np.abs(updated[1] - estimate[1]) / tolerance[0],
+        np.sqrt(np.sum((updated[2] - estimate[2]) ** 2, axis=1)) / tolerance[1],
+    )
     return {
         "normal_velocity_residual": normal,
         "normal_gradient_residual": gradient,
         "scaled_residual": max(normal / tolerance[0], gradient / tolerance[1]),
         "converged": bool(normal <= tolerance[0] and gradient <= tolerance[1]),
+        "scaled_residual_by_side": face_side_rms(domain._face_geometry[1], scaled_change),
     }
 
 
