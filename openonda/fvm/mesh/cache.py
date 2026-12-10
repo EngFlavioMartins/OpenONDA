@@ -1,6 +1,10 @@
 """Specification-based reuse at the native FVM mesh construction boundary.
 
-A stored mesh is reused when its key matches: the digest of the mesher's
+A stored mesh is never rebuilt behind the user's back: it is reused when it was
+built from the same mesher specification, whatever solver or library versions
+built it, and a run whose specification differs from the stored mesh stops and
+asks for a rebuild. ``OPENONDA_REMESH=1`` in the environment rebuilds the mesh.
+A stored mesh carries two keys. The full key is the digest of the mesher's
 specification (sizes, domain, refinements and the hash of every surface file),
 of the source files that build the mesh, and of the versions of the libraries
 whose arithmetic enters it. The source files are the Cartesian mesher
@@ -16,6 +20,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import TypeGuard
 from zipfile import BadZipFile
@@ -124,22 +129,65 @@ def meshing_input_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str
     return digest.hexdigest()
 
 
+REMESH_VARIABLE = "OPENONDA_REMESH"
+
+
+class StoredMeshMismatchError(RuntimeError):
+    """A stored mesh was built from another mesher specification; a rebuild must be asked for."""
+
+
+def meshing_specification_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str:
+    """Hash the mesher specification alone: sizes, domain, refinements and surface contents."""
+    if not can_reuse_mesh(mesher):
+        raise TypeError(
+            "Mesh specification hash requires native meshing implementations and inputs"
+        )
+    return hashlib.sha256(
+        b"meshing-specification-v1"
+        + json.dumps(_specification(mesher), sort_keys=True, allow_nan=False).encode()
+    ).hexdigest()
+
+
+def remesh_requested() -> bool:
+    """Whether ``OPENONDA_REMESH`` asks to rebuild stored meshes."""
+    return os.environ.get(REMESH_VARIABLE, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def build_or_load_cached_mesh(
     mesher: CartesianMesher | ExtrudedCartesianMesher, path: Path
 ) -> tuple[MeshData, bool]:
-    """Reuse matching native input; let the factory save generated meshes.
+    """Reuse the stored mesh; build one only when none is stored or a rebuild is asked for.
 
-    Returns the mesh and whether it was loaded from ``path``, where it is already stored.
+    A stored mesh is reused when its full key matches, or when its specification key
+    matches although the solver or library versions that built it differ. A stored mesh
+    of another specification, or one too old to carry a specification key whose full key
+    differs, stops the run with :class:`StoredMeshMismatchError`. ``OPENONDA_REMESH=1``
+    rebuilds it. Returns the mesh and whether it was loaded from ``path``.
     """
     input_hash = meshing_input_hash(mesher)
-    if path.is_file():
+    specification_hash = meshing_specification_hash(mesher)
+    if path.is_file() and not remesh_requested():
         try:
             mesh = load_native_mesh(path)
         except (OSError, ValueError, KeyError, TypeError, EOFError, BadZipFile):
             mesh = None
-        if mesh is not None and mesh.get("meshing_input_hash") == input_hash:
-            mesh_event("mesh cache hit", path=path.resolve(), cells=mesh["n_cells"])
-            return mesh, True
+        if mesh is not None:
+            if mesh.get("meshing_input_hash") == input_hash:
+                mesh_event("mesh cache hit", path=path.resolve(), cells=mesh["n_cells"])
+                return mesh, True
+            if mesh.get("meshing_specification_hash") == specification_hash:
+                mesh_event(
+                    "mesh cache hit, built by another solver or library version",
+                    path=path.resolve(),
+                    cells=mesh["n_cells"],
+                )
+                return mesh, True
+            raise StoredMeshMismatchError(
+                f"The stored mesh {path} was built from another mesher specification, or by a "
+                f"solver too old to record one. Set {REMESH_VARIABLE}=1 to rebuild it, or move "
+                "it away."
+            )
     mesh = mesher.build()
     mesh["meshing_input_hash"] = input_hash
+    mesh["meshing_specification_hash"] = specification_hash
     return mesh, False
