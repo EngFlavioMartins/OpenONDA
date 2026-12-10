@@ -194,7 +194,7 @@ def build_case(
     end_time=END_TIME,
     compute_device="auto",
     coarse=0,
-    projection=False,
+    projection=True,
     pre_run=False,
     cores=FVM_CORES,
     outer_correctors=OUTER_CORRECTORS,
@@ -365,8 +365,9 @@ def build_case(
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * h**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
-                # Off by default: the free-space projection runs on the host every interval
-                # (README, risks); --solenoidal-projection turns it on
+                # On: without it the 3-revolution spin-up test of 10 Dec ran away at the lattice
+                # scale behind the FVM box from t = 0.06 s (README, solenoidal projection);
+                # --no-solenoidal-projection turns it off
                 solenoidal_projection=projection,
             ),
             # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
@@ -484,7 +485,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--coarse", type=int, default=0,
                         help="coarsen cells, particles and steps by 2^N, into solution/coarseN/")
-    parser.add_argument("--solenoidal-projection", action="store_true",
+    parser.add_argument("--solenoidal-projection", action=argparse.BooleanOptionalAction, default=True,
                         help="project the diffusion lattice onto its divergence-free part every interval")
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument("--outer-correctors", type=int, default=OUTER_CORRECTORS,
