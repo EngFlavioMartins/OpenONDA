@@ -85,6 +85,10 @@ FVM_TIME_STEP = 4.0e-5  # s, 1,170 per revolution
 FVM_SUBSTEPS = 2
 COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 8e-5 s, 585 per revolution
 SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
+# A spin-up shorter than the wake build-up (about D/U = 0.09 s) brings the blades to full speed
+# with little induction: at t = 0.05 s the first runs had a = 0.07 at the disc against about 0.3
+# at the operating point, so the blades met the flow several degrees steeper and stalled.
+# ``--spin-up-revolutions`` lengthens the spin-up for a test
 # End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
 # 2018, x/D = 6), at about 0.76 s (spin-up plus a wake speed of 0.75 U); the statistics window
 # runs from 0.85 s to 1.25 s, 8.5 revolutions or 4.5 D/U (the analysis takes the whole
@@ -184,6 +188,7 @@ def build_case(
     outer_correctors=OUTER_CORRECTORS,
     fvm_closure=FVM_CLOSURE,
     tag=None,
+    spin_up=SPIN_UP,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
@@ -224,7 +229,7 @@ def build_case(
         patch_refinements=tuple(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
     )
     rotor_motion = fvm.RotatingMotion(
-        angular_speed=-ANGULAR_VELOCITY, rotation_axis=(1.0, 0.0, 0.0), acceleration_time=SPIN_UP
+        angular_speed=-ANGULAR_VELOCITY, rotation_axis=(1.0, 0.0, 0.0), acceleration_time=spin_up
     )
 
     flow = fvm.FVMCase(
@@ -472,6 +477,8 @@ if __name__ == "__main__":
                         help=f"PIMPLE outer passes per FVM step, default {OUTER_CORRECTORS}")
     parser.add_argument("--fvm-closure", default=FVM_CLOSURE, choices=sorted(FVM_CLOSURES),
                         help=f"FVM subgrid closure, default {FVM_CLOSURE}")
+    parser.add_argument("--spin-up-revolutions", type=float, default=SPIN_UP / REVOLUTION,
+                        help=f"sin^2 spin-up length in revolutions, default {SPIN_UP / REVOLUTION:g}")
     parser.add_argument("--tag", default=None,
                         help="write into solution/<tag>/ and samples/<tag>/, for test variants")
     parser.add_argument("--check", action="store_true",
@@ -495,6 +502,7 @@ if __name__ == "__main__":
         arguments.outer_correctors,
         arguments.fvm_closure,
         arguments.tag,
+        arguments.spin_up_revolutions * REVOLUTION,
     )
     if arguments.mesh_only:
         from assets.premesh import build_and_store
