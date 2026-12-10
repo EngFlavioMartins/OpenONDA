@@ -14,6 +14,8 @@ span of Verma and De and writes to ``span_9.6D/``.
 
 import argparse
 import math
+import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -152,8 +154,7 @@ def cylinder_surface(span):
             line = f"      vertex {x:.12e} {y:.12e} {z * stretch:.12e}"
         lines.append(line)
     path = CASE_DIR / f"assets/cylinder_span{span / DIAMETER:g}D.stl"
-    write_text_atomic(path, "\n".join(lines) + "\n")
-    return path
+    return write_shared_text(path, "\n".join(lines) + "\n")
 
 
 def structure(span, reduced_velocity=REDUCED_VELOCITY, mass_ratio=MASS_RATIO):
@@ -166,6 +167,43 @@ def structure(span, reduced_velocity=REDUCED_VELOCITY, mass_ratio=MASS_RATIO):
     stiffness = (2.0 * math.pi * natural_frequency) ** 2 * mass
     damping = 2.0 * DAMPING_RATIO * math.sqrt(stiffness * mass)
     return mass, stiffness, damping
+
+
+def write_shared_text(path, text):
+    """Write ``text`` to ``path`` from the first MPI rank only, and only when it differs.
+
+    Every MPI rank of a run executes setup.py. Replacing the same file from all ranks raced on a
+    parallel file system (a rank read the STL mid-replace), so only the first rank writes; the
+    others wait for the file to hold the same text.
+    """
+    path = Path(path)
+    if _read_text(path) == text:
+        return path
+    if _mpi_rank() == 0:
+        write_text_atomic(path, text)
+        return path
+    deadline = time.monotonic() + 300.0
+    while time.monotonic() < deadline:
+        if _read_text(path) == text:
+            return path
+        time.sleep(0.5)
+    raise RuntimeError(f"{path} was not written by rank 0 within 300 s")
+
+
+def _read_text(path):
+    try:
+        return path.read_text()
+    except (FileNotFoundError, OSError, UnicodeDecodeError):
+        return None
+
+
+def _mpi_rank():
+    """Rank of this process from the launcher's environment (Open MPI, MPICH/PMI, Slurm), 0 if none."""
+    for name in ("OMPI_COMM_WORLD_RANK", "PMI_RANK", "PMIX_RANK", "SLURM_PROCID"):
+        value = os.environ.get(name)
+        if value is not None and value.strip().isdigit():
+            return int(value)
+    return 0
 
 
 def initial_velocity(position, span=SPAN):
