@@ -111,8 +111,11 @@ def _without_coupling_tolerances(configuration: dict) -> dict:
     result = {**configuration, "domains": {}}
     for name, settings in configuration.get("domains", {}).items():
         settings = dict(settings)
-        settings.pop("normal_velocity_tolerance", None)
-        settings.pop("normal_gradient_tolerance", None)
+        if isinstance(settings.get("coupler"), dict):
+            coupler_settings = dict(settings["coupler"])
+            coupler_settings.pop("normal_velocity_tolerance", None)
+            coupler_settings.pop("normal_gradient_tolerance", None)
+            settings["coupler"] = coupler_settings
         result["domains"][name] = settings
     return result
 
