@@ -203,8 +203,9 @@ The default `TurbulenceConfig.dns()` sets $\nu_t=0$, which the laminar tutorials
 | --- | --- |
 | `smagorinsky()` | $\nu_t=(C_s\Delta)^2\lvert S\rvert$, $C_s=0.17$ |
 | `equilibrium_smagorinsky()` | Subgrid energy in local equilibrium, $C_k=0.094$, $C_e=1.048$ |
+| `wale()` | $\nu_t=(C_w\Delta)^2\,(S^d_{ij}S^d_{ij})^{3/2}/\big[(S_{ij}S_{ij})^{5/2}+(S^d_{ij}S^d_{ij})^{5/4}\big]$, $C_w=0.325$ (Nicoud and Ducros 1999) |
 
-Here $\lvert S\rvert=\sqrt{2S_{ij}S_{ij}}$ and $\Delta=V^{1/3}$. Both models need a three-dimensional mesh; a mesh with `empty` patches is rejected. Neither has a wall treatment (no van Driest damping, no wall model): next to a wall $\nu_t$ follows the resolved strain of the wall-adjacent cell, so it stays finite where the viscous sublayer is resolved. Refining the mesh changes both the resolved scales and the modelled viscosity. The [cube cases](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) use equilibrium Smagorinsky.
+Here $\lvert S\rvert=\sqrt{2S_{ij}S_{ij}}$, $\Delta=V^{1/3}$, and $S^d_{ij}=\tfrac12(g^2_{ij}+g^2_{ji})-\tfrac13\delta_{ij}g^2_{kk}$ is the traceless symmetric part of the squared velocity gradient $g$. All three models need a three-dimensional mesh; a mesh with `empty` patches is rejected. The Smagorinsky models have no wall treatment (no van Driest damping, no wall model): next to a wall $\nu_t$ follows the resolved strain of the wall-adjacent cell, so it stays finite where the viscous sublayer is resolved. $S^d$ vanishes in pure shear, so the WALE $\nu_t$ falls as the cube of the wall distance without damping; it does not vanish in a solid-body rotation ($\nu_t=(C_w\Delta)^2(2/3)^{1/4}\Omega$). $C_w=0.325$ is OpenFOAM's default; Nicoud and Ducros calibrate 0.55–0.60 on decaying isotropic turbulence. `python -m openonda.fvm.turbulence._check_wale` checks these properties. Refining the mesh changes both the resolved scales and the modelled viscosity. The [cube cases](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) use equilibrium Smagorinsky.
 
 ## Observations
 

@@ -121,7 +121,7 @@ class FVMConfiguration:
             "transport": asdict(numerics.transport),
             "schemes": asdict(numerics.schemes),
             "pimple": asdict(numerics.pimple),
-            "turbulence": asdict(numerics.turbulence),
+            "turbulence": _turbulence_digest(numerics.turbulence),
             "start_time": self.run.start_time,
             "boundaries": [asdict(boundary) for boundary in self.boundaries],
             "velocity_boundaries": [asdict(item) for item in self.velocity_boundaries],
@@ -129,3 +129,12 @@ class FVMConfiguration:
                 None if self.mesh_motion is None else mesh_motion_to_dict(self.mesh_motion)
             ),
         }
+
+
+def _turbulence_digest(turbulence) -> dict:
+    """The turbulence settings of the digest: ``wale_coefficient`` only for WALE, so
+    that the backups of the other models written before WALE existed still match."""
+    values = asdict(turbulence)
+    if values.get("model") != "wale":
+        values.pop("wale_coefficient", None)
+    return values
