@@ -278,17 +278,21 @@ def write_blade_stl(path, azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1
     lines.append(f"endsolid {name}")
     text = "\n".join(lines) + "\n"
     path = Path(path)
-    # Every MPI rank of a run executes setup.py. Replacing the same file from all ranks raced on a
-    # parallel file system (a rank read the STL mid-replace), so only the first rank writes, and
-    # only when the content differs; the others wait for the file to hold the same text.
-    if _read_text(path) == text:
+    # An existing STL is kept: its last printed digits differ between machines (floating-point
+    # round-off), and rewriting it would change the mesh-cache hash and remesh. OPENONDA_REMESH=1
+    # rewrites it. Every MPI rank of a run executes setup.py, and replacing the same file from all
+    # ranks raced on a parallel file system, so only the first rank writes; the others wait for it.
+    remesh = os.environ.get("OPENONDA_REMESH", "").strip() not in ("", "0")
+    existing = _read_text(path)
+    if existing is not None and (existing == text or not remesh):
         return path
     if _mpi_rank() == 0:
         write_text_atomic(path, text)
         return path
     deadline = time.monotonic() + 300.0
     while time.monotonic() < deadline:
-        if _read_text(path) == text:
+        current = _read_text(path)
+        if current == text or (current is not None and not remesh and current.endswith("endsolid " + name + "\n")):
             return path
         time.sleep(0.5)
     raise RuntimeError(f"{path} was not written by rank 0 within 300 s")
