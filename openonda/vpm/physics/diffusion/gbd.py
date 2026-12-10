@@ -579,10 +579,12 @@ def gbd_diffusion(
                 except GBDMomentCorrectionError as error:
                     # A geometrically complete basis can still misrepresent a
                     # small fluid component that lost most of its nodes. Keep that
-                    # component's diffused field; never relax the moment or
-                    # correction-fraction limits.
+                    # component above the regeneration threshold, its weaker nodes'
+                    # strength moved onto the nearest kept node; never relax the
+                    # moment or correction-fraction limits.
                     for failed_label in error.correction_labels:
                         ix, iy, iz, added = retain_diffused_component(
+                            grid_np,
                             vortex_strength_magnitude,
                             ix,
                             iy,
@@ -590,6 +592,7 @@ def gbd_diffusion(
                             cap,
                             active_correction_labels,
                             failed_label,
+                            regenerated.threshold,
                         )
                         support_augmented_node_count += added
                         correction_diagnostics.update(

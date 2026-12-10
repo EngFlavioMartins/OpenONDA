@@ -81,6 +81,7 @@ class RegeneratedNodes:
     group_winner_grid: np.ndarray
     eddy_viscosity_grid: np.ndarray
     capacity: int
+    threshold: float = 0.0
 
 
 _REGENERATION_TITLES = {
@@ -419,6 +420,7 @@ def select_regenerated_nodes(
         group_winner_grid=group_winner_grid,
         eddy_viscosity_grid=eddy_viscosity_grid,
         capacity=capacity,
+        threshold=float(threshold),
     )
 
 

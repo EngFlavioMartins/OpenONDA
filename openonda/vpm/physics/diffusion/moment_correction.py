@@ -724,6 +724,7 @@ def augment_moment_correction_support(
 
 
 def retain_diffused_component(
+    grid_np: np.ndarray,
     magnitude: np.ndarray,
     ix: np.ndarray,
     iy: np.ndarray,
@@ -731,27 +732,58 @@ def retain_diffused_component(
     cap: int,
     labels: np.ndarray | None,
     correction_label: int | None,
+    threshold: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Keep the diffused field of a component whose moment correction is too large.
+    """Keep a component whose moment correction is too large, without its sub-threshold fringe.
 
-    A rank-complete retained basis can still need an excessive strength correction
-    when a small disconnected component loses much of its local strength.
-    Retaining that component's diffused nodes preserves its field
-    and all moments without moving any strength across component boundaries.
-    Capacity remains a hard limit; no retained winner is replaced.
+    A rank-complete retained basis can still need an excessive strength correction when a
+    small disconnected component loses much of its local strength. The component keeps its
+    nodes at or above the regeneration ``threshold`` (its strongest node when none reaches
+    it), and every weaker node of the component adds its vortex strength to the nearest
+    kept node of the same component and is cleared. The component's total strength is kept
+    exactly; its higher moments change by at most the cleared strength times the distance
+    to the node that took it. Keeping every nonzero diffused node instead let a fringe of
+    near-zero nodes grow by one lattice shell per step, each step failing the correction
+    again (a rotor run gained thousands of empty particles per step ahead of its wake).
+    ``grid_np`` and ``magnitude`` are updated in place. Capacity remains a hard limit.
     """
-    diffused_mask = magnitude > 0.0
+    component = magnitude > 0.0
     if correction_label is not None:
         if labels is None:
             raise RuntimeError(
                 "GBD retention of a diffused component requires its correction labels"
             )
-        diffused_mask &= labels == correction_label
-    diffused_mask[ix, iy, iz] = False
-    added_ix, added_iy, added_iz = np.where(diffused_mask)
-    added_count = len(added_ix)
-    if added_count == 0:
+        component &= labels == correction_label
+    retained = np.zeros(magnitude.shape, dtype=bool)
+    retained[ix, iy, iz] = True
+    keep = component & (retained | (magnitude >= threshold))
+    if not keep.any():
+        strongest = np.unravel_index(
+            int(np.argmax(np.where(component, magnitude, -1.0))), magnitude.shape
+        )
+        keep[strongest] = True
+    cleared = component & ~keep
+    if not cleared.any():
         raise RuntimeError("GBD moment correction has no additional diffused nodes to retain")
+    kept_index = np.argwhere(keep)
+    cleared_index = np.argwhere(cleared)
+    from scipy.spatial import cKDTree
+
+    _, nearest = cKDTree(kept_index).query(cleared_index)
+    target = kept_index[nearest]
+    np.add.at(
+        grid_np,
+        (target[:, 0], target[:, 1], target[:, 2]),
+        grid_np[cleared_index[:, 0], cleared_index[:, 1], cleared_index[:, 2]],
+    )
+    grid_np[cleared] = 0.0
+    magnitude[cleared] = 0.0
+    touched = np.unique(target, axis=0)
+    magnitude[touched[:, 0], touched[:, 1], touched[:, 2]] = np.linalg.norm(
+        grid_np[touched[:, 0], touched[:, 1], touched[:, 2]], axis=-1
+    )
+    added_ix, added_iy, added_iz = np.where(keep & ~retained)
+    added_count = len(added_ix)
     required = len(ix) + added_count
     if required > cap:
         scope = "the complete cloud" if correction_label is None else f"group {correction_label}"
