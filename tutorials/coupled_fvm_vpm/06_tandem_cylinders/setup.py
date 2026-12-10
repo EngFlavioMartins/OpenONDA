@@ -76,15 +76,15 @@ BOX_SIDE = 2.4  # D, to each side: the wake fluctuation on the side faces stays 
 FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
 # The full span on a GPU of 32 GB or more (DelftBlue): particles and interface cells of 0.06 m, a
-# 0.015 m wall cell (about eight cells across the separating layer) and the FVM step that keeps the
-# wall Courant number, eight per coupling interval of 0.048 s
+# 0.015 m wall cell (about eight cells across the separating layer) and the FVM step of the short
+# span, six per coupling interval of 0.048 s: a wall Courant number of about 0.8, as case 04's
 FULL_SPAN_CELL_SIZE = 0.06  # m
 FULL_SPAN_WALL_CELL_SIZE = 0.015  # m
-FULL_SPAN_FVM_TIME_STEP = 0.006  # s
-FULL_SPAN_FVM_SUBSTEPS = 8
+FULL_SPAN_FVM_TIME_STEP = 0.008  # s
+FULL_SPAN_FVM_SUBSTEPS = 6
 FVM_OUTER_CORRECTORS = 2
 FVM_CORES = 4  # per domain
-FULL_SPAN_FVM_CORES = 24  # per domain; the domains are solved one after the other
+FULL_SPAN_FVM_CORES = 48  # per domain; the domains are solved one after the other
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
 VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
