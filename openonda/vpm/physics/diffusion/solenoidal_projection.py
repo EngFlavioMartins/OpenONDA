@@ -25,8 +25,8 @@ nodes with the axial parity of the images as for the spectral cusp, without padd
 Next to walls the solid nodes hold no vorticity, so the correction leaves them empty; the field
 it projects ends at the wall, as the regenerated particles do.
 
-GBD holds the lattice on the host, so the transform runs there with SciPy, on the cores the
-process may use. On those lattices one projection takes 0.7 s at t = 1 and 3.3 s at t = 12 on
+GBD holds the lattice on the host. The transform runs on the GPU with CuPy where it works,
+and otherwise with SciPy on the cores the process may use. On those lattices one projection takes 0.7 s at t = 1 and 3.3 s at t = 12 on
 two cores, and no GPU memory.
 """
 
@@ -57,20 +57,78 @@ class SolenoidalProjectionStatistics:
         return {"solenoidal_projection_longitudinal_fraction": self.longitudinal_fraction}
 
 
+def _usable_cupy():
+    """CuPy when it can run an FFT on a GPU here, else ``None``; OPENONDA_PROJECTION_DEVICE=cpu keeps it off."""
+    if os.environ.get("OPENONDA_PROJECTION_DEVICE", "").strip().lower() == "cpu":
+        return None
+    try:
+        import cupy
+        import cupyx.scipy.fft  # noqa: F401
+
+        if cupy.cuda.runtime.getDeviceCount() < 1:
+            return None
+        cupy.fft.rfft(cupy.zeros(8, dtype=cupy.float32))
+        return cupy
+    except Exception:
+        return None
+
+
 class SolenoidalLatticeProjection:
     """Project a GBD vorticity lattice of spacing ``h`` onto its divergence-free part."""
 
     def __init__(self) -> None:
         self.workers = len(os.sched_getaffinity(0))
         self.statistics = SolenoidalProjectionStatistics()
+        self._cupy = _usable_cupy()
 
     def report_rows(self) -> list[tuple[str, str]]:
-        return [
-            (
-                "solenoidal projection",
-                f"lattice Helmholtz projection, SciPy FFT on {self.workers} cores",
+        where = "CuPy FFT on the GPU" if self._cupy else f"SciPy FFT on {self.workers} cores"
+        return [("solenoidal projection", f"lattice Helmholtz projection, {where}")]
+
+    def _transform(self, values: np.ndarray, shape: tuple[int, int, int], h: float):
+        """Project ``values`` spectrally; return the projected lattice and the removed share.
+
+        On the GPU when CuPy works there, else on the host; a GPU without room falls back.
+        """
+        if self._cupy is not None:
+            try:
+                return self._project(self._cupy, values, shape, h)
+            except self._cupy.cuda.memory.OutOfMemoryError:
+                self._cupy.get_default_memory_pool().free_all_blocks()
+        return self._project(None, values, shape, h)
+
+    def _project(self, cp, values: np.ndarray, shape: tuple[int, int, int], h: float):
+        xp = np if cp is None else cp
+        if cp is None:
+            spectrum = scipy_fft.rfftn(
+                values.astype(np.float32, copy=False), s=shape, axes=(0, 1, 2), workers=self.workers
             )
-        ]
+        else:
+            import cupyx.scipy.fft as cupy_fft
+
+            spectrum = cupy_fft.rfftn(cp.asarray(values, dtype=cp.float32), s=shape, axes=(0, 1, 2))
+        kx, ky, kz = (xp.asarray(k) for k in self._wavenumbers(shape, h))
+        k2 = kx * kx + ky * ky + kz * kz
+        k2[0, 0, 0] = 1.0  # k . w_hat vanishes at k = 0: the total vorticity is kept
+        divergence = (kx * spectrum[..., 0] + ky * spectrum[..., 1] + kz * spectrum[..., 2]) / k2
+        # The half spectrum stores the modes 0 < k_z < Nyquist once for two
+        weight = xp.full(shape[2] // 2 + 1, 2.0, dtype=xp.float32)
+        weight[0] = 1.0
+        if shape[2] % 2 == 0:
+            weight[-1] = 1.0
+        total = float(xp.sum(xp.sum(xp.abs(spectrum) ** 2, axis=-1) * weight))
+        removed = float(xp.sum(xp.abs(divergence) ** 2 * k2 * weight))
+        spectrum[..., 0] -= kx * divergence
+        spectrum[..., 1] -= ky * divergence
+        spectrum[..., 2] -= kz * divergence
+        if cp is None:
+            projected = scipy_fft.irfftn(spectrum, s=shape, axes=(0, 1, 2), workers=self.workers)
+        else:
+            import cupyx.scipy.fft as cupy_fft
+
+            projected = cp.asnumpy(cupy_fft.irfftn(spectrum, s=shape, axes=(0, 1, 2)))
+            del spectrum, divergence
+        return projected, (removed / total if total > 0.0 else 0.0)
 
     @staticmethod
     def _wavenumbers(shape: tuple[int, int, int], spacing: float):
@@ -132,24 +190,7 @@ class SolenoidalLatticeProjection:
             shape[2] = period
         shape = tuple(shape)
 
-        spectrum = scipy_fft.rfftn(
-            values.astype(np.float32, copy=False), s=shape, axes=(0, 1, 2), workers=self.workers
-        )
-        kx, ky, kz = self._wavenumbers(shape, h)
-        k2 = kx * kx + ky * ky + kz * kz
-        k2[0, 0, 0] = 1.0  # k . w_hat vanishes at k = 0: the total vorticity is kept
-        divergence = (kx * spectrum[..., 0] + ky * spectrum[..., 1] + kz * spectrum[..., 2]) / k2
-        # The half spectrum stores the modes 0 < k_z < Nyquist once for two
-        weight = np.full(shape[2] // 2 + 1, 2.0, dtype=np.float32)
-        weight[0] = 1.0
-        if shape[2] % 2 == 0:
-            weight[-1] = 1.0
-        total = float(np.sum(np.sum(np.abs(spectrum) ** 2, axis=-1) * weight))
-        removed = float(np.sum(np.abs(divergence) ** 2 * k2 * weight))
-        spectrum[..., 0] -= kx * divergence
-        spectrum[..., 1] -= ky * divergence
-        spectrum[..., 2] -= kz * divergence
-        projected = scipy_fft.irfftn(spectrum, s=shape, axes=(0, 1, 2), workers=self.workers)
+        projected, removed_share = self._transform(values, shape, h)
         if slab_bounds is None:
             window = tuple(slice(0, b - a) for a, b in zip(lower, upper, strict=True))
             grid[box] = projected[window] * occupied[box][..., None]
@@ -160,6 +201,6 @@ class SolenoidalLatticeProjection:
             node = np.arange(grid.shape[2])
             grid[box[0], box[1]] = result[:, :, (node - start) % period]
 
-        statistics.longitudinal_fraction = removed / total if total > 0.0 else 0.0
+        statistics.longitudinal_fraction = removed_share
         self.statistics = statistics
         return statistics

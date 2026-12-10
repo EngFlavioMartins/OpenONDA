@@ -237,6 +237,8 @@ VPM_CASE = vpm.VPMCase(
             threshold_mode="absolute",
             threshold=VORTICITY_FLOOR * CELL_SIZE**3,
             core_radius_ratio=CORE_RADIUS_RATIO,
+            # The Paper 1 runs were made without the solenoidal projection, now on by default
+            solenoidal_projection=False,
             # The 20 mm trailing edge is thinner than the 0.04 m lattice: particles at it can
             # have no bounded moment-conserving wall stencil. They keep their strength; the run
             # stops if they carry more than 1 % of the total in one step (first run: t = 0.16 s).

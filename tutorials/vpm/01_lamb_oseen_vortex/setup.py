@@ -96,6 +96,9 @@ def viscous_config(scheme: str, kinematic_viscosity: float, spacing: float) -> v
             threshold=1e-4,
             threshold_mode="budget",
             core_radius_ratio=CORE_RADIUS_RATIO,
+            # The diffusion operator alone, as the other schemes: the finite column is not
+            # divergence-free at its ends
+            solenoidal_projection=False,
         ),
     }[scheme]
 

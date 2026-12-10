@@ -188,6 +188,8 @@ VPM_CASE = vpm.VPMCase(
             threshold_mode="absolute",
             threshold=VORTICITY_FLOOR * CELL_SIZE**3,
             core_radius_ratio=CORE_RADIUS_RATIO,
+            # The Paper 1 runs were made without the solenoidal projection, now on by default
+            solenoidal_projection=False,
         ),
         turbulence=vpm.TurbulenceConfig.equilibrium_smagorinsky(),
         stabilization=vpm.StabilizationConfig.bounded_domain(

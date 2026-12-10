@@ -41,12 +41,15 @@ class ViscousConfig:
     gbd_remeshing_kernel : {'m4_prime', 'lagrange6'}, default='m4_prime'
         Particle-to-grid scatter. The six-point Lagrange option is experimental,
         non-positivity-preserving, and requires at least four padding cells.
-    gbd_solenoidal_projection : bool, default=False
+    gbd_solenoidal_projection : bool or None, default=None
         Project the diffused lattice vorticity onto its divergence-free part before the
         regeneration (an FFT Helmholtz projection on the support of the field). It removes the
         longitudinal part that remeshing an advected particle set leaves, and keeps the induced
         velocity, the kinetic energy and the total vorticity. Between slip planes it
-        transforms one image period; next to walls the solid nodes stay empty.
+        transforms one image period; next to walls the solid nodes stay empty. ``None`` turns
+        it on for grid-based diffusion and off for the other schemes. On by default:
+        without it the divergence of the remeshed field grows under stretching until a
+        three-dimensional wake blows up (cases 04, 05 and the rotor).
     dvh_support_radius_ratio : {3, 4, 5}, default=4
         Compact DVH heat-kernel support radius divided by grid spacing.
     kinematic_viscosity : float or None
@@ -113,7 +116,7 @@ class ViscousConfig:
     gbd_remeshing_kernel: str = "m4_prime"
     """Scatter kernel: ``'m4_prime'`` or the experimental six-point ``'lagrange6'``."""
 
-    gbd_solenoidal_projection: bool = False
+    gbd_solenoidal_projection: bool | None = None
     """Project the diffused GBD lattice onto its divergence-free part before the regeneration."""
 
     gbd_wall_fallback_limit: float = 0.0
@@ -176,6 +179,8 @@ class ViscousConfig:
                 "gbd_remeshing_kernel must be 'm4_prime' or 'lagrange6' "
                 f"(got {self.gbd_remeshing_kernel!r})"
             )
+        if self.gbd_solenoidal_projection is None:
+            object.__setattr__(self, "gbd_solenoidal_projection", self.scheme == "gbd")
         if not isinstance(self.gbd_solenoidal_projection, bool):
             raise TypeError("gbd_solenoidal_projection must be a bool")
         if self.gbd_solenoidal_projection and self.scheme != "gbd":
@@ -318,7 +323,7 @@ class ViscousConfig:
         remeshing_kernel: str = "m4_prime",
         gbd_grid_spacing: float | None = None,
         wall_fallback_limit: float = 0.0,
-        solenoidal_projection: bool = False,
+        solenoidal_projection: bool = True,
     ) -> ViscousConfig:
         """Return Grid-Based Diffusion configuration.
 
