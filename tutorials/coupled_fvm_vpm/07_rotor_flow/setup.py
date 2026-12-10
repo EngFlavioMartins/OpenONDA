@@ -84,18 +84,19 @@ BOX_BOUNDS = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # m
 FVM_TIME_STEP = 4.0e-5  # s, 1,170 per revolution
 FVM_SUBSTEPS = 2
 COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 8e-5 s, 585 per revolution
-SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
+SPIN_UP = 3.0 * REVOLUTION  # s, sin^2 spin-up over three revolutions, 0.14 s
 # A spin-up shorter than the wake build-up (about D/U = 0.09 s) brings the blades to full speed
-# with little induction: at t = 0.05 s the first runs had a = 0.07 at the disc against about 0.3
-# at the operating point, so the blades met the flow several degrees steeper and stalled.
-# ``--spin-up-revolutions`` lengthens the spin-up for a test
+# with little induction: over one revolution the first runs of 10 Dec had a = 0.07-0.10 at the
+# disc at full speed, against about 0.3 at the operating point, so the blades met the flow
+# several degrees steeper and stalled. Three revolutions let the induction build with the speed;
+# ``--spin-up-revolutions`` changes it
 # End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
-# 2018, x/D = 6), at about 0.76 s (spin-up plus a wake speed of 0.75 U); the statistics window
-# runs from 0.85 s to 1.25 s, 8.5 revolutions or 4.5 D/U (the analysis takes the whole
-# revolutions 18-26, 0.843-1.217 s). 26.7 revolutions in all: 15,625 coupling intervals of
-# 31,250 FVM steps (README, cost)
-END_TIME = 1.25  # s
-STATISTICS_START = 0.85  # s
+# 2018, x/D = 6), at about 0.86 s (the longer spin-up plus a wake speed of 0.75 U); the statistics
+# window runs from 0.95 s to 1.35 s, 8.5 revolutions or 4.5 D/U (the analysis takes the whole
+# revolutions 20-28, 0.936-1.311 s). 28.8 revolutions in all: 16,875 coupling intervals of
+# 33,750 FVM steps (README, cost)
+END_TIME = 1.35  # s
+STATISTICS_START = 0.95  # s
 PRE_RUN_INTERVALS = 10
 # FVM subgrid closure. The Smagorinsky models have no wall damping: in the 0.75 mm blade cells
 # (C_s Delta)^2 |S| reaches about 100-170 nu in the wall cells at full speed, which thickens the blade
@@ -122,7 +123,7 @@ FIELD_INTERVAL = 6 * COUPLING_TIME_STEP  # s
 FIELD_FRAMES = 400
 WAKE_LINE_INTERVAL = 6 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 98 per revolution
 WAKE_PLANE_INTERVAL = 25 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
-WAKE_SAMPLE_START = 0.8  # s, interval 10,000
+WAKE_SAMPLE_START = 0.9  # s, interval 11,250
 INTEGRALS_INTERVAL = 12 * COUPLING_TIME_STEP  # s, particle invariants
 BACKUP_INTERVAL = 0.024  # s, every 300 intervals; the coupler keeps every backup
 TRANSFER_DIAGNOSTIC_INTERVALS = 125  # 0.01 s
@@ -194,7 +195,7 @@ def build_case(
     end_time=END_TIME,
     compute_device="auto",
     coarse=0,
-    projection=False,
+    projection=True,
     pre_run=False,
     cores=FVM_CORES,
     outer_correctors=OUTER_CORRECTORS,
@@ -365,8 +366,9 @@ def build_case(
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * h**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
-                # Off by default: the free-space projection runs on the host every interval
-                # (README, risks); --solenoidal-projection turns it on
+                # On: without it the 3-revolution spin-up test of 10 Dec ran away at the lattice
+                # scale behind the FVM box from t = 0.06 s (README, solenoidal projection);
+                # --no-solenoidal-projection turns it off
                 solenoidal_projection=projection,
             ),
             # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
@@ -484,7 +486,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--coarse", type=int, default=0,
                         help="coarsen cells, particles and steps by 2^N, into solution/coarseN/")
-    parser.add_argument("--solenoidal-projection", action="store_true",
+    parser.add_argument("--solenoidal-projection", action=argparse.BooleanOptionalAction, default=True,
                         help="project the diffusion lattice onto its divergence-free part every interval")
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument("--outer-correctors", type=int, default=OUTER_CORRECTORS,
