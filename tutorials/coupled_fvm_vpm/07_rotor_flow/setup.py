@@ -95,9 +95,12 @@ STATISTICS_START = 0.85  # s
 PRE_RUN_INTERVALS = 10
 # FVM subgrid closure. The Smagorinsky models have no wall damping: in the 0.75 mm blade cells
 # (C_s Delta)^2 |S| reaches about 100-170 nu in the wall cells at full speed, which thickens the blade
-# boundary layer; ``--fvm-closure dns`` switches the FVM closure off for comparison
+# boundary layer; ``--fvm-closure dns`` switches the FVM closure off for comparison. WALE
+# (Nicoud and Ducros 1999, C_w = 0.325) vanishes in pure shear, so its eddy viscosity falls as the
+# cube of the wall distance without damping: ``--fvm-closure wale``
 FVM_CLOSURES = {
     "equilibrium_smagorinsky": fvm.TurbulenceConfig.equilibrium_smagorinsky,
+    "wale": fvm.TurbulenceConfig.wale,
     "smagorinsky": fvm.TurbulenceConfig.smagorinsky,
     "dns": fvm.TurbulenceConfig.dns,
 }

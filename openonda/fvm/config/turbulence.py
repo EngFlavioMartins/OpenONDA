@@ -7,7 +7,7 @@ from typing import Literal
 
 from ._validation import choice, finite_real
 
-TURBULENCE_MODELS = frozenset({"dns", "equilibrium_smagorinsky", "smagorinsky"})
+TURBULENCE_MODELS = frozenset({"dns", "equilibrium_smagorinsky", "smagorinsky", "wale"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,9 +16,9 @@ class TurbulenceConfig:
 
     Parameters
     ----------
-    model : {'dns', 'smagorinsky', 'equilibrium_smagorinsky'}, default='dns'
-        ``dns`` applies no subgrid closure. The Smagorinsky models add a
-        cell-centred eddy viscosity ``nu_t`` in m²/s, and the momentum
+    model : {'dns', 'smagorinsky', 'equilibrium_smagorinsky', 'wale'}, default='dns'
+        ``dns`` applies no subgrid closure. The Smagorinsky and WALE models add
+        a cell-centred eddy viscosity ``nu_t`` in m²/s, and the momentum
         equation uses ``nu + nu_t``.
     smagorinsky_coefficient : float, default=0.17
         Non-negative Smagorinsky coefficient ``C_s``.
@@ -26,15 +26,19 @@ class TurbulenceConfig:
         Non-negative equilibrium coefficient ``C_k``.
     subgrid_dissipation_coefficient : float, default=1.048
         Positive equilibrium dissipation coefficient ``C_e``.
+    wale_coefficient : float, default=0.325
+        Non-negative WALE coefficient ``C_w`` (Nicoud and Ducros 1999; 0.325 is
+        OpenFOAM's default).
 
-    Use the constructors :meth:`dns`, :meth:`smagorinsky` and
-    :meth:`equilibrium_smagorinsky`.
+    Use the constructors :meth:`dns`, :meth:`smagorinsky`,
+    :meth:`equilibrium_smagorinsky` and :meth:`wale`.
     """
 
-    model: Literal["dns", "smagorinsky", "equilibrium_smagorinsky"] = "dns"
+    model: Literal["dns", "smagorinsky", "equilibrium_smagorinsky", "wale"] = "dns"
     smagorinsky_coefficient: float = 0.17
     subgrid_kinetic_energy_coefficient: float = 0.094
     subgrid_dissipation_coefficient: float = 1.048
+    wale_coefficient: float = 0.325
 
     def __post_init__(self) -> None:
         choice("TurbulenceConfig.model", self.model, TURBULENCE_MODELS)
@@ -42,6 +46,7 @@ class TurbulenceConfig:
             ("smagorinsky_coefficient", False),
             ("subgrid_kinetic_energy_coefficient", False),
             ("subgrid_dissipation_coefficient", True),
+            ("wale_coefficient", False),
         ):
             object.__setattr__(
                 self,
@@ -65,6 +70,17 @@ class TurbulenceConfig:
         return TurbulenceConfig(
             model="smagorinsky", smagorinsky_coefficient=smagorinsky_coefficient
         )
+
+    @staticmethod
+    def wale(wale_coefficient: float = 0.325) -> TurbulenceConfig:
+        """Return the WALE closure of Nicoud and Ducros (1999).
+
+        ``nu_t = (C_w Delta)^2 (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4))``, with
+        ``Sd`` the traceless symmetric part of the squared velocity gradient: zero
+        in pure shear, so the eddy viscosity falls as the cube of the distance to
+        a no-slip wall.
+        """
+        return TurbulenceConfig(model="wale", wale_coefficient=wale_coefficient)
 
     @staticmethod
     def equilibrium_smagorinsky(

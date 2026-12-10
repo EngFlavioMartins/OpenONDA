@@ -2,5 +2,6 @@
 
 from .les_models import create_model
 from .smagorinsky import EquilibriumSmagorinskyModel, SmagorinskyModel
+from .wale import WALEModel
 
-__all__ = ["EquilibriumSmagorinskyModel", "SmagorinskyModel", "create_model"]
+__all__ = ["EquilibriumSmagorinskyModel", "SmagorinskyModel", "WALEModel", "create_model"]
