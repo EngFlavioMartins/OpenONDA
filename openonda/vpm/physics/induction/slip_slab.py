@@ -221,6 +221,32 @@ def _span_violation(
 
 
 @ti.data_oriented
+def settings_for_capacity(settings: GaussianSlabSettings, capacity: int) -> GaussianSlabSettings:
+    """Raise the image-field limits so a cloud of ``capacity`` particles never meets them.
+
+    The source and query counts, the source stencils of both parities in the smooth pool
+    (index and weights per source, 25 % margin) and the core-correction index (a cell and a
+    source entry per particle) are sized from the declared particle capacity, the run's own
+    size limit, so a run stops at ``max_n_particles`` and at no smaller hidden limit.
+    Larger settings are kept; memory is only taken as a field needs it.
+    """
+    from dataclasses import replace
+
+    order = int(settings.mesh.order)
+    stencil = int(1.25 * capacity * 2 * (12 + 3 * order * 8))
+    correction = int(1.25 * capacity * (56 + 2 * 8))
+    scratch = max(settings.max_scratch_bytes, stencil)
+    correction = max(settings.max_correction_bytes, correction)
+    return replace(
+        settings,
+        max_sources=min(2**30, max(settings.max_sources, capacity)),
+        max_query_points=min(2**30, max(settings.max_query_points, 2 * capacity)),
+        max_scratch_bytes=scratch,
+        max_correction_bytes=correction,
+        max_total_bytes=max(settings.max_total_bytes, scratch + correction),
+    )
+
+
 class SlipSlabInduction:
     """Full-3D induction between two free-slip span planes.
 
@@ -380,6 +406,9 @@ class SlipSlabInduction:
         self._z_max_field[None] = self.z_max
         physics._slip_slab_bounds = (self.z_min, self.z_max)
         self.mesh_execution_backend = execution_backend
+        self.gaussian_mesh_settings = settings_for_capacity(
+            self.gaussian_mesh_settings, int(physics.max_n_particles)
+        )
         self._mesh_binding = self._mesh_configuration()
         return self
 

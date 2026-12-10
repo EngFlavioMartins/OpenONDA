@@ -187,6 +187,46 @@ def _validate_solution_layout(fvm_cases: tuple[FVMCase, ...], vpm_case: VPMCase)
         raise ValueError("The FVM domains must write to distinct solution directories")
 
 
+# Largest share of the lattice nodes of the particle domain a coupled wake fills: measured shares
+# were 0.29 (tandem cylinders, settled) and 0.20 (mounted cylinder, still growing), with margin
+PEAK_DOMAIN_FILL = 0.4
+
+
+def projected_peak_particles(vpm_case: VPMCase) -> int | None:
+    """Projected peak particle count: PEAK_DOMAIN_FILL of the lattice nodes of the particle domain.
+
+    ``None`` without declared domain bounds or a grid particle spacing.
+    """
+    numerics = vpm_case.numerics
+    bounds = numerics.domain_bounds
+    spacing = getattr(numerics.viscous, "particle_spacing", None)
+    if bounds is None or not spacing:
+        return None
+    nodes = 1.0
+    for low, high in zip(bounds[::2], bounds[1::2], strict=True):
+        nodes *= max((high - low) / spacing, 1.0)
+    return int(PEAK_DOMAIN_FILL * nodes)
+
+
+def _check_particle_capacity(vpm_case: VPMCase) -> None:
+    """Warn at the start when the declared particle capacity is below the projected peak.
+
+    Every particle limit inside the solver is sized from ``max_n_particles``. The projection
+    is a bound for a wake that fills its domain; narrow wakes (a wing, a cube) stay far below
+    it, so this warns rather than refuses.
+    """
+    peak = projected_peak_particles(vpm_case)
+    capacity = vpm_case.numerics.max_n_particles
+    if peak is not None and capacity < peak:
+        logger.warning(
+            "max_n_particles = %s is below the projected peak of %s particles (%g of the "
+            "lattice nodes of the particle domain); a wake that fills its domain stops there",
+            f"{capacity:,}",
+            f"{peak:,}",
+            PEAK_DOMAIN_FILL,
+        )
+
+
 def _validate_cases(
     fvm_cases: tuple[FVMCase, ...], vpm_case: VPMCase, configs: tuple[CouplerConfig, ...]
 ) -> None:
@@ -209,6 +249,7 @@ def _validate_cases(
             f"must be equal in every domain: {', '.join(differing)}"
         )
     _validate_solution_layout(fvm_cases, vpm_case)
+    _check_particle_capacity(vpm_case)
     config = configs[0]
     if vpm_case.backup.schedule is not None or any(
         fvm_case.backup.schedule is not None for fvm_case in fvm_cases

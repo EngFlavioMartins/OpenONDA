@@ -19,6 +19,24 @@ if TYPE_CHECKING:
     from ..particles.container import Particles
 
 _DIRECT_INTEGRAL_PARTICLE_LIMIT = 10_000
+# Bytes of host memory per node of the zero-padded Fourier grid of the flow integrals (complex
+# vector spectra and their work arrays), and the share of the available memory they may take
+_FOURIER_BYTES_PER_NODE = 256
+_FOURIER_MEMORY_SHARE = 0.25
+
+
+def _available_host_bytes() -> int:
+    """Available host memory in bytes from /proc/meminfo, or 16 GiB where it cannot be read."""
+    try:
+        with open("/proc/meminfo") as stream:
+            for line in stream:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return 16 * 1024**3
+
+
 _FOURIER_GRID_EXTRA_CELLS = 8
 _FOURIER_GRID_MIN_SLACK = 4
 # The helicity pair term divides by the cube of the separation (m); closer pairs add nothing.
@@ -598,6 +616,13 @@ class ParticleFieldEvaluation:
     ) -> dict:
         position = particles.position_cpu().astype(np.float64)
         vortex_strength = particles.vortex_strength_cpu().astype(np.float64)
+        estimate = self._fourier_grid_bytes(position, particles)
+        budget = _FOURIER_MEMORY_SHARE * _available_host_bytes()
+        if estimate > budget:
+            core_radius = particles.core_radius_cpu().astype(np.float64)
+            return self._moment_only_integrals(
+                position, vortex_strength, core_radius, estimate, budget
+            )
         core_radius = particles.core_radius_cpu().astype(np.float64)
         particle_volume = particles.particle_volume_cpu().astype(np.float64)
         effective_viscosity = particles.effective_viscosity_cpu().astype(np.float64)
@@ -949,6 +974,55 @@ class ParticleFieldEvaluation:
         if previous_measurement != measurement or interval <= 0.0:
             return None
         return float((energy - previous_energy) / interval)
+
+    def _fourier_grid_bytes(self, position: np.ndarray, particles: "Particles") -> float:
+        """Host bytes the zero-padded Fourier grid of the flow integrals would take."""
+        from ..numerics.fourier_integrals import _grid_for_particles
+
+        spacing = float(np.median(np.cbrt(particles.particle_volume_cpu())))
+        shape = np.asarray(_grid_for_particles(position, spacing).shape, dtype=np.float64)
+        return float(np.prod(2.0 * shape)) * _FOURIER_BYTES_PER_NODE
+
+    def _moment_only_integrals(
+        self,
+        position: np.ndarray,
+        vortex_strength: np.ndarray,
+        core_radius: np.ndarray,
+        estimate: float,
+        budget: float,
+    ) -> dict:
+        """The strength and impulse moments alone, when the Fourier grid would not fit in memory.
+
+        Energy, helicity and enstrophy are written as NaN; the run goes on.
+        """
+        import logging
+
+        logging.getLogger("openonda.vpm").warning(
+            "Flow integrals: the Fourier grid would need %.1f GiB of host memory, more than "
+            "the %.1f GiB allowed; energy, helicity and enstrophy are not evaluated",
+            estimate / 1024**3,
+            budget / 1024**3,
+        )
+        result = self._get_zero_results()
+        nan = float("nan")
+        result.update(
+            total_kinetic_energy=nan,
+            energy_measurement="not_evaluated_grid_too_large",
+            total_helicity=nan,
+            total_enstrophy=nan,
+            test_filtered_enstrophy=nan,
+            viscous_kinetic_energy_rate=nan,
+            kinetic_energy_rate=nan,
+            kinetic_energy_rate_source="not_evaluated_grid_too_large",
+            vortex_strength_magnitude_sum=float(np.linalg.norm(vortex_strength, axis=1).sum()),
+            net_vortex_strength=vortex_strength.sum(axis=0),
+            linear_impulse=0.5 * np.cross(position, vortex_strength).sum(axis=0),
+            angular_impulse=np.cross(position, np.cross(position, vortex_strength)).sum(axis=0)
+            / 3.0
+            - kernel_definition(self.particle_kernel).angular_core_coefficient
+            * (core_radius[:, None] ** 2 * vortex_strength).sum(axis=0),
+        )
+        return result
 
     def _get_zero_results(self) -> dict:
         """Return dictionary of zero values for empty particle system."""
