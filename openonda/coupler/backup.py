@@ -102,6 +102,21 @@ def restart_configuration(coupler) -> dict:
     return configuration
 
 
+def _without_coupling_tolerances(configuration: dict) -> dict:
+    """The coupling settings without the iteration tolerances, which a continued run may change.
+
+    The tolerances only decide when the coupling iterations stop (10 Dec: the rotor
+    went from 1e-5 to 2e-4 U); the backup still records them.
+    """
+    result = {**configuration, "domains": {}}
+    for name, settings in configuration.get("domains", {}).items():
+        settings = dict(settings)
+        settings.pop("normal_velocity_tolerance", None)
+        settings.pop("normal_gradient_tolerance", None)
+        result["domains"][name] = settings
+    return result
+
+
 def _boundary_state(domain) -> dict:
     """The boundary data of one domain and its two boundary-data corrections, for ``np.savez``."""
     boundary_data = {
@@ -338,8 +353,8 @@ def load_coupled_backup(
                     f"the run {names}"
                 )
             changes = validate_exact_configuration_changes(
-                restart_configuration(coupler),
-                info["configuration"],
+                _without_coupling_tolerances(restart_configuration(coupler)),
+                _without_coupling_tolerances(info["configuration"]),
                 allowed_config_differences=tuple(p for p in allowed if not p.startswith("vpm.")),
                 expected_config_differences={
                     p: v for p, v in expected.items() if not p.startswith("vpm.")

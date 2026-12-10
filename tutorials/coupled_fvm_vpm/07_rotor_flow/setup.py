@@ -142,6 +142,14 @@ CORE_RADIUS_RATIO = 1.05
 # twice that margin. The run stops cleanly when the lattice needs more; a restart may raise it
 PARTICLE_LIMIT = 8_000_000
 
+# Coupling iterations converge when the boundary data change by less than 2e-4 U (normal velocity)
+# and 2e-4 U/h (normal gradient of the tangential velocity). The default 1e-5 took a second
+# iteration in every interval once the start-up wake crossed the downstream face (spin-up test of
+# 10 Dec, residual 7-10 times the tolerance there, 0.3-1.5 elsewhere), and that iteration changed
+# the normal velocity by about 3e-5 U, a thousandth of the FVM-particle mismatch on that face
+# (0.04-0.05 U rms): a fifth of the run cost for no visible change
+COUPLING_TOLERANCE = 2.0e-4
+
 # Wake sampling at the Blind Test traverses: horizontal and vertical lines through the axis and
 # the two diagonals, 1, 3 and 5 D downstream (Blind Test 1), and 6 D (open data of Bartl et al.
 # 2018, Zenodo 1193656), over +-1 D
@@ -380,6 +388,8 @@ def build_case(
         transfer_inset_spacings=TRANSFER_INSET,
         transfer_removal_threshold=TRANSFER_REMOVAL_THRESHOLD,
         transfer_diagnostic_interval_steps=TRANSFER_DIAGNOSTIC_INTERVALS,
+        normal_velocity_tolerance=COUPLING_TOLERANCE,
+        normal_gradient_tolerance=COUPLING_TOLERANCE,
         backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
     )
     return flow, particles, coupling
