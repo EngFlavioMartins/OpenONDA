@@ -216,7 +216,7 @@ def prepare_tail_source(
     if (
         isinstance(max_sources, bool)
         or not isinstance(max_sources, Integral)
-        or not 1 <= max_sources <= 1_000_000
+        or not 1 <= max_sources <= 2**30
     ):
         raise ValueError("bounded positive source cap required")
     source_data = _capture_source_data(position, strength, radius, z_min, z_max, max_sources)

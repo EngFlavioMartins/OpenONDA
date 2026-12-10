@@ -81,8 +81,9 @@ class GaussianSlabSettings:
         particles use CuPy on the GPU and stop if it is missing; particles on
         another device use the CPU.
     max_sources, max_query_points : int
-        Largest number of source particles (at most 1 000 000) and of
-        evaluation points (at most 2**30) in one field.
+        Largest number of source particles and of evaluation points in one
+        field, each at most 2**30. The default source cap is above the particle
+        count a 80 GB GPU holds; a run with more particles stops here.
     max_scratch_bytes : int, default=2 GiB
         Memory for the smooth (FFT) field; larger fields are split into blocks.
     max_correction_bytes : int, default=256 MiB
@@ -96,7 +97,7 @@ class GaussianSlabSettings:
     mesh: GaussianMeshParameters = field(default_factory=GaussianMeshParameters)
     tail_error_method: str = "gaussian_interval_remainder_v1"
     backend: str = "auto"
-    max_sources: int = 1_000_000
+    max_sources: int = 50_000_000
     max_query_points: int = 1_000_000
     max_scratch_bytes: int = 2 * 1024**3
     max_correction_bytes: int = 256 * 1024**2
@@ -124,13 +125,7 @@ class GaussianSlabSettings:
             "max_plan_bytes",
             "max_total_bytes",
         ):
-            maximum = (
-                1_000_000
-                if name == "max_sources"
-                else 2**30
-                if name == "max_query_points"
-                else None
-            )
+            maximum = 2**30 if name in ("max_sources", "max_query_points") else None
             object.__setattr__(self, name, _positive_int(getattr(self, name), name, maximum))
         if self.max_plan_bytes >= self.max_scratch_bytes:
             raise ValueError(
