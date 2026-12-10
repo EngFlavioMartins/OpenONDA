@@ -68,6 +68,16 @@ BLADE_CELL_SIZE = CELL_SIZE / 16  # m, 0.75 mm: 35 cells along the tip chord, 10
 # upstream of the leading edges and 0.07 m (0.9 root chords) downstream of the trailing edges.
 # The blades span x = -0.0124 to 0.0375 m. Faces on the 12 mm lattice.
 TRANSFER_INSET = 5.0  # particle spacings from the outer FVM boundary to the transfer surface
+# Tip-vortex path. With 12 mm cells behind the blades the tip vortices spread to cores of 26-38 mm
+# within 0.1 m and about 50 mm (4 h) at the downstream face (spin-up test of 10 Dec, t = 0.09 s).
+# Cells of h/2 = 6 mm over the annulus the tips sweep and the near wake expands into keep them
+# narrower up to the transfer region. The annulus is a ring of axis-aligned boxes, one per
+# sector, so it is the same at every rotor angle; the blade surfaces keep their 0.75 mm cells
+# inside it. It stops 7 h before the downstream face, so the transfer region keeps h cells
+TIP_PATH_CELL_SIZE = CELL_SIZE / 2  # m, 6 mm
+TIP_PATH_RADII = (0.40, 0.52)  # m, 0.89-1.16 R
+TIP_PATH_X = (-0.03, 0.156)  # m, from ahead of the tips to 7 h inside the downstream face
+TIP_PATH_SECTORS = 24
 BOX_BOUNDS = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # m
 
 # Time. A blade wall may move at most a quarter particle spacing per coupling interval relative to
@@ -172,6 +182,24 @@ def resolution(coarse=0):
     return CELL_SIZE * scale, BLADE_CELL_SIZE * scale
 
 
+def tip_path_refinements(coarse=0):
+    """The ring of boxes over the tip-vortex path, with cells of TIP_PATH_CELL_SIZE."""
+    scale = 2.0**coarse
+    cell = TIP_PATH_CELL_SIZE * scale
+    inner, outer = TIP_PATH_RADII
+    refinements = []
+    for sector in range(TIP_PATH_SECTORS):
+        angles = np.linspace(2.0 * math.pi * sector / TIP_PATH_SECTORS,
+                             2.0 * math.pi * (sector + 1) / TIP_PATH_SECTORS, 17)
+        y = np.concatenate((inner * np.cos(angles), outer * np.cos(angles)))
+        z = np.concatenate((inner * np.sin(angles), outer * np.sin(angles)))
+        bounds = (TIP_PATH_X[0], TIP_PATH_X[1],
+                  math.floor(y.min() / cell) * cell, math.ceil(y.max() / cell) * cell,
+                  math.floor(z.min() / cell) * cell, math.ceil(z.max() / cell) * cell)
+        refinements.append(msh.BoxRefinement(f"tip_path_{sector:02d}", bounds, cell))
+    return tuple(refinements)
+
+
 def box_bounds(coarse=0):
     """The FVM box: the blades, the clearances and the transfer layout of the spacing."""
     h = resolution(coarse)[0]
@@ -239,6 +267,7 @@ def build_case(
         max_cell_size=h,
         # The exact lattice is anchored at the finest size; the interface keeps h cells
         cell_size_anchor=blade_cell,
+        refinements=tip_path_refinements(coarse),
         patch_refinements=tuple(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
     )
     rotor_motion = fvm.RotatingMotion(
