@@ -124,9 +124,9 @@ The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cell
 | FVM cells | **1,321,142** (389,376 background; about 310k per blade) |
 | FVM step; steps per revolution; total | 4e-5 s; 1,170; 31,250 (15,625 coupling intervals) |
 | FVM time per step | 22 s measured with two PIMPLE passes and 8 ranks (pre-run, 18–26 s); about 33 s with three |
-| Particles | about 1.5–2 M with the wake to 7 D; the run stops cleanly at the 2.5 M limit (`state_limit_action="stop"`) |
+| Particles | about 3–4 M with the loaded wake to 7 D (240 k per metre of wake at a third of the full thrust in the spin-up test); the run stops cleanly at the 8 M limit (`state_limit_action="stop"`) |
 | Time per interval besides the FVM | transfer about 6 s (20 s before the gradient fix), particles 7 s (170k particles; it grows with them), samplers 3 s: about 16 s |
-| GPU memory | 2.6 GB in the pre-run (170k particles); the estimate for 2.5 M is 4.0–4.5 GB |
+| GPU memory | 2.6 GB in the pre-run (170k particles); the estimate for the 8 M capacity is about 11 GB (V100S 32 GB) |
 | Wall time, two passes, Workstation | 15,625 intervals × (2 × 18–22 s FVM + 16 s) ≈ **9.4–10.9 days** (the FVM alone 6.5–8.0 days); 13.4 days before the gradient fix. More ranks (DelftBlue) shorten the FVM part |
 | Meshing | Three blades: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); `assets/coupled_rotor_mesh.npz` is 82 MB. One blade alone: 5.5 GB, 35–55 min |
 

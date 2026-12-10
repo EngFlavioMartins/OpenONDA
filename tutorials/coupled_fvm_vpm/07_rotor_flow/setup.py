@@ -136,9 +136,11 @@ OUTFLOW_FRINGE = 1.5 * DIAMETER  # m
 VORTICITY_FLOOR = 0.1  # 1/s, about 0.01 U/D: weak diffused particles are removed
 TRANSFER_REMOVAL_THRESHOLD = 0.5  # 1/s, about 0.05 U/D, the default of the U = D = 1 cases
 CORE_RADIUS_RATIO = 1.05
-# FMM workspace 1.2 GiB per million of capacity, plus about 1 GiB of pool: 2.5 million keeps the
-# particle solver near 4.5 GB of the GPU; the run stops cleanly when the lattice needs more
-PARTICLE_LIMIT = 2_500_000
+# FMM workspace 1.2 GiB per million of capacity, plus about 1 GiB of pool. The spin-up test of
+# 10 Dec held about 240 k particles per metre of wake at a third of the full thrust, so the loaded
+# wake over 7.6 m needs about 3-4 million: 8 million (about 11 GB, a third of a 32 GB V100S) keeps
+# twice that margin. The run stops cleanly when the lattice needs more; a restart may raise it
+PARTICLE_LIMIT = 8_000_000
 
 # Wake sampling at the Blind Test traverses: horizontal and vertical lines through the axis and
 # the two diagonals, 1, 3 and 5 D downstream (Blind Test 1), and 6 D (open data of Bartl et al.
