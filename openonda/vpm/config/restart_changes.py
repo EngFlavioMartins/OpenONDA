@@ -63,6 +63,12 @@ def restart_configuration_values(configuration: dict[str, Any]) -> dict[str, Any
     induction = result.get("induction")
     if isinstance(induction, dict):
         settings = induction.get("gaussian_mesh_settings")
+        if isinstance(settings, dict):
+            # Size caps only bound how many particles and evaluation points a field
+            # accepts; a run that fits gives the same result under any cap, so a
+            # restart may raise them (10 Dec: 1 M -> 50 M stopped the cylinder resumes).
+            settings.pop("max_sources", None)
+            settings.pop("max_query_points", None)
         if (
             isinstance(settings, dict)
             and settings.get("tail_error_method") == "gaussian_interval_remainder_v1"
