@@ -7,12 +7,12 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Rotor | $D=0.894$ m ($R=0.447$ m), three blades 120° apart, pitch 0, turning counter-clockwise seen from upstream (about $-x$) |
 | Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from the hub cover, r = 0.045 m, to the tip, flat caps at both ends; no hub, nacelle or tower |
 | Wind; air | $U_\infty=10$ m/s along $+x$, uniform, no inflow turbulence; $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s; tip chord Reynolds number $1.05\times10^5$ |
-| Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first revolution |
+| Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first three revolutions (0.14 s) |
 | FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
 | Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 0.75 mm over the whole surface of each blade |
 | FVM step; coupling interval | $4\times10^{-5}$ s, 1,170 per revolution; two FVM steps per interval of $8\times10^{-5}$ s, 585 per revolution |
 | Particle domain | $[-0.6,7.599]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 8.5 D), outflow fringe over the last 1.5 D |
-| End time; statistics window | 1.25 s, 26.7 revolutions, 15,625 intervals, 31,250 FVM steps; 0.85–1.25 s, 8.5 revolutions or 4.5 $D/U_\infty$ (the start-up vortex passes 6 D at about 0.76 s); the analysis takes the whole revolutions 18–26, 0.843–1.217 s |
+| End time; statistics window | 1.35 s, 28.8 revolutions, 16,875 intervals, 33,750 FVM steps; 0.95–1.35 s, 8.5 revolutions or 4.5 $D/U_\infty$ (the start-up vortex passes 6 D at about 0.86 s); the analysis takes the whole revolutions 20–28, 0.936–1.311 s |
 
 ## Physics and numerical model
 
@@ -122,7 +122,7 @@ The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cell
 | Item | Value |
 | --- | --- |
 | FVM cells | **1,321,142** (389,376 background; about 310k per blade) |
-| FVM step; steps per revolution; total | 4e-5 s; 1,170; 31,250 (15,625 coupling intervals) |
+| FVM step; steps per revolution; total | 4e-5 s; 1,170; 33,750 (16,875 coupling intervals) |
 | FVM time per step | 22 s measured with two PIMPLE passes and 8 ranks (pre-run, 18–26 s); about 33 s with three |
 | Particles | about 3–4 M with the loaded wake to 7 D (240 k per metre of wake at a third of the full thrust in the spin-up test); the run stops cleanly at the 8 M limit (`state_limit_action="stop"`) |
 | Time per interval besides the FVM | transfer about 6 s (20 s before the gradient fix), particles 7 s (170k particles; it grows with them), samplers 3 s: about 16 s |
@@ -130,17 +130,17 @@ The FVM cost per cell and step comes from the case 05 run of 5 Dec: 279,225 cell
 | Wall time, two passes, Workstation | 15,625 intervals × (2 × 18–22 s FVM + 16 s) ≈ **9.4–10.9 days** (the FVM alone 6.5–8.0 days); 13.4 days before the gradient fix. More ranks (DelftBlue) shorten the FVM part |
 | Meshing | Three blades: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); `assets/coupled_rotor_mesh.npz` is 82 MB. One blade alone: 5.5 GB, 35–55 min |
 
-The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 15,625. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 1.05` (4.3 revolutions of statistics, and `end_time=1.05`, `window_periods=4` for S3 in `part2_analysis/analyse.py`).
+The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 16,875. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 1.05` (4.3 revolutions of statistics, and `end_time=1.05`, `window_periods=4` for S3 in `part2_analysis/analyse.py`).
 
 ### Output and disk
 
-Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 6 intervals. The wake is sampled from 0.8 s:
+Forces, moment about the rotor centre and `rotational_power` of each blade are written every interval to `samples/blade_forces.csv` (one row per patch). The motion is written every 6 intervals. The wake is sampled from 0.9 s:
 
 - traverses at x/D = 1, 3, 5 and 6 (horizontal, vertical, diagonal and antidiagonal, ±1 D at 4 mm) every 6 intervals, 98 per revolution;
 - planes at the same stations (±0.7 m at 6 mm) every 25 intervals, 23 per revolution;
 - streamwise lines at r/R = 1 and 0.5 to 6 D.
 
-The particle invariants are written every 12 intervals. 400 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.19 s, 1.058–1.25 s (4.1 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
+The particle invariants are written every 12 intervals. 400 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.19 s, 1.158–1.35 s (4.1 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
 
 The run takes about **140–160 GB**: FVM frames about 80 GB, particle frames about 40 GB, backups about 20 GB (52 of them), planes and lines about 7 GB. `solution/` and `samples/` therefore go to the 4 TB drive; the mesh (`assets/coupled_rotor_mesh.npz`, a few hundred MB) stays with the case.
 
@@ -178,25 +178,26 @@ python setup.py --pre-run > pre_run.log 2>&1
 nohup ./allrun.sh --outer-correctors 2 > run.log 2>&1 &
 ```
 
-**Spin-up check (stop rule).** The rotor spins up over its first revolution (0.047 s). At t = 0.05 s, interval 625, stop and inspect before letting the run continue (`./allcontinue.sh --outer-correctors 2` resumes from the backup):
+**Spin-up checks (stop rules).** The rotor spins up over its first three revolutions (0.14 s).
 
+- From t = 0.06 s: the lattice-scale energy $E(k_c)$ in the particle log and `vorticity_divergence_error` in `flow_integrals.csv` stay bounded; exponential growth stops the run (Solenoidal projection);
 - the largest Courant number in `solution/coupler.log`: about 13 expected at full speed; well above 20, or still rising after the spin-up, stops the run;
-- the coupler mismatch per face side: of the order of the pre-run (velocity mismatch rms 2e-4–1.3e-3 $U_\infty$, maximum 3e-3);
-- $C_T$ and $C_P$ from `samples/blade_forces.csv`: smooth in time, with no step-to-step oscillation, rising towards 0.9 and 0.45;
+- the coupler mismatch per face side: up to about 0.05 $U_\infty$ rms on the downstream face while the wake crosses it, 1–2e-3 on the others;
+- at t = 0.19 s (backup `coupled_002400`): the induction factor at the disc $a \ge 0.2$, $C_T \ge 0.7$ and the power $\ge$ 110 W, steady or rising, towards the free-stream band $C_T$ 0.76–0.87, $C_P$ 0.36–0.45 (136–169 W); negative power or $C_T < 0.6$ and falling stops the run;
 - the FVM log: no PIMPLE divergence, non-converged pressure or velocity warnings.
 
 `./allcontinue.sh` resumes a stopped run from its latest backup with the same `PYTHONPATH`.
 
 ## Results
 
-`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the whole revolutions 18–26, 0.843–1.217 s. The figures that need these statistics wait for them.
+`./allplot.sh` writes the figures to `figures/`. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the whole revolutions 20–28, 0.936–1.311 s. The figures that need these statistics wait for them.
 
 | File | Content |
 | --- | --- |
 | `figures/forces`, `blade_forces`, `phase_average`, `blade_azimuth`, `spectra` | Rotor and blade $C_T$ and $C_P$ against revolutions; phase averages over one revolution; blade loads against azimuth; spectra against the rotation frequency |
 | `figures/wake_profiles` | Mean and rms of the axial and swirl velocity on the streamwise lines through the tip path and the mid blade |
 | `figures/circulation_budget`, `coupling_diagnostics` | Net particle circulation with the strength the fringe removed; coupling residuals, near-wall circulation ratio and boundary mismatch per side of the turning box |
-| `figures/validation_coefficients` | Revolution means of $C_P$ and $C_T$ after 0.85 s with their standard error, against Bartl et al. (2018) Table 2 |
+| `figures/validation_coefficients` | Revolution means of $C_P$ and $C_T$ after 0.95 s with their standard error, against Bartl et al. (2018) Table 2 |
 | `figures/validation_wake` | Mean velocity deficit (measured: against the measured bypass speed) and $k/U_\infty^2$ on the horizontal and vertical traverses at x/D = 1, 3, 5 and 6, with the measured profiles of `assets/references/` (6 D now; 1, 3 and 5 D when the Blind Test 1 traverses are added) |
 | `assets/rotor_flow.gif` | The last revolutions: FVM vorticity on the plane through the axis, particle vorticity outside the box, the blades |
 
