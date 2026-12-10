@@ -50,6 +50,35 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("openonda.coupler")
 
+# Seconds the ranks of a failed run wait for each other before the job is aborted
+FAILURE_RENDEZVOUS_SECONDS = 300.0
+
+
+def _abort_unless_all_ranks_failed(comm, error: BaseException) -> None:
+    """Abort the MPI job unless every rank reaches the failure path within the rendezvous time.
+
+    A failure raised inside a collective phase reaches all ranks, which then meet here and write
+    the run status together. A failure outside one leaves the other ranks in a collective that
+    never completes; a deadlock would hold the job until its time limit, so it is aborted with
+    the traceback already logged.
+    """
+    if comm is None or comm.Get_size() < 2:
+        return
+    import sys
+    import traceback
+
+    request = comm.Ibarrier()
+    deadline = time.monotonic() + FAILURE_RENDEZVOUS_SECONDS
+    while not request.Test():
+        if time.monotonic() > deadline:
+            sys.stderr.write(
+                f"Rank {comm.Get_rank()} failed alone; aborting the MPI job:\n"
+                + "".join(traceback.format_exception(error))
+            )
+            sys.stderr.flush()
+            comm.Abort(1)
+        time.sleep(0.05)
+
 
 PARTICLE_STRAIN_CFL = 0.9
 """Largest particle strain over one coupling interval, ``|∇u|_max Δt``."""
@@ -896,6 +925,16 @@ class CoupledSolver:
             failure = error
             self.run_status = RunStatus.failed
             self.run_failure = error
+            # Report the failure where it happened before any further collective, and stop the
+            # whole job if the other ranks never reach this point: a failure outside a collective
+            # phase leaves them waiting in the collective it skipped.
+            logger.error(
+                "Coupled run failed on rank %d at t = %.6g s",
+                0 if self._comm is None else self._comm.Get_rank(),
+                self.time,
+                exc_info=error,
+            )
+            _abort_unless_all_ranks_failed(self._comm, error)
         try:
             self.write_run_metadata(status=self.run_status)
         except BaseException as error:
@@ -1003,12 +1042,13 @@ class CoupledSolver:
             result, domain_seconds = domain.transfer_vorticity_to_vpm()
             results.append(result)
             seconds += domain_seconds
-        if self._is_root:
-            # The last transfer's particle-set fields describe the particles after all of them.
-            last = self.domains[-1]
-            results[-1] = last._last_transfer_result = self._particle_set_balance.update(
-                results[-1], last.vorticity_transfer.step
-            )
+        with collective_phase(self._comm, "particle-set balance"):
+            if self._is_root:
+                # The last transfer's particle-set fields describe the particles after all of them.
+                last = self.domains[-1]
+                results[-1] = last._last_transfer_result = self._particle_set_balance.update(
+                    results[-1], last.vorticity_transfer.step
+                )
         return results, seconds
 
     def _start(self) -> None:

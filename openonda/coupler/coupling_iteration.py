@@ -208,21 +208,25 @@ def advance_coupling_iterations(coupler, next_velocities):
         )
         row: CouplingIterationRow | None = None
         imposed = estimate
-        if coupler._is_root:
-            updated = [_read_boundary_data(domain, old=True) for domain in domains]
-            domain_rows = {
-                domain.name: _residual_row(domain, new, guess, tolerance)
-                for domain, new, guess, tolerance in zip(
-                    domains, updated, estimate, tolerances, strict=True
-                )
-            }
-            row = {
-                "iteration": iteration,
-                "scaled_residual": max(item["scaled_residual"] for item in domain_rows.values()),
-                "converged": all(item["converged"] for item in domain_rows.values()),
-                **domain_records(coupler, domain_rows),
-            }
-            estimate = updated
+        # A failure on the root reaches every rank, which would otherwise wait in the broadcast
+        with collective_phase(comm, "coupling-iteration residuals"):
+            if coupler._is_root:
+                updated = [_read_boundary_data(domain, old=True) for domain in domains]
+                domain_rows = {
+                    domain.name: _residual_row(domain, new, guess, tolerance)
+                    for domain, new, guess, tolerance in zip(
+                        domains, updated, estimate, tolerances, strict=True
+                    )
+                }
+                row = {
+                    "iteration": iteration,
+                    "scaled_residual": max(
+                        item["scaled_residual"] for item in domain_rows.values()
+                    ),
+                    "converged": all(item["converged"] for item in domain_rows.values()),
+                    **domain_records(coupler, domain_rows),
+                }
+                estimate = updated
         if comm is not None and comm.Get_size() > 1:
             row = comm.bcast(row, root=0)
         assert row is not None
