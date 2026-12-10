@@ -93,6 +93,15 @@ SPIN_UP = REVOLUTION  # s, sin^2 spin-up over one revolution
 END_TIME = 1.25  # s
 STATISTICS_START = 0.85  # s
 PRE_RUN_INTERVALS = 10
+# FVM subgrid closure. The Smagorinsky models have no wall damping: in the 0.75 mm blade cells
+# (C_s Delta)^2 |S| reaches about 100-170 nu in the wall cells at full speed, which thickens the blade
+# boundary layer; ``--fvm-closure dns`` switches the FVM closure off for comparison
+FVM_CLOSURES = {
+    "equilibrium_smagorinsky": fvm.TurbulenceConfig.equilibrium_smagorinsky,
+    "smagorinsky": fvm.TurbulenceConfig.smagorinsky,
+    "dns": fvm.TurbulenceConfig.dns,
+}
+FVM_CLOSURE = "equilibrium_smagorinsky"
 OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the pre-run is too slow
 
 # Output, whole multiples of the coupling interval
@@ -170,6 +179,8 @@ def build_case(
     pre_run=False,
     cores=FVM_CORES,
     outer_correctors=OUTER_CORRECTORS,
+    fvm_closure=FVM_CLOSURE,
+    tag=None,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
@@ -181,6 +192,8 @@ def build_case(
     variant = None if coarse == 0 else f"coarse{coarse}"
     if pre_run:
         variant = "pre_run" if variant is None else f"{variant}_pre_run"
+    if tag:
+        variant = tag if variant is None else f"{variant}_{tag}"
     mesh_name = None if coarse == 0 else f"coupled_rotor_coarse{coarse}"
     bounds = box_bounds(coarse)
     field_interval = FIELD_INTERVAL * 2.0**coarse
@@ -227,7 +240,7 @@ def build_case(
             ),
             # Three outer passes converge the steps of the turning mesh at tip Courant numbers of 2
             pimple=fvm.PimpleConfig(n_outer_correctors=outer_correctors, velocity_relaxation=0.7, pressure_relaxation=0.3),
-            turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
+            turbulence=FVM_CLOSURES[fvm_closure](),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=(FREESTREAM_SPEED, 0.0, 0.0)),
@@ -454,6 +467,10 @@ if __name__ == "__main__":
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument("--outer-correctors", type=int, default=OUTER_CORRECTORS,
                         help=f"PIMPLE outer passes per FVM step, default {OUTER_CORRECTORS}")
+    parser.add_argument("--fvm-closure", default=FVM_CLOSURE, choices=sorted(FVM_CLOSURES),
+                        help=f"FVM subgrid closure, default {FVM_CLOSURE}")
+    parser.add_argument("--tag", default=None,
+                        help="write into solution/<tag>/ and samples/<tag>/, for test variants")
     parser.add_argument("--check", action="store_true",
                         help="check the configuration and print the layout; no meshing, no run")
     parser.add_argument("--mesh-only", action="store_true",
@@ -473,6 +490,8 @@ if __name__ == "__main__":
         arguments.pre_run,
         arguments.cores,
         arguments.outer_correctors,
+        arguments.fvm_closure,
+        arguments.tag,
     )
     if arguments.mesh_only:
         from assets.premesh import build_and_store
