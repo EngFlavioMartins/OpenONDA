@@ -62,14 +62,17 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 # FVM mesh and near wake
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.015  # m, two octree levels finer, about seven cells across the separating layer
-# The interface-placement rule of case 01 (docs/coupling.md): the replacement region ends past
-# 1.14 recirculation lengths, here at 3.1 D, and the lateral faces lie where the fluctuation of
-# the wake, at points fixed in the moving box, is at most 0.2 U. The box rides the cross-flow
-# motion, so its own wake sweeps across its sides: a box of +-2 D had 0.45 U on one side and
-# stopped the coupling at t = 20 s; +-3 D keeps it below 0.2 U.
-BOX_UPSTREAM = 2.0  # D
+# The interface-placement rule of case 01 (Paper 1, docs/coupling.md): the box starts 1.6 D ahead
+# of the axis, the shortest inflow of the placement study, and the replacement region, 14.75
+# spacings (0.885 D) inside the box, ends 2.3 D behind the axis, past 1.14 recirculation lengths
+# for recirculations up to 2 D (that of the fixed cylinder at Re 1000 is about 1.5 D, and the
+# cross-flow motion shortens it). The lateral faces lie where the fluctuation of the wake, at
+# points fixed in the moving box, is at most 0.2 U. The box rides the cross-flow motion, so its own
+# wake sweeps across its sides: a box of +-2 D had 0.45 U on one side and stopped the coupling at
+# t = 20 s; +-3 D keeps it below 0.2 U.
+BOX_UPSTREAM = 1.6  # D
 BOX_SIDE = 3.0  # D, to each side
-BOX_DOWNSTREAM = 4.0  # D
+BOX_DOWNSTREAM = 3.2  # D
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
