@@ -296,11 +296,18 @@ class TaichiTreecode:
         self.multipole_order = fields.scalar(dtype=ti.i32, shape=())
         self.sort_particle_targets = fields.scalar(dtype=ti.i32, shape=())
 
-        # Tree traversal stack
-        self.max_stack_depth = 48
+        # Tree traversal stack: one pending sibling per level, so it holds every tree the
+        # topology guard accepts (clustered clouds in a large box, such as a rotor wake, reach
+        # past the 48 levels the stack once held)
+        self.max_tree_depth_guard = 96
+        self.max_stack_depth = self.max_tree_depth_guard
         particle_stack_capacity = 1 if self.hierarchy_only else max_n_particles
-        self.traversal_stack = fields.scalar(dtype=ti.i32, shape=(particle_stack_capacity, 48))
-        self.target_traversal_stack = fields.scalar(dtype=ti.i32, shape=(evaluation_capacity, 48))
+        self.traversal_stack = fields.scalar(
+            dtype=ti.i32, shape=(particle_stack_capacity, self.max_stack_depth)
+        )
+        self.target_traversal_stack = fields.scalar(
+            dtype=ti.i32, shape=(evaluation_capacity, self.max_stack_depth)
+        )
 
         # Counters
         self.n_particles_total = fields.scalar(dtype=ti.i32, shape=())
@@ -309,7 +316,8 @@ class TaichiTreecode:
         self._max_depth = fields.scalar(dtype=ti.i32, shape=())
         self._topology_error = fields.scalar(dtype=ti.i32, shape=())
         self._external_target_traversal_error = fields.scalar(dtype=ti.i32, shape=())
-        self.max_tree_depth_guard = 96
+        # Deepest tree built so far, logged at each new maximum
+        self.max_built_depth = 0
 
         # Background velocity
         self.freestream_velocity = fields.vector(3, dtype=ti.f32, shape=())
@@ -819,6 +827,13 @@ class TaichiTreecode:
                 f"depth of {self.max_tree_depth_guard}"
             )
         max_depth = int(self._max_depth[None])
+        if max_depth > self.max_built_depth:
+            self.max_built_depth = max_depth
+            import logging
+
+            logging.getLogger("openonda.vpm").info(
+                "LBVH tree depth, new maximum: %d of %d", max_depth, self.max_stack_depth
+            )
         # Depth-first traversal can retain one pending sibling per level.
         # Reject before evaluation instead of silently dropping a child when
         # the fixed stack is exhausted. Topology's cycle guard is larger than
