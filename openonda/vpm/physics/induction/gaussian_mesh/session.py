@@ -98,7 +98,7 @@ class GaussianSlabSettings:
     tail_error_method: str = "gaussian_interval_remainder_v1"
     backend: str = "auto"
     max_sources: int = 50_000_000
-    max_query_points: int = 1_000_000
+    max_query_points: int = 50_000_000
     max_scratch_bytes: int = 2 * 1024**3
     max_correction_bytes: int = 256 * 1024**2
     max_plan_bytes: int = 128 * 1024**2
