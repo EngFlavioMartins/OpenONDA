@@ -195,6 +195,31 @@ Converge each step with outer correctors around an accelerating body. With one p
 
 The table gives the added-mass coefficient; theory with the 15 D far field gives 1.133. Three outer passes converge the step (six give the same value to 0.02 %), and the converged added mass is second order in time and equal in both frames. A moving wall keeps `zero_gradient` pressure: its face flux is fixed by the wall velocity, and `fixed_flux_pressure` changes the added mass by less than 0.01 %. The FVM–VPM coupler follows translating and rotating meshes; see [moving bodies](coupling.md#moving-bodies).
 
+### Deforming walls
+
+`MeshMotion(deformation=fvm.MeshDeformation(...))` deforms wall patches and the cells around them on top of the rigid motion, for a swimming fish or a flexible wing. Each point $\mathbf{X}$ of the placed mesh moves to $\mathrm{pose}(\mathbf{X}+w(r)\,\mathbf{d}(\mathbf{X},t))$: $\mathbf{d}$ is the deformation field in mesh coordinates and $w$ blends it from 1 within `rigid_distance` of the deforming patches to 0 at `rigid_distance + blend_distance`, so the walls follow $\mathbf{d}$ exactly and the far mesh, outer boundary included, stays rigid. Use `StaticMotion()` for a body that only deforms:
+
+```python
+wave = fvm.TravellingWaveDeformation(
+    length=1.0, amplitude_coefficients=(0.02, -0.0825, 0.1625),  # carangiform envelope
+    wavelength=1.0, frequency=1.0, ramp_time=0.5, head=(-0.25, 0, 0),
+)
+motion = fvm.MeshMotion(
+    fvm.StaticMotion(),
+    deformation=fvm.MeshDeformation(wave, patches=("airfoil",), rigid_distance=0.02, blend_distance=0.6),
+)
+```
+
+| Class | Deformation |
+| --- | --- |
+| `TravellingWaveDeformation(length, amplitude_coefficients, wavelength, frequency, ramp_time, head, axis, lateral, phase)` | Lateral wave $L(c_0+c_1\xi+c_2\xi^2)\sin(2\pi(\xi L/\lambda-ft)+\phi)$ along the body, $\xi$ from head to tail, started with a sin² ramp |
+| `PulsatingDeformation(amplitude, frequency, centre, axis, phase, ramp_time)` | Uniform radial pulsation of a cylinder (`axis`) or sphere (`axis=None`) |
+| `FunctionDeformation(displacement_function, velocity_function)` | $\mathbf{d}(\mathbf{X},t)$ and $\partial_t\mathbf{d}$ as Python functions of the points and time |
+
+The geometry is recomputed from the moved points every step. The mesh flux of each face is the volume it sweeps as its points move on straight lines, combined with the coefficients of the time scheme (implicit Euler or BDF2), and the momentum time term uses the volume of each time level; the cell volume is that of the polyhedron bounded by the fan triangles of its faces. The swept fluxes of a cell then add up to its volume change to round-off (the space conservation law), and a uniform stream stays uniform on any deforming mesh. Wall faces move with the mean velocity of their points, with the normal component set to the swept flux, as OpenFOAM's `movingWallVelocity` does. A pulsating cylinder in still fluid, an exact Navier–Stokes solution, converges at second order in velocity and wall pressure.
+
+Each placement checks the cells: a non-positive volume, a cell compressed below 10 % of its initial volume, an inverted face or a wall cell whose centre crossed its wall stops the run with a message. Widen `blend_distance` to several times the largest displacement. Restarts continue a deforming run bit for bit, and partitioned runs take the geometry of their halo cells from the owning ranks. Cyclic patches and elastically mounted deforming bodies are not supported yet.
+
 ## Turbulence and LES
 
 The default `TurbulenceConfig.dns()` sets $\nu_t=0$, which the laminar tutorials use. For large-eddy simulation, set `Numerics(turbulence=...)` to one of:

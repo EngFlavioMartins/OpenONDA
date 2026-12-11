@@ -87,11 +87,29 @@ def compute_ddt_flux_correction(
         if volumetric_face_flux_older is None
         else np.asarray(volumetric_face_flux_older, dtype=np.float64)
     )
-    velocity_history = coefft0 * velocity_old
-    if coefft00 != 0.0:
-        velocity_history = velocity_history - coefft00 * np.asarray(
-            velocity_older, dtype=np.float64
+    # A deforming mesh weights each time level by its volume over the current
+    # one, as the momentum time term does; faces interpolate the same ratios.
+    deforming = "_cell_volume_old" in geo_data
+    if deforming:
+        volume = np.asarray(geo_data["cell_volume"], dtype=np.float64)
+        ratio_old = np.asarray(geo_data["_cell_volume_old"], dtype=np.float64) / volume
+        ratio_older = (
+            np.asarray(geo_data.get("_cell_volume_older", geo_data["_cell_volume_old"])) / volume
         )
+        velocity_history = coefft0 * ratio_old[:, np.newaxis] * velocity_old[: len(volume)]
+        if coefft00 != 0.0:
+            velocity_history = (
+                velocity_history
+                - coefft00
+                * ratio_older[:, np.newaxis]
+                * np.asarray(velocity_older, dtype=np.float64)[: len(volume)]
+            )
+    else:
+        velocity_history = coefft0 * velocity_old
+        if coefft00 != 0.0:
+            velocity_history = velocity_history - coefft00 * np.asarray(
+                velocity_older, dtype=np.float64
+            )
 
     owners = mesh_data["owners"]
     neighbours = mesh_data["neighbours"]
@@ -112,9 +130,17 @@ def compute_ddt_flux_correction(
         w = weights[start:stop, np.newaxis]
         history_face = w * velocity_history[nei] + (1.0 - w) * velocity_history[own]
         old_face = w * velocity_old[nei] + (1.0 - w) * velocity_old[own]
-        history_flux = coefft0 * volumetric_face_flux_old[start:stop]
-        if coefft00 != 0.0:
-            history_flux -= coefft00 * older_flux[start:stop]
+        if deforming:
+            weight = w[:, 0]
+            face_ratio_old = weight * ratio_old[nei] + (1.0 - weight) * ratio_old[own]
+            history_flux = coefft0 * face_ratio_old * volumetric_face_flux_old[start:stop]
+            if coefft00 != 0.0:
+                face_ratio_older = weight * ratio_older[nei] + (1.0 - weight) * ratio_older[own]
+                history_flux -= coefft00 * face_ratio_older * older_flux[start:stop]
+        else:
+            history_flux = coefft0 * volumetric_face_flux_old[start:stop]
+            if coefft00 != 0.0:
+                history_flux -= coefft00 * older_flux[start:stop]
         phi_corr = history_flux - np.einsum("ij,ij->i", history_face, face_area_vector[start:stop])
         reference = volumetric_face_flux_old[start:stop] - np.einsum(
             "ij,ij->i", old_face, face_area_vector[start:stop]

@@ -628,7 +628,12 @@ class FVMSolver(CouplerInterfaceMixin):
         if motion is None:
             return
         previous_surface = np.array(self.geo_data["face_area_vector"])
-        self.mesh_motion = RigidMeshMotion(motion, self)
+        if motion.deformation is None:
+            self.mesh_motion = RigidMeshMotion(motion, self)
+        else:
+            from ..motion.deforming import DeformingMeshMotion
+
+            self.mesh_motion = DeformingMeshMotion(motion, self)
         self._carry_face_fluxes(previous_surface)
         self.mesh_motion.update_boundaries(self)
         self.volumetric_face_flux_old[:] = self.volumetric_face_flux
@@ -671,12 +676,18 @@ class FVMSolver(CouplerInterfaceMixin):
         with self.profiler.section("move mesh"):
             previous_mesh_flux = self.mesh_motion.mesh_face_flux.copy()
             previous_surface = self.mesh_motion.move_to(target)
-            # The convecting flux starts from the flux relative to the mesh, a
-            # scalar carried with the faces: it is exact for fluid moving with the
-            # mesh, for still fluid around a steadily rotating mesh, and for
-            # steady translation. The history fluxes keep their Rhie-Chow part.
-            self.volumetric_face_flux += self.mesh_motion.mesh_face_flux - previous_mesh_flux
-            self._carry_face_fluxes(previous_surface, include_current=False)
+            if getattr(self.mesh_motion, "carries_absolute_flux", False):
+                # A deforming mesh changes the cell volumes, so a carried
+                # relative flux would not be divergence free; the absolute
+                # flux is carried onto the new faces like the history fluxes.
+                self._carry_face_fluxes(previous_surface)
+            else:
+                # The convecting flux starts from the flux relative to the mesh, a
+                # scalar carried with the faces: it is exact for fluid moving with the
+                # mesh, for still fluid around a steadily rotating mesh, and for
+                # steady translation. The history fluxes keep their Rhie-Chow part.
+                self.volumetric_face_flux += self.mesh_motion.mesh_face_flux - previous_mesh_flux
+                self._carry_face_fluxes(previous_surface, include_current=False)
         with self.profiler.section("update mesh boundaries"):
             self.mesh_motion.update_boundaries(self)
         self._invalidate_derived_fields()

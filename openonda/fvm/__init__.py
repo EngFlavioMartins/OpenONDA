@@ -15,6 +15,12 @@ runs it. Meshes are generated with :mod:`openonda.fvm.mesher`::
 The first case of ``docs/fvm.md`` gives the boundaries and numerics in full.
 """
 
+from openonda.core.deformation import (
+    DeformationMotion,
+    FunctionDeformation,
+    PulsatingDeformation,
+    TravellingWaveDeformation,
+)
 from openonda.core.forcing import VelocityRamp
 from openonda.core.kinematics import (
     CompositeMotion,
@@ -55,7 +61,7 @@ from .diagnostics.fields import (
     compute_continuity_error,
 )
 from .grid_study import analyse_grid_study, update_grid_study
-from .motion import ElasticMount, MeshMotion
+from .motion import ElasticMount, MeshDeformation, MeshMotion
 from .sampling import ForceSampler, LineSampler, MotionSampler, SurfaceSampler, YPlusSampler
 
 __all__ = [
@@ -64,6 +70,7 @@ __all__ = [
     "BoundaryConfig",
     "CompositeMotion",
     "ComputeConfig",
+    "DeformationMotion",
     "DiscretizationConfig",
     "ElasticMount",
     "EverySteps",
@@ -72,6 +79,7 @@ __all__ = [
     "FVMSolver",
     "FinalOnly",
     "ForceSampler",
+    "FunctionDeformation",
     "HeavingMotion",
     "InitialFields",
     "LineSampler",
@@ -79,12 +87,14 @@ __all__ = [
     "LoggingConfig",
     "ManeuverMotion",
     "MaximumCourantTimeStep",
+    "MeshDeformation",
     "MeshMotion",
     "MotionSampler",
     "Numerics",
     "Output",
     "PimpleConfig",
     "PitchingMotion",
+    "PulsatingDeformation",
     "RigidMotion",
     "RigidPose",
     "RotatingMotion",
@@ -95,6 +105,7 @@ __all__ = [
     "SurfaceSampler",
     "TranslatingMotion",
     "TransportConfig",
+    "TravellingWaveDeformation",
     "TurbulenceConfig",
     "VelocityBoundary",
     "VelocityRamp",

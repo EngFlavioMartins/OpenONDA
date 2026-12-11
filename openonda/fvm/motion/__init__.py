@@ -1,4 +1,4 @@
-"""Rigid-body motion of the finite-volume mesh.
+"""Rigid-body motion and wall deformation of the finite-volume mesh.
 
 The prescribed motion classes are the shared ones of
 :mod:`openonda.core.kinematics`; this package holds the mesh placement, the
@@ -7,6 +7,6 @@ runtime.
 """
 
 from .elastic import ElasticMount
-from .mesh_motion import MeshMotion
+from .mesh_motion import MeshDeformation, MeshMotion
 
-__all__ = ["ElasticMount", "MeshMotion"]
+__all__ = ["ElasticMount", "MeshDeformation", "MeshMotion"]

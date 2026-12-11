@@ -1,0 +1,620 @@
+"""Arbitrary Lagrangian–Eulerian (ALE) motion of a deforming finite-volume mesh.
+
+The mesh takes the rigid motion of :class:`~.rigid.RigidMeshMotion` and, on
+top of it, the deformation of :class:`~.mesh_motion.MeshDeformation`: every
+point ``X`` of the placed mesh moves to ``pose(X + w(X) d(X, t))``, with the
+deformation ``d`` of the wall patches blended to zero away from them.
+
+Cells change shape and volume, so the geometry is recomputed from the moved
+points at every placement and the discrete geometric (space) conservation law
+is imposed exactly:
+
+* The cell volume is the volume of the polyhedron bounded by the fan
+  triangles of its faces (each face split about the mean of its points), so
+  that it changes exactly by the volume its faces sweep.
+* A face sweeps, between two placements whose points move on straight lines,
+  the volume ``d_c . (S_0 + 4 S_1/2 + S_1) / 6`` of each fan triangle, with
+  ``d_c`` the mean displacement of its corners and ``S`` its area vector at
+  the start, the middle and the end of the motion. Summed over the faces of a
+  cell it equals the change of the cell volume to round-off.
+* The mesh face flux combines the swept volumes with the coefficients of the
+  time scheme: ``phi_mesh = dV_f / dt`` for implicit Euler and
+  ``(a0 dV_f^n - a2 dV_f^(n-1)) / dt`` for BDF2, so that
+  ``sum_f phi_mesh = (a0 V^(n+1) - a1 V^n + a2 V^(n-1)) / dt`` in every cell,
+  which is the volume change the momentum time term sees. A uniform flow
+  then stays uniform on any deforming mesh.
+
+Wall patches move with the mean velocity of their points; the normal
+component of that velocity is corrected so that the wall flux equals the
+swept mesh flux, as OpenFOAM's ``movingWallVelocity`` does, and no fluid
+crosses a wall.
+
+A partitioned run recomputes the geometry of its owned cells and takes that
+of its halo cells from their owners. Cyclic patches are not supported yet.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+from openonda.core._numba import cacheable_njit as njit
+from openonda.core.kinematics import RigidPose
+
+from ..assemble.time_integration import backward_coefficients
+from ..mesh.geometry import compute_geometry
+from ..mesh.topology import build_cell_face_csr, pack_face_nodes
+from .elastic import ElasticMount
+from .mesh_motion import MeshMotion
+from .rigid import RigidMeshMotion
+
+if TYPE_CHECKING:
+    from ..core.solver import FVMSolver
+
+# Geometry arrays recomputed from the points and written in place.
+_RECOMPUTED = (
+    "face_centre",
+    "face_area_vector",
+    "face_area",
+    "cell_centre",
+    "cell_volume",
+    "face_interpolation_weight",
+    "cell_connection_vector",
+    "wall_distance",
+)
+_LSQ_KEYS = (
+    "least_squares_neighbour_field_index",
+    "least_squares_owner_cell",
+    "least_squares_neighbour_weighted_displacement",
+    "least_squares_normal_matrix_inverse",
+    "least_squares_gradient_operator",
+    "lsq_condition",
+    "lsq_rank",
+    "lsq_solver_method",
+)
+_BOUNDARY_STENCIL_CACHES = ("_boundary_owner_lsq_with_ghosts", "_boundary_owner_lsq_real")
+MINIMUM_VOLUME_RATIO = 0.1
+"""Smallest volume a cell may deform to, as a fraction of its initial volume."""
+CELL_VOLUME_OLD = "_cell_volume_old"
+"""``geo_data`` key of the cell volumes at the last accepted time, ``V^n``."""
+CELL_VOLUME_OLDER = "_cell_volume_older"
+"""``geo_data`` key of the cell volumes one accepted step earlier, ``V^(n-1)``."""
+
+
+@njit(cache=True, fastmath=False)
+def _swept_volumes(faces, counts, old_points, new_points, swept):
+    """Volume swept by each face as its points move on straight lines, in m³.
+
+    Positive along the face area vector, out of the owner cell.
+    """
+    for face in range(faces.shape[0]):
+        count = counts[face]
+        old_mean = np.zeros(3)
+        new_mean = np.zeros(3)
+        for k in range(count):
+            for axis in range(3):
+                old_mean[axis] += old_points[faces[face, k], axis]
+                new_mean[axis] += new_points[faces[face, k], axis]
+        for axis in range(3):
+            old_mean[axis] /= count
+            new_mean[axis] /= count
+        total = 0.0
+        for k in range(count):
+            first = faces[face, k]
+            second = faces[face, (k + 1) % count]
+            # Corner positions relative to the face mean, at start, middle and end.
+            a0 = np.empty(3)
+            b0 = np.empty(3)
+            a1 = np.empty(3)
+            b1 = np.empty(3)
+            displacement = np.empty(3)
+            for axis in range(3):
+                a0[axis] = old_points[first, axis] - old_mean[axis]
+                b0[axis] = old_points[second, axis] - old_mean[axis]
+                a1[axis] = new_points[first, axis] - new_mean[axis]
+                b1[axis] = new_points[second, axis] - new_mean[axis]
+                displacement[axis] = (
+                    (new_mean[axis] - old_mean[axis])
+                    + (new_points[first, axis] - old_points[first, axis])
+                    + (new_points[second, axis] - old_points[second, axis])
+                ) / 3.0
+            am = 0.5 * (a0 + a1)
+            bm = 0.5 * (b0 + b1)
+            s0 = np.cross(a0, b0)
+            sm = np.cross(am, bm)
+            s1 = np.cross(a1, b1)
+            # Each cross product is twice the triangle area vector.
+            area = (s0 + 4.0 * sm + s1) / 12.0
+            total += (
+                displacement[0] * area[0] + displacement[1] * area[1] + displacement[2] * area[2]
+            )
+        swept[face] = total
+
+
+@njit(cache=True, fastmath=False)
+def _face_means(faces, counts, points, means):
+    """Mean of the points of each face, the fan centre of its triangles, in m."""
+    for face in range(faces.shape[0]):
+        count = counts[face]
+        for axis in range(3):
+            value = 0.0
+            for k in range(count):
+                value += points[faces[face, k], axis]
+            means[face, axis] = value / count
+
+
+def exact_cell_volumes(
+    face_mean: np.ndarray,
+    face_area_vector: np.ndarray,
+    cell_centre: np.ndarray,
+    owners: np.ndarray,
+    neighbours: np.ndarray,
+    n_cells: int,
+    n_interior: int,
+) -> np.ndarray:
+    """Volume of each cell bounded by the fan triangles of its faces, in m³.
+
+    Each fan triangle ``(m, p_i, p_i+1)`` of a face has its area vector normal
+    to ``p_i - m`` and ``p_i+1 - m``, so ``S_t . (c_t - m) = 0`` and the
+    divergence theorem reduces to ``V = sum_f +-S_f . (m_f - x_P) / 3`` with the
+    face mean ``m_f`` in place of the area-weighted face centre. This equals
+    the cell volume of :func:`~openonda.fvm.mesh.geometry.compute_geometry` for
+    planar faces.
+    """
+    contribution_owner = np.einsum(
+        "ij,ij->i", face_area_vector, face_mean - cell_centre[owners[: len(face_mean)]]
+    )
+    volume = np.bincount(owners, weights=contribution_owner, minlength=n_cells)
+    interior_neighbours = neighbours[:n_interior]
+    contribution_neighbour = np.einsum(
+        "ij,ij->i",
+        face_area_vector[:n_interior],
+        face_mean[:n_interior] - cell_centre[interior_neighbours],
+    )
+    volume -= np.bincount(interior_neighbours, weights=contribution_neighbour, minlength=n_cells)
+    return volume / 3.0
+
+
+def _secondary_geometry(
+    geometry: dict[str, np.ndarray],
+    owners: np.ndarray,
+    neighbours: np.ndarray,
+    n_interior: int,
+    n_faces: int,
+) -> None:
+    """Recompute the face quantities that use cell centres, as compute_geometry does."""
+    face_centre = geometry["face_centre"]
+    cell_centre = geometry["cell_centre"]
+    normals = geometry["face_area_vector"] / geometry["face_area"][:, np.newaxis]
+    own = owners[:n_interior]
+    nei = neighbours[:n_interior]
+    owner_normal = np.einsum(
+        "ij,ij->i", face_centre[:n_interior] - cell_centre[own], normals[:n_interior]
+    )
+    neighbour_normal = np.einsum(
+        "ij,ij->i", face_centre[:n_interior] - cell_centre[nei], normals[:n_interior]
+    )
+    denominator = owner_normal - neighbour_normal
+    weights = np.full(n_interior, 0.5)
+    np.divide(owner_normal, denominator, out=weights, where=np.abs(denominator) >= 1e-20)
+    geometry["face_interpolation_weight"][:n_interior] = weights
+    geometry["cell_connection_vector"][:n_interior] = cell_centre[nei] - cell_centre[own]
+    vector = face_centre[n_interior:n_faces] - cell_centre[owners[n_interior:n_faces]]
+    geometry["cell_connection_vector"][n_interior:n_faces] = vector
+    geometry["face_interpolation_weight"][n_interior:n_faces] = 1.0
+    geometry["wall_distance"][n_interior:n_faces] = np.einsum(
+        "ij,ij->i", vector, normals[n_interior:n_faces]
+    )
+
+
+class DeformingMeshMotion(RigidMeshMotion):
+    """Move a solver mesh rigidly and deform its walls and the cells around them.
+
+    Parameters
+    ----------
+    motion : MeshMotion
+        Placement, rigid kinematics and :class:`~.mesh_motion.MeshDeformation`.
+    solver : FVMSolver
+        Solver whose ``mesh_data``/``geo_data`` arrays are updated in place.
+
+    Attributes
+    ----------
+    swept_volume : ndarray, shape (n_faces,)
+        Volume in m³ each face swept from the accepted placement to the
+        current one.
+    carries_absolute_flux : bool
+        Tells the solver to carry the absolute face flux onto the moved faces
+        as the first guess of a step; a carried relative flux would not be
+        divergence free once the cell volumes change.
+    """
+
+    carries_absolute_flux = True
+
+    def __init__(self, motion: MeshMotion, solver: FVMSolver) -> None:
+        if motion.deformation is None:
+            raise ValueError("DeformingMeshMotion needs a MeshMotion with a deformation")
+        if isinstance(motion.kinematics, ElasticMount):
+            raise ValueError("A deforming mesh cannot be elastically mounted yet")
+        if np.any(np.asarray(solver.mesh_data["boundary_neighbour_cell"]) >= 0):
+            raise ValueError("A deforming mesh cannot have cyclic patches yet")
+        self._ready = False
+        self._solver = solver
+        self.deformation = motion.deformation
+        super().__init__(motion, solver)
+
+        mesh_data = self._mesh_data
+        geo_data = self._geo_data
+        self._n_faces = int(mesh_data["n_faces"])
+        if "cell_face_indices" not in mesh_data or "cell_face_offset" not in mesh_data:
+            indices, offsets = build_cell_face_csr(
+                mesh_data["owners"], mesh_data["neighbours"], self._n_cells, self._n_faces
+            )
+            mesh_data["cell_face_indices"] = indices
+            mesh_data["cell_face_offset"] = offsets
+        faces = mesh_data["faces"]
+        if isinstance(faces, np.ndarray) and faces.ndim == 2:
+            self._faces = np.ascontiguousarray(faces, dtype=np.int64)
+            self._counts = np.full(len(faces), faces.shape[1], dtype=np.int64)
+        else:
+            nodes, offsets = pack_face_nodes(faces)
+            lengths = np.diff(offsets)
+            self._faces = np.zeros((len(lengths), int(lengths.max())), dtype=np.int64)
+            rows = np.repeat(np.arange(len(lengths)), lengths)
+            columns = np.arange(len(nodes)) - np.repeat(offsets[:-1], lengths)
+            self._faces[rows, columns] = nodes
+            self._counts = lengths.astype(np.int64)
+
+        # Blending weight of every point from its distance to the deforming walls.
+        patches = {boundary["name"]: boundary for boundary in self._boundaries}
+        known = mesh_data.get("global_boundary_names", tuple(patches))
+        missing = [name for name in self.deformation.patches if name not in known]
+        if missing:
+            raise ValueError(f"MeshDeformation names unknown patches {missing}")
+        # A partition holds only the patches with faces on it.
+        wall_faces = [np.zeros(0, dtype=np.int64)]
+        for name in self.deformation.patches:
+            boundary = patches.get(name)
+            if boundary is None:
+                continue
+            start = int(boundary["start_face"])
+            wall_faces.append(np.arange(start, start + int(boundary["n_faces"])))
+        wall_faces = np.concatenate(wall_faces)
+        wall_points = np.unique(
+            np.concatenate(
+                [np.zeros(0, dtype=np.int64)]
+                + [self._faces[face, : self._counts[face]] for face in wall_faces]
+            )
+        )
+        reference = self._reference["vertex_position"]
+        wall_reference = reference[wall_points]
+        parallel = solver.parallel
+        if parallel.is_partitioned:
+            # Every rank weighs its points by the walls of all ranks.
+            wall_reference = np.concatenate(parallel.comm.allgather(wall_reference))
+        if not len(wall_reference):
+            raise ValueError(f"MeshDeformation patches {self.deformation.patches} have no faces")
+        tree = cKDTree(wall_reference)
+        distance, _ = tree.query(reference, distance_upper_bound=self.deformation.outer_distance)
+        weight = self.deformation.weight(np.where(np.isfinite(distance), distance, np.inf))
+        self._moving_points = np.flatnonzero(weight > 0.0)
+        self._weight = weight[self._moving_points]
+        self._visualization_moving = None
+        if "visualization_vertex_position" in self._reference:
+            visual = self._reference["visualization_vertex_position"]
+            distance, _ = tree.query(visual, distance_upper_bound=self.deformation.outer_distance)
+            visual_weight = self.deformation.weight(
+                np.where(np.isfinite(distance), distance, np.inf)
+            )
+            moving = np.flatnonzero(visual_weight > 0.0)
+            self._visualization_moving = (moving, visual_weight[moving])
+
+        self._lsq = "least_squares_normal_matrix_inverse" in geo_data
+        self.swept_volume = np.zeros(self._n_faces)
+        self._swept_volume_previous = np.zeros(self._n_faces)
+        self._face_mean = np.empty((self._n_faces, 3))
+        self._ready = True
+        # A run that starts later than the deformation's zero time starts deformed.
+        self._accepted_points = self.points_at(self.time, self.pose)
+        self._recompute_geometry(self._accepted_points)
+        self._volume_old = np.array(geo_data["cell_volume"])
+        self._volume_older = np.array(geo_data["cell_volume"])
+        self._reference_volume = np.array(geo_data["cell_volume"])
+        geo_data[CELL_VOLUME_OLD] = self._volume_old
+        geo_data[CELL_VOLUME_OLDER] = self._volume_older
+        self._update_mesh_flux()
+
+    # ------------------------------------------------------------------
+    # Geometry
+    # ------------------------------------------------------------------
+    def deformed_reference(self, time: float) -> np.ndarray:
+        """Return the placed mesh points deformed to ``time``, before the rigid pose."""
+        points = np.array(self._reference["vertex_position"])
+        moving = self._moving_points
+        if len(moving):
+            points[moving] += self._weight[
+                :, np.newaxis
+            ] * self.deformation.kinematics.displacement(points[moving], time)
+        return points
+
+    def points_at(self, time: float, pose: RigidPose) -> np.ndarray:
+        """Return the mesh points at ``time`` for the rigid ``pose`` in m."""
+        return pose.apply(self.deformed_reference(time))
+
+    def _point_deformation_velocity(self, time: float) -> np.ndarray:
+        """Deformation velocity of every point in body axes, before the rotation, in m/s."""
+        velocity = np.zeros_like(self._reference["vertex_position"])
+        moving = self._moving_points
+        if len(moving):
+            velocity[moving] = self._weight[:, np.newaxis] * self.deformation.kinematics.velocity(
+                self._reference["vertex_position"][moving], time
+            )
+        return velocity
+
+    def _write_geometry(self, pose: RigidPose) -> None:
+        if not self._ready:
+            super()._write_geometry(pose)
+            return
+        self._recompute_geometry(self.points_at(self.time, pose))
+
+    def _recompute_geometry(self, points: np.ndarray) -> None:
+        """Write the geometry of the mesh with ``points`` into the solver arrays."""
+        mesh_data = self._mesh_data
+        geo_data = self._geo_data
+        mesh_data["vertex_position"][...] = points
+        if self._visualization_moving is not None:
+            visual = np.array(self._reference["visualization_vertex_position"])
+            moving, weight = self._visualization_moving
+            visual[moving] += weight[:, np.newaxis] * self.deformation.kinematics.displacement(
+                visual[moving], self.time
+            )
+            mesh_data["_visualization_mesh"]["vertex_position"][...] = self.pose.apply(visual)
+        geometry = compute_geometry(
+            points,
+            mesh_data["faces"],
+            mesh_data["owners"],
+            mesh_data["neighbours"],
+            self._n_cells,
+            self._n_faces,
+            self._n_interior,
+            (mesh_data["cell_face_indices"], mesh_data["cell_face_offset"]),
+        )
+        _face_means(self._faces, self._counts, points, self._face_mean)
+        geometry["cell_volume"] = exact_cell_volumes(
+            self._face_mean,
+            geometry["face_area_vector"],
+            geometry["cell_centre"],
+            np.asarray(mesh_data["owners"]),
+            np.asarray(mesh_data["neighbours"]),
+            self._n_cells,
+            self._n_interior,
+        )
+        if self._parallel.is_partitioned:
+            # Halo cells lack some of their faces locally: take their centres
+            # and volumes from the owning ranks, then redo the face quantities
+            # that use them.
+            for key in ("cell_centre", "cell_volume"):
+                values = np.ascontiguousarray(geometry[key])
+                self._parallel.exchange_halo(values)
+                geometry[key] = values
+            _secondary_geometry(
+                geometry,
+                np.asarray(mesh_data["owners"]),
+                np.asarray(mesh_data["neighbours"]),
+                self._n_interior,
+                self._n_faces,
+            )
+        for key in _RECOMPUTED:
+            geo_data[key][...] = geometry[key]
+        if self._lsq:
+            from ..fields.gradients import compute_lsq_geometry
+
+            lsq = compute_lsq_geometry(mesh_data, geo_data)
+            for key in _LSQ_KEYS:
+                if key in lsq:
+                    current = geo_data.get(key)
+                    if isinstance(current, np.ndarray) and current.shape == np.shape(lsq[key]):
+                        current[...] = lsq[key]
+                    else:
+                        geo_data[key] = lsq[key]
+        for key in _BOUNDARY_STENCIL_CACHES:
+            geo_data.pop(key, None)
+        self._written_rotation = None
+        solver = self._solver
+        solver._geometry = None
+        turbulence = getattr(solver, "turbulence", None)
+        if turbulence is not None and hasattr(turbulence, "filter_width"):
+            from ..turbulence.smagorinsky import _filter_width
+
+            turbulence.filter_width = _filter_width(mesh_data, geo_data)
+        self._check_quality()
+
+    def _check_quality(self) -> None:
+        """Stop before a deformation folds a cell or a wall pyramid; collective."""
+        geo_data = self._geo_data
+        parallel = self._parallel
+        n_owned = parallel.n_owned if parallel.is_partitioned else self._n_cells
+        volume = geo_data["cell_volume"][:n_owned]
+        reference = getattr(self, "_reference_volume", None)
+        n_interior = self._n_interior
+        orientation = np.einsum(
+            "ij,ij->i",
+            geo_data["cell_connection_vector"][:n_interior],
+            geo_data["face_area_vector"][:n_interior],
+        )
+        counts = [
+            parallel.global_sum(float(np.sum(volume <= 0.0))),
+            parallel.global_sum(float(np.sum(orientation <= 0.0))),
+            parallel.global_sum(float(np.sum(geo_data["wall_distance"][n_interior:] <= 0.0))),
+        ]
+        smallest_ratio = parallel.global_min(
+            float(np.min(volume / reference[:n_owned], initial=np.inf))
+            if reference is not None
+            else np.inf
+        )
+        problems = []
+        if counts[0]:
+            problems.append(f"{int(counts[0])} cells with non-positive volume")
+        if smallest_ratio < MINIMUM_VOLUME_RATIO:
+            problems.append(f"cells compressed to {smallest_ratio:.3g} of their volume")
+        if counts[1]:
+            problems.append(f"{int(counts[1])} inverted interior faces")
+        if counts[2]:
+            problems.append(f"{int(counts[2])} boundary faces whose owner centre crossed the face")
+        if problems:
+            raise RuntimeError(
+                f"The mesh deformation at t = {self.time:.6g} s breaks the mesh: "
+                + "; ".join(problems)
+                + ". Reduce the deformation or widen MeshDeformation.blend_distance."
+            )
+
+    def _time_scheme(self) -> tuple[bool, float]:
+        """Return whether the next step uses BDF2, and the earlier accepted step size."""
+        solver = self._solver
+        configuration = getattr(solver, "_configuration", None)
+        scheme = None if configuration is None else configuration.numerics.schemes.time_scheme
+        bdf2 = scheme == "backward" and int(getattr(solver, "_n_committed_time_steps", 0)) >= 1
+        return bdf2, float(getattr(solver, "_previous_time_step_size", 0.0))
+
+    def _update_mesh_flux(self) -> None:
+        if not self._ready:
+            super()._update_mesh_flux()
+            return
+        time_step_size = self.time - self.accepted_time
+        if time_step_size <= 0.0:
+            # At the accepted placement: the instantaneous normal mesh velocity.
+            self.swept_volume[:] = 0.0
+            face_velocity = self._face_mesh_velocity()
+            self.mesh_face_flux[:] = np.einsum(
+                "ij,ij->i", face_velocity, self._geo_data["face_area_vector"]
+            )
+            return
+        _swept_volumes(
+            self._faces,
+            self._counts,
+            self._accepted_points,
+            self._mesh_data["vertex_position"],
+            self.swept_volume,
+        )
+        bdf2, previous_step = self._time_scheme()
+        if bdf2:
+            coefficient_new, _, coefficient_older = backward_coefficients(
+                time_step_size, previous_step
+            )
+            self.mesh_face_flux[:] = (
+                coefficient_new * self.swept_volume
+                - coefficient_older * self._swept_volume_previous
+            ) / time_step_size
+        else:
+            self.mesh_face_flux[:] = self.swept_volume / time_step_size
+
+    def _face_mesh_velocity(self) -> np.ndarray:
+        """Mesh velocity of every face, the mean velocity of its points, in m/s."""
+        rotation = self.pose.rotation
+        point_velocity = self._point_deformation_velocity(self.time) @ rotation.T
+        point_velocity += self.mesh_velocity(self._mesh_data["vertex_position"])
+        faces, counts = self._faces, self._counts
+        total = np.zeros((self._n_faces, 3))
+        for k in range(faces.shape[1]):
+            present = counts > k
+            total[present] += point_velocity[faces[present, k]]
+        return total / counts[:, np.newaxis]
+
+    def move_to(self, time: float, pose: RigidPose | None = None) -> np.ndarray:
+        """Place the mesh at ``time`` and return the previous face area vectors."""
+        previous_surface = super().move_to(time, pose)
+        geo_data = self._geo_data
+        bdf2, _ = self._time_scheme()
+        geo_data[CELL_VOLUME_OLD] = self._volume_old
+        geo_data[CELL_VOLUME_OLDER] = self._volume_older if bdf2 else self._volume_old
+        return previous_surface
+
+    def accept(self, time: float, solver: FVMSolver | None = None) -> None:
+        """Commit the current placement and roll the volume and swept-volume history."""
+        previous_time = self.accepted_time
+        super().accept(time, solver)
+        if self.accepted_time > previous_time:
+            self._volume_older = self._volume_old
+            self._volume_old = np.array(self._geo_data["cell_volume"])
+            self._swept_volume_previous = np.array(self.swept_volume)
+            self._accepted_points = np.array(self._mesh_data["vertex_position"])
+        self.swept_volume[:] = 0.0
+
+    def state_arrays(self) -> dict[str, np.ndarray]:
+        """History a restart needs: the swept volumes and cell volumes one step back."""
+        state = super().state_arrays()
+        state["deformation_swept_volume_previous"] = np.array(self._swept_volume_previous)
+        state["deformation_cell_volume_older"] = np.array(self._volume_older)
+        return state
+
+    def restore(
+        self,
+        time: float,
+        rotation: np.ndarray,
+        translation: np.ndarray,
+        state: dict[str, np.ndarray] | None = None,
+    ) -> None:
+        """Place the mesh at a restarted accepted time with its volume history."""
+        self.accepted_time = float(time)
+        self.accepted_pose = RigidPose(
+            np.array(rotation, dtype=np.float64), np.array(translation, dtype=np.float64)
+        )
+        self.pose = self.accepted_pose
+        self.time = self.accepted_time
+        points = self.points_at(self.time, self.pose)
+        self._recompute_geometry(points)
+        self._accepted_points = np.array(points)
+        self._volume_old = np.array(self._geo_data["cell_volume"])
+        if state is not None and "deformation_cell_volume_older" in state:
+            self._volume_older = np.array(state["deformation_cell_volume_older"])
+            self._swept_volume_previous = np.array(state["deformation_swept_volume_previous"])
+        else:
+            self._volume_older = np.array(self._volume_old)
+            self._swept_volume_previous = np.zeros(self._n_faces)
+        self._update_mesh_flux()
+        self._geo_data[CELL_VOLUME_OLD] = self._volume_old
+        self._geo_data[CELL_VOLUME_OLDER] = self._volume_older
+        self._check_empty_patches()
+
+    # ------------------------------------------------------------------
+    # Boundaries
+    # ------------------------------------------------------------------
+    def update_boundaries(self, solver: FVMSolver) -> None:
+        """Impose the mesh motion on walls and slip planes, walls with the swept flux.
+
+        Each wall face takes the mean velocity of its points plus its configured
+        velocity relative to the mesh; the normal component is then set so that
+        the wall flux equals the mesh flux.
+        """
+        super().update_boundaries(solver)
+        if not self._wall_velocity:
+            return
+        surface = self._geo_data["face_area_vector"]
+        area = self._geo_data["face_area"]
+        face_velocity = None
+        for boundary in self._boundaries:
+            name = boundary["name"]
+            if name not in self._wall_velocity:
+                continue
+            start = int(boundary["start_face"])
+            count = int(boundary["n_faces"])
+            if not count:
+                continue
+            if face_velocity is None:
+                face_velocity = self._face_mesh_velocity()
+            faces = slice(start, start + count)
+            relative = self._wall_velocity[name] @ self.pose.rotation.T
+            wall_velocity = face_velocity[faces] + relative
+            normal = surface[faces] / area[faces, np.newaxis]
+            normal_speed = self.mesh_face_flux[faces] / area[faces]
+            wall_velocity += (normal_speed - np.einsum("ij,ij->i", wall_velocity, normal))[
+                :, np.newaxis
+            ] * normal
+            boundary["velocity_value_field"] = wall_velocity
+            ghosts = slice(
+                self._n_cells + start - self._n_interior,
+                self._n_cells + start - self._n_interior + count,
+            )
+            solver.velocity[ghosts] = wall_velocity
+            solver.volumetric_face_flux[faces] = self.mesh_face_flux[faces]

@@ -271,6 +271,11 @@ def assemble_momentum_equation(
     common_matrix = None
     common_diagonal = None
     vol = geo_data["cell_volume"]
+    # A deforming mesh stores the cell volumes of the earlier time levels.
+    deforming = "_cell_volume_old" in geo_data
+    if deforming:
+        volume_old = geo_data["_cell_volume_old"]
+        volume_older = geo_data.get("_cell_volume_older", volume_old)
     has_directional_mixed_bc = any(
         boundary_strategy(boundary.get("velocity_type"), "velocity")
         is BoundaryStrategy.MIXED_VELOCITY
@@ -424,7 +429,24 @@ def assemble_momentum_equation(
 
         # 6. Transient RHS (the component-independent diagonal was added once
         #    to ``common_matrix`` above).
-        if time_step_size is not None:
+        if time_step_size is not None and deforming:
+            # A deforming mesh: d(V u)/dt with the volume of each time level.
+            old_component = (
+                velocity_old[:n_cells, i_comp]
+                if velocity_old is not None
+                else velocity[:n_cells, i_comp]
+            )
+            if use_bdf2:
+                _, coefficient_old, coefficient_older = backward_coefficients(
+                    time_step_size, previous_time_step_size
+                )
+                b += (
+                    coefficient_old * volume_old * old_component
+                    - coefficient_older * volume_older * velocity_older[:n_cells, i_comp]
+                ) / time_step_size
+            else:
+                b += volume_old * old_component / time_step_size
+        elif time_step_size is not None:
             coefficient = vol / time_step_size
             old_component = (
                 velocity_old[:n_cells, i_comp]
