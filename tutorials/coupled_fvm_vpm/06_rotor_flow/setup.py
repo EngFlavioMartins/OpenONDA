@@ -193,6 +193,11 @@ def resolution(coarse=0):
     return CELL_SIZE * scale, BLADE_CELL_SIZE * scale
 
 
+def blade_root_radius(coarse=0):
+    """Blade root radius: the gap to the nacelle, 2 mm at full resolution, scales with the cells."""
+    return HUB_RADIUS + (NACELLE_ROOT_RADIUS - HUB_RADIUS) * 2.0**coarse
+
+
 def tip_path_refinements(coarse=0):
     """The ring of boxes over the tip-vortex path, with cells of TIP_PATH_CELL_SIZE."""
     scale = 2.0**coarse
@@ -267,7 +272,7 @@ def build_case(
                 azimuth,
                 2.0**coarse,
                 2.0**coarse,
-                NACELLE_ROOT_RADIUS,
+                blade_root_radius(coarse),
             ),
             patch=f"blade_{index}",
         )
@@ -464,7 +469,7 @@ def check(coarse=0):
     # Blades: closed surfaces, inside the replacement region with the clearances
     points = []
     for azimuth in BLADE_AZIMUTHS:
-        faces = blade_triangles(azimuth, 2.0**coarse, 2.0**coarse, NACELLE_ROOT_RADIUS)
+        faces = blade_triangles(azimuth, 2.0**coarse, 2.0**coarse, blade_root_radius(coarse))
         volume, _ = check_closed(faces)
         points.append(faces.reshape(-1, 3))
         print(f"blade at {azimuth:5.1f} deg: {len(faces)} triangles, closed and outward, {volume * 1e6:.2f} cm^3")
@@ -526,7 +531,7 @@ def check(coarse=0):
     print(f"box corners reach r = {corner:.3f} m; particle domain {VPM_DOMAIN}")
     print(f"{END_TIME / interval:,.0f} coupling intervals to {END_TIME:g} s, {END_TIME / REVOLUTION:.1f} revolutions")
     print(f"FVM case {flow.name!r}: {len(flow.boundaries)} patches; blades from r = "
-          f"{NACELLE_ROOT_RADIUS} m inside the nacelle (r = {HUB_RADIUS} m); particle case {particles.name!r}")
+          f"{NACELLE_ROOT_RADIUS} m off the nacelle (r = {HUB_RADIUS} m); particle case {particles.name!r}")
 
 
 if __name__ == "__main__":

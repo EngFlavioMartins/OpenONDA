@@ -185,7 +185,11 @@ def section_outline(radius, base_scale=1.0, thickness_scale=1.0):
 NACELLE_RADIUS = 0.045  # m
 NACELLE_NOSE = -0.097  # m, x of the hub-cover nose
 NACELLE_REAR = 0.572  # m, x of the end of the rounded rear
-NACELLE_ROOT_RADIUS = 0.040  # m: with the nacelle, the blades start 5 mm inside its surface
+# With the nacelle the blades end 2 mm off its surface: overlapping closed surfaces left irregular
+# wall edges at the junction in the mesher (coarse test of 11 Dec). The flat root cap is 2 mm
+# above the nacelle at the blade axis and up to 2.5 mm at the edges of the 13.5 mm root cylinder,
+# about three 0.75 mm blade cells; the root cylinder carries no measurable load
+NACELLE_ROOT_RADIUS = 0.047  # m
 N_NACELLE_AZIMUTHS = 256
 NACELLE_AXIAL_SPACING = 0.004  # m
 
@@ -245,6 +249,7 @@ def station_radii(root_radius=HUB_RADIUS):
             )
         )
     )
+    marks = marks[marks >= root_radius]
     radii = [marks[0]]
     for start, end in zip(marks[:-1], marks[1:]):
         spacing = ROOT_SPANWISE_SPACING if end <= ROOT_BLEND[1] + 1e-12 else SPANWISE_SPACING
