@@ -73,6 +73,16 @@ def _usable_cupy():
         return None
 
 
+def _correction_within_node(old: np.ndarray, new: np.ndarray) -> np.ndarray:
+    """Nodes whose correction is no larger than the vorticity they hold.
+
+    The longitudinal part lives where the vorticity is; far from it the correction is the
+    dipole tail of the projection, which would only add weak strength to the diffusion tail.
+    """
+    correction = np.linalg.norm(new - old, axis=-1)
+    return correction <= np.linalg.norm(old, axis=-1)
+
+
 class SolenoidalLatticeProjection:
     """Project a GBD vorticity lattice of spacing ``h`` onto its divergence-free part."""
 
@@ -145,12 +155,20 @@ class SolenoidalLatticeProjection:
         spacing: float,
         origin_z: float | None = None,
         slab_bounds: tuple[float, float] | None = None,
+        support: np.ndarray | None = None,
     ) -> SolenoidalProjectionStatistics:
         """Project ``grid``, the vortex strength per node in m³/s, shape (nx, ny, nz, 3), in place.
 
         With ``slab_bounds``, the slip planes, ``origin_z`` is the z of node 0 in m; the
         projection then transforms one image period in z and refreshes every node of the
         lattice, halo images included, from it.
+
+        ``support``, a boolean lattice, limits the correction to its nodes; every other node
+        keeps its value. GBD passes the nodes at or above the regeneration threshold: the
+        correction decays only like a dipole field, and added to the weak diffusion tail it
+        lifted those nodes above the threshold, so the support grew by the diffusion padding
+        every step until weak particles filled the domain (a rotor run held 6 M particles
+        against 0.25 M without the projection).
         """
         statistics = SolenoidalProjectionStatistics()
         occupied = np.any(grid != 0.0, axis=-1)
@@ -193,13 +211,23 @@ class SolenoidalLatticeProjection:
         projected, removed_share = self._transform(values, shape, h)
         if slab_bounds is None:
             window = tuple(slice(0, b - a) for a, b in zip(lower, upper, strict=True))
-            grid[box] = projected[window] * occupied[box][..., None]
+            kept = occupied[box] if support is None else occupied[box] & support[box]
+            new = projected[window]
+            if support is not None:
+                kept &= _correction_within_node(grid[box], new)
+            grid[box] = np.where(kept[..., None], new, grid[box])
         else:
             result = projected[: upper[0] - lower[0], : upper[1] - lower[1]]
             result = result * occupied_period[..., None]
             # Every lattice node lies a whole number of periods from one node of the period
             node = np.arange(grid.shape[2])
-            grid[box[0], box[1]] = result[:, :, (node - start) % period]
+            mapped = result[:, :, (node - start) % period]
+            if support is None:
+                grid[box[0], box[1]] = mapped
+            else:
+                old = grid[box[0], box[1]]
+                kept = support[box[0], box[1]] & _correction_within_node(old, mapped)
+                grid[box[0], box[1]] = np.where(kept[..., None], mapped, old)
 
         statistics.longitudinal_fraction = removed_share
         self.statistics = statistics

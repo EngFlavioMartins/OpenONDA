@@ -27,6 +27,7 @@ from .moment_correction import (
     retain_diffused_component,
 )
 from .regeneration import (
+    _select_diffusion_threshold,
     build_particle_arrays,
     nearest_node_mapping,
     read_diffusion_sources,
@@ -474,11 +475,22 @@ def gbd_diffusion(
 
     if solenoidal_projection is not None:
         with lattice.profiler.section("Solenoidal projection"):
+            # Correct only the nodes the regeneration keeps: the correction must not lift the
+            # weak diffusion tail above the threshold
+            magnitude = np.linalg.norm(grid_np, axis=-1)
+            support = magnitude >= _select_diffusion_threshold(
+                magnitude,
+                regen_threshold_mode,
+                regen_threshold,
+                float(magnitude.max()),
+                float(magnitude.sum(dtype=np.float64)),
+            )
             projection = solenoidal_projection.apply(
                 grid_np,
                 particle_spacing,
                 origin_z=float(grid_min_np[2]),
                 slab_bounds=slab_bounds,
+                support=support,
             )
         lattice.logger.section(
             "solenoidal projection",
