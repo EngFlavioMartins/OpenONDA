@@ -138,10 +138,10 @@ OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the 
 # Output, whole multiples of the coupling interval
 FORCE_INTERVAL = COUPLING_TIME_STEP  # blade forces, torque and power every interval
 MOTION_INTERVAL = 6 * COUPLING_TIME_STEP
-# Fields every six intervals (4.8e-4 s, 3.7 degrees of rotation) over the last 400 frames, the
-# last 0.19 s or 4.1 revolutions, for a video of 13 s at 30 frames per second
+# Fields every six intervals (4.8e-4 s, 3.7 degrees of rotation) over the last 720 frames, the
+# last 0.35 s or 7.4 revolutions, for a video of 12 s at 60 frames per second (16 s at 45)
 FIELD_INTERVAL = 6 * COUPLING_TIME_STEP  # s
-FIELD_FRAMES = 400
+FIELD_FRAMES = 720
 WAKE_LINE_INTERVAL = 6 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 98 per revolution
 WAKE_PLANE_INTERVAL = 25 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
 WAKE_SAMPLE_START = 0.9  # s, interval 11,250

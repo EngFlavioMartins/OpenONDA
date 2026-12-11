@@ -140,7 +140,7 @@ Forces, moment about the rotor centre and `rotational_power` of each blade are w
 - planes at the same stations (±0.7 m at 6 mm) every 25 intervals, 23 per revolution;
 - streamwise lines at r/R = 1 and 0.5 to 6 D.
 
-The particle invariants are written every 12 intervals. 400 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.19 s, 1.158–1.35 s (4.1 revolutions, 13 s of video at 30 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
+The particle invariants are written every 12 intervals. 720 FVM and particle frames are written every 6 intervals (3.7°) over the last 0.35 s, 1.004–1.35 s (7.4 revolutions, 12 s of video at 60 fps, 16 s at 45 fps), and a coupled backup every 0.024 s (300 intervals); the coupler keeps every backup.
 
 The run takes about **140–160 GB**: FVM frames about 80 GB, particle frames about 40 GB, backups about 20 GB (52 of them), planes and lines about 7 GB. `solution/` and `samples/` therefore go to the 4 TB drive; the mesh (`assets/coupled_rotor_mesh.npz`, a few hundred MB) stays with the case.
 
