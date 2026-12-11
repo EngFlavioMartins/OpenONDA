@@ -5,10 +5,10 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Quantity | Value |
 | --- | --- |
 | Rotor | $D=0.894$ m ($R=0.447$ m), three blades 120° apart, pitch 0, turning counter-clockwise seen from upstream (about $-x$) |
-| Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from the hub cover, r = 0.045 m, to the tip, flat caps at both ends; spinner and nacelle as one body of revolution, no tower (Hub, nacelle and tower) |
+| Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from r = 0.051 m, 6 mm off the nacelle, to the tip, flat caps at both ends; spinner and nacelle as one body of revolution, no tower (Hub, nacelle and tower) |
 | Wind; air | $U_\infty=10$ m/s along $+x$, uniform, no inflow turbulence; $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s; tip chord Reynolds number $1.05\times10^5$ |
 | Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first three revolutions (0.14 s) |
-| FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
+| FVM box | $[-0.288,0.756]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
 | Cell and particle spacing | $h=12$ mm ($D/75$) at the interface; 0.75 mm over the whole surface of each blade |
 | FVM step; coupling interval | $4\times10^{-5}$ s, 1,170 per revolution; two FVM steps per interval of $8\times10^{-5}$ s, 585 per revolution |
 | Particle domain | $[-0.6,7.599]\times[-1.2,1.2]\times[-1.2,1.2]$ m (to 8.5 D), outflow fringe over the last 1.5 D |
@@ -48,11 +48,11 @@ The builder writes `assets/blade_0.stl`, `blade_1.stl` and `blade_2.stl` at setu
 
 The single box needs no solver change and keeps the whole blade and its root vortex. Its cost is the background cells between the blades.
 
-**Box size.** Each face lies at the transfer layout plus a clearance from the blades. The layout is an inset of 5 h and a blending ramp to 6 h, 11 h = 0.132 m in all. The 8.75 h inset of the cylinder calibration would make the box 1.6 times larger; the documented inset study gives a lift error of −1.67 % at 4 h against −1.42 % at 8.75 h. The clearances are:
+**Box size.** Each face lies at the transfer layout plus a clearance from the blades and the nacelle. The layout is an inset of 5 h and a blending ramp to 6 h, 11 h = 0.132 m in all. The 8.75 h inset of the cylinder calibration would make the box 1.6 times larger; the documented inset study gives a lift error of −1.67 % at 4 h against −1.42 % at 8.75 h. The clearances are:
 
 - 0.045 m past the tip in every direction of the turning box;
-- 0.048 m upstream of the leading edges;
-- 0.07 m (0.9 root chords) downstream of the trailing edges.
+- 0.059 m upstream of the spinner nose;
+- 0.052 m downstream of the rear of the nacelle.
 
 The blades lie 14.7 background cells from the nearest face. `python setup.py --check` checks the layout with the coupler's own `validate_transfer_region` and prints these figures.
 
@@ -76,7 +76,7 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 **Resolution, where it is short.** The S826 runs at a chord Reynolds number of about $10^5$. The laminar boundary layer at the tip trailing edge is about 0.4 mm thick (about 1 mm if turbulent), about half a 0.75 mm blade cell. There is no wall model. With 0.75 mm cells the first-cell centre lies at $y^+\approx27$ (mid blade) to 50 (tip) for laminar skin friction, and up to about 80 at the tip for turbulent friction. The boundary layer, its laminar separation bubble and the skin friction are therefore not resolved: the blade drag, and with it $C_P$, carries an error of several per cent. $C_T$ and the near-wake circulation are set mostly by the pressure loading, which 35–108 cells along the chord capture better. The particle spacing of 12 mm puts 4.5 particles across the root chord and about 37 across the rotor radius. The tip vortices, whose cores are a few millimetres in the experiment, are carried at the scale $h$ and diffuse faster than measured over 5 D. This case resolves the wake deficit and its recovery, not the tip-vortex cores.
 
-**Mesh.** `CartesianMesher` builds the octree mesh: background cells $h$, `PatchRefinement` to 0.75 mm over the whole surface of each blade, and 6 mm cells ($h/2$) over the tip-vortex path: an annulus r = 0.40–0.52 m from x = −0.03 to 0.156 m, built from 24 axis-aligned boxes so that it is the same at every rotor angle, stopping 7 $h$ inside the downstream face so the transfer region keeps $h$ cells (Flavio, 10 Dec: in the spin-up test the tip cores spread to about 50 mm, 4 $h$, on 12 mm cells before reaching the particles). The settings came from one-blade and three-blade meshes at full resolution, listed under Verification. Each failure below was found by one of the mesher's checks:
+**Mesh.** `CartesianMesher` builds the octree mesh: background cells $h$, `PatchRefinement` to 0.75 mm over the whole surface of each blade, and 6 mm cells ($h/2$) over the tip-vortex path: an annulus r = 0.40–0.52 m from x = −0.03 to 0.672 m, built from 24 axis-aligned boxes so that it is the same at every rotor angle, stopping 7 $h$ inside the downstream face so the transfer region keeps $h$ cells (Flavio, 10 Dec: in the spin-up test the tip cores spread to about 50 mm, 4 $h$, on 12 mm cells before reaching the particles). The settings came from one-blade and three-blade meshes at full resolution, listed under Verification. Each failure below was found by one of the mesher's checks:
 
 - **Refinement boxes.** The first layout put 1.5 mm cells on the blades and axis-aligned boxes of 0.75 mm cells over the first 5 % and the last 15 % of the chord. It meshed blade 0, which lies along $y$, but blades 1 and 2 left 9–15 irregular wall edges each (30 in the three-blade mesh), every one on a box face: an axis-aligned face crosses a blade turned by 120° or 240° obliquely, and the change of cell size along that line breaks the wall. One cell size over the whole blade removes every such crossing.
 - **Earlier box layouts (blade 0).** Base-only boxes left wall faces sharing two edges on the thin aft wedge (x/c = 0.88, r = 0.265 m); boxes from 75 % or 90 % of the chord left irregular wall edges at r ≈ 0.09 m; without the leading-edge boxes, 21 fluid cells along the leading edge kept their centre inside the blade.
@@ -121,14 +121,14 @@ The FVM cost per cell and step comes from the pitching-airfoil run (case 07) of 
 
 | Item | Value |
 | --- | --- |
-| FVM cells | about 1.7 M with the tip-path ring (about 0.4 M of its 6 mm cells; 1,321,142 without it: 389,376 background, about 310k per blade) |
+| FVM cells | 3,811,795 with the nacelle and the tip-path ring to x = 0.672 m (11 Dec mesh; 940,992 background cells before refinement). The shorter box without nacelle and ring had 1,321,142 |
 | FVM step; steps per revolution; total | 4e-5 s; 1,170; 33,750 (16,875 coupling intervals) |
 | FVM time per step | 22 s measured with two PIMPLE passes and 8 ranks (pre-run, 18–26 s); about 33 s with three |
 | Particles | about 3–4 M with the loaded wake to 7 D (240 k per metre of wake at a third of the full thrust in the spin-up test); the run stops cleanly at the 8 M limit (`state_limit_action="stop"`) |
 | Time per interval besides the FVM | transfer about 6 s (20 s before the gradient fix), particles 7 s (170k particles; it grows with them), samplers 3 s: about 16 s |
 | GPU memory | 2.6 GB in the pre-run (170k particles); the estimate for the 8 M capacity is about 11 GB (V100S 32 GB) |
 | Wall time, two passes, Workstation | 15,625 intervals × (2 × 18–22 s FVM + 16 s) ≈ **9.4–10.9 days** (the FVM alone 6.5–8.0 days); 13.4 days before the gradient fix. More ranks (DelftBlue) shorten the FVM part |
-| Meshing | Three blades: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); `assets/coupled_rotor_mesh.npz` is 82 MB. One blade alone: 5.5 GB, 35–55 min |
+| Meshing | With the nacelle: 34.6 GB of RAM, 64 min with 24 threads on DelftBlue (11 Dec); `assets/coupled_rotor_mesh.npz` is 193 MB. Three blades without it: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); 82 MB. One blade alone: 5.5 GB, 35–55 min |
 
 The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 16,875. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 1.05` (4.3 revolutions of statistics, and `end_time=1.05`, `window_periods=4` for S3 in `part2_analysis/analyse.py`).
 
