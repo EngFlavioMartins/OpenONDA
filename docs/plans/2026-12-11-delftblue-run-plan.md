@@ -6,7 +6,7 @@ CET. Limits for `innovation`: 4 running jobs, 24 h per job. Every chain resumes 
 from its latest backup (afterany links, `--time-min` lets tonight's links shrink to end before
 00:00).
 
-## 0. State at 21:00 CET, 11 Dec (supersedes the sections below where they differ)
+## 0. State at 21:30 CET, 11 Dec (supersedes the sections below where they differ)
 
 Cases are renumbered (f1f0c513d): 04 oscillating cylinder, 05 tandem cylinders (was 06), 06 rotor
 (was 07), 07 pitching airfoil (was 05, not in Paper 2). On DelftBlue the folders are
@@ -15,17 +15,24 @@ paths stay until the old chains have ended.
 
 | Run | Chain (jobs) | Solver | Setup | Resumes |
 |---|---|---|---|---|
-| 04 | oo04 1832584–591, A100 | 221fa964 | pre-trim physics (floor 0.01 1/s, domain x 22, fringe 12), END 16 periods, fields from t = 48 s, backups every 1 s | Mon 09:00 from coupled_000560 (t = 28 s) |
-| 05 | oo05 1821132 (+ new links Monday) | e18af66c | trim (floor 0.05, domain x 20, fringe 5), END 88.32 s, fields from 36.48 s | after maintenance from its latest backup |
-| 06 rotor | oo06rot 1832571–583, A100 | b5d6aff (nacelle) | `--outer-correctors 2 --cores 24`, END 1.35 s, 720 frames, from t = 0 | started 21:00, then Mon 09:00 |
+| 04 | oo04 1833006–014, A100, held for the band test | e18af66c | band blending 0.3, otherwise pre-trim physics (floor 0.01 1/s, domain x 22, fringe 12), END 16 periods, fields from t = 48 s, backups every 1 s | after the band test passes, from coupled_000560 (t = 28 s) |
+| 05 | oo05 1821132, 1832621–627 | e18af66c | trim (floor 0.05, domain x 20, fringe 5), END 88.32 s, fields from 36.48 s | after maintenance from its latest backup |
+| 06 rotor | oo06rot 1832571–583, A100 | b5d6aff (nacelle) | `--outer-correctors 2 --cores 24`, END 1.35 s, 720 frames, from t = 0 | started 20:05, then Mon 09:00 |
 | 03 render | oo03r 1820832–834 | 33c92f4d | unchanged | Mon 09:00 |
 
 **04 trim failure.** The trimmed restart at t = 28 s ran to t = 30.05 s and stopped on a
 BoundaryMismatchError: the largest outer-boundary velocity mismatch climbed every interval from
 0.30 to 1.06 U (pre-trim it stayed at 0.22–0.38 U). The trimmed backups are kept in
 `solution/span_9.6D/trimmed_failed_1211/`, the trimmed setup as `setup.py.trim_failed_1211`. Test
-oo04T1 (tests/04_mismatch_e18af66c) runs the pre-trim physics on e18af66c from the same backup
-tonight to tell the trim from the solver switch. With ~3.5 M particles 04 ends about Mon 21 Dec.
+oo04T1 (tests/04_mismatch_e18af66c, pre-trim physics on e18af66c from the same backup) climbs the
+same way, 0.25 to 0.53 U in its first intervals, so the trim did not cause the stop. In the older
+221fa964 links the largest mismatch was already growing, 0.17 to 0.37 U from t = 20 to 28 s.
+Likely cause: the band between the transfer surface and the outer FVM boundary is left to the
+particles (`band_blending_weight` 0; case 02 uses 0.3). Monday 09:00, oo04band (1833005,
+tests/04_band_test, 5 h) runs 04 from t = 28 s with 0.3. Then oo04gate (1833015) reads its log: at
+least 20 intervals, the last 15 below 0.30 U and no stop, and it installs
+`setup_production_band.py` in the 04 folder and releases the chain; otherwise the chain stays held.
+The trim stays out of 04 until it is tested together with the blending. With ~3.5 M particles 04 ends about Mon 21 Dec.
 
 **05 watch.** After the trim its largest mismatch went from 0.03–0.14 to 0.16–0.22 U, then back to
 0.14 U. Hold rule: above 0.5 U, or rising for 10 intervals in a row, revert to the pre-trim setup
