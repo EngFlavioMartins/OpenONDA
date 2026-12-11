@@ -5,7 +5,7 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Quantity | Value |
 | --- | --- |
 | Rotor | $D=0.894$ m ($R=0.447$ m), three blades 120° apart, pitch 0, turning counter-clockwise seen from upstream (about $-x$) |
-| Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from the hub cover, r = 0.045 m, to the tip, flat caps at both ends; no hub, nacelle or tower |
+| Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from the hub cover, r = 0.045 m, to the tip, flat caps at both ends; spinner and nacelle as one body of revolution, no tower (Hub, nacelle and tower) |
 | Wind; air | $U_\infty=10$ m/s along $+x$, uniform, no inflow turbulence; $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s; tip chord Reynolds number $1.05\times10^5$ |
 | Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first three revolutions (0.14 s) |
 | FVM box | $[-0.192,0.240]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
@@ -66,9 +66,9 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 **Particle domain.** The domain holds the turning box at every angle (corners at r = 0.88 m). The outflow fringe removes the wake beyond 7 D, one diameter past the last measured station.
 
-**Hub, nacelle and tower.** None is modelled. The blades start at the radius of the 90 mm hub cover in a flat cap, so the root vortex sheds there into free stream instead of along a nacelle. The effects on validation:
+**Hub, nacelle and tower.** The spinner and nacelle of the T2 turbine are modelled as one body of revolution (BT5 invitation Fig. A.2): diameter 90 mm, a hemispherical hub cover with its nose 0.097 m ahead of the rotor plane (the published contour is only "almost semi-spherical"), the cylinder to 0.527 m and a rounded rear of radius 45 mm to 0.572 m, with 3 mm cells on its surface. The blades start 5 mm inside it (r = 0.040 m) so that the two closed surfaces overlap at the roots. The nacelle turns with the mesh, so its wall spins with the rotor; the real nacelle behind the hub stands still, which changes the swirl next to it only. The tower is not modelled: a turning box cannot hold it. The FVM box grows to x = −0.288 to 0.756 m to enclose the nacelle with the clearances, and the 6 mm tip-path ring runs to x = 0.672 m. Its drag is written to `samples/nacelle_forces.csv`, separate from the blade forces. The effects on validation:
 
-- **At x/D = 1** the measured deficit near the axis includes the nacelle and tower wake, which this case does not have. Compare inside $|r|/R\lesssim0.2$ with that in mind.
+- **At x/D = 1** the measured deficit near the axis includes the tower wake, which this case does not have. Compare inside $|r|/R\lesssim0.2$ with that in mind.
 - **Thrust.** The measured $C_T$ may include the drag of the nacelle and tower (Bartl et al. do not say). The open dataset of the same rotor gives $c_T=0.87$ after subtracting it (inflow not stated), against 0.893 in Table 2.
 - **Power.** Only the root annulus is affected. By the BEM above, the blade inboard of r = 0.126 m carries 6 % of the power, and the part next to the hub cover carries a small fraction of that.
 

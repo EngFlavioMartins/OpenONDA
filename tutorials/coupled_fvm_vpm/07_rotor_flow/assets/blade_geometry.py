@@ -178,7 +178,61 @@ def section_outline(radius, base_scale=1.0, thickness_scale=1.0):
     return (1.0 - fraction) * start + fraction * end
 
 
-def station_radii():
+# Spinner and nacelle of the T2 turbine (BT5 invitation Fig. A.2, references/ntnu_bt_geometry.json):
+# one body of revolution of diameter 90 mm about the rotor axis, the nose 0.097 m ahead of the rotor
+# plane, an "almost semi-spherical" hub cover (a hemisphere here; the exact contour is not
+# published), the cylinder to 0.527 m and a rounded rear end of radius 45 mm to 0.572 m. No tower
+NACELLE_RADIUS = 0.045  # m
+NACELLE_NOSE = -0.097  # m, x of the hub-cover nose
+NACELLE_REAR = 0.572  # m, x of the end of the rounded rear
+NACELLE_ROOT_RADIUS = 0.040  # m: with the nacelle, the blades start 5 mm inside its surface
+N_NACELLE_AZIMUTHS = 256
+NACELLE_AXIAL_SPACING = 0.004  # m
+
+
+def nacelle_profile():
+    """(x, r) of the nacelle outline from the nose to the rear, ends on the axis."""
+    radius = NACELLE_RADIUS
+    nose_centre = NACELLE_NOSE + radius
+    rear_centre = NACELLE_REAR - radius
+    angles = np.linspace(0.5 * np.pi, 0.0, 33)[:-1]
+    nose = np.column_stack((nose_centre - radius * np.sin(angles), radius * np.cos(angles)))
+    n = max(1, int(np.ceil((rear_centre - nose_centre) / NACELLE_AXIAL_SPACING)))
+    body = np.column_stack((np.linspace(nose_centre, rear_centre, n + 1), np.full(n + 1, radius)))
+    angles = np.linspace(0.0, 0.5 * np.pi, 33)[1:]
+    rear = np.column_stack((rear_centre + radius * np.sin(angles), radius * np.cos(angles)))
+    profile = np.vstack((nose, body, rear))
+    profile[0, 1] = profile[-1, 1] = 0.0
+    return profile
+
+
+def nacelle_triangles(n_azimuths=N_NACELLE_AZIMUTHS):
+    """Triangles, shape (n, 3, 3), of the closed nacelle, outward oriented."""
+    profile = nacelle_profile()
+    theta = np.linspace(0.0, 2.0 * np.pi, n_azimuths, endpoint=False)
+    inner = profile[1:-1]
+    rings = [np.column_stack((np.full(n_azimuths, x), r * np.cos(theta), r * np.sin(theta))) for x, r in inner]
+    vertices = np.vstack([[[profile[0, 0], 0.0, 0.0]], *rings, [[profile[-1, 0], 0.0, 0.0]]])
+    nose, tail = 0, len(vertices) - 1
+    triangles = []
+    for i in range(n_azimuths):
+        j = (i + 1) % n_azimuths
+        triangles.append((nose, 1 + j, 1 + i))
+    for k in range(len(rings) - 1):
+        a, b = 1 + k * n_azimuths, 1 + (k + 1) * n_azimuths
+        for i in range(n_azimuths):
+            j = (i + 1) % n_azimuths
+            triangles += [(a + i, a + j, b + j), (a + i, b + j, b + i)]
+    last = 1 + (len(rings) - 1) * n_azimuths
+    for i in range(n_azimuths):
+        j = (i + 1) % n_azimuths
+        triangles.append((last + i, last + j, tail))
+    faces = vertices[np.asarray(triangles)]
+    volume = np.einsum("ij,ij->i", faces[:, 0], np.cross(faces[:, 1], faces[:, 2])).sum() / 6.0
+    return faces[:, ::-1] if volume < 0.0 else faces
+
+
+def station_radii(root_radius=HUB_RADIUS):
     """Lofted stations: the rows of Table 3 inside the blade, the transition ends, the hub and
     tip radii and the ends of the base blend, filled to ``SPANWISE_SPACING``
     (``ROOT_SPANWISE_SPACING`` through the root blend)."""
@@ -186,8 +240,8 @@ def station_radii():
     marks = np.unique(
         np.concatenate(
             (
-                [HUB_RADIUS, *ROOT_BLEND, AIRFOIL_START, BASE_BLEND_START, BASE_BLEND_END, TIP_RADIUS],
-                table_radius[(table_radius > HUB_RADIUS) & (table_radius < TIP_RADIUS)],
+                [root_radius, *ROOT_BLEND, AIRFOIL_START, BASE_BLEND_START, BASE_BLEND_END, TIP_RADIUS],
+                table_radius[(table_radius > root_radius) & (table_radius < TIP_RADIUS)],
             )
         )
     )
@@ -207,11 +261,11 @@ def rotate_about_axis(points, azimuth_degrees):
     return points @ rotation.T
 
 
-def blade_triangles(azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1.0):
+def blade_triangles(azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1.0, root_radius=HUB_RADIUS):
     """Triangles, shape (n, 3, 3), of one closed blade, outward oriented."""
     rings = [
         rotate_about_axis(section_outline(r, base_scale, thickness_scale), azimuth_degrees)
-        for r in station_radii()
+        for r in station_radii(root_radius)
     ]
     n_outline = len(rings[0])
     n_chord = (n_outline + 1) // 2  # lower-surface points, the lower base point included
@@ -263,11 +317,20 @@ def check_closed(faces, tolerance=1.0e-12):
     return float(volume), float(area.min())
 
 
-def write_blade_stl(path, azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1.0):
+def write_blade_stl(path, azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1.0, root_radius=HUB_RADIUS):
     """Write one blade as an ASCII STL and return its path."""
-    faces = blade_triangles(azimuth_degrees, base_scale, thickness_scale)
+    faces = blade_triangles(azimuth_degrees, base_scale, thickness_scale, root_radius)
+    return write_stl(path, faces, f"blade{azimuth_degrees:g}")
+
+
+def write_nacelle_stl(path):
+    """Write the nacelle as an ASCII STL and return its path."""
+    return write_stl(path, nacelle_triangles(), "nacelle")
+
+
+def write_stl(path, faces, name):
+    """Write a closed triangulation as an ASCII STL, keeping an existing file (below)."""
     check_closed(faces)
-    name = f"blade{azimuth_degrees:g}"
     lines = [f"solid {name}"]
     for triangle in faces:
         normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])

@@ -31,12 +31,17 @@ import openonda.vpm as vpm
 
 from assets.blade_geometry import (
     HUB_RADIUS,
+    NACELLE_NOSE,
+    NACELLE_REAR,
+    NACELLE_ROOT_RADIUS,
     TIP_RADIUS,
     blade_triangles,
     check_closed,
     section_outline,
     station_radii,
     write_blade_stl,
+    nacelle_triangles,
+    write_nacelle_stl,
 )
 
 CASE_DIR = Path(__file__).resolve().parent
@@ -76,9 +81,15 @@ TRANSFER_INSET = 5.0  # particle spacings from the outer FVM boundary to the tra
 # inside it. It stops 7 h before the downstream face, so the transfer region keeps h cells
 TIP_PATH_CELL_SIZE = CELL_SIZE / 2  # m, 6 mm
 TIP_PATH_RADII = (0.40, 0.52)  # m, 0.89-1.16 R
-TIP_PATH_X = (-0.03, 0.156)  # m, from ahead of the tips to 7 h inside the downstream face
+TIP_PATH_X = (-0.03, 0.672)  # m, from ahead of the tips to 7 h inside the downstream face
 TIP_PATH_SECTORS = 24
-BOX_BOUNDS = (-0.192, 0.240, -0.624, 0.624, -0.624, 0.624)  # m
+# Spinner and nacelle (Flavio, 11 Dec: closer to the measured turbine; no tower, which a turning box
+# cannot hold): the box encloses them with the clearances above, 0.048 m ahead of the nose and
+# 0.05 m (0.56 nacelle diameters) behind the rounded rear, plus the transfer layout. Without the
+# nacelle the box was (-0.192, 0.240) in x. The nacelle turns with the mesh: its wall spins with the
+# rotor (the real nacelle behind the hub does not), which adds swirl next to it only
+NACELLE_CELL_SIZE = CELL_SIZE / 4  # m, 3 mm on the nacelle surface
+BOX_BOUNDS = (-0.288, 0.756, -0.624, 0.624, -0.624, 0.624)  # m
 
 # Time. A blade wall may move at most a quarter particle spacing per coupling interval relative to
 # the particles next to it, or the particle wall projection stops the run (coupler/geometry.py):
@@ -256,19 +267,24 @@ def build_case(
                 azimuth,
                 2.0**coarse,
                 2.0**coarse,
+                NACELLE_ROOT_RADIUS,
             ),
             patch=f"blade_{index}",
         )
         for index, azimuth in enumerate(BLADE_AZIMUTHS)
     )
+    nacelle = msh.STLSurface(write_nacelle_stl(CASE_DIR / "assets/nacelle.stl"), patch="nacelle")
     mesh = msh.CartesianMesher(
         domain=msh.BoxDomain(bounds=bounds, patches=msh.BoxPatches.coupled("numericalBoundary")),
-        surfaces=surfaces,
+        surfaces=(*surfaces, nacelle),
         max_cell_size=h,
         # The exact lattice is anchored at the finest size; the interface keeps h cells
         cell_size_anchor=blade_cell,
         refinements=tip_path_refinements(coarse),
-        patch_refinements=tuple(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
+        patch_refinements=(
+            *(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
+            msh.PatchRefinement(nacelle.patch, NACELLE_CELL_SIZE * 2.0**coarse),
+        ),
     )
     rotor_motion = fvm.RotatingMotion(
         angular_speed=-ANGULAR_VELOCITY, rotation_axis=(1.0, 0.0, 0.0), acceleration_time=spin_up
@@ -312,6 +328,16 @@ def build_case(
                     file_name="blade_forces",
                     schedule=fvm.EveryTime(interval),
                 ),
+                # Drag of the spinner and nacelle
+                fvm.ForceSampler(
+                    patch_names=[nacelle.patch],
+                    reference_velocity=FREESTREAM_SPEED,
+                    reference_area=math.pi * ROTOR_RADIUS**2,
+                    reference_length=ROTOR_RADIUS,
+                    moment_centre=(0.0, 0.0, 0.0),
+                    file_name="nacelle_forces",
+                    schedule=fvm.EveryTime(interval),
+                ),
                 # Rotor speed and angle, with the spin-up
                 fvm.MotionSampler(schedule=fvm.EveryTime(MOTION_INTERVAL * 2.0**coarse)),
             )
@@ -326,7 +352,7 @@ def build_case(
                 pressure_type="fixed_flux_pressure",
             ),
             # Walls on the turning mesh turn with it
-            *(fvm.BoundaryConfig.wall(surface.patch) for surface in surfaces),
+            *(fvm.BoundaryConfig.wall(surface.patch) for surface in (*surfaces, nacelle)),
         ),
         mesh_motion=fvm.MeshMotion(rotor_motion),
         cores=cores,
@@ -438,10 +464,15 @@ def check(coarse=0):
     # Blades: closed surfaces, inside the replacement region with the clearances
     points = []
     for azimuth in BLADE_AZIMUTHS:
-        faces = blade_triangles(azimuth, 2.0**coarse, 2.0**coarse)
+        faces = blade_triangles(azimuth, 2.0**coarse, 2.0**coarse, NACELLE_ROOT_RADIUS)
         volume, _ = check_closed(faces)
         points.append(faces.reshape(-1, 3))
         print(f"blade at {azimuth:5.1f} deg: {len(faces)} triangles, closed and outward, {volume * 1e6:.2f} cm^3")
+    faces = nacelle_triangles()
+    volume, _ = check_closed(faces)
+    print(f"nacelle x = {NACELLE_NOSE} to {NACELLE_REAR} m: {len(faces)} triangles, closed and outward, "
+          f"{volume * 1e6:.0f} cm^3")
+    points.append(faces.reshape(-1, 3))
     points = np.vstack(points)
     lower, upper = points.min(axis=0), points.max(axis=0)
     coupling.validate_transfer_region(bounds, h, False)
@@ -494,8 +525,8 @@ def check(coarse=0):
     corner = np.hypot(bounds[3], bounds[5])
     print(f"box corners reach r = {corner:.3f} m; particle domain {VPM_DOMAIN}")
     print(f"{END_TIME / interval:,.0f} coupling intervals to {END_TIME:g} s, {END_TIME / REVOLUTION:.1f} revolutions")
-    print(f"FVM case {flow.name!r}: {len(flow.boundaries)} patches; blades from the hub radius "
-          f"{HUB_RADIUS} m (no hub body); particle case {particles.name!r}")
+    print(f"FVM case {flow.name!r}: {len(flow.boundaries)} patches; blades from r = "
+          f"{NACELLE_ROOT_RADIUS} m inside the nacelle (r = {HUB_RADIUS} m); particle case {particles.name!r}")
 
 
 if __name__ == "__main__":
