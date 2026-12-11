@@ -20,6 +20,7 @@ small machine, not a flow to compare.
 
 import argparse
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -88,7 +89,8 @@ TIP_PATH_SECTORS = 24
 # 0.05 m (0.56 nacelle diameters) behind the rounded rear, plus the transfer layout. Without the
 # nacelle the box was (-0.192, 0.240) in x. The nacelle turns with the mesh: its wall spins with the
 # rotor (the real nacelle behind the hub does not), which adds swirl next to it only
-NACELLE_CELL_SIZE = CELL_SIZE / 4  # m, 3 mm on the nacelle surface
+NACELLE_CELL_SIZE = CELL_SIZE / 8  # m, 1.5 mm on the nacelle surface (blade_geometry.py, root gap)
+# ROTOR_JUNCTION_BOXES=1 (mesher test only) adds boxes of blade cells round each blade root
 BOX_BOUNDS = (-0.288, 0.756, -0.624, 0.624, -0.624, 0.624)  # m
 
 # Time. A blade wall may move at most a quarter particle spacing per coupling interval relative to
@@ -194,8 +196,25 @@ def resolution(coarse=0):
 
 
 def blade_root_radius(coarse=0):
-    """Blade root radius: the gap to the nacelle, 5 mm at full resolution, scales with the cells."""
+    """Blade root radius: the gap to the nacelle, 6 mm at full resolution, scales with the cells."""
     return HUB_RADIUS + (NACELLE_ROOT_RADIUS - HUB_RADIUS) * 2.0**coarse
+
+
+def junction_refinements(coarse=0):
+    """Boxes of blade cells round each blade root and the nacelle under it (mesher test only)."""
+    if os.environ.get("ROTOR_JUNCTION_BOXES", "").strip() in ("", "0"):
+        return ()
+    cell = BLADE_CELL_SIZE * 2.0**coarse
+    corners = np.array([[x, y, z] for x in (-0.025, 0.035) for y in (0.040, 0.062) for z in (-0.022, 0.032)])
+    boxes = []
+    for index, azimuth in enumerate(BLADE_AZIMUTHS):
+        angle = math.radians(azimuth)
+        rotation = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(angle), -math.sin(angle)],
+                             [0.0, math.sin(angle), math.cos(angle)]])
+        points = corners @ rotation.T
+        lower, upper = points.min(axis=0), points.max(axis=0)
+        boxes.append(msh.BoxRefinement(f"root_{index}", tuple(float(v) for pair in zip(lower, upper) for v in pair), cell))
+    return tuple(boxes)
 
 
 def tip_path_refinements(coarse=0):
@@ -285,7 +304,7 @@ def build_case(
         max_cell_size=h,
         # The exact lattice is anchored at the finest size; the interface keeps h cells
         cell_size_anchor=blade_cell,
-        refinements=tip_path_refinements(coarse),
+        refinements=(*tip_path_refinements(coarse), *junction_refinements(coarse)),
         patch_refinements=(
             *(msh.PatchRefinement(s.patch, blade_cell) for s in surfaces),
             msh.PatchRefinement(nacelle.patch, NACELLE_CELL_SIZE * 2.0**coarse),

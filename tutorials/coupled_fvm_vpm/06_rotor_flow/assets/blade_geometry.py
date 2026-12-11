@@ -185,11 +185,12 @@ def section_outline(radius, base_scale=1.0, thickness_scale=1.0):
 NACELLE_RADIUS = 0.045  # m
 NACELLE_NOSE = -0.097  # m, x of the hub-cover nose
 NACELLE_REAR = 0.572  # m, x of the end of the rounded rear
-# With the nacelle the blades end 5 mm off its surface. Overlapping closed surfaces left irregular
-# wall edges at the junction, and a gap of 2.7 cells (2 mm here, 4 mm in the coarse test) left
-# faces sharing two edges in it (mesher tests of 11 Dec); 5 mm is 6.7 blade cells. The root
-# cylinder of 13.5 mm there carries no measurable load
-NACELLE_ROOT_RADIUS = 0.050  # m
+# With the nacelle the blades end 6 mm off its surface. Overlapping closed surfaces left irregular
+# wall edges at the junction, and with 3 mm nacelle cells the gap could not hold the change from
+# the 0.75 mm blade cells (faces sharing two edges beside the roots, mesher tests of 11 Dec). The
+# nacelle now takes 1.5 mm cells, and 6 mm holds two cells of each size. The root cylinder of
+# 13.5 mm there carries no measurable load
+NACELLE_ROOT_RADIUS = 0.051  # m
 N_NACELLE_AZIMUTHS = 256
 NACELLE_AXIAL_SPACING = 0.004  # m
 
