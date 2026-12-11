@@ -194,7 +194,7 @@ def resolution(coarse=0):
 
 
 def blade_root_radius(coarse=0):
-    """Blade root radius: the gap to the nacelle, 2 mm at full resolution, scales with the cells."""
+    """Blade root radius: the gap to the nacelle, 5 mm at full resolution, scales with the cells."""
     return HUB_RADIUS + (NACELLE_ROOT_RADIUS - HUB_RADIUS) * 2.0**coarse
 
 
