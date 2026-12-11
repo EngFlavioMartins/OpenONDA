@@ -1,5 +1,7 @@
 # Part II run report
 
+*Case numbers in this file are those of its time. Since 11 Dec 2026: 04 oscillating cylinder, 05 tandem cylinders, 06 rotor, 07 pitching airfoil.*
+
 Status: in progress. This file is filled in as the runs finish; every number in it is copied from a named field of a delivered file.
 
 **29 Nov: the coupled runs below are superseded.** S2 B1 stopped on the near-wall circulation check because of a fault in the vorticity transfer, fixed in e6a2692c. The weak-strength removal dropped the strength of nodes that had no retained face neighbour. The per-component moment correction then restored it as a smooth field over the whole fluid region, wall layer included. Replayed from its 7.0 s backup without the fix, S2 B1 stops exactly as before: near-wall circulation ratio 1.0319 at 7.72 s, net near-wall FVM circulation 7.092e-03 of L1 1.343e-01 m³/s. With the fix the near-wall circulation differs from the FVM by at most 5.1e-5 of its L1 norm up to 7.84 s, and the ratio is 0.9998 at 7.72 s (`campaign/b1_replay/` and `campaign/b1_replay_fix/`, `transfers.jsonl`). The fault acts in every coupled run, so S1, S2 B1 and S2 B2 run again from t = 0, with S3, S4a and S4b, on 57589987. That commit holds the fix, 9511a286 (MPI ranks keep the CPU affinity of their launcher) and eight FVM workers for case 06. A VPM backup of 82eaf968 does not load at 57589987 (the numerical configuration of the backup differs), so no run continues across the two commits. The FVM-only references are unaffected: the FVM code is the same. The sections below keep the 82eaf968 results as they were until the new rows replace them.
@@ -40,7 +42,7 @@ Coupled runs:
 
 S2 B1 continued on 25 Nov at 00:12 from the backup `coupled_000096` (t = 3.84 s) of its pre-run and stopped at 03:00:30. Its folder `04_oscillating_cylinder/analysis/S2_B1` in the 82eaf968 export holds the manifest, the coupling diagnostics, the circulation budget and the cost over the whole record, 0.04–7.68 s, and no statistics or comparison: `summary.json` says the run holds no whole cycle. Over the record the particle circulation residual is at most 5.8e-03 of the particle L1 norm (median 9.0e-05), and that of particles and FVM together at most 4.6e-02 (median 2.2e-03); the run took 1,942 s per second of flow time, 1,639 s of it in the FVM. The S2 B2 pre-run ran on the same cores from 03:02 to 05:37 on 25 Nov, and S2 B2 continued from its backup `coupled_000125` (t = 5.00 s) at 05:38; the other runs wait for it.
 
-S1 against its FVM-only reference, from `05_pitching_airfoil/analysis/S1/compare_S1_vs_reference_flow.json` in the 82eaf968 export, coupled minus reference with the combined standard error over the six cycles:
+S1 against its FVM-only reference, from `07_pitching_airfoil/analysis/S1/compare_S1_vs_reference_flow.json` in the 82eaf968 export, coupled minus reference with the combined standard error over the six cycles:
 
 - mean drag coefficient 0.1465 against 0.1484, −0.0019 ± 0.0003 (−1.3 %); second drag harmonic 0.0420 against 0.0410, +0.0010 ± 0.0002;
 - first lift harmonic 0.578 against 0.567, +0.011 ± 0.002 (+2.0 %), phase 33.9° against 33.8°;

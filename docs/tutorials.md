@@ -47,6 +47,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) | Inclined flat plate | Lifting surfaces, startup loads, wake shedding, moving frames |
 | [Heaving delta wings](../tutorials/vpm/05_delta_wing/README.md) | Two heaving wings | Prescribed motion, wake–wing interaction |
 | [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | Wind turbine | Rotating blades, power and thrust, LES wake, filament splitting |
+| [Heaving and pitching airfoil](../tutorials/coupled_fvm_vpm/07_pitching_airfoil/README.md) | NACA 0012 heaving and pitching at $Re=1000$, three-dimensional | A heaving and turning FVM domain, coupling geometry in body coordinates, superposed motions |
 | [Quadcopter](../tutorials/vpm/07_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
 | [Interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
 
@@ -58,11 +59,10 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Cube wake](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | Separated flow at $Re=1000$ | Three-dimensional coupling, LES in both solvers |
 | [NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | Finite cambered wing at $10^\circ$ and $Re=1000$ | An analytical STL body, incidence from the freestream direction, trailing vortices through an outflow fringe, wind-axis forces |
 | [Elastically mounted cylinder](../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | Three-dimensional vortex-induced vibration with two degrees of freedom at $Re=1000$ | A body driven by the fluid force, a moving FVM domain, particles in the moving frame, a ramped start, LES in both solvers |
-| [Heaving and pitching airfoil](../tutorials/coupled_fvm_vpm/05_pitching_airfoil/README.md) | NACA 0012 heaving and pitching at $Re=1000$, three-dimensional | A heaving and turning FVM domain, coupling geometry in body coordinates, superposed motions |
-| [Tandem cylinders](../tutorials/coupled_fvm_vpm/06_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, three-dimensional | Two FVM domains sharing one particle wake, optionally one of them heaving |
-| [Wind turbine](../tutorials/coupled_fvm_vpm/07_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$, $Re_c\approx10^5$ at the tip | One FVM box turning with three meshed blades, blade surfaces lofted from a published planform and airfoil, power, thrust and wake traverses against wind-tunnel measurements |
+| [Tandem cylinders](../tutorials/coupled_fvm_vpm/05_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, three-dimensional | Two FVM domains sharing one particle wake, optionally one of them heaving |
+| [Wind turbine](../tutorials/coupled_fvm_vpm/06_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$, $Re_c\approx10^5$ at the tip | One FVM box turning with three meshed blades, blade surfaces lofted from a published planform and airfoil, power, thrust and wake traverses against wind-tunnel measurements |
 
-Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 to 06 are compared with published three-dimensional simulations and the wind turbine with wind-tunnel measurements, each listed in its `assets/published_values.csv`.
+Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04, 05 and 07 are compared with published simulations and the wind turbine, case 06, with wind-tunnel measurements, each listed in its `assets/published_values.csv`.
 
 ## Variants
 

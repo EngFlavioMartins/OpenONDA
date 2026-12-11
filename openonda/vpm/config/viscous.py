@@ -49,7 +49,7 @@ class ViscousConfig:
         transforms one image period; next to walls the solid nodes stay empty. ``None`` turns
         it on for grid-based diffusion and off for the other schemes. On by default:
         without it the divergence of the remeshed field grows under stretching until a
-        three-dimensional wake blows up (cases 04, 05 and the rotor).
+        three-dimensional wake blows up (the oscillating cylinder, the pitching airfoil and the rotor).
     dvh_support_radius_ratio : {3, 4, 5}, default=4
         Compact DVH heat-kernel support radius divided by grid spacing.
     kinematic_viscosity : float or None

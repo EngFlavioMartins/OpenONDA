@@ -47,7 +47,7 @@ def _rotate_tensors_to_body(tensors: np.ndarray, rotation: np.ndarray) -> np.nda
     """``rotation.T @ tensors[n] @ rotation`` for every tensor of shape ``(n, 3, 3)``.
 
     The stacked product ``rotation.T @ tensors @ rotation`` calls one 3 x 3 matrix
-    product per tensor: 18 s for the 1.3 M cells of the rotor (case 07). The same two
+    product per tensor: 18 s for the 1.3 M cells of the rotor (case 06). The same two
     products as two flat ``(3 n, 3) @ (3, 3)`` products take 0.5 s and, on the
     Workstation's BLAS, give the same bits.
     """

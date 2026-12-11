@@ -118,7 +118,7 @@ def runs() -> dict[str, Run]:
     definitions = {
         "S1": Run(
             name="S1",
-            case="coupled_fvm_vpm/05_pitching_airfoil",
+            case="coupled_fvm_vpm/07_pitching_airfoil",
             kind="pitching",
             samples="samples",
             solution="solution",
@@ -134,7 +134,7 @@ def runs() -> dict[str, Run]:
         ),
         "S3": Run(
             name="S3",
-            case="coupled_fvm_vpm/07_rotor_flow",
+            case="coupled_fvm_vpm/06_rotor_flow",
             kind="rotor",
             samples="samples",
             solution="solution",
@@ -156,7 +156,7 @@ def runs() -> dict[str, Run]:
         ),
         "S4a": Run(
             name="S4a",
-            case="coupled_fvm_vpm/06_tandem_cylinders",
+            case="coupled_fvm_vpm/05_tandem_cylinders",
             kind="fixed",
             samples="samples/fixed",
             solution="solution/fixed",
@@ -176,7 +176,7 @@ def runs() -> dict[str, Run]:
         ),
         "S4b": Run(
             name="S4b",
-            case="coupled_fvm_vpm/06_tandem_cylinders",
+            case="coupled_fvm_vpm/05_tandem_cylinders",
             kind="heaving",
             samples="samples/heaving",
             solution="solution/heaving",

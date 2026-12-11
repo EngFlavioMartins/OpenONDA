@@ -1,5 +1,7 @@
 # Dynamic-mesh cases 04–07: todo
 
+*Case numbers in this file are those of its time. Since 11 Dec 2026: 04 oscillating cylinder, 05 tandem cylinders, 06 rotor, 07 pitching airfoil.*
+
 Started 2 Dec 2026 on the XPS 17 laptop (RTX 3060 6 GB, 20 threads, 15 GB RAM).
 Goal: verify the moving-mesh FVM and coupler, set cases 04 onwards up against published data
 (or an FVM-only reference where no publication fits), run them, and put figures, forces, profiles
