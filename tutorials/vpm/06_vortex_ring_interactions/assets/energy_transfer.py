@@ -2,7 +2,7 @@
 
 For the field of Gaussian particles, sampled on a lattice of the particle spacing,
 
-    dE(k)/dt = T(k) - D_mol(k) - D_sgs(k) - D_sel(k) - D_num(k),
+    dE(k)/dt = T(k) - D_mol(k) - D_sgs(k) - D_num(k),
 
 with every term a shell density in k (its integral over k is the total rate):
 
@@ -13,8 +13,6 @@ with every term a shell density in k (its integral over k is the total rate):
   the M4' deposit of the particles and seen through their Gaussian cores:
   ``-Re(conj(k x w_hat) . (k x F_hat)) / k^4`` for the vorticity tendency ``F``;
 - ``D_sgs(k)``, the closure's sink: the multiplier of the spectral cusp model;
-- ``D_sel(k)``, the selective eddy viscosity C h^2 max(w.S.w / |w|^2, 0) reconstructed
-  from the resolved field when the run uses it (it is not stored in the backups);
 - ``dE(k)/dt`` from the backups half an interval before and after;
 - ``D_num(k)``, the remainder: what the discretisation removes, mostly the regeneration of
   the particles on the lattice every step. ``nu_num(k) = D_num(k) / (2 k^2 E(k))`` is its
@@ -62,7 +60,6 @@ COLUMNS = (
     "transfer",
     "molecular_dissipation",
     "subgrid_dissipation",
-    "selective_dissipation",
     "numerical_dissipation",
     "numerical_viscosity",
 )
@@ -155,24 +152,8 @@ def configuration(path):
         return json.loads(handle["solver"].attrs["configuration"])
 
 
-def velocity_gradient(spectral, u):
-    """du_i/dx_j on the lattice nodes."""
-    window = tuple(slice(0, n) for n in spectral.grid.shape)
-    gradient = np.empty((*spectral.grid.shape, 3, 3))
-    for i in range(3):
-        for j in range(3):
-            gradient[..., i, j] = fft.irfftn(
-                1j * spectral.k[j] * u[i], s=spectral.shape, workers=-1
-            )[window]
-    return gradient
-
-
 def closure_sinks(state, config, spectral, field, w, u, mapping):
-    """Energy removed per k by the configured closure: model and selective viscosity.
-
-    Spectral cusp: the multiplier of the closure, with E(k_c) of this lattice.
-    Selective eddy viscosity: C h^2 max(w.S.w / |w|^2, 0) from the resolved field.
-    """
+    """Energy removed per k by the spectral cusp: its multiplier, with E(k_c) of this lattice."""
     h = spectral.grid.spacing
     zero = np.zeros(int(spectral.bins.max()) + 1)
     turbulence = config["turbulence"]
@@ -193,23 +174,7 @@ def closure_sinks(state, config, spectral, field, w, u, mapping):
         model = spectral.shell(loss * modal)
     else:
         model = zero
-    coefficient = config["stabilization"].get("selective_eddy_viscosity_coefficient") or 0.0
-    if coefficient > 0.0:
-        strain = velocity_gradient(spectral, u)
-        strain = 0.5 * (strain + np.swapaxes(strain, -1, -2))
-        vorticity = spectral.inverse_field(w)
-        magnitude2 = np.einsum("...i,...i->...", vorticity, vorticity)
-        stretching = np.einsum("...i,...ij,...j->...", vorticity, strain, vorticity)
-        selective_viscosity = (
-            coefficient * h**2 * np.maximum(stretching / np.maximum(magnitude2, 1e-30), 0.0)
-        )
-        selective_viscosity[magnitude2 < 1e-6 * magnitude2.max()] = 0.0
-        selective = spectral.dissipation(
-            w, spectral.forward(variable_laplacian(field, selective_viscosity, h))
-        )
-    else:
-        selective = zero
-    return model, selective
+    return model
 
 
 def budget(case, time, interval=0.5):
@@ -242,13 +207,13 @@ def budget(case, time, interval=0.5):
     molecular = spectral.dissipation(
         w, spectral.forward(variable_laplacian(field, np.full(grid.shape, nu), spacing))
     )
-    subgrid, selective = closure_sinks(state, configuration(now), spectral, field, w, u, mapping)
+    subgrid = closure_sinks(state, configuration(now), spectral, field, w, u, mapping)
     energy = spectral.energy(w)
     rate = (energies[1] - energies[0]) / (2.0 * interval)
     count = min(len(energy), len(energies[0]), len(energies[1]))
     k = np.arange(count) * spectral.width
     numerical = (
-        transfer[:count] - molecular[:count] - subgrid[:count] - selective[:count] - rate[:count]
+        transfer[:count] - molecular[:count] - subgrid[:count] - rate[:count]
     )
     with np.errstate(divide="ignore", invalid="ignore"):
         viscosity = np.where(k > 0, numerical / (2.0 * k**2 * energy[:count]), np.nan)
@@ -261,7 +226,6 @@ def budget(case, time, interval=0.5):
             "transfer": transfer[:count],
             "molecular_dissipation": molecular[:count],
             "subgrid_dissipation": subgrid[:count],
-            "selective_dissipation": selective[:count],
             "numerical_dissipation": numerical,
             "numerical_viscosity": viscosity,
         }

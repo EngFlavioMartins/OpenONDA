@@ -90,7 +90,7 @@ def closures():
             rows = budget_rows(f"{flow}_{model}", BUDGET_TIME[flow])
             k = rows["wavenumber"].to_numpy()
             scale = 2.0 * setup.KINEMATIC_VISCOSITY * k**2 * rows["energy"].to_numpy()
-            ratio = (rows["subgrid_dissipation"] + rows["selective_dissipation"]).to_numpy() / scale
+            ratio = rows["subgrid_dissipation"].to_numpy() / scale
             resolved = ratio[k < 30.0]
             entry = {
                 "time": BUDGET_TIME[flow],
