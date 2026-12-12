@@ -18,7 +18,7 @@ RUN = None  # a folder of solution/, as named by the run
 
 build(
     STATE,
-    Scene(vorticity_floor=1.0),
+    Scene(),
     [
         Chart(
             'Force coefficients',

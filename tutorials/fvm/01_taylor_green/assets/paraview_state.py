@@ -24,16 +24,16 @@ build(
             'Kinetic energy',
             'Kinetic energy',
             [
-                Series('OpenONDA', 'history.csv', 'total_kinetic_energy'),
-                Series('Exact', 'history.csv', 'analytic_total_kinetic_energy'),
+                Series('OpenONDA', '../solution/history.csv', 'total_kinetic_energy'),
+                Series('Exact', '../solution/history.csv', 'analytic_total_kinetic_energy'),
             ],
         ),
         Chart(
             'Enstrophy',
             'Enstrophy',
             [
-                Series('OpenONDA', 'history.csv', 'total_enstrophy'),
-                Series('Exact', 'history.csv', 'analytic_total_enstrophy'),
+                Series('OpenONDA', '../solution/history.csv', 'total_enstrophy'),
+                Series('Exact', '../solution/history.csv', 'analytic_total_enstrophy'),
             ],
         ),
     ],

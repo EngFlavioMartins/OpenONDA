@@ -14,7 +14,7 @@ except NameError:  # pasted into the Python shell: run it from the case folder
 sys.path.insert(0, str(STATE.parents[3]))
 from paraview_case import Chart, Scene, Series, build  # noqa: E402
 
-RUN = None  # a folder of solution/, as named by the run
+RUN = 'merging_gbd'  # a folder of solution/, as named by the run
 
 build(
     STATE,

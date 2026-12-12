@@ -18,7 +18,7 @@ RUN = 'exp_moving_aoa12'  # a folder of solution/, as named by the run
 
 build(
     STATE,
-    Scene(slice_normal=None, vorticity_floor=1.0, camera_direction=(-1.0, 1.0, -0.8), camera_up=(0.0, 0.0, 1.0)),
+    Scene(slice_normal=None, camera_direction=(-1.0, 1.0, -0.8), camera_up=(0.0, 0.0, 1.0)),
     [
         Chart(
             'Force coefficients',

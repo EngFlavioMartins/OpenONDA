@@ -24,7 +24,7 @@ build(
             'Reattachment',
             'Reattachment length, x_r/h',
             [
-                Series('x_r/h', 'reattachment_history.csv', 'reattachment_position_over_height'),
+                Series('x_r/h', '../solution/reattachment_history.csv', 'reattachment_position_over_height'),
             ],
         ),
     ],

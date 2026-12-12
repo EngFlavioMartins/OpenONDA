@@ -22,6 +22,7 @@ from paraview.simple import (
     Calculator,
     CellDatatoPointData,
     ColorBy,
+    ConvertToPointCloud,
     CreateLayout,
     CreateView,
     GetAnimationScene,
@@ -62,17 +63,25 @@ class Chart:
     y_label: str
     series: list[Series]
     x_label: str = "Time, t (s)"
+    clip_transient: bool = True  # value axis leaves out the start-up spike
 
 
 @dataclass
 class Scene:
-    """What the 3D view shows. ``vorticity_floor`` hides particles and slice values below it;
-    ``slice_normal`` cuts the FVM field (None leaves it out)."""
+    """What the 3D view shows.
 
-    vorticity_floor: float = 0.0
+    Particles weaker than ``particle_fraction`` of the strongest one at the time shown are
+    hidden (or below ``vorticity_floor``, when given). The colour scale runs from zero to
+    ``colour_fraction`` of the largest vorticity shown, unless ``vorticity_range`` fixes it.
+    ``slice_normal`` cuts the FVM field through the middle of its mesh, or through
+    ``slice_origin``; None leaves the FVM field out."""
+
+    particle_fraction: float = 0.05
+    vorticity_floor: float | None = None
+    colour_fraction: float = 0.15
+    vorticity_range: tuple[float, float] | None = None
     slice_normal: tuple[float, float, float] | None = (0.0, 0.0, 1.0)
     slice_origin: tuple[float, float, float] | None = None
-    vorticity_range: tuple[float, float] | None = None
     stls: list[str] = field(default_factory=list)
     camera_direction: tuple[float, float, float] = (0.0, 0.0, -1.0)
     camera_up: tuple[float, float, float] = (0.0, 1.0, 0.0)
@@ -97,43 +106,70 @@ def run_folder(case_dir: Path, run: str | None) -> tuple[Path, Path]:
     return newest, case_dir / "samples" / relative
 
 
-# The chart table is computed inside ParaView, so the script is self-contained.
-_TABLE_SCRIPT = r'''
-import csv, glob, json, math, os
+# The curves are read by plain Python here (for the axis ranges) and inside ParaView's
+# programmable source (for the table), so this code uses the standard library only.
+# ParaView replaces ``sum`` inside programmable sources, hence ``math.fsum``.
+_CURVES_CODE = r'''
+import csv, glob, math, os
+def read_curves(spec):
+    curves = {}
+    for s in spec["series"]:
+        values = {}
+        for path in sorted(glob.glob(os.path.join(spec["samples"], s["file"]))):
+            with open(path, newline="") as handle:
+                for row in csv.DictReader(handle):
+                    if s["match"] and row.get(s["match_column"]) not in s["match"]:
+                        continue
+                    try:
+                        t, v = float(row["time"]), float(row[s["column"]])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    key = (path, row.get(s["match_column"]) if s["match"] else None)
+                    values.setdefault(round(t, 12), {})[key] = v
+        curves[s["label"]] = {t: s["scale"] * math.fsum(d.values()) for t, d in values.items()}
+    return curves
+'''
+_namespace: dict = {}
+exec(_CURVES_CODE, _namespace)  # noqa: S102
+read_curves = _namespace["read_curves"]
+
+_TABLE_SCRIPT = _CURVES_CODE + r'''
+import json
 from vtkmodules.vtkCommonCore import vtkDoubleArray
 from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
-spec = json.loads(SPEC)
 info = self.GetOutputInformation(0)
 now = info.Get(sddp.UPDATE_TIME_STEP()) if info.Has(sddp.UPDATE_TIME_STEP()) else float("inf")
-curves = {}
-for s in spec["series"]:
-    values = {}
-    for path in sorted(glob.glob(os.path.join(spec["samples"], s["file"]))):
-        with open(path, newline="") as handle:
-            for row in csv.DictReader(handle):
-                if s["match"] and row.get(s["match_column"]) not in s["match"]:
-                    continue
-                try:
-                    t, v = float(row["time"]), float(row[s["column"]])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                key = (path, row.get(s["match_column"]) if s["match"] else None)
-                values.setdefault(round(t, 12), {})[key] = v
-    curves[s["label"]] = {t: s["scale"] * sum(d.values()) for t, d in values.items()}
+curves = read_curves(json.loads(SPEC))
 times = sorted(set().union(*[c.keys() for c in curves.values()])) if curves else []
-time_array = vtkDoubleArray(); time_array.SetName("time")
+time_array = vtkDoubleArray()
+time_array.SetName("time")
 for t in times:
     time_array.InsertNextValue(t)
 output.AddColumn(time_array)
 for label, curve in curves.items():
-    full, shown = vtkDoubleArray(), vtkDoubleArray()
-    full.SetName(label + " (whole run)"); shown.SetName(label)
+    shown = vtkDoubleArray()
+    shown.SetName(label)
     for t in times:
         v = curve.get(t, math.nan)
-        full.InsertNextValue(v)
         shown.InsertNextValue(v if t <= now + 1e-12 else math.nan)
-    output.AddColumn(full); output.AddColumn(shown)
+    output.AddColumn(shown)
 '''
+
+
+def _axis_ranges(curves, skip_fraction=0.1):
+    """Time span of all curves, and a value range that leaves out the start-up transient:
+    the first ``skip_fraction`` of the run, then the 1st to 99th percentile with a margin."""
+    times = sorted(set().union(*[c.keys() for c in curves.values()])) if curves else []
+    if len(times) < 2:
+        return None, None
+    start = times[0] + skip_fraction * (times[-1] - times[0])
+    values = sorted(v for c in curves.values() for t, v in c.items() if t >= start and v == v)
+    if not values:
+        return (times[0], times[-1]), None
+    low, high = values[int(0.01 * (len(values) - 1))], values[int(0.99 * (len(values) - 1))]
+    margin = 0.1 * (high - low) or 0.1 * abs(high) or 1.0
+    return (times[0], times[-1]), (low - margin, high + margin)
+
 
 _TIME_SCRIPT = r'''
 from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
@@ -164,28 +200,20 @@ def chart_view(chart: Chart, samples: Path):
     representation = Show(source, view, "XYChartRepresentation")
     representation.UseIndexForXAxis = 0
     representation.XArrayName = "time"
-    visible, colours, thickness = [], [], []
-    for index, s in enumerate(chart.series):
-        colour = COLOURS[index % len(COLOURS)]
-        visible += [s.label + " (whole run)", s.label]
-        colours += [s.label + " (whole run)", *map(str, GREY), s.label, *map(str, colour)]
-        thickness += [s.label + " (whole run)", "1", s.label, "2"]
-    representation.SeriesVisibility = visible
-    representation.SeriesColor = colours
-    representation.SeriesLineThickness = thickness
-    representation.SeriesLabel = sum(
-        ([s.label + " (whole run)", " ", s.label, s.label] for s in chart.series), []
+    labels = [s.label for s in chart.series]
+    representation.SeriesVisibility = labels
+    representation.SeriesColor = sum(
+        ([label, *map(str, COLOURS[i % len(COLOURS)])] for i, label in enumerate(labels)), []
     )
+    representation.SeriesLineThickness = sum(([label, "2"] for label in labels), [])
+    time_range, value_range = _axis_ranges(read_curves(spec))
+    if time_range:
+        view.BottomAxisUseCustomRange = 1
+        view.BottomAxisRangeMinimum, view.BottomAxisRangeMaximum = time_range
+    if value_range and chart.clip_transient:
+        view.LeftAxisUseCustomRange = 1
+        view.LeftAxisRangeMinimum, view.LeftAxisRangeMaximum = value_range
     return view
-
-
-def _vorticity_colouring(display, vorticity_range):
-    ColorBy(display, ("POINTS", "vorticity_magnitude"))
-    lut = GetColorTransferFunction("vorticity_magnitude")
-    lut.ApplyPreset("Inferno (matplotlib)", True)
-    if vorticity_range:
-        lut.RescaleTransferFunction(*vorticity_range)
-        lut.AutomaticRescaleRangeMode = "Never"
 
 
 def _magnitude(source, name):
@@ -196,7 +224,46 @@ def _magnitude(source, name):
     return calculator
 
 
-def build(case_file: str, scene: Scene, charts: list[Chart], run: str | None = None):
+def _largest(source) -> float:
+    source.UpdatePipeline(GetAnimationScene().TimeKeeper.Time)
+    array = source.PointData.GetArray("vorticity_magnitude")
+    return float(array.GetRange()[1]) if array is not None else 0.0
+
+
+def _layout(render, chart_views, name, layout=None):
+    if layout is None:
+        layout = CreateLayout(name=name)
+        layout.AssignView(0, render)
+    if chart_views:
+        layout.SplitHorizontal(0, 0.62)
+        cell = 2
+        for index, view in enumerate(chart_views):
+            if index < len(chart_views) - 1:
+                layout.SplitVertical(cell, 1.0 / (len(chart_views) - index))
+                layout.AssignView(2 * cell + 1, view)
+                cell = 2 * cell + 2
+            else:
+                layout.AssignView(cell, view)
+    return layout
+
+
+def finish(layout, render, refresh=None, size=(1600, 700)):
+    """Go to the first or (``--last``) the last saved time, set the colour and particle
+    ranges there, frame the view, and with ``--screenshot FILE`` save the layout."""
+    scene_time = GetAnimationScene()
+    scene_time.UpdateAnimationUsingDataTimeSteps()
+    scene_time.AnimationTime = scene_time.EndTime if "--last" in sys.argv else scene_time.StartTime
+    if refresh is not None:
+        refresh()
+    render.ResetCamera(False)
+    layout.SetSize(*size)
+    SetActiveView(render)
+    if "--screenshot" in sys.argv:
+        target = sys.argv[sys.argv.index("--screenshot") + 1]
+        SaveScreenshot(target, layout, ImageResolution=list(size))
+
+
+def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
     """Build the layout for the case whose ``assets/paraview_state.py`` is ``case_file``."""
     case_dir = Path(case_file).resolve().parents[1]
     run = os.environ.get("OPENONDA_RUN", run)
@@ -206,98 +273,96 @@ def build(case_file: str, scene: Scene, charts: list[Chart], run: str | None = N
     render.OrientationAxesVisibility = 1
     render.UseColorPaletteForBackground = 0
     render.Background = [1.0, 1.0, 1.0]
-    shown = []
+    lut = GetColorTransferFunction("vorticity_magnitude")
+    lut.ApplyPreset("Inferno", True)
+    lut.AutomaticRescaleRangeMode = "Never"
+    coloured, thresholds, cuts = [], [], []
 
-    for pvd in sorted(solution.rglob("fvm.pvd")):
-        reader = PVDReader(registrationName=f"{pvd.parent.name} fvm", FileName=str(pvd))
-        points = CellDatatoPointData(registrationName=f"{pvd.parent.name} fvm points", Input=reader)
-        magnitude = _magnitude(points, f"{pvd.parent.name} fvm")
-        if scene.slice_normal is None:
-            continue
-        cut = Slice(registrationName=f"{pvd.parent.name} fvm slice", Input=magnitude)
-        cut.SliceType.Normal = list(scene.slice_normal)
-        if scene.slice_origin is not None:
-            cut.SliceType.Origin = list(scene.slice_origin)
-        display = Show(cut, render)
-        _vorticity_colouring(display, scene.vorticity_range)
-        shown.append(display)
+    def colour(display):
+        ColorBy(display, ("POINTS", "vorticity_magnitude"))
+        display.LookupTable = lut
+
+    def plain(display, rgb):
+        ColorBy(display, None)
+        display.AmbientColor = display.DiffuseColor = list(rgb)
+
+    if scene.slice_normal is not None:
+        for pvd in sorted(solution.rglob("fvm.pvd")):
+            label = f"{pvd.parent.name} fvm"
+            reader = PVDReader(registrationName=label, FileName=str(pvd))
+            points = CellDatatoPointData(registrationName=f"{label} points", Input=reader)
+            magnitude = _magnitude(points, label)
+            cut = Slice(registrationName=f"{label} slice", Input=magnitude)
+            cut.SliceType.Normal = list(scene.slice_normal)
+            cuts.append((cut, reader))
+            colour(Show(cut, render))
+            coloured.append(cut)
 
     for pvd in sorted(solution.rglob("vpm.pvd")):
-        reader = PVDReader(registrationName=f"{pvd.parent.name} vpm", FileName=str(pvd))
-        magnitude = _magnitude(reader, f"{pvd.parent.name} vpm")
-        strong = Threshold(registrationName=f"{pvd.parent.name} strong particles", Input=magnitude)
+        label = f"{pvd.parent.name} vpm"
+        reader = PVDReader(registrationName=label, FileName=str(pvd))
+        magnitude = _magnitude(reader, label)
+        # The particle files hold points only; Threshold needs cells to keep.
+        cloud = ConvertToPointCloud(registrationName=f"{label} cloud", Input=magnitude)
+        cloud.CellGenerationMode = "Vertex cells"
+        strong = Threshold(registrationName=f"{label} strong particles", Input=cloud)
         strong.Scalars = ["POINTS", "vorticity_magnitude"]
-        strong.LowerThreshold = scene.vorticity_floor
         strong.UpperThreshold = 1.0e30
+        thresholds.append((strong, cloud))
         display = Show(strong, render)
         display.SetRepresentationType("Points")
         display.PointSize = scene.particle_size
         display.RenderPointsAsSpheres = 1
-        _vorticity_colouring(display, scene.vorticity_range)
-        shown.append(display)
+        colour(display)
+        coloured.append(cloud)
 
-    for name, colour in (("vlm.pvd", (0.25, 0.45, 0.75)), ("walls.pvd", (0.6, 0.6, 0.6))):
+    for name, rgb in (("vlm.pvd", (0.25, 0.45, 0.75)), ("walls.pvd", (0.6, 0.6, 0.6))):
         for pvd in sorted(solution.rglob(name)):
             reader = PVDReader(registrationName=f"{pvd.parent.name} {name[:-4]}", FileName=str(pvd))
-            display = Show(reader, render)
-            display.AmbientColor = display.DiffuseColor = list(colour)
-            shown.append(display)
+            plain(Show(reader, render), rgb)
 
     for stl in scene.stls:
         path = case_dir / stl
         if path.exists():
-            display = Show(STLReader(registrationName=path.name, FileNames=[str(path)]), render)
-            display.AmbientColor = display.DiffuseColor = [0.6, 0.6, 0.6]
+            plain(Show(STLReader(registrationName=path.name, FileNames=[str(path)]), render), (0.6, 0.6, 0.6))
 
-    if shown:
-        lut = GetColorTransferFunction("vorticity_magnitude")
+    if coloured:
         bar = GetScalarBar(lut, render)
-        bar.Title = "Vorticity magnitude, |ω| (1/s)"
+        bar.Title = "|ω| (1/s)"
         bar.ComponentTitle = ""
+        bar.Orientation = "Horizontal"
+        bar.WindowLocation = "Lower Right Corner"
+        bar.TitleColor = bar.LabelColor = [0.1, 0.1, 0.1]
         bar.Visibility = 1
 
-    render.CameraPosition = [-c for c in scene.camera_direction]
-    render.CameraFocalPoint = [0.0, 0.0, 0.0]
-    render.CameraViewUp = list(scene.camera_up)
-    render.ResetCamera(False)
+    def refresh():
+        time = GetAnimationScene().TimeKeeper.Time
+        for cut, reader in cuts:
+            if scene.slice_origin is not None:
+                cut.SliceType.Origin = list(scene.slice_origin)
+            else:
+                reader.UpdatePipeline(time)
+                b = reader.GetDataInformation().GetBounds()
+                cut.SliceType.Origin = [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5])]
+        for strong, cloud in thresholds:
+            floor = scene.vorticity_floor
+            if floor is None:
+                floor = scene.particle_fraction * _largest(cloud)
+            strong.LowerThreshold = floor
+        if scene.vorticity_range:
+            lut.RescaleTransferFunction(*scene.vorticity_range)
+        elif coloured:
+            largest = max(_largest(source) for source in coloured)
+            lut.RescaleTransferFunction(0.0, max(scene.colour_fraction * largest, 1e-12))
 
     chart_views = [chart_view(chart, samples) for chart in charts]
-    layout = CreateLayout(name=case_dir.name)
-    if chart_views:
-        layout.SplitHorizontal(0, 0.6)
-        layout.AssignView(1, render)
-        cell = 2
-        for index, view in enumerate(chart_views):
-            if index < len(chart_views) - 1:
-                layout.SplitVertical(cell, 1.0 / (len(chart_views) - index))
-                layout.AssignView(2 * cell + 1, view)
-                cell = 2 * cell + 2
-            else:
-                layout.AssignView(cell, view)
-    else:
-        layout.AssignView(0, render)
-    layout.SetSize(1600, 700)
-    SetActiveView(render)
-
-    scene_time = GetAnimationScene()
-    scene_time.UpdateAnimationUsingDataTimeSteps()
-    if "--last" in sys.argv:
-        scene_time.AnimationTime = scene_time.EndTime
-    if "--screenshot" in sys.argv:
-        target = sys.argv[sys.argv.index("--screenshot") + 1]
-        SaveScreenshot(target, layout, ImageResolution=[1600, 700])
+    layout = _layout(render, chart_views, case_dir.name)
+    finish(layout, render, refresh)
     return layout
 
 
-def add_charts(layout, charts: list[Chart], samples: Path, fraction: float = 0.62) -> None:
-    """Put ``charts`` to the right of an existing single-view layout, stacked vertically."""
-    views = [chart_view(chart, samples) for chart in charts]
-    layout.SplitHorizontal(0, fraction)
-    cell = 2
-    for index, view in enumerate(views):
-        if index < len(views) - 1:
-            layout.SplitVertical(cell, 1.0 / (len(views) - index))
-            layout.AssignView(2 * cell + 1, view)
-            cell = 2 * cell + 2
-        else:
-            layout.AssignView(cell, view)
+def add_charts(layout, render, charts: list[Chart], samples: Path) -> None:
+    """Put ``charts`` to the right of an existing single-view layout, stacked vertically,
+    and honour ``--last`` and ``--screenshot`` as :func:`build` does."""
+    _layout(render, [chart_view(chart, samples) for chart in charts], None, layout)
+    finish(layout, render)

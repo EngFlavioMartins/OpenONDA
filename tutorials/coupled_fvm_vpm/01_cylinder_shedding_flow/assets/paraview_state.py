@@ -350,10 +350,10 @@ from paraview_case import Chart, Series, add_charts  # noqa: E402
 
 add_charts(
     layout1,
+    renderView1,
     [
         Chart("Drag", "Drag coefficient, C_D", [Series("C_D", "forces_history.csv", "drag_coefficient", match=("cylinder",))]),
         Chart("Lift", "Lift coefficient, C_L", [Series("C_L", "forces_history.csv", "lift_coefficient", match=("cylinder",))]),
     ],
     CASE_DIR / "samples",
 )
-SetActiveView(renderView1)
