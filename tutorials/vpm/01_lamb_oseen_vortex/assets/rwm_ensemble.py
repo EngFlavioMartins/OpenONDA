@@ -46,7 +46,7 @@ def run_ensemble(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("vortex", "dipole", "merging"))
+    parser.add_argument("case", choices=("dipole", "merging"))
     parser.add_argument("--number-of-realizations", type=int, default=RWM_ENSEMBLE_SIZE)
     parser.add_argument("--first-random-seed", type=int, default=42000)
     args = parser.parse_args()

@@ -19,7 +19,7 @@ case/
 `setup.py` begins with the physical inputs in SI units: lengths in m, velocities in m/s, kinematic viscosity in m²/s, times in s. Below them, one function builds the solver configuration, and the last lines run it. To make your own variant, copy the directory and edit the constants:
 
 ```bash
-cp -r tutorials/vpm/02_vortex_ring ~/ring && cd ~/ring
+cp -r tutorials/vpm/04_flat_plate ~/plate && cd ~/plate
 ./allrun.sh && ./allplot.sh
 ```
 
@@ -42,14 +42,12 @@ When checking convergence, refine the spacing and the time step together. Result
 | Case | Physics | You learn |
 | --- | --- | --- |
 | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) | Viscous vortex, dipole and merger | Building particle fields; CS, RWM, DVH and GBD diffusion |
-| [Vortex ring](../tutorials/vpm/02_vortex_ring/README.md) | Perturbed vortex ring | Stretching schemes, LES, state limits |
-| [Vortex ring speed](../tutorials/vpm/03_vortex_ring_speed/README.md) | One Gaussian ring in still fluid | Translation speed against Saffman, remeshing when the cores have grown |
 | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) | Inclined flat plate | Lifting surfaces, startup loads, wake shedding, moving frames |
 | [Heaving delta wings](../tutorials/vpm/05_delta_wing/README.md) | Two heaving wings | Prescribed motion, wake–wing interaction |
-| [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | Wind turbine | Rotating blades, power and thrust, LES wake, filament splitting |
+| [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | Wind turbine | Rotating blades, power and thrust, filament splitting |
 | [Heaving and pitching airfoil](../tutorials/coupled_fvm_vpm/07_pitching_airfoil/README.md) | NACA 0012 heaving and pitching at $Re=1000$, three-dimensional | A heaving and turning FVM domain, coupling geometry in body coordinates, superposed motions |
 | [Quadcopter](../tutorials/vpm/07_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
-| [Interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
+| [Interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with the spectral-cusp LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
 
 ## Coupled FVM–VPM
 

@@ -5,8 +5,6 @@ The vortex-particle method (VPM) follows vorticity instead of velocity. Each par
 | To learn | Start with |
 | --- | --- |
 | Building particle fields; the four diffusion schemes | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
-| Vortex stretching formulations | [Vortex ring](../tutorials/vpm/02_vortex_ring/README.md) |
-| Ring translation, remeshing on core growth | [Vortex ring speed](../tutorials/vpm/03_vortex_ring_speed/README.md) |
 | Lifting surfaces, startup loads and wakes | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) |
 | Prescribed wing motion | [Heaving delta wings](../tutorials/vpm/05_delta_wing/README.md) |
 | Rotating blades, wake refinement | [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md), [quadcopter](../tutorials/vpm/07_quadcopter/README.md) |
@@ -41,7 +39,7 @@ A filament or ring circulation (m²/s) and its physical core radius belong to th
 
 ## Particle distributions
 
-`VPMCase.initial_conditions` holds objects whose `build()` returns a `vpm.VortexParticleSet`: positions, volumes, core radii, strengths $\boldsymbol{\omega}V_p$, viscosity, the nominal spacing and optional `group_id` labels that tag each vortex in diagnostics. The tutorials build theirs in `assets/initial_conditions.py`: Gaussian filaments on a triangular lattice for the [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md), and Gaussian rings on a toroidal lattice with Widnall disturbances for the [single](../tutorials/vpm/02_vortex_ring/README.md) and [interacting](../tutorials/vpm/08_vortex_ring_interactions/README.md) rings. Copy one as a template; the [run example](#run-and-inspect) builds a vortex column in a few lines.
+`VPMCase.initial_conditions` holds objects whose `build()` returns a `vpm.VortexParticleSet`: positions, volumes, core radii, strengths $\boldsymbol{\omega}V_p$, viscosity, the nominal spacing and optional `group_id` labels that tag each vortex in diagnostics. The tutorials build theirs in `assets/initial_conditions.py`: Gaussian filaments on a triangular lattice for the [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md), and Gaussian rings on a toroidal lattice with Widnall disturbances for the [interacting rings](../tutorials/vpm/08_vortex_ring_interactions/README.md). Copy one as a template; the [run example](#run-and-inspect) builds a vortex column in a few lines.
 
 Choose $h$ fine enough to resolve the smallest vortex core, and $\sigma/h$ above one so that neighbouring blobs overlap; `core_radius_ratio` in the viscous settings sets it (default 2.5; the recipe for long runs below uses 1.5). Large cores smooth small structures; small cores leave holes between particles. Because the blobs themselves smooth the field, a Gaussian vortex of radius $a$ is sampled with the remaining width $\sqrt{a^2-\sigma^2}$, which needs $a>\sigma$. Refine $h$ and $\sigma$ together and compare physical observables.
 
@@ -51,7 +49,7 @@ Choose $h$ fine enough to resolve the smallest vortex core, and $\sigma/h$ above
 | --- | --- |
 | `particle_kernel` | `gaussian` (default), `high_order_gaussian`, `super_gaussian`, `winckelmans` (algebraic). |
 | `induction` | `DirectInduction()`: exact sum over all pairs, for small or reference cases. `TreecodeInduction(theta=0.4, multipole_order=3)`: hierarchical far field for Gaussian and Winckelmans kernels; a smaller `theta` is more accurate. `FMMInduction()`: fast multipole method, every kernel. `SlipSlabInduction(base, z_min, z_max)`: free-slip span planes, see [planar flow](#planar-flow). |
-| `stretching_scheme` | `transposed` (default) uses $J^T\boldsymbol{\Gamma}$ and conserves total strength; `direct` uses $J\boldsymbol{\Gamma}$; `mixed` uses the symmetric part $S\boldsymbol{\Gamma}$. The [vortex ring](../tutorials/vpm/02_vortex_ring/README.md) compares them. |
+| `stretching_scheme` | `transposed` (default) uses $J^T\boldsymbol{\Gamma}$ and conserves total strength; `direct` uses $J\boldsymbol{\Gamma}$; `mixed` uses the symmetric part $S\boldsymbol{\Gamma}$. |
 | `integrator` | `RK2()`, `SSPRK3()` or `RK4()`, advancing positions and strengths together. |
 | `compute_device`, `precision` | `auto`, `cpu`, `cuda`, `vulkan` or `metal`; `f32` or `f64`. |
 
@@ -63,7 +61,7 @@ Check the fast methods against `DirectInduction` on a small case before trusting
 
 | `ViscousConfig` | Physical model | Tutorial |
 | --- | --- | --- |
-| `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Ring](../tutorials/vpm/02_vortex_ring/README.md), [flat plate](../tutorials/vpm/04_flat_plate/README.md) |
+| `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [flat plate](../tutorials/vpm/04_flat_plate/README.md) |
 | `rwm()` | Random walk: Brownian steps of variance $2\nu\Delta t$. Uniform viscosity; average an ensemble. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `dvh()` | Diffused vortex hydrodynamics: heat-kernel spreading onto a grid, then regeneration. Uniform viscosity. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `gbd()` | Grid-based diffusion: strengths diffuse on a grid with an explicit Laplacian, then regenerate as particles. Supports variable viscosity and the spectral-cusp LES. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [coupled cases](coupling.md) |

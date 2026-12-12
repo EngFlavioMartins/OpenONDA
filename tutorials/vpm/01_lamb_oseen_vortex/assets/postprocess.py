@@ -54,7 +54,6 @@ from openonda.vpm.io.ensemble import (
 )
 from openonda.vpm.io.postprocess import (
     particle_state,
-    saved_frame,
 )
 from openonda.core.vtk_output import write_vtk_dataset
 
@@ -65,7 +64,7 @@ SAMPLES_DIR = SCRIPT_DIR / "samples"
 SOLUTION_DIR = SCRIPT_DIR / "solution"
 REF_DIR = ASSETS_DIR / "references"
 SCHEMES = ("cs", "rwm", "dvh", "gbd")
-CASES = ("vortex", "dipole", "merging")
+CASES = ("dipole", "merging")
 REFERENCE_CIRCULATION = 1.0
 REYNOLDS_NUMBER = CIRCULATION_REYNOLDS_NUMBER
 VTS_STEP_RE = re.compile("_(\\d+)\\.vts$")
@@ -164,11 +163,11 @@ def _metadata(path: Path) -> dict:
     return _flatten_solver_metadata(read_json(native))
 
 
-def read_solver_metadata(samples_dir: Path, prefix: str = "vortex") -> dict:
+def read_solver_metadata(samples_dir: Path, prefix: str = "dipole") -> dict:
     return _metadata(samples_dir / f"{prefix}_cs")
 
 
-def resolve_runtime_physics(samples_dir: Path, prefix: str = "vortex") -> dict[str, float | None]:
+def resolve_runtime_physics(samples_dir: Path, prefix: str = "dipole") -> dict[str, float | None]:
     metadata = read_solver_metadata(samples_dir, prefix)
     core = float(metadata["core_radius"])
     viscosity = float(metadata["kinematic_viscosity"])
@@ -714,72 +713,6 @@ REFERENCE_FINAL_VISCOUS_TIME = 0.04744
 REFERENCE_VISCOUS_TIME_PER_SECOND = REFERENCE_FINAL_VISCOUS_TIME / REFERENCE_FINAL_TIME_SECONDS
 
 
-def lamb_oseen_profile(
-    radius: np.ndarray, time: float, circulation: float, kinematic_viscosity: float
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """Exact Lamb--Oseen velocity and vorticity at physical vortex age ``time``."""
-    core_squared = 4.0 * kinematic_viscosity * time
-    gaussian_core = float(np.sqrt(core_squared))
-    vorticity = circulation / (np.pi * core_squared) * np.exp(-(radius**2) / core_squared)
-    velocity = np.zeros_like(radius)
-    nonzero = np.abs(radius) > 1e-12
-    velocity[nonzero] = (
-        circulation
-        / (2.0 * np.pi * radius[nonzero])
-        * (1.0 - np.exp(-(radius[nonzero] ** 2) / core_squared))
-    )
-    return (velocity, vorticity, gaussian_core)
-
-
-def lamb_oseen_gradient(
-    radius: np.ndarray, time: float, circulation: float, kinematic_viscosity: float
-) -> np.ndarray:
-    """Exact radial derivative of Lamb--Oseen azimuthal velocity."""
-    core_squared = 4.0 * kinematic_viscosity * time
-    gradient = np.zeros_like(radius)
-    nonzero = np.abs(radius) > 1e-12
-    exponential = np.exp(-(radius[nonzero] ** 2) / core_squared)
-    gradient[nonzero] = (
-        circulation
-        / (2.0 * np.pi)
-        * (2.0 * exponential / core_squared - (1.0 - exponential) / radius[nonzero] ** 2)
-    )
-    gradient[~nonzero] = circulation / (2.0 * np.pi * core_squared)
-    return gradient
-
-
-def load_profile(
-    samples_dir: Path,
-    scheme: str,
-    target_time: float | None = None,
-    include_uncertainty: bool = False,
-) -> tuple:
-    """Return the y=0 single-vortex profile at a common physical time."""
-    timeline = pvd_time_map(samples_dir, "vortex", scheme)
-    _, selected_step = saved_frame([(time, step) for step, time in timeline.items()], target_time)
-    path = samples_dir / f"vortex_{scheme}" / f"vortex_{scheme}_zq_{selected_step:06d}.vts"
-    field = read_surface_field(path)
-    row = int(np.argmin(np.abs(field["y"][0, :])))
-    x = field["x"][:, row]
-    velocity = field["velocity_y"][:, row]
-    vorticity = field["vorticity_z"][:, row]
-    if not include_uncertainty:
-        return (x, velocity, vorticity, timeline[selected_step])
-    velocity_se = field["velocity_standard_error_y"][:, row]
-    vorticity_se = field["vorticity_standard_error_z"][:, row]
-    gradient_se = field["velocity_gradient_yx_standard_error"][:, row]
-    return (
-        x,
-        velocity,
-        vorticity,
-        timeline[selected_step],
-        velocity_se,
-        vorticity_se,
-        gradient_se,
-        float(field["confidence_multiplier"]),
-    )
-
-
 def viscous_filament_velocity(
     time: np.ndarray,
     circulation: float,
@@ -945,7 +878,7 @@ def _reportable_energy_rate_mask(data_frame: pd.DataFrame) -> np.ndarray:
 
 
 STEP_RE = re.compile("_(\\d{6,})\\.h5$")
-PHYSICS_CASES = ("vortex", "dipole", "merging")
+PHYSICS_CASES = ("dipole", "merging")
 CONFIDENCE_LEVEL = 0.95
 JACKKNIFE_COLUMNS = (
     "vortex_centre_0_x",
@@ -1008,23 +941,7 @@ def discover_members(solution_root: Path, samples_root: Path, case_name: str) ->
 def _template_grid(samples_root: Path, physics: str, metadata: dict) -> dict:
     folder = Path(samples_root) / f"{physics}_cs"
     candidates = sorted(folder.glob(f"{physics}_cs_zq_*.vts"))
-    template = read_surface_field(candidates[0])
-    if physics != "vortex":
-        return template
-    dx = float(np.median(np.diff(template["x"][:, 0])))
-    core_radius = float(metadata["core_radius"])
-    kinematic_viscosity = float(metadata["kinematic_viscosity"])
-    end_time = float(metadata["end_time"])
-    final_gaussian_radius = math.sqrt(core_radius**2 + 4.0 * kinematic_viscosity * end_time)
-    brownian_standard_deviation = math.sqrt(2.0 * kinematic_viscosity * end_time)
-    old_half_width = max(float(np.max(np.abs(template["x"]))), float(np.max(np.abs(template["y"]))))
-    half_width = max(
-        4.0 * final_gaussian_radius, old_half_width + 4.0 * brownian_standard_deviation
-    )
-    half_cells = int(math.ceil(half_width / dx))
-    axis = np.arange(-half_cells, half_cells + 1, dtype=float) * dx
-    x, y = np.meshgrid(axis, axis, indexing="ij")
-    return {"x": x, "y": y}
+    return read_surface_field(candidates[0])
 
 
 def _deposit_circulation_cic(

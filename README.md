@@ -137,15 +137,12 @@ with fvm.FVMSolver(case) as solver:
 
 <table>
   <tr>
-    <td width="50%"><a href="tutorials/vpm/02_vortex_ring/README.md"><img src="tutorials/vpm/02_vortex_ring/assets/vortex_ring.gif" alt="Vortex ring developing an azimuthal instability"></a><br><sub><b>Vortex ring</b>: a perturbed ring develops an azimuthal instability and breaks up.</sub></td>
     <td width="50%"><a href="tutorials/vpm/01_lamb_oseen_vortex/README.md"><img src="tutorials/vpm/01_lamb_oseen_vortex/assets/vortex_merging.gif" alt="Two co-rotating Lamb–Oseen vortices merging"></a><br><sub><b>Vortex merging</b>: two co-rotating Lamb–Oseen vortices orbit, diffuse and merge.</sub></td>
+    <td width="50%"><a href="tutorials/vpm/07_quadcopter/README.md"><img src="tutorials/vpm/07_quadcopter/assets/quadcopter_flow.gif" alt="Four rotor wakes, coloured by rotor, during quadcopter climb"></a><br><sub><b>Quadcopter</b>: four two-bladed rotors shedding helical wakes during a 5 m/s climb.</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="tutorials/vpm/04_flat_plate/README.md"><img src="tutorials/vpm/04_flat_plate/assets/flat_plate_wake.gif" alt="Particle wake and force coefficients for a moving flat plate"></a><br><sub><b>Flat plate</b>: a plate started from rest sheds its starting vortex and two tip vortices.</sub></td>
     <td width="50%"><a href="tutorials/vpm/06_rotor_flow/README.md"><img src="tutorials/vpm/06_rotor_flow/assets/rotor_flow.gif" alt="Three-bladed rotor and vortex-particle wake with thrust and power coefficients"></a><br><sub><b>Rotor</b>: a three-bladed VLM rotor produces a helical vortex-particle wake.</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="tutorials/vpm/07_quadcopter/README.md"><img src="tutorials/vpm/07_quadcopter/assets/quadcopter_flow.gif" alt="Four rotor wakes, coloured by rotor, during quadcopter climb"></a><br><sub><b>Quadcopter</b>: four two-bladed rotors shedding helical wakes during a 5 m/s climb.</sub></td>
   </tr>
 </table>
 

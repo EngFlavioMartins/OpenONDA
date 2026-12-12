@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Run a Lamb--Oseen vortex, dipole, or merging pair.
+"""Run a Lamb--Oseen dipole or merging pair.
 
 Examples (from this case directory)::
 
-    python setup.py vortex cs
     python setup.py dipole dvh
     python setup.py merging gbd
 
@@ -61,7 +60,6 @@ COMPUTE_METHOD = {
 
 # Physical case definitions
 PHYSICS_CIRCULATIONS = {
-    "vortex": (+1.0,),
     "dipole": (+1.0, -1.0),
     "merging": (+1.0, +1.0),
 }
@@ -116,7 +114,7 @@ def induction_config(scheme: str):
 def _initial_conditions(physics: str, kinematic_viscosity: float):
     """Build the shared initial-condition descriptions and their geometry."""
     circulations = PHYSICS_CIRCULATIONS[physics]
-    y_positions = (0.0,) if physics == "vortex" else (SEPARATION / 2, -SEPARATION / 2)
+    y_positions = (SEPARATION / 2, -SEPARATION / 2)
     initial_half_width = max(abs(y) for y in y_positions) + 7.0 * CORE_RADIUS
     column_half_length = COLUMN_LENGTH / 2.0
     initial_bounds = [
@@ -191,20 +189,12 @@ def run_case(
     final_core_radius = BETA_RMAX * np.sqrt(
         GAUSSIAN_CORE_RADIUS**2 + 4.0 * kinematic_viscosity * TOTAL_TIME
     )
-    padding = (
-        0.0 if physics == "vortex" else 4.0 * final_core_radius
-    )  # extra room for dipole/merging spread
-    lateral_half_width = (
-        initial_half_width if physics == "vortex" else max(abs(y) for y in y_positions) + padding
-    )
+    padding = 4.0 * final_core_radius  # extra room for dipole/merging spread
+    lateral_half_width = max(abs(y) for y in y_positions) + padding
     diffusion_padding = 3.6 * np.sqrt(4.0 * kinematic_viscosity * TOTAL_TIME)
     lateral_half_width = max(lateral_half_width, initial_half_width + diffusion_padding)
-    field_padding = 0.0 if physics == "vortex" else 3.0 * final_core_radius
-    field_lateral_half_width = (
-        initial_half_width
-        if physics == "vortex"
-        else max(abs(y) for y in y_positions) + field_padding
-    )
+    field_padding = 3.0 * final_core_radius
+    field_lateral_half_width = max(abs(y) for y in y_positions) + field_padding
     axial_half_length = column_half_length + max(padding, diffusion_padding)
     downstream_length = (
         8.0 * SEPARATION if physics == "dipole" else 0.0
@@ -270,7 +260,7 @@ def run_case(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", nargs="?", default="vortex", choices=tuple(PHYSICS_CIRCULATIONS))
+    parser.add_argument("case", nargs="?", default="dipole", choices=tuple(PHYSICS_CIRCULATIONS))
     parser.add_argument("viscous_scheme", nargs="?", default="cs", choices=ALL_VISCOUS_SCHEMES)
     args = parser.parse_args()
     run_case(args.case, args.viscous_scheme)

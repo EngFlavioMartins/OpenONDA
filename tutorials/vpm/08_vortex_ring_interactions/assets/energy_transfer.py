@@ -42,7 +42,6 @@ from openonda.vpm.numerics.fourier_integrals import (
 )
 from openonda.vpm.physics.diffusion.regeneration import (
     nearest_node_mapping,
-    scatter_scalar_weighted,
 )
 from openonda.vpm.turbulence.spectral_cusp import (
     CUSP_AMPLITUDE,
@@ -174,7 +173,7 @@ def closure_sinks(state, config, spectral, field, w, u, mapping):
     Spectral cusp: the multiplier of the closure, with E(k_c) of this lattice.
     Selective eddy viscosity: C h^2 max(w.S.w / |w|^2, 0) from the resolved field.
     """
-    grid, h = spectral.grid, spectral.grid.spacing
+    h = spectral.grid.spacing
     zero = np.zeros(int(spectral.bins.max()) + 1)
     turbulence = config["turbulence"]
     if turbulence["model"] == "spectral_cusp":
