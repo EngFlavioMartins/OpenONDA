@@ -559,14 +559,18 @@ class SolidBoundary:
         """Whether a segment enters solid, even with two fluid endpoints."""
         return self.first_intersections(starts, ends)[0] < 1.0 - 1e-10
 
-    def constrain_motion(self, positions, spacing, *, starts=None, coordinate_scale=None):
+    def constrain_motion(
+        self, positions, spacing, *, starts=None, coordinate_scale=None, allowance=0.0
+    ):
         """Project bounded wall crossings onto fluid, without changing strength.
 
         Segment queries stop tunnelling through thin walls. Successive local
         projections handle corners and multiple bodies; all corrected points
         and paths are verified against the complete geometry before return.
         ``coordinate_scale`` (m) sets the storage-precision margin; by default the
-        largest coordinate of ``positions``.
+        largest coordinate of ``positions``. A correction may reach a quarter
+        spacing plus ``allowance`` (m), the travel of deforming walls over the
+        interval.
         """
         original = np.asarray(positions)
         corrected = np.asarray(positions, dtype=np.float64).copy()
@@ -598,7 +602,7 @@ class SolidBoundary:
                 if reference is not None:
                     reference[inside] = corrected[inside]
             maximum = float(np.max(np.linalg.norm(corrected - original, axis=1), initial=0.0))
-            if maximum > 0.25 * spacing:
+            if maximum > 0.25 * spacing + allowance:
                 raise WallCorrectionTooLargeError(
                     "VPM wall correction exceeds a quarter of particle spacing; "
                     f"maximum={maximum:.6e} m, spacing={spacing:.6e} m. Reduce the time step."

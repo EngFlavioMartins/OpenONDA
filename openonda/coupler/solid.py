@@ -22,10 +22,13 @@ class PlacedSolidBoundary:
         Time in s of ``pose``; it labels the geometry revision.
     """
 
-    def __init__(self, boundary, frame, pose, time):
+    def __init__(self, boundary, frame, pose, time, correction_allowance=0.0):
         self._boundary = boundary
         self._frame = frame
         self._pose = pose
+        # Travel of deforming walls over the interval, m: a particle the wall
+        # overtakes is moved by up to this much more than a quarter spacing.
+        self.correction_allowance = float(correction_allowance)
         self.revision = (boundary.revision, float(time))
         corners = np.array(np.meshgrid(*boundary.bounds.reshape(3, 2), indexing="ij"))
         points = frame.from_body(corners.reshape(3, -1).T, pose)
@@ -49,7 +52,11 @@ class PlacedSolidBoundary:
         body = self._to_body(original).astype(original.dtype)
         body_starts = None if starts is None else self._to_body(starts)
         corrected, changed, _, maximum = self._boundary.constrain_motion(
-            body, spacing, starts=body_starts, coordinate_scale=coordinate_scale
+            body,
+            spacing,
+            starts=body_starts,
+            coordinate_scale=coordinate_scale,
+            allowance=self.correction_allowance,
         )
         result = original.copy()
         result[changed] = self._frame.from_body(corrected[changed], self._pose)
@@ -75,6 +82,10 @@ class SolidBoundaryUnion:
     def __init__(self, boundaries):
         self.boundaries = tuple(boundaries)
         self.revision = tuple(boundary.revision for boundary in self.boundaries)
+        self.correction_allowance = max(
+            (getattr(boundary, "correction_allowance", 0.0) for boundary in self.boundaries),
+            default=0.0,
+        )
         values = np.asarray([boundary.bounds for boundary in self.boundaries], dtype=np.float64)
         self.bounds = np.ravel(
             np.column_stack((values[:, ::2].min(axis=0), values[:, 1::2].max(axis=0)))
@@ -151,7 +162,7 @@ class WallProjection:
             return positions, False
         # Only particles within reach of a wall can be inside it or cross it: a
         # correction is at most a quarter spacing, a path at most its own length.
-        reach = 0.25 * self.spacing
+        reach = 0.25 * self.spacing + getattr(self.boundary, "correction_allowance", 0.0)
         if starts is not None:
             reach += float(np.max(np.linalg.norm(positions - starts, axis=1), initial=0.0))
         near = self.boundary.near_surface(positions, reach)

@@ -454,6 +454,25 @@ class DeformingMeshMotion(RigidMeshMotion):
             float(area.sum()), np.finfo(float).tiny
         )
 
+    def _undeformed(self, points: np.ndarray, time: float) -> np.ndarray:
+        """Undeformed body coordinates of solid or wall points deformed to ``time``."""
+        kinematics = self.deformation.kinematics
+        reference = points.copy()
+        for _ in range(4):
+            reference = points - kinematics.displacement(reference, time)
+        return reference
+
+    def advance_wall_points(self, points: np.ndarray, time: float, later: float) -> np.ndarray:
+        """Move deforming-wall points in body coordinates from ``time`` to ``later``, m."""
+        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        kinematics = self.deformation.kinematics
+        reference = self._undeformed(points, time)
+        return (
+            points
+            + kinematics.displacement(reference, later)
+            - kinematics.displacement(reference, time)
+        )
+
     def solid_velocity(self, points: np.ndarray, time: float) -> np.ndarray:
         """Deformation velocity, in body axes and m/s, of body points inside the deformed solid.
 
@@ -462,11 +481,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         positions follow from a few fixed-point steps ``X = x - d(X, t)``.
         """
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        kinematics = self.deformation.kinematics
-        reference = points.copy()
-        for _ in range(4):
-            reference = points - kinematics.displacement(reference, time)
-        return kinematics.velocity(reference, time)
+        return self.deformation.kinematics.velocity(self._undeformed(points, time), time)
 
     def maximum_patch_weight(self, patch: str) -> float:
         """Largest blending weight of the points of ``patch`` over all ranks (collective).

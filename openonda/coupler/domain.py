@@ -292,6 +292,23 @@ class CoupledDomain:
             points, fvm.time
         )
 
+    def deformed_walls_at(self, time_end: float):
+        """The walls of the last transfer deformed on to ``time_end``, and their largest travel in m.
+
+        The particles of an interval see the walls where the FVM walls will be
+        at its end, as the moving meshes take their end pose.
+        """
+        from .geometry import SolidBoundary, TriangulatedWall
+
+        transfer = self.vorticity_transfer
+        triangles = np.asarray(transfer._wall_triangles, dtype=np.float64).reshape(-1, 3)
+        moved = self.fvm_solver.mesh_motion.advance_wall_points(
+            triangles, self.fvm_solver.time, time_end
+        )
+        travel = float(np.max(np.linalg.norm(moved - triangles, axis=1), initial=0.0))
+        wall = TriangulatedWall(moved.reshape(-1, 3, 3), transfer._fvm_domain_bounds)
+        return SolidBoundary((wall,)), travel
+
     def refresh_deforming_geometry(self) -> None:
         """Read the deformed cells and walls and rebuild the transfer on its lattice (collective)."""
         transfer = self.vorticity_transfer
