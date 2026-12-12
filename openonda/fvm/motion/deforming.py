@@ -30,7 +30,8 @@ swept mesh flux, as OpenFOAM's ``movingWallVelocity`` does, and no fluid
 crosses a wall.
 
 A partitioned run recomputes the geometry of its owned cells and takes that
-of its halo cells from their owners. Cyclic patches are not supported yet.
+of its halo cells from their owners. Cyclic patches keep their pairing; the
+deformation must be periodic across them.
 """
 
 from __future__ import annotations
@@ -209,6 +210,41 @@ def _secondary_geometry(
     )
 
 
+def _cyclic_geometry(
+    geometry: dict[str, np.ndarray],
+    mesh_data: dict,
+    faces: np.ndarray,
+    paired_faces: np.ndarray,
+    translation: np.ndarray,
+    *,
+    time: float,
+) -> None:
+    """Redo the cyclic face quantities that compute_geometry writes as boundary faces.
+
+    As :func:`~openonda.fvm.mesh.coupled.configure_cyclic_boundaries`, with the
+    pairing and translation of the undeformed mesh, which the deformation must
+    keep.
+    """
+    face_centre = geometry["face_centre"]
+    centres = geometry["cell_centre"]
+    mismatch = np.linalg.norm(face_centre[paired_faces] + translation - face_centre[faces], axis=1)
+    scale = max(float(np.max(np.linalg.norm(translation, axis=1))), 1.0)
+    if np.any(mismatch > 1.0e-8 * scale):
+        raise RuntimeError(
+            f"The mesh deformation at t = {time:.6g} s moves paired cyclic faces apart by "
+            f"{float(np.max(mismatch)):.3g} m; it must be periodic across cyclic patches"
+        )
+    owners = np.asarray(mesh_data["owners"])
+    paired_cells = owners[paired_faces]
+    vectors = centres[paired_cells] + translation - centres[owners[faces]]
+    geometry["cell_connection_vector"][faces] = vectors
+    normal = geometry["face_area_vector"][faces] / geometry["face_area"][faces, np.newaxis]
+    owner_distance = np.einsum("ij,ij->i", face_centre[faces] - centres[owners[faces]], normal)
+    geometry["face_interpolation_weight"][faces] = owner_distance / np.einsum(
+        "ij,ij->i", vectors, normal
+    )
+
+
 class DeformingMeshMotion(RigidMeshMotion):
     """Move a solver mesh rigidly and deform its walls and the cells around them.
 
@@ -237,8 +273,6 @@ class DeformingMeshMotion(RigidMeshMotion):
             raise ValueError("DeformingMeshMotion needs a MeshMotion with a deformation")
         if isinstance(motion.kinematics, ElasticMount):
             raise ValueError("A deforming mesh cannot be elastically mounted yet")
-        if np.any(np.asarray(solver.mesh_data["boundary_neighbour_cell"]) >= 0):
-            raise ValueError("A deforming mesh cannot have cyclic patches yet")
         self._ready = False
         self._solver = solver
         self.deformation = motion.deformation
@@ -311,6 +345,19 @@ class DeformingMeshMotion(RigidMeshMotion):
             self._visualization_moving = (moving, visual_weight[moving])
 
         self._lsq = "least_squares_normal_matrix_inverse" in geo_data
+        # Cyclic pairs keep their pairing and translation; the deformation must
+        # move the paired faces alike.
+        paired = np.asarray(mesh_data["boundary_neighbour_cell"])
+        coupled = np.flatnonzero(paired >= 0)
+        self._cyclic = (
+            None
+            if not len(coupled)
+            else (
+                coupled,
+                np.asarray(mesh_data["boundary_pair_face"])[coupled],
+                np.array(geo_data["boundary_translation"][coupled]),
+            )
+        )
         self.swept_volume = np.zeros(self._n_faces)
         self._swept_volume_previous = np.zeros(self._n_faces)
         self._face_mean = np.empty((self._n_faces, 3))
@@ -405,6 +452,8 @@ class DeformingMeshMotion(RigidMeshMotion):
                 self._n_interior,
                 self._n_faces,
             )
+        if self._cyclic is not None:
+            _cyclic_geometry(geometry, mesh_data, *self._cyclic, time=self.time)
         for key in _RECOMPUTED:
             geo_data[key][...] = geometry[key]
         if self._lsq:

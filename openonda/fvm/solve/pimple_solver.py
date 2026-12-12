@@ -163,9 +163,17 @@ def compute_ddt_flux_correction(
         w = weights[faces, np.newaxis]
         history_face = w * velocity_history[paired] + (1.0 - w) * velocity_history[own]
         old_face = w * velocity_old[paired] + (1.0 - w) * velocity_old[own]
-        history_flux = coefft0 * volumetric_face_flux_old[faces]
-        if coefft00 != 0.0:
-            history_flux -= coefft00 * older_flux[faces]
+        if deforming:
+            weight = w[:, 0]
+            face_ratio_old = weight * ratio_old[paired] + (1.0 - weight) * ratio_old[own]
+            history_flux = coefft0 * face_ratio_old * volumetric_face_flux_old[faces]
+            if coefft00 != 0.0:
+                face_ratio_older = weight * ratio_older[paired] + (1.0 - weight) * ratio_older[own]
+                history_flux -= coefft00 * face_ratio_older * older_flux[faces]
+        else:
+            history_flux = coefft0 * volumetric_face_flux_old[faces]
+            if coefft00 != 0.0:
+                history_flux -= coefft00 * older_flux[faces]
         phi_corr = history_flux - np.einsum("ij,ij->i", history_face, face_area_vector[faces])
         reference = volumetric_face_flux_old[faces] - np.einsum(
             "ij,ij->i", old_face, face_area_vector[faces]
