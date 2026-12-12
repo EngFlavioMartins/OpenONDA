@@ -32,7 +32,14 @@ particles (`band_blending_weight` 0; case 02 uses 0.3). Monday 09:00, oo04band (
 tests/04_band_test, 5 h) runs 04 from t = 28 s with 0.3. Then oo04gate (1833015) reads its log: at
 least 20 intervals, the last 15 below 0.30 U and no stop, and it installs
 `setup_production_band.py` in the 04 folder and releases the chain; otherwise the chain stays held.
-The trim stays out of 04 until it is tested together with the blending. With ~3.5 M particles 04 ends about Mon 21 Dec.
+The trim stays out of 04 until it is tested together with the blending. 
+
+*Update, 12 Dec 21:00:* the laptop slice test stops on the same face with blending 0.3 (t = 30.05 s)
+as with 0 (t = 30.15 s), so 0.3 is not a fix. oo04band and oo04gate are to be cancelled when
+DelftBlue returns, and the 04 chain stays held until a setting passes. Tests run on the laptop or
+the workstation, not on DelftBlue.
+
+With ~3.5 M particles 04 ends about Mon 21 Dec.
 
 **05 watch.** After the trim its largest mismatch went from 0.03–0.14 to 0.16–0.22 U, then back to
 0.14 U. Hold rule: above 0.5 U, or rising for 10 intervals in a row, revert to the pre-trim setup
