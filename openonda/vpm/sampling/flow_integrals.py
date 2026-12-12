@@ -10,7 +10,7 @@ from openonda.core.file_output import append_csv_rows
 from openonda.core.sampling import Sampler
 from openonda.core.schedules import EverySteps, Schedule
 
-from ..io.logging import flow_diagnostics, les_diagnostics
+from ..io.logging import flow_diagnostics
 
 if TYPE_CHECKING:
     from ..core.solver import VPMSolver
@@ -151,9 +151,6 @@ class FlowIntegralsSampler(Sampler):
         """Append the integrals of the current state and log them."""
         solver = context.solver
         flow_diagnostics(solver)
-        if solver.turbulence_model is not None:
-            solver.turbulence_model.update_turbulence_statistics(solver.particles)
-            les_diagnostics(solver)
         path = context.output_directory / f"{self.name}.csv"
         if not context.continuing_output:
             path.unlink(missing_ok=True)

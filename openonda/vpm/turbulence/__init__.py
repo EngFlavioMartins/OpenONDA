@@ -1,13 +1,5 @@
 """Sub-grid turbulence models for the VPM solver."""
 
-from .les import ParticleLES
-from .sigma import SigmaModel
-from .smagorinsky import SmagorinskyModel
-from .strength_exchange import StrengthExchange
+from .spectral_cusp import SpectralCuspClosure
 
-__all__ = [
-    "ParticleLES",
-    "SigmaModel",
-    "SmagorinskyModel",
-    "StrengthExchange",
-]
+__all__ = ["SpectralCuspClosure"]

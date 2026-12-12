@@ -89,14 +89,8 @@ class Numerics:
         if isinstance(self.stabilization, StabilizationConfig) and isinstance(
             self.turbulence, TurbulenceConfig
         ):
-            # An automatic selective eddy viscosity follows a particle eddy-viscosity model.
-            object.__setattr__(
-                self,
-                "stabilization",
-                self.stabilization.resolved(
-                    "les" if self.turbulence.particle_eddy_viscosity else "dns"
-                ),
-            )
+            # An unset selective eddy viscosity is off.
+            object.__setattr__(self, "stabilization", self.stabilization.resolved())
         if not isinstance(self.integrator, RKTableau):
             raise TypeError("integrator must be an RKTableau instance")
         if not callable(getattr(self.induction, "evaluate_stage", None)):
@@ -146,20 +140,10 @@ class Numerics:
                 "Core Spreading requires a kernel with a positive normalized second moment; "
                 f"{kernel} cancels that moment, so use {'/'.join(spreading)} or DVH/GBD."
             )
-        if self.viscous.scheme == "rwm" and self.turbulence.flow_model == "les":
-            raise ValueError(
-                "RWM is restricted to spatially uniform effective viscosity; "
-                "use GBD for LES variable-viscosity diffusion."
-            )
         if self.turbulence.model == "spectral_cusp" and self.viscous.scheme != "gbd":
             raise ValueError(
                 "TurbulenceConfig.spectral_cusp() acts on the grid-based-diffusion lattice; "
                 f"use ViscousConfig.gbd(), not scheme={self.viscous.scheme!r}."
-            )
-        if self.viscous.scheme == "dvh" and self.turbulence.flow_model == "les":
-            raise ValueError(
-                "DVH requires spatially uniform effective viscosity; "
-                "use GBD for LES variable-viscosity diffusion."
             )
         device = self.compute_device
         supported_devices = getattr(self.induction, "supported_devices", None)

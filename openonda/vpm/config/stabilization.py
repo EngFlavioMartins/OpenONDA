@@ -10,7 +10,6 @@ from .filament_refinement import FilamentRefinementConfig
 # Winckelmans (1995) uses C_w = 0.5, so C = 2 C_w**2 = 0.5. With h**2 = V**(2/3)
 # this holds a vortex tube stretched at rate sigma at r**2 = 4 nu / sigma > h**2
 # once the eddy viscosity reaches 0.5 h**2 sigma, i.e. above the particle spacing.
-AUTOMATIC_SELECTIVE_EDDY_VISCOSITY = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,13 +22,10 @@ class StabilizationConfig:
         Selective eddy-viscosity coefficient C=2*C_w**2 (Winckelmans 1995,
         Eq. 26, positive-production version, with h=V**(1/3)). It acts only
         where the resolved strain stretches the particle vorticity. ``None``
-        selects it from the turbulence model in :class:`Numerics`:
-        ``AUTOMATIC_SELECTIVE_EDDY_VISCOSITY`` for an LES model, zero otherwise.
-        A stretched vortex tube reaches the equilibrium radius
-        ``r**2 = 4 nu / (omega.S.omega/|omega|**2)``; without this term the
-        Smagorinsky viscosity, which is small in a rotation-dominated core,
-        lets the tube collapse below the particle spacing and grow without
-        bound.
+        and zero leave it off. A stretched vortex tube reaches the equilibrium
+        radius ``r**2 = 4 nu / (omega.S.omega/|omega|**2)``; without this term
+        an under-resolved stretched tube can collapse below the particle
+        spacing and grow without bound.
     selective_eddy_viscosity_start_step : int, default=0
         First accepted step on which selective eddy viscosity may act.
     pedrizzetti_relaxation_factor : float, default=0
@@ -265,18 +261,11 @@ class StabilizationConfig:
         """Return no field-modifying stabilization; retain the solution check."""
         return StabilizationConfig(selective_eddy_viscosity_coefficient=0.0)
 
-    def resolved(self, flow_model: str) -> "StabilizationConfig":
-        """Return this configuration with an automatic selective eddy viscosity resolved.
-
-        Parameters
-        ----------
-        flow_model : {'dns', 'les', 'inviscid'}
-            Flow model of the VPM turbulence configuration.
-        """
+    def resolved(self) -> "StabilizationConfig":
+        """Return this configuration with an unset selective eddy viscosity set to zero."""
         if self.selective_eddy_viscosity_coefficient is not None:
             return self
-        coefficient = AUTOMATIC_SELECTIVE_EDDY_VISCOSITY if flow_model == "les" else 0.0
-        return replace(self, selective_eddy_viscosity_coefficient=coefficient)
+        return replace(self, selective_eddy_viscosity_coefficient=0.0)
 
     @staticmethod
     def bounded_domain(

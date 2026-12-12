@@ -45,7 +45,6 @@ if TYPE_CHECKING:
     from ..physics.engine import PhysicsEngine
     from ..physics.stage_rhs import StageRHS
     from ..stabilization import StabilizationManager
-    from ..turbulence.les import ParticleLES
     from ..vlm.solver import VLMSolver
     from .solver import VPMSolver
 
@@ -66,7 +65,7 @@ class EvolutionStepper:
             for its clock, time-step size, run state and diffusion counter,
             and binds the subsystems the solver builds once and never
             replaces: particles, physics, Runge--Kutta integrator, stage
-            right-hand side, turbulence model, VLM solver, profiler and
+            right-hand side, VLM solver, profiler and
             stabilization.
 
         Notes
@@ -80,7 +79,6 @@ class EvolutionStepper:
         self.physics: PhysicsEngine = solver.physics
         self.integrator: RungeKutta = solver.integrator
         self.stage_rhs: StageRHS = solver.stage_rhs
-        self.turbulence_model: ParticleLES | None = solver.turbulence_model
         self.vlm_solver: VLMSolver | None = solver.vlm_solver
         self.profiler: Profiler = solver.profiler
         self.stabilization: StabilizationManager = solver.stabilization
@@ -142,15 +140,13 @@ class EvolutionStepper:
         self.stabilization.stage_clock(step=self._staged_step, time=self._staged_time)
 
         _gradients_required = (
-            self.turbulence_model is not None
-            or (self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0) > 0.0
+            (self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0) > 0.0
             or self.stabilization_config.pedrizzetti_relaxation_enabled
         )
         if _gradients_required:
             self._update_velocity_and_gradients()
 
-        with remainder_section(self.profiler, "LES update"):
-            self._update_les_state()
+        with remainder_section(self.profiler, "Selective eddy viscosity"):
             self.stabilization.update_selective_eddy_viscosity()
 
         # Relax against the same t_n gradient used by the strength update.
@@ -261,11 +257,6 @@ class EvolutionStepper:
                 self.particles.strain_rate,
                 count,
             )
-
-    def _update_les_state(self) -> None:
-        """Update LES viscosity from the current strain-rate field."""
-        if self.turbulence_model is not None:
-            self.turbulence_model.compute(self.particles, time_step_size=self.time_step_size)
 
     def _advance_particles(self, time_step_size: float) -> None:
         """Advance position and vortex strength at common Runge--Kutta stages."""
@@ -384,10 +375,6 @@ class EvolutionStepper:
             with remainder_section(self.profiler, "Viscous diffusion"):
                 self._apply_viscous_diffusion(time_step_size)
 
-        if self.turbulence_model is not None:
-            with self.profiler.section("LES strength exchange"):
-                self.turbulence_model.apply_strength_exchange(self.particles, time_step_size)
-
     def _apply_viscous_diffusion(self, time_step_size: float) -> None:
         """Dispatch viscous diffusion by configured scheme."""
         if self.viscous_scheme == "none":
@@ -493,10 +480,10 @@ class EvolutionStepper:
                 effective_viscosity=effective_viscosity,
             )
         else:
-            # A particle LES uses per-particle effective viscosity in the grid Laplacian;
-            # the spectral closure acts on the lattice after the molecular Laplacian.
+            # The selective eddy viscosity enters the grid Laplacian as a per-particle
+            # effective viscosity; the spectral closure acts on the lattice after it.
             effective_viscosity = None
-            if self.turbulence_model is not None:
+            if (self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0) > 0.0:
                 N = self.particles.n_particles_total
                 if N > 0:
                     effective_viscosity = self.particles.effective_viscosity_cpu()

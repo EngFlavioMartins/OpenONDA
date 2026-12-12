@@ -60,7 +60,6 @@ from ..stabilization.context import (
     StabilizationContext,
     StabilizationStepState,
 )
-from ..turbulence.les import ParticleLES
 from ..turbulence.spectral_cusp import SpectralCuspClosure
 from ..vlm.output import VLMDiagnostics, VLMLoadingDistribution
 from .evolution import EvolutionStepper
@@ -400,35 +399,12 @@ class VPMSolver:
     def _initialize_turbulence(self, final_setup: Numerics) -> None:
         """Initialize LES turbulence, stretching settings, and diagnostics."""
         max_p = final_setup.max_n_particles
-        self.turbulence_model = None
         self.spectral_closure = None
         if final_setup.turbulence.model == "spectral_cusp":
             self.spectral_closure = SpectralCuspClosure(
                 kolmogorov_constant=final_setup.turbulence.kolmogorov_constant,
                 cutoff_wavenumber=final_setup.turbulence.cutoff_wavenumber,
                 use_cuda=self.compute_device == "cuda",
-            )
-        elif self.flow_model == "les":
-            from ..physics.induction.slip_slab import SlipSlabInduction
-
-            if final_setup.turbulence.subgrid_transport == "strength_exchange" and isinstance(
-                final_setup.induction, SlipSlabInduction
-            ):
-                raise ValueError(
-                    "subgrid_transport='strength_exchange' has no slip-plane images; "
-                    "use 'core_spreading' between slip planes"
-                )
-            self.turbulence_model = ParticleLES(
-                model_name=final_setup.turbulence.model,
-                max_n_particles=max_p,
-                particle_kernel=self.particle_kernel,
-                smagorinsky_coefficient=final_setup.turbulence.smagorinsky_coefficient,
-                filter_width=final_setup.turbulence.filter_width,
-                sigma_coefficient=final_setup.turbulence.sigma_coefficient,
-                consistency_angle=final_setup.turbulence.consistency_angle,
-                subgrid_transport=final_setup.turbulence.subgrid_transport,
-                accumulator_dtype=self.accumulator_dtype,
-                particle_dtype=self.compute_dtype,
             )
         self.field_diagnostics = ParticleFieldEvaluation(
             particle_kernel=self.particle_kernel,
@@ -978,7 +954,6 @@ class VPMSolver:
         """Refresh derived diagnostic fields without changing future evolution."""
         if self.particles.n_particles_total:
             self.stepper._update_velocity_and_gradients()
-            self.stepper._update_les_state()
 
     def _check_accepted_particle_state(self) -> None:
         """Refresh and validate diagnostics for one accepted physical state."""
@@ -1087,7 +1062,7 @@ class VPMSolver:
         as the particle downloads and the regeneration of the particles, and
         all of it for the other schemes. ``"Particle replacement"`` uploads
         the regenerated particles. The stabilization workers, ``"Strain-rate
-        tensor"``, ``"LES update"``, ``"LES strength exchange"``,
+        tensor"``, ``"Selective eddy viscosity"``,
         ``"External stage rates"`` and ``"VLM coupling"`` have their own
         phases, and the output has ``"Particle state
         checks"``, ``"Flow and VLM diagnostics"`` and ``"Backups, frames

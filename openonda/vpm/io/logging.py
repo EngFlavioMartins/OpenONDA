@@ -159,8 +159,6 @@ def _diffusion_interval_rows(system: "VPMSolver") -> list[log_style.Row]:
 
 def _turbulence_rows(system: "VPMSolver") -> list[log_style.Row]:
     """Return the rows of the turbulence model."""
-    if system.turbulence_model is not None:
-        return system.turbulence_model.report_rows()
     if system.spectral_closure is not None:
         return system.spectral_closure.report_rows()
     if system.flow_model == "inviscid":
@@ -292,21 +290,6 @@ def solver_info(system: "VPMSolver") -> log_style.FormattedText:
             )
         )
     return log_style.block_report("VPM SOLVER CONFIGURATION", sections)
-
-
-def les_diagnostics(system: "VPMSolver") -> None:
-    """Write the LES eddy-viscosity statistics of the solver's turbulence model."""
-    les = system.turbulence_model
-    if system.logger.muted or les is None:
-        return
-    system.logger.section(
-        "turbulence",
-        ("eddy viscosity, minimum", les.min_eddy_viscosity, "m^2/s"),
-        ("eddy viscosity, maximum", les.max_eddy_viscosity, "m^2/s"),
-        ("eddy / molecular viscosity, minimum", les.min_eddy_viscosity_ratio),
-        ("eddy / molecular viscosity, maximum", les.max_eddy_viscosity_ratio),
-        immediate=True,
-    )
 
 
 def vlm_forces(system: "VPMSolver") -> None:

@@ -11,7 +11,3 @@ DVH_BETA = 0.077
 
 # Default cutoff radius factor for particle interactions
 DEFAULT_CUTOFF_RADIUS_FACTOR = 100
-
-# Default Smagorinsky constant C_s, shared with the FVM. Internally, the
-# k-equilibrium model converts it to C_k via C_k = (C_s² √C_e)^(2/3).
-SMAGORINSKY_CONSTANT = 0.17

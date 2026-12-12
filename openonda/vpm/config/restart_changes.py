@@ -19,8 +19,8 @@ class _MissingConfigurationValue(Enum):
 
 MISSING_CONFIGURATION_VALUE = _MissingConfigurationValue.MISSING
 
-# Settings of the particle eddy-viscosity LES (Smagorinsky, sigma). Backups written
-# before 13 Dec 2026 hold them for every turbulence model, where they had no effect
+# Settings of the removed particle eddy-viscosity LES (Smagorinsky, sigma). Backups
+# written before 13 Dec 2026 hold them for every turbulence model; they had no effect
 # unless the model was a particle LES.
 _PARTICLE_LES_KEYS = (
     "smagorinsky_coefficient",
@@ -68,7 +68,12 @@ def restart_configuration_values(configuration: dict[str, Any]) -> dict[str, Any
     result = deepcopy(configuration)
     result.pop("compute_device", None)
     turbulence = result.get("turbulence")
-    if isinstance(turbulence, dict) and turbulence.get("model") not in _PARTICLE_LES_MODELS:
+    if isinstance(turbulence, dict):
+        if turbulence.get("model") in _PARTICLE_LES_MODELS:
+            raise ValueError(
+                f"This backup ran the particle LES {turbulence['model']!r}, removed on "
+                "13 Dec 2026; resume it with OpenONDA commit 8cfe47e or start a new run"
+            )
         # Without a particle LES these settings never acted on the particles.
         for name in _PARTICLE_LES_KEYS:
             turbulence.pop(name, None)
