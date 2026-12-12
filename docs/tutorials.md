@@ -1,6 +1,6 @@
 # Learning with the tutorials
 
-The tutorials are the main way to learn OpenONDA. As in OpenFOAM, each case is a small, self-contained directory that sets up one physical problem. Run it as it is, compare its figures with those in its README (`allplot.sh` draws them again over the ones in git), then change it. Work through them roughly in the order below; each step adds a few new solver features. The case directories are under `tutorials/fvm`, `tutorials/vpm` and `tutorials/coupled_fvm_vpm`.
+The tutorials are the main way to learn OpenONDA. As in OpenFOAM, each case is a small, self-contained directory that sets up one physical problem. Run it as it is, open it in ParaView with its state and compare with its README, then change it. Work through them roughly in the order below; each step adds a few new solver features. The case directories are under `tutorials/fvm`, `tutorials/vpm` and `tutorials/coupled_fvm_vpm`.
 
 ## Anatomy of a case
 
@@ -9,21 +9,20 @@ case/
 ├── setup.py        physical constants, mesh or particles, solver settings
 ├── allrun.sh       run the case (and its variants); stops if an earlier run is there
 ├── allcontinue.sh  resume from the latest backup
-├── allplot.sh      write the figures
 ├── allclean.sh     --case_name <name>: delete solution/<name>/ and samples/<name>/;
-│                   --all: delete solution/, samples/ and figures/
-├── assets/         geometry, initial conditions, plot scripts, ParaView state
+│                   --all: delete solution/ and samples/
+├── assets/         geometry, initial conditions, ParaView state, video render
 └── README.md       the physics, the parameters and what to look for
 ```
 
 `setup.py` begins with the physical inputs in SI units: lengths in m, velocities in m/s, kinematic viscosity in m²/s, times in s. Below them, one function builds the solver configuration, and the last lines run it. To make your own variant, copy the directory and edit the constants:
 
 ```bash
-cp -r tutorials/vpm/04_flat_plate ~/plate && cd ~/plate
-./allrun.sh && ./allplot.sh
+cp -r tutorials/vpm/02_flat_plate ~/plate && cd ~/plate
+./allrun.sh && paraview --state=assets/paraview_state.py
 ```
 
-When checking convergence, refine the spacing and the time step together. Results go to `solution/` and `samples/`, figures to `figures/`; see [saved results](solution_layout.md), [continuation](continuation.md) and [visualization](visualization.md).
+When checking convergence, refine the spacing and the time step together. Results go to `solution/` and `samples/`; see [saved results](solution_layout.md), [continuation](continuation.md) and [visualization](visualization.md).
 
 ## FVM: viscous flow on a mesh
 
@@ -42,12 +41,11 @@ When checking convergence, refine the spacing and the time step together. Result
 | Case | Physics | You learn |
 | --- | --- | --- |
 | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) | Viscous vortex, dipole and merger | Building particle fields; CS, RWM, DVH and GBD diffusion |
-| [Flat plate](../tutorials/vpm/04_flat_plate/README.md) | Inclined flat plate | Lifting surfaces, startup loads, wake shedding, moving frames |
-| [Heaving delta wings](../tutorials/vpm/05_delta_wing/README.md) | Two heaving wings | Prescribed motion, wake–wing interaction |
-| [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | Wind turbine | Rotating blades, power and thrust, filament splitting |
-| [Heaving and pitching airfoil](../tutorials/coupled_fvm_vpm/07_pitching_airfoil/README.md) | NACA 0012 heaving and pitching at $Re=1000$, three-dimensional | A heaving and turning FVM domain, coupling geometry in body coordinates, superposed motions |
-| [Quadcopter](../tutorials/vpm/07_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
-| [Interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with the spectral-cusp LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
+| [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | Inclined flat plate | Lifting surfaces, startup loads, wake shedding, moving frames |
+| [Heaving delta wings](../tutorials/vpm/03_heaving_wings/README.md) | Two heaving wings | Prescribed motion, wake–wing interaction |
+| [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | Wind turbine | Rotating blades, power and thrust, filament splitting |
+| [Quadcopter](../tutorials/vpm/05_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
+| [Interacting vortex rings](../tutorials/vpm/06_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with the spectral-cusp LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
 
 ## Coupled FVM–VPM
 

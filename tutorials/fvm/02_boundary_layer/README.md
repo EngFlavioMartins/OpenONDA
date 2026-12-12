@@ -32,15 +32,11 @@ Run commands from this directory. The case runs on one CPU core in under a minut
 
 ```bash
 ./allrun.sh
-./allplot.sh
+paraview --state=assets/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
 
-![Velocity profiles against Blasius](figures/blasius_profiles.png)
-
-![Skin friction against Blasius](figures/skin_friction.png)
-
-At the end of the run `setup.py` writes `solution/profiles.csv`, the velocity at $x/L=0.25$, 0.5 and 0.75 (`STATIONS`), and `solution/cf.csv`, the friction along the plate. `./allplot.sh` compares them with Blasius and prints the differences. The profiles agree with $f'(\eta)$ to within 0.035 $U_\infty$. Over $0.2<x/L<0.95$ the friction is on average 5.6 % above $0.664/\sqrt{Re_x}$. This difference is not a grid error: doubling the cells along the plate or halving the first cell height changes it by less than one percentage point. Blasius theory is the limit of large $Re_x$, and here $Re_x$ is only a few thousand.
+At the end of the run `setup.py` writes `solution/profiles.csv`, the velocity at $x/L=0.25$, 0.5 and 0.75 (`STATIONS`), and `solution/cf.csv`, the friction along the plate. `python -m assets.blasius` compares them with Blasius and prints the differences. The profiles agree with $f'(\eta)$ to within 0.035 $U_\infty$. Over $0.2<x/L<0.95$ the friction is on average 5.6 % above $0.664/\sqrt{Re_x}$. This difference is not a grid error: doubling the cells along the plate or halving the first cell height changes it by less than one percentage point. Blasius theory is the limit of large $Re_x$, and here $Re_x$ is only a few thousand.

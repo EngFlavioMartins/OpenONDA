@@ -10,7 +10,6 @@ Run commands from this directory.
 
 ```bash
 ./allrun.sh
-./allplot.sh
 ```
 
 The launcher runs three grid levels:
@@ -21,6 +20,6 @@ The launcher runs three grid levels:
 | `grid_h00675` | 0.0675 m |
 | `grid_h0045` | 0.045 m |
 
-Use `python setup.py --name grid_h0045 -h 0.045` for one grid. The coupled field plot resamples the completed fine-grid fields onto the coupled mid-plane lattice.
+Use `python setup.py --name grid_h0045 -h 0.045` for one grid.
 
-Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `../allplot.sh` compares the completed reference with the coupled solution.
+Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `python -m assets.compare` in the case folder compares the completed reference with the coupled solution; `python -m assets.postprocess_grid_study` here gives the force statistics and grid-convergence estimates.

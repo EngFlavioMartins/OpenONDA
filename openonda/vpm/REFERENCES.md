@@ -29,18 +29,16 @@ The [Lamb–Oseen tutorial](../../tutorials/vpm/01_lamb_oseen_vortex/README.md) 
 
 ## LES
 
-The [interacting vortex rings](../../tutorials/vpm/08_vortex_ring_interactions/README.md) compare the spectral cusp with DNS; the coupled cases 04 to 07 use it in their wakes.
+The [interacting vortex rings](../../tutorials/vpm/06_vortex_ring_interactions/README.md) compare the spectral cusp with DNS; the coupled cases 04 to 06 use it in their wakes.
 
 - **[CL1981]** Chollet, J.-P. & Lesieur, M. (1981). Parameterization of small scales of three-dimensional isotropic turbulence utilizing spectral closures. *Journal of the Atmospheric Sciences* 38, 2747–2757. Spectral eddy viscosity with the Kraichnan cusp, `TurbulenceConfig.spectral_cusp()`.
 
 ## Vortex lattice method
 
 - **[KP2001]** Katz, J. & Plotkin, A. (2001). *Low-Speed Aerodynamics*, 2nd ed. Cambridge University Press. Lattice geometry, quarter-/three-quarter-chord rule, Kutta condition and horseshoe influence coefficients.
-- **Kelvin's circulation theorem:** spanwise circulation differences and temporal bound-circulation changes supply the emitted wake. The [flat-plate case](../../tutorials/vpm/04_flat_plate/README.md) checks bound/wake closure and force/impulse balance.
+- **Kelvin's circulation theorem:** spanwise circulation differences and temporal bound-circulation changes supply the emitted wake. The [flat-plate case](../../tutorials/vpm/02_flat_plate/README.md) checks bound/wake closure and force/impulse balance.
 
 ## Redistribution and stabilization
-
-The [leapfrogging tutorial](../../tutorials/vpm/03_vortex_interactions/README.md) compares stabilization models separately.
 
 - **[Pedrizzetti1992]** Pedrizzetti, G. (1992). Insight into singular vortex flows. *Fluid Dynamics Research* 10, 101–115. Strength alignment toward local vorticity. OpenONDA's optional global moment restoration is an additional correction.
 - **[vR2011]** van Rees, W. M., Leonard, A., Pullin, D. I. & Koumoutsakos, P. (2011). [A comparison of vortex and pseudo-spectral methods for the simulation of periodic vortical flows at high Reynolds numbers](https://doi.org/10.1016/j.jcp.2010.11.031). *Journal of Computational Physics* 230, 2794–2805. Remeshing and solenoidal reprojection; OpenONDA's padded-grid adaptation remains experimental.

@@ -11,4 +11,6 @@ python setup.py merging cs
 python -m assets.rwm_ensemble merging --number-of-realizations 14
 python setup.py merging dvh
 python setup.py merging gbd
-./allplot.sh
+# Ensemble mean of the RWM realizations, then the vortex centres, radii and plane fields in samples/
+python -m assets.postprocess --aggregate-rwm
+python -m assets.postprocess --extract-fields

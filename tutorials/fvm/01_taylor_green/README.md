@@ -30,15 +30,13 @@ Run commands from this directory. The case runs on one CPU core in a few seconds
 
 ```bash
 ./allrun.sh
-./allplot.sh
+paraview --state=assets/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
 
-![Kinetic energy and errors against time](figures/taylor_green_decay.png)
-
-`solution/history.csv` holds, at every step, the computed and exact kinetic energy and enstrophy, their relative errors, the $L_2$ velocity error, the largest continuity error and the largest Courant number. `./allplot.sh` draws them in `figures/taylor_green_decay.png`. After ten steps the relative error of the kinetic energy is about $1\times10^{-4}$.
+`solution/history.csv` holds, at every step, the computed and exact kinetic energy and enstrophy, their relative errors, the $L_2$ velocity error, the largest continuity error and the largest Courant number. The ParaView state shows the vorticity field beside the kinetic energy and its exact decay. After ten steps the relative error of the kinetic energy is about $1\times10^{-4}$.
 
 To see the order of accuracy, double `NUMBER_OF_CELLS` and halve `TIME_STEP_SIZE` together. Set `CONVECTION_SCHEME = "upwind"` to see the extra numerical dissipation of a first-order scheme.

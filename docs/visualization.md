@@ -1,14 +1,12 @@
 # Inspect and compare the flow
 
-Each tutorial plots its own results:
+Each tutorial opens its results in ParaView with a ready-made state:
 
 ```bash
-./allplot.sh          # PNG figures in figures/
+paraview --state=assets/paraview_state.py
 ```
 
-The tutorials write PNG only; the thesis and paper draw their own PDF figures from the sampled data.
-
-The plot scripts in `assets/` read `samples/` and `solution/` directly; edit them to change a comparison. For fields, open `solution/fvm.pvd`, `solution/vpm.pvd` or `solution/vlm.pvd` in ParaView; several cases provide `assets/paraview_state.py` with a ready-made view. Perceptually uniform colour maps for ParaView are in `docs/assets/scientific_colour_maps/`.
+The state loads the fields of `solution/` and, where the loads matter, plots the force history of `samples/` in a chart beside them, with a marker at the time shown. It reads the files relative to the case, so it works from any directory and on any machine. The thesis and papers draw their own figures from the sampled data. Perceptually uniform colour maps for ParaView are in `docs/assets/scientific_colour_maps/`.
 
 ## Reading the fields
 
@@ -43,10 +41,10 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `cube_flow_panorama.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md), the camera moving out from a section of the mid-plane | `assets/render_cube_flow_panorama.py` |
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `assets/render_wing_flow_animation.py` |
 | `wing_flow_story.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md): the starting vortex close up, the FVM velocity near the body, then the vortices shed from the trailing edge and the force fluctuations they cause (developed flow to $t=96$ s) | `assets/render_wing_flow_story.py` |
-| `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
-| `delta_wing.mp4` | [Two heaving wings](../tutorials/vpm/05_delta_wing/README.md) | `assets/render_delta_wing_animation.py` |
-| `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
-| `quadcopter_flow.mp4` | [Quadcopter in climb](../tutorials/vpm/07_quadcopter/README.md) | `assets/render_quadcopter_animation.py` |
+| `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
+| `delta_wing.mp4` | [Two heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | `assets/render_delta_wing_animation.py` |
+| `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
+| `quadcopter_flow.mp4` | [Quadcopter in climb](../tutorials/vpm/05_quadcopter/README.md) | `assets/render_quadcopter_animation.py` |
 
 The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The two cube videos come from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second).
 

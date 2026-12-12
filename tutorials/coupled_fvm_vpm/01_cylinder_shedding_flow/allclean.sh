@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 # Delete saved results. A run is deleted only when named, so that a final run is never lost by
 # accident:
 #   ./allclean.sh --case_name <name>   only solution/<name>/ and samples/<name>/
-#   ./allclean.sh --all                everything in solution/ and samples/, and figures/
+#   ./allclean.sh --all                everything in solution/ and samples/
 # The mesh and the case inputs stay. When solution/ or samples/ is a link (to the data folder), the
 # link stays and its contents go.
 usage="usage: ./allclean.sh --case_name <name> | --all"

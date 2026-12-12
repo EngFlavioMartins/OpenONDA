@@ -21,7 +21,6 @@ Run commands from this directory.
 
 ```bash
 ./allrun.sh
-./allplot.sh
 ```
 
-`./allcontinue.sh` resumes the latest accepted backup. Each case writes force coefficients, wake profiles and centreline samples to `samples/<name>/`; `../allplot.sh` performs the coupled comparison.
+`./allcontinue.sh` resumes the latest accepted backup. Each case writes force coefficients, wake profiles and centreline samples to `samples/<name>/`; `python -m assets.study` in the case folder compares the coupled runs with them.

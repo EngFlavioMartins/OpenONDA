@@ -22,7 +22,7 @@ The force coefficients use the frontal area $Db$, with $b$ the depth of the sing
 | --- | --- | --- | --- |
 | `assets/references/square_cylinder_re100.csv` | Strouhal number and mean drag coefficient at $Re=100$ | Okajima (1982), *J. Fluid Mech.* 123, 379–398 (experiment, $St\approx0.14$); Sohankar, Norberg and Davidson (1998), *Int. J. Numer. Meth. Fluids* 26 ($St=0.146$, $C_D=1.48$); Sen, Mittal and Biswas (2011), *Int. J. Numer. Meth. Fluids* 67, 1160–1174 ($St=0.145$, $C_D=1.53$) | values carried over from earlier versions of this case, not read again from the papers |
 
-`./allplot.sh` shades the range of these values and prints whether the run falls inside it.
+`python -m assets.statistics` prints the run's values and whether they fall inside this range.
 
 ## Run
 
@@ -30,19 +30,13 @@ Run commands from this directory. The case runs on one CPU core in about half an
 
 ```bash
 ./allrun.sh
-./allplot.sh
+paraview --state=assets/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
 
-![Drag and lift against time](figures/square_cylinder_forces.png)
-
-![Vorticity of the last frame](figures/square_cylinder_vorticity.png)
-
-![Streamwise velocity on the wake centreline](figures/square_cylinder_wake.png)
-
-The lift oscillation grows from $t\approx30$ s and reaches a constant amplitude, $C_L=\pm0.29$, at about 100 s. Over the last third of the run the mean drag coefficient is 1.540, 0.7 % above the published range, and $St=0.141$, inside it. The reversed flow behind the cylinder reaches $x/D=2.8$ in the last frame.
+The lift oscillation grows from $t\approx30$ s and reaches a constant amplitude, $C_L=\pm0.29$, at about 100 s. The ParaView state shows the vorticity beside the drag and lift histories. Over the last third of the run the mean drag coefficient is 1.540, 0.7 % above the published range, and $St=0.141$, inside it. The reversed flow behind the cylinder reaches $x/D=2.8$ in the last frame.
 
 Discard the start of the run when you average. Reduce the cell size and the time-step limits together to check convergence, and move the lateral walls farther out to see the effect of the blockage.

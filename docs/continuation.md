@@ -3,11 +3,11 @@
 Every tutorial starts its solver from the latest backup, the default of `run()`: if a numerical backup exists the run resumes from it, otherwise it starts from the initial conditions. From a case directory:
 
 ```bash
-./allrun.sh        # delete solution/, samples/ and figures/, then run from t = 0
+./allrun.sh        # delete solution/ and samples/, then run from t = 0
 ./allcontinue.sh   # resume from the latest backup
 ```
 
-A finished run adds nothing when resumed. To extend it, raise the end time in `setup.py` (the value passed to `RunPlan(end_time=...)`), then run `./allcontinue.sh`. Outputs written after the restored time are trimmed first, so the histories stay continuous. Regenerate the figures afterwards with `./allplot.sh`.
+A finished run adds nothing when resumed. To extend it, raise the end time in `setup.py` (the value passed to `RunPlan(end_time=...)`), then run `./allcontinue.sh`. Outputs written after the restored time are trimmed first, so the histories stay continuous.
 
 In your own script, `run()` resumes the latest backup unless you pass `start_from`:
 

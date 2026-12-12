@@ -18,4 +18,4 @@ Syncthing shares `tutorials/` itself, send-only, as the folder `openonda-tutoria
 shared. Syncthing never follows symbolic links, so a case or run that lives under
 `~/openonda_runs` behind a link arrives only as the link. On a Mac,
 `tools/setup_sample_sync_mac.sh` in the thesis folder adds the receive-only side in
-`~/OpenONDA_tutorials`, which the thesis and paper `allplot.sh` read.
+`~/OpenONDA_tutorials`, which the thesis and paper figure scripts read.

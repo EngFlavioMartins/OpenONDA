@@ -17,7 +17,6 @@ Run commands from this directory.
 
 ```bash
 ./allrun.sh
-./allplot.sh
 ```
 
-`./allcontinue.sh` resumes the latest accepted backup. `../allplot.sh` compares force coefficients, wake profiles and sampled fields with the coupled case.
+`./allcontinue.sh` resumes the latest accepted backup. `python -m assets.compare` in the case folder compares the forces with the coupled case.

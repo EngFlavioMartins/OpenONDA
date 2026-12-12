@@ -5,9 +5,9 @@ python analyse.py <run> --case-dir DIR [--comparison-case-dir DIR]
     [--record DIR ...] [--comparison-record DIR ...] [--frequency F]
     [--end-time T] [--window-periods N] [--start-after T]
 
-Runs: S1 (case 05), S2 (case 04), S3 (case 07, the NTNU Blind Test rotor), S4a (case 06,
-both cylinders fixed) and S4b (case 06, the downstream cylinder heaving at
-``--frequency``). Cases 04 to 06 have no comparison run: their published values are
+Runs: S2 (case 04), S3 (case 06, the NTNU Blind Test rotor), S4a (case 05,
+both cylinders fixed) and S4b (case 05, the downstream cylinder heaving at
+``--frequency``). These cases have no comparison run: their published values are
 in the ``assets/published_values.csv`` of each case. ``--case-dir`` is the case folder of the
 coupled run; ``--comparison-case-dir`` the same case folder in the export where
 the comparison ran. ``--record`` names the launch folders of a run (the
@@ -102,43 +102,16 @@ class Run:
     natural_period: float | None = None  # s, elastic cylinder
 
 
-def naca_section_area(thickness: float, chord: float = 1.0, cut: float = 1.0) -> float:
-    """Area of a closed-trailing-edge NACA four-digit section up to the chord fraction ``cut``."""
-    x = np.linspace(0.0, cut, 20001)
-    half = (
-        5.0
-        * thickness
-        * (0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4)
-    )
-    return float(2.0 * np.trapezoid(half, x) * chord**2)
-
-
 def runs() -> dict[str, Run]:
     c04 = "coupled_fvm_vpm/04_oscillating_cylinder"
     definitions = {
-        "S1": Run(
-            name="S1",
-            case="coupled_fvm_vpm/07_pitching_airfoil",
-            kind="pitching",
-            samples="samples",
-            solution="solution",
-            comparison_name=None,
-            comparison_samples=None,
-            bodies=[Body("airfoil", "forces_history.csv", motion="motion_history.csv")],
-            lines=[Line(f"x{d}", f"vpm_transverse_x{d}.csv", None) for d in (2, 4)],
-            frequency=1.41 / (2.0 * math.pi),
-            end_time=14.0 * 2.0 * math.pi / 1.41,
-            window_periods=10,
-            span=1.0,
-            section_area=naca_section_area(0.12),
-        ),
         "S3": Run(
             name="S3",
             case="coupled_fvm_vpm/06_rotor_flow",
             kind="rotor",
             samples="samples",
             solution="solution",
-            # The NTNU Blind Test rotor against the measurements (assets/plot_validation.py);
+            # The NTNU Blind Test rotor against the measurements (assets/validation.py);
             # no comparison run
             comparison_name=None,
             comparison_samples=None,

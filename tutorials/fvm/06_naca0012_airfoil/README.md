@@ -22,19 +22,13 @@ Run commands from this directory. The mesh takes a few minutes and the run about
 
 ```bash
 ./allrun.sh
-./allplot.sh
+paraview --state=assets/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
 
-![Drag and lift against time](figures/airfoil_forces.png)
-
-![Surface pressure](figures/airfoil_surface_cp.png)
-
-![Velocity magnitude](figures/airfoil_velocity.png)
-
-`samples/forces_history.csv` holds the forces and coefficients at every step, and at the end of the run `setup.py` writes the surface pressure coefficient $C_p=(p-p_\infty)/(\tfrac12\rho U_\infty^2)$ along the airfoil, with $x/c$ from the leading edge, to `solution/surface_cp.csv`. At 0° the drag coefficient settles at 0.125 and the lift coefficient at $-0.0008$, and the upper and lower surface pressures differ on average by $8\times10^{-4}$: the small asymmetry of the octree cells around the airfoil.
+`samples/forces_history.csv` holds the forces and coefficients at every step, and at the end of the run `setup.py` writes the surface pressure coefficient $C_p=(p-p_\infty)/(\tfrac12\rho U_\infty^2)$ along the airfoil, with $x/c$ from the leading edge, to `solution/surface_cp.csv`. The ParaView state shows the velocity magnitude around the airfoil beside the drag and lift histories. At 0° the drag coefficient settles at 0.125 and the lift coefficient at $-0.0008$, and the upper and lower surface pressures differ on average by $8\times10^{-4}$: the small asymmetry of the octree cells around the airfoil.
 
 Set `ANGLE_OF_ATTACK_DEGREES` for a polar. Refine the cells at the airfoil and in the wake box before you compare the coefficients with other solutions.

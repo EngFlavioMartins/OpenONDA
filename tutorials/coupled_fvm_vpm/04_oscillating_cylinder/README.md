@@ -48,7 +48,7 @@ Run commands from this directory.
 
 ## Results
 
-`./allplot.sh` writes the figures to `figures/`; the statistics come from the analysis of the run in `analysis/S2/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py).
+`paraview --state=assets/paraview_state.py` shows the FVM and particle vorticity around the moving box beside the lift, drag and displacement histories. The statistics come from the analysis of the run in `analysis/S2/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py).
 
 | File | Content |
 | --- | --- |

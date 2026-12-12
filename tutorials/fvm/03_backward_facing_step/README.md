@@ -30,15 +30,11 @@ Run commands from this directory. The case runs on one CPU core in about a minut
 
 ```bash
 ./allrun.sh
-./allplot.sh
+paraview --state=assets/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
-
-![Velocity profiles behind the step](figures/step_profiles.png)
-
-![Velocity field and reattachment history](figures/step_comparison.png)
 
 `solution/reattachment_history.csv` holds $x_r/h$, the strongest reverse velocity near the wall, the largest continuity error and the largest Courant number at every step. The recirculation region grows slowly: $x_r/h$ is 3.4 at $t=10$ s, 4.6 at 30 s, 4.83 at 60 s and 4.85 at the end, 80 s. Refine the grid in both directions before you take this length as converged.

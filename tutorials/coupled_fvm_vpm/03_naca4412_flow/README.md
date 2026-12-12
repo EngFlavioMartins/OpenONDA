@@ -33,10 +33,11 @@ Run commands from this directory.
 ```bash
 (cd reference_flow && ./allrun.sh)
 ./allrun.sh
-./allplot.sh
+python -m assets.compare
+paraview --state=assets/paraview_state.py
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup. The FVM uses eight MPI processes and the particles use the GPU. The animation `assets/wing_flow.gif` is redrawn by `./allplot.sh` only once the run reaches $t=48$ s.
+`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup. The FVM uses eight MPI processes and the particles use the GPU. `python -m assets.compare` compares the run with the FVM-only reference in `reference_flow/` and prints the statistics, their errors, the interface measures and the cost. `python -m assets.render_wing_flow_animation` redraws the animation `assets/wing_flow.gif` from the finished run.
 
 The forces are compared without a blockage correction. The reference domain is open in $y$, and its slip faces in $z$ lie 10.3 m beyond the tips: beyond the tips ($z=\pm4$ m, $x=2$ m) the mean streamwise velocity of the reference and of the coupled flow differ by under 0.01 %.
 
@@ -44,13 +45,7 @@ The forces are compared without a blockage correction. The reference domain is o
 
 | File | Content |
 | --- | --- |
-| `figures/forces` | Drag and lift against the FVM reference |
-| `figures/errors_by_window` | Error of the mean forces against the FVM-only reference in consecutive windows, with the 2 % acceptance band: mean drag and lift in 2 s windows |
-| `figures/interface_measures` | Per coupling interval: rms velocity mismatch per FVM box side and its maximum, FVM budget error, near-wall circulation ratio with the 0.97–1.03 band |
-| `figures/velocity_profiles/transverse_mean`, `figures/velocity_profiles/spanwise_mean` | Transverse and spanwise wake profiles at $x/c=2$ and $5$, averaged over $36\le t\le48$ s |
-| `figures/fields` | Reference, coupled and difference fields on mid-span and cross-flow planes |
-| `figures/starting_vortex` | Passage of the starting vortex and the tip vortices through the planes $x=4$ and 8 m, at every saved state of both runs: $\omega_z$ and $\omega_x$ maps around the passage, coupled above reference, and the histories of the integrated $\omega_z$ and of the circulation of each tip vortex |
-| `figures/coupling_cost` | Wall time by solver part and particle count |
-| `figures/comparison_summary.csv` | Statistics, errors, interface measures and wall time per flow time of the run and the reference |
+| `analysis/comparison_summary.csv` | Mean drag and lift of the run and the reference with their errors, rms velocity mismatch per FVM box side and its maximum, FVM budget error, near-wall circulation ratio, wall time per flow time |
+| `assets/paraview_state.py` | Mid-span FVM vorticity, the tip vortices of the particles and the wing, beside the drag and lift histories |
 | `assets/wing_flow.gif` | Wing seen from above: FVM vorticity on the mid-span plane, particle vorticity outside it, with the lift and drag histories |
 | `solution/fvm.pvd`, `solution/vpm.pvd` | FVM fields and particle states |

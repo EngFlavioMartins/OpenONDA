@@ -25,13 +25,11 @@ Run commands from this directory. The case runs on one CPU core in under a minut
 
 ```bash
 ./allrun.sh
-./allplot.sh
+paraview --state=assets/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
 
-![Cells and velocity magnitude on z = 0](figures/stl_body_slice.png)
-
-Open `solution/fvm.pvd` in ParaView for the velocity and pressure fields. `./allplot.sh` draws the cells and the velocity magnitude of the last step on the plane $z=0$ in `figures/stl_body_slice.png`.
+The ParaView state shows the cells and the velocity magnitude on the plane $z=0$, with the body surface.

@@ -5,11 +5,11 @@ The vortex-particle method (VPM) follows vorticity instead of velocity. Each par
 | To learn | Start with |
 | --- | --- |
 | Building particle fields; the four diffusion schemes | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
-| Lifting surfaces, startup loads and wakes | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) |
-| Prescribed wing motion | [Heaving delta wings](../tutorials/vpm/05_delta_wing/README.md) |
-| Rotating blades, wake refinement | [Wind turbine](../tutorials/vpm/06_rotor_flow/README.md), [quadcopter](../tutorials/vpm/07_quadcopter/README.md) |
+| Lifting surfaces, startup loads and wakes | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) |
+| Prescribed wing motion | [Heaving delta wings](../tutorials/vpm/03_heaving_wings/README.md) |
+| Rotating blades, wake refinement | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md), [quadcopter](../tutorials/vpm/05_quadcopter/README.md) |
 | Planar flow with one particle layer | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) |
-| LES against DNS; spectra and sub-grid dissipation | [Interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) |
+| LES against DNS; spectra and sub-grid dissipation | [Interacting vortex rings](../tutorials/vpm/06_vortex_ring_interactions/README.md) |
 
 ## Physical model and units
 
@@ -39,7 +39,7 @@ A filament or ring circulation (m²/s) and its physical core radius belong to th
 
 ## Particle distributions
 
-`VPMCase.initial_conditions` holds objects whose `build()` returns a `vpm.VortexParticleSet`: positions, volumes, core radii, strengths $\boldsymbol{\omega}V_p$, viscosity, the nominal spacing and optional `group_id` labels that tag each vortex in diagnostics. The tutorials build theirs in `assets/initial_conditions.py`: Gaussian filaments on a triangular lattice for the [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md), and Gaussian rings on a toroidal lattice with Widnall disturbances for the [interacting rings](../tutorials/vpm/08_vortex_ring_interactions/README.md). Copy one as a template; the [run example](#run-and-inspect) builds a vortex column in a few lines.
+`VPMCase.initial_conditions` holds objects whose `build()` returns a `vpm.VortexParticleSet`: positions, volumes, core radii, strengths $\boldsymbol{\omega}V_p$, viscosity, the nominal spacing and optional `group_id` labels that tag each vortex in diagnostics. The tutorials build theirs in `assets/initial_conditions.py`: Gaussian filaments on a triangular lattice for the [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md), and Gaussian rings on a toroidal lattice with Widnall disturbances for the [interacting rings](../tutorials/vpm/06_vortex_ring_interactions/README.md). Copy one as a template; the [run example](#run-and-inspect) builds a vortex column in a few lines.
 
 Choose $h$ fine enough to resolve the smallest vortex core, and $\sigma/h$ above one so that neighbouring blobs overlap; `core_radius_ratio` in the viscous settings sets it (default 2.5; the recipe for long runs below uses 1.5). Large cores smooth small structures; small cores leave holes between particles. Because the blobs themselves smooth the field, a Gaussian vortex of radius $a$ is sampled with the remaining width $\sqrt{a^2-\sigma^2}$, which needs $a>\sigma$. Refine $h$ and $\sigma$ together and compare physical observables.
 
@@ -61,7 +61,7 @@ Check the fast methods against `DirectInduction` on a small case before trusting
 
 | `ViscousConfig` | Physical model | Tutorial |
 | --- | --- | --- |
-| `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [flat plate](../tutorials/vpm/04_flat_plate/README.md) |
+| `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [flat plate](../tutorials/vpm/02_flat_plate/README.md) |
 | `rwm()` | Random walk: Brownian steps of variance $2\nu\Delta t$. Uniform viscosity; average an ensemble. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `dvh()` | Diffused vortex hydrodynamics: heat-kernel spreading onto a grid, then regeneration. Uniform viscosity. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `gbd()` | Grid-based diffusion: strengths diffuse on a grid with an explicit Laplacian, then regenerate as particles. Supports variable viscosity and the spectral-cusp LES. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [coupled cases](coupling.md) |
@@ -77,7 +77,7 @@ $$
 \nu_t(k\,|\,k_c)=C_K^{-3/2}\left[0.441+15.2\,e^{-3.03\,k_c/k}\right]\sqrt{\frac{E(k_c)}{k_c}},
 $$
 
-with $C_K=1.4$, $k_c=\pi/h$ by default, and $E(k_c)$ the energy spectrum of the lattice field averaged over $0.9k_c\le k\le k_c$, per unit volume of the vortical region (the lattice nodes that hold strength), in m³/s² as the theory needs. The amplitude follows the energy that has reached the cut-off, so a laminar vortex is left nearly untouched. The multiplier creates no vorticity divergence and keeps the total vorticity and the linear impulse. Its energy sink per step is written to `flow_integrals.csv` as `subgrid_kinetic_energy_rate`. It needs `gbd()`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, so it acts on spanwise-periodic flows. Next to walls it keeps the solid nodes empty and leaves them out of $E(k_c)$; in a coupled run it also leaves out the remeshing regions of the FVM domains, which the FVM vorticity replaces after every interval, so that the wall layers there do not set the eddy viscosity of the wake. The [interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) compare it with the DNS. On CUDA the transforms run with cuFFT; a step that finds no device memory for its transform box, for example while another job shares the GPU, is redone on the host with SciPy, with the same result to single-precision round-off, and the log notes the first such step.
+with $C_K=1.4$, $k_c=\pi/h$ by default, and $E(k_c)$ the energy spectrum of the lattice field averaged over $0.9k_c\le k\le k_c$, per unit volume of the vortical region (the lattice nodes that hold strength), in m³/s² as the theory needs. The amplitude follows the energy that has reached the cut-off, so a laminar vortex is left nearly untouched. The multiplier creates no vorticity divergence and keeps the total vorticity and the linear impulse. Its energy sink per step is written to `flow_integrals.csv` as `subgrid_kinetic_energy_rate`. It needs `gbd()`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, so it acts on spanwise-periodic flows. Next to walls it keeps the solid nodes empty and leaves them out of $E(k_c)$; in a coupled run it also leaves out the remeshing regions of the FVM domains, which the FVM vorticity replaces after every interval, so that the wall layers there do not set the eddy viscosity of the wake. The [interacting vortex rings](../tutorials/vpm/06_vortex_ring_interactions/README.md) compare it with the DNS. On CUDA the transforms run with cuFFT; a step that finds no device memory for its transform box, for example while another job shares the GPU, is redone on the host with SciPy, with the same result to single-precision round-off, and the log notes the first such step.
 
 ## Stabilization
 
@@ -147,13 +147,13 @@ Place the particles on $z=0$ with volume $h^3$ and spanwise strength $\Gamma_z=\
 
 A lifting surface is a lattice of vortex rings whose circulation cancels the normal velocity on the surface; changes of bound circulation are shed into the particle wake.
 
-- **Geometry:** a JSON surface of quadrilateral segments with vertices `a,b` on the leading edge and `d,c` on the trailing edge, and `n_chordwise_panels`, `n_spanwise_panels`. The [flat-plate setup](../tutorials/vpm/04_flat_plate/setup.py) writes one; `VLMMeshConfig.geometric(ratio, region)` clusters the spanwise panels of each segment toward an edge.
+- **Geometry:** a JSON surface of quadrilateral segments with vertices `a,b` on the leading edge and `d,c` on the trailing edge, and `n_chordwise_panels`, `n_spanwise_panels`. The [flat-plate setup](../tutorials/vpm/02_flat_plate/setup.py) writes one; `VLMMeshConfig.geometric(ratio, region)` clusters the spanwise panels of each segment toward an edge.
 - **Placement:** `VLMSurface(surface, translation=..., rotation_degrees=..., rotation_centre=..., kinematics=...)`, collected in `Numerics(vlm=VLMConfig(surfaces=(...), density=..., kinematic_viscosity=...))`.
 - **Motion:** the rigid motions shared with the FVM moving mesh ([moving meshes](fvm.md#moving-meshes)): `StaticMotion`, `TranslatingMotion`, `SmoothRampMotion`, `RotatingMotion`, `PitchingMotion`, `HeavingMotion`, `CompositeMotion`, or `ManeuverMotion` driven by your own velocity functions. Closed-form motions move the panels exactly; the solver keeps each surface's accumulated pose and stores it in its backups.
 - **Loads:** the bound-vortex forces include the unsteady pressure load; `ForceConfig.kutta_joukowski(unsteady=False)` leaves it out, and then `compute_postprocess` needs no time step.
 - **Wake:** `wake_core_overlap` (default 2.5) sets the core of shed particles relative to the panel and row size; refine $\Delta t$ with the panels.
 
-VLM assumes attached, inviscid flow: it does not model boundary layers, skin friction, stall or leading-edge separation. Progress from the [flat plate](../tutorials/vpm/04_flat_plate/README.md) to [moving wings](../tutorials/vpm/05_delta_wing/README.md), the [wind turbine](../tutorials/vpm/06_rotor_flow/README.md) and the [quadcopter](../tutorials/vpm/07_quadcopter/README.md).
+VLM assumes attached, inviscid flow: it does not model boundary layers, skin friction, stall or leading-edge separation. Progress from the [flat plate](../tutorials/vpm/02_flat_plate/README.md) to [moving wings](../tutorials/vpm/03_heaving_wings/README.md), the [wind turbine](../tutorials/vpm/04_rotor_flow/README.md) and the [quadcopter](../tutorials/vpm/05_quadcopter/README.md).
 
 ## Run and inspect
 

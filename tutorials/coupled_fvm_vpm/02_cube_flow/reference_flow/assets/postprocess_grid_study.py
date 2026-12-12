@@ -9,7 +9,7 @@ from scipy.integrate import trapezoid
 from scipy.signal import find_peaks
 from scipy.stats import t as student_t
 
-from assets.grid_convergence import plot_force_grids, relative_change, richardson_gci
+from assets.grid_convergence import relative_change, richardson_gci
 from assets.output_files import (
     history_window,
     read_history_table,
@@ -20,7 +20,7 @@ from assets.output_files import (
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 SAMPLES_DIR = CASE_DIR / "samples"
-OUTPUT_DIR = CASE_DIR / "figures"
+OUTPUT_DIR = CASE_DIR / "analysis"
 STATISTICS_START = 15.0
 STATISTICS_END = 30.0
 
@@ -126,10 +126,6 @@ def write_csv(grids: list[dict], path: Path) -> None:
     write_csv_table(path, rows, columns=fields)
 
 
-def plot_forces(grids: list[dict], path: Path) -> None:
-    plot_force_grids(grids, path)
-
-
 def analyse_forces(
     samples_dir: Path = SAMPLES_DIR,
     output_dir: Path = OUTPUT_DIR,
@@ -145,7 +141,6 @@ def analyse_forces(
     }
     write_json(output_dir / "grid_forces.json", report)
     write_csv(grids, output_dir / "grid_forces.csv")
-    plot_forces(grids, output_dir / "grid_forces.png")
     return report
 
 

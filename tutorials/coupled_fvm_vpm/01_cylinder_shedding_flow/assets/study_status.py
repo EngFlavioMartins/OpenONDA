@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-from assets.plot_study import group_of, run_settings
+from assets.study import group_of, run_settings
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 STUDY_DIR = CASE_DIR / "solution/sensitivity_analysis"

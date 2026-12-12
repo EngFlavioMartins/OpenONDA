@@ -45,7 +45,7 @@ Run commands from this directory.
 ```bash
 (cd reference_flow && ./allrun.sh)   # the FVM-only references
 ./allrun.sh                          # the 18 coupled runs of the study
-./allplot.sh                         # statistics, errors and figures
+python -m assets.study               # statistics and errors
 ```
 
 `./allrun.sh` resumes each coupled run from its latest coupled backup. Each run writes to `solution/sensitivity_analysis/<name>`.
@@ -89,20 +89,7 @@ An error is a difference of two runs over the same window, so its standard uncer
 
 ## Results
 
-To be filled from the runs of the current transfer. `./allplot.sh` writes to `figures/`:
-
-| File | Content |
-| --- | --- |
-| `forces`, `velocity_profiles`, `vorticity_profiles` | D3 against the FVM-only reference |
-| `velocity_fields/phase<bin>`, `vorticity_fields/phase<bin>` | D3 against the FVM-only reference: fields averaged in 12 bins of the shedding phase from 55 s, and their difference (`auxiliary/field_differences.csv`) |
-| `error_overview` | error of every run, with the window uncertainty |
-| `error_coupling_interval` | group N: error against the coupling interval |
-| `error_coupling_iterations` | group B: error and mean iteration count against the tolerance |
-| `error_domain` | groups D and I: error against the box margin and the transfer inset |
-| `error_cell_size` | groups H and P: error against the cell size and the particle spacing |
-| `interface_measures` | boundary mismatch per side, circulation-budget error, near-wall circulation ratio |
-| `cost_accuracy` | wall time per flow time against the error |
-| `study_summary.csv` | every statistic, error and uncertainty, one row per run |
+To be filled from the runs of the current transfer. `python -m assets.study` prints the state and error of every run and writes `analysis/study_summary.csv`: every statistic, error and window uncertainty, the interface measures (boundary mismatch per side, circulation-budget error, near-wall circulation ratio) and the wall time per flow time, one row per run. `paraview --state=assets/paraview_state.py` shows the FVM and particle vorticity of D3 around the box.
 
 ## Rules for a user
 

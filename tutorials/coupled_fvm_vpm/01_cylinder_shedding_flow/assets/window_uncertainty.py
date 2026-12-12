@@ -74,8 +74,8 @@ def window_uncertainty(long_runs, study_window, steady_start, statistics_of, key
 
 
 def main():
-    from assets.plot_study import STATISTICS, STEADY_START, STUDY_WINDOW, long_runs
-    from assets.plot_study import shedding_statistics
+    from assets.study import STATISTICS, STEADY_START, STUDY_WINDOW, long_runs
+    from assets.study import shedding_statistics
 
     result = window_uncertainty(long_runs(), STUDY_WINDOW, STEADY_START, shedding_statistics, STATISTICS)
     print(f"runs reaching {LONG_RUN_END:g} s: {', '.join(result['runs']) or 'none'}")

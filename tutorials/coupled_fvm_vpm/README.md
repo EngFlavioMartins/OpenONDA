@@ -130,16 +130,15 @@ Coupled samples: `forces_history.csv`; slices `fvm_slice_x2`, `fvm_slice_z0`, `v
 - `[x]` Paper and thesis (chapter 5, also chapters 1 and 6) text: wing numbers moved to the 36–48 s window
   and the load oscillation added (22 Nov).
 
-## 04 Oscillating cylinder, 05 Tandem cylinders, 06 Rotor, 07 Pitching airfoil
+## 04 Oscillating cylinder, 05 Tandem cylinders, 06 Rotor
 
-Renumbered on 11 Dec 2026: the tandem cylinders were 06, the rotor 07 and the pitching airfoil 05. Older reports and run records in this folder use the old numbers.
+Renumbered on 11 Dec 2026: the tandem cylinders were 06, the rotor 07 and the pitching airfoil 05; the pitching airfoil was removed on 13 Dec. Older reports and run records in this folder use the old numbers.
 
 | Done | Case | Folder | State |
 |---|---|---|---|
 | [ ] | 04 | `04_oscillating_cylinder/` | not run: no data |
 | [ ] | 05 | `05_tandem_cylinders/` | running on DelftBlue (span 9.42 D) |
 | [ ] | 06 | `06_rotor_flow/` | production run on DelftBlue from 11 Dec (NTNU Blind Test turbine) |
-| [ ] | 07 | `07_pitching_airfoil/` | dropped from Paper 2 (8 Dec); the 3D run's data are kept, to t = 16.09 s |
 
 ## Data files of the paper and thesis figures
 
