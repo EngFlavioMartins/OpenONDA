@@ -34,7 +34,7 @@ from openonda.vpm.numerics.fourier_integrals import _grid_for_particles, _scatte
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 CASES = tuple(
-    f"{flow}_{model}" for flow in ("collision", "leapfrog") for model in ("dns", "les", "les_cusp")
+    f"{flow}_{model}" for flow in ("collision", "leapfrog") for model in ("dns", "les_cusp")
 )
 SPECTRUM_INTERVAL = 2.0  # [s] between analysed backups
 INVARIANT_BINS = 101

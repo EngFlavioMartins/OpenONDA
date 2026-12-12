@@ -17,12 +17,6 @@ FLOWS = ("collision", "leapfrog")
 FLOW_TITLES = {"collision": "Head-on collision", "leapfrog": "Leapfrogging"}
 MODEL_STYLES = {
     "dns": {"label": "DNS", "color": plotting.COLORS["dark"], "linestyle": "--", "marker": "o"},
-    "les": {
-        "label": "LES, Smagorinsky",
-        "color": plotting.COLORS["amber"],
-        "linestyle": "-",
-        "marker": "s",
-    },
     "les_cusp": {
         "label": "LES, spectral cusp",
         "color": plotting.COLORS["blue"],
@@ -90,21 +84,11 @@ def energy_budget(case):
     """Flow integrals with the energy rates split into molecular, sub-grid and numerical parts.
 
     ``-dE/dt`` comes from the sampled energy and ``eps_mol = nu Z``. ``eps_sgs`` is the
-    spectral closure's recorded sink, or ``-viscous_kinetic_energy_rate - eps_mol`` for a
-    particle eddy viscosity. The remainder ``eps_num = -dE/dt - eps_mol - eps_sgs`` is what
-    the discretisation removes, mostly by regenerating the particles on the lattice; with
-    Smagorinsky it also holds the selective eddy viscosity, which the samples do not record.
+    spectral closure's recorded sink, zero without a closure. The remainder
+    ``eps_num = -dE/dt - eps_mol - eps_sgs`` is what the discretisation removes, mostly by
+    regenerating the particles on the lattice.
     """
     table = read_table(case, "flow_integrals")
-    # The Smagorinsky runs sampled a periodic energy; assets/free_space_energy.py replaces it
-    free_space = CASE_DIR / "samples" / case / "free_space_energy.csv"
-    if free_space.exists():
-        energy = pd.read_csv(free_space).set_index("time")["total_kinetic_energy"]
-        table = table.set_index("time", drop=False)
-        table["total_kinetic_energy"] = energy.reindex(
-            table.index, method="nearest", tolerance=1e-6
-        )
-        table = table.reset_index(drop=True)
     table["molecular_dissipation"] = setup.KINEMATIC_VISCOSITY * table["total_enstrophy"]
     if "subgrid_kinetic_energy_rate" in table:
         table["subgrid_dissipation"] = -table["subgrid_kinetic_energy_rate"]

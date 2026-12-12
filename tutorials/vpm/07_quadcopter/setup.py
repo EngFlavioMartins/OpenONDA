@@ -118,7 +118,6 @@ def run() -> None:
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
             ),
             induction=vpm.FMMInduction(),
-            turbulence=vpm.TurbulenceConfig.smagorinsky(smagorinsky_coefficient=0.3),
             freestream_velocity=[0.0, 0.0, -CLIMB_SPEED],
             stabilization=vpm.StabilizationConfig(
                 selective_eddy_viscosity_coefficient=2.0,

@@ -6,9 +6,8 @@ follow how the rings exchange vorticity. Brightness and size grow with the parti
 vorticity relative to the peak vorticity of the initial rings; particles below
 ``VORTICITY_RANGE[0]`` of it are not drawn.
 
-``python -m assets.render_rings`` writes ``figures/<flow>_scenes.png`` (DNS, Smagorinsky LES
-and spectral-cusp LES in rows at the same times) and ``assets/<flow>.gif`` (the three side by
-side).
+``python -m assets.render_rings`` writes ``figures/<flow>_scenes.png`` (DNS and spectral-cusp
+LES in rows at the same times) and ``assets/<flow>.gif`` (the two side by side).
 """
 
 from __future__ import annotations
@@ -45,8 +44,8 @@ CAMERAS = {
     "leapfrog": {"offset": (1.5, -7.0, 3.0), "focus": "centroid", "view_up": (0.0, 0.0, 1.0)},
 }
 FRAME_INTERVAL = 0.5  # [s] between animation frames
-MODELS = ("dns", "les", "les_cusp")
-LABELS = {"dns": "DNS", "les": "LES, Smagorinsky", "les_cusp": "LES, spectral cusp"}
+MODELS = ("dns", "les_cusp")
+LABELS = {"dns": "DNS", "les_cusp": "LES, spectral cusp"}
 
 
 def load(path):

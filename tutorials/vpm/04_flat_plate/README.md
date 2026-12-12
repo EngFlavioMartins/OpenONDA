@@ -1,6 +1,6 @@
 # Flat plate: bound circulation and a particle wake
 
-Compare a stationary plate in inclined flow with the same plate moving through still fluid. The case tests VLM loading, wake shedding and frame agreement. See [surface mesh setup and VLM assumptions](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [LES/core spreading](../../../docs/vpm.md#diffusion-and-les).
+Compare a stationary plate in inclined flow with the same plate moving through still fluid. The case tests VLM loading, wake shedding and frame agreement. See [surface mesh setup and VLM assumptions](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [core spreading](../../../docs/vpm.md#diffusion-and-les).
 
 | Quantity | Value |
 | --- | --- |
@@ -16,7 +16,7 @@ The inputs are at the top of [setup.py](setup.py): chord $c=1$ m, span $b=10$ m,
 
 The generated surface has 8 chordwise and 14 spanwise panels per half-span, with geometric spacing ratio 4 toward the end. Change these counts, chord and span to create a new rectangular wing. The static plate remains at $x=0$ to 1 m while flow travels toward positive $x$. The moving plate accelerates toward negative $x$, with a 0.12 s ramp, and leaves the wake behind its trailing edge.
 
-The wake uses Gaussian particles, direct induction, transposed stretching, core spreading and Smagorinsky LES with $C_s=0.30$. `wake_core_overlap=2.5` sets trailing and transverse wake cores from the larger span spacing or convected row length. The step is 0.0125 s; each plate travels 24 chord lengths (2.4 s static, approximately 2.46 s moving). Loads include the unsteady pressure contribution from changing bound potential jump.
+The wake uses Gaussian particles, direct induction, transposed stretching, core spreading and the [selective eddy viscosity](../../../docs/vpm.md#stabilization) with coefficient 0.5. `wake_core_overlap=2.5` sets trailing and transverse wake cores from the larger span spacing or convected row length. The step is 0.0125 s; each plate travels 24 chord lengths (2.4 s static, approximately 2.46 s moving). Loads include the unsteady pressure contribution from changing bound potential jump.
 
 ## Run
 

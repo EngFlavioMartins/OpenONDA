@@ -109,7 +109,6 @@ def build_case(
             time_step_size=time_step_size,
             vlm=vlm_setup,
             freestream_velocity=[FREESTREAM_SPEED, 0.0, 0.0],
-            turbulence=vpm.TurbulenceConfig.smagorinsky(smagorinsky_coefficient=0.20),
             stabilization=vpm.StabilizationConfig(
                 selective_eddy_viscosity_coefficient=0.5,
                 filament_refinement=vpm.FilamentRefinementConfig.adaptive(

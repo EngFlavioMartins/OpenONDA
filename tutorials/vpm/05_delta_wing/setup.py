@@ -155,9 +155,9 @@ def build_case() -> vpm.VPMCase:
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
             ),
             induction=vpm.DirectInduction(),
-            turbulence=vpm.TurbulenceConfig.smagorinsky(),
             freestream_velocity=[-FREESTREAM_VELOCITY, 0, 0],
             stabilization=vpm.StabilizationConfig(
+                selective_eddy_viscosity_coefficient=0.5,
                 remove_particles_by_bounds=[
                     -7.0,
                     WING_SEPARATION + 1.0,

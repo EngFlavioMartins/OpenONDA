@@ -1,6 +1,6 @@
-# Vortex ring: stretching and LES
+# Vortex ring: stretching formulations
 
-A perturbed Gaussian ring translates through otherwise still fluid. Compare discrete stretching formulations and the effect of Smagorinsky LES on mode growth. See [toroidal particles](../../../docs/vpm.md#particle-distributions), [stretching](../../../docs/vpm.md#induction-and-stretching) and [LES](../../../docs/vpm.md#diffusion-and-les).
+A perturbed Gaussian ring translates through otherwise still fluid. Compare discrete stretching formulations and their effect on mode growth. See [toroidal particles](../../../docs/vpm.md#particle-distributions) and [stretching](../../../docs/vpm.md#induction-and-stretching).
 
 | Quantity | Value |
 | --- | --- |
@@ -13,7 +13,7 @@ A perturbed Gaussian ring translates through otherwise still fluid. Compare disc
 
 ## Physics and numerical model
 
-The inputs are at the top of [setup.py](setup.py). Toroidal support is truncated at 5% of the represented Gaussian tail. Core compensation accounts for particle smoothing. All variants use SSPRK3 and core spreading. `setup.py` uses direct induction for the 8.8k particles; the results in `samples/` come from the treecode ($\theta=0.1$, first-order multipoles). `les_transposed` adds $C_s=0.20$ Smagorinsky viscosity; the three DNS variants change only the discrete stretching choice.
+The inputs are at the top of [setup.py](setup.py). Toroidal support is truncated at 5% of the represented Gaussian tail. Core compensation accounts for particle smoothing. All variants use SSPRK3 and core spreading. `setup.py` uses direct induction for the 8.8k particles; the results in `samples/` come from the treecode ($\theta=0.1$, first-order multipoles). The three variants change only the discrete stretching choice.
 
 ## Run
 
@@ -26,7 +26,7 @@ Run commands from this directory.
 
 The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs all four variants. `./allcontinue.sh` resumes the saved backups. `./allplot.sh` renders the animation `assets/vortex_ring.gif` from the `dns_transposed` checkpoints. To run one variant, use `python setup.py --variant dns_transposed`; alternatives are `dns_direct`, `dns_mixed` and `les_transposed`.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs all three variants. `./allcontinue.sh` resumes the saved backups. `./allplot.sh` renders the animation `assets/vortex_ring.gif` from the `dns_transposed` checkpoints. To run one variant, use `python setup.py --variant dns_transposed`; alternatives are `dns_direct` and `dns_mixed`.
 
 ## Results
 

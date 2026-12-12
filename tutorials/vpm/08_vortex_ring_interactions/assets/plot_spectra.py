@@ -1,10 +1,9 @@
-"""Energy spectra, dissipation spectra and velocity-gradient invariants of DNS and both LES.
+"""Energy spectra, dissipation spectra and velocity-gradient invariants of DNS and the cusp LES.
 
 ``figures/spectra.png``: (a, b) the energy spectrum E(k) at the SPECTRUM_TIMES of each flow;
 (c, d) the effective viscosity of each sink at BUDGET_TIME, ``nu_x(k) = D_x(k) / (2 k^2 E(k))``
-over nu: the molecular operator on its 7-point stencil, Smagorinsky with its selective eddy
-viscosity, and the spectral cusp, with the shape ``1 + (15.2/0.441) exp(-3.03 k_c/k)`` of
-Chollet & Lesieur (1981) scaled to the cusp run's plateau. Vertical lines mark the
+over nu: the molecular operator on its 7-point stencil and the spectral cusp, with the shape
+``1 + (15.2/0.441) exp(-3.03 k_c/k)`` of Chollet & Lesieur (1981) scaled to the cusp run's plateau. Vertical lines mark the
 particle-core wavenumber 2/sigma and the lattice cut-off pi/h.
 
 ``figures/gradient_invariants.png``: joint PDF of R/Q_w^(3/2) and Q/Q_w over the vortical
@@ -151,7 +150,9 @@ def plot_spectra():
 
 def plot_invariants():
     plotting.set_thesis_style()
-    fig, axes = plt.subplots(3, 2, figsize=figure_size(15.0), sharex=True, sharey=True)
+    fig, axes = plt.subplots(
+        len(MODEL_STYLES), 2, figsize=figure_size(10.0), sharex=True, sharey=True
+    )
     for column, flow in enumerate(FLOWS):
         for row, model in enumerate(MODEL_STYLES):
             axis = axes[row, column]

@@ -4,7 +4,7 @@
 Examples (from this case directory)::
 
     python setup.py --variant dns_direct
-    python setup.py --variant les_transposed
+    python setup.py --variant dns_mixed
 """
 
 from __future__ import annotations
@@ -56,7 +56,6 @@ VARIANT_CONFIG = {
     "dns_direct": ("dns", "direct"),
     "dns_transposed": ("dns", "transposed"),
     "dns_mixed": ("dns", "mixed"),
-    "les_transposed": ("smagorinsky", "transposed"),
 }
 VARIANTS = tuple(VARIANT_CONFIG)
 
@@ -72,7 +71,6 @@ def cadence_steps(period: float) -> int:
 def turbulence_config(variant: str) -> vpm.TurbulenceConfig:
     return {
         "dns": vpm.TurbulenceConfig.dns(),
-        "smagorinsky": vpm.TurbulenceConfig.smagorinsky(),
     }[VARIANT_CONFIG[variant][0]]
 
 

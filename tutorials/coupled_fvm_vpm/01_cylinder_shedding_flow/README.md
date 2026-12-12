@@ -34,6 +34,8 @@ The [body-fitted mesh](../../../docs/fvm.md#mesh-setup) is cut from `assets/cyli
 
 Within the transfer region, FVM vorticity replaces particle vorticity at each coupling time. Below the transfer surface, a zero-weight layer of two cells keeps the particle vorticity, and a blending ramp of four cells raises the blending weight to one at $\delta_1=6$ cells, where the replacement region starts. The particles use Gaussian cores, RK2 transport, vector stretching and grid-based diffusion. Free-slip planes bound the single particle layer and reproduce the planar velocity field.
 
+The particles diffuse on the grid-based-diffusion lattice with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/vpm.md)), which follows the energy at the lattice cut-off and so leaves the laminar vortex street nearly untouched.
+
 A compact vortex behind the cylinder starts asymmetric shedding.
 
 ## Run

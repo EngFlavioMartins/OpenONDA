@@ -5,7 +5,7 @@ The vortex-particle method (VPM) follows vorticity instead of velocity. Each par
 | To learn | Start with |
 | --- | --- |
 | Building particle fields; the four diffusion schemes | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
-| Vortex stretching formulations; LES | [Vortex ring](../tutorials/vpm/02_vortex_ring/README.md) |
+| Vortex stretching formulations | [Vortex ring](../tutorials/vpm/02_vortex_ring/README.md) |
 | Ring translation, remeshing on core growth | [Vortex ring speed](../tutorials/vpm/03_vortex_ring_speed/README.md) |
 | Lifting surfaces, startup loads and wakes | [Flat plate](../tutorials/vpm/04_flat_plate/README.md) |
 | Prescribed wing motion | [Heaving delta wings](../tutorials/vpm/05_delta_wing/README.md) |
@@ -66,37 +66,20 @@ Check the fast methods against `DirectInduction` on a small case before trusting
 | `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Ring](../tutorials/vpm/02_vortex_ring/README.md), [flat plate](../tutorials/vpm/04_flat_plate/README.md) |
 | `rwm()` | Random walk: Brownian steps of variance $2\nu\Delta t$. Uniform viscosity; average an ensemble. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `dvh()` | Diffused vortex hydrodynamics: heat-kernel spreading onto a grid, then regeneration. Uniform viscosity. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
-| `gbd()` | Grid-based diffusion: strengths diffuse on a grid with an explicit Laplacian, then regenerate as particles. Supports variable viscosity and LES. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [coupled cases](coupling.md) |
+| `gbd()` | Grid-based diffusion: strengths diffuse on a grid with an explicit Laplacian, then regenerate as particles. Supports variable viscosity and the spectral-cusp LES. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [coupled cases](coupling.md) |
 | `inviscid()` | No diffusion. | — |
 
 The grid schemes (`dvh`, `gbd`) need a `padding` around the particles, in grid cells, and a vorticity `threshold` below which regenerated particles are dropped (`threshold_mode="absolute"` in m³/s, or a `"budget"` fraction of the total).
 
 Remeshing an advected particle set onto the GBD lattice leaves a small divergent part in the vorticity, which the stretching term can amplify. `gbd(solenoidal_projection=True)` removes it before each regeneration: it transforms the lattice vorticity and subtracts $\mathbf{k}(\mathbf{k}\cdot\hat{\boldsymbol\omega})/k^2$ from every mode. The transverse part $\mathbf{k}\times\hat{\boldsymbol\omega}$ is unchanged, and with it the induced velocity, the kinetic energy and the total vorticity. The result is kept only on the nodes that held vorticity, so the projection adds no particles. The share of $\sum|\hat{\boldsymbol\omega}|^2$ removed in the last step is written to `flow_integrals.csv` as `solenoidal_projection_longitudinal_fraction`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, as the spectral cusp does: the projection commutes with the reflections, so the projected field is again the field of a slab. Next to walls the solid nodes hold no vorticity and the correction leaves them empty. In the three-dimensional coupled cases without it, the divergence error grew from 0.003 to 0.1 over the wake transition and the stretching then ended the run.
 
-`TurbulenceConfig.dns()` adds no model. `smagorinsky()` and `equilibrium_smagorinsky()` add an eddy viscosity
-
-$$
-\nu_t=(C_s\Delta)^2\sqrt{2S:S},\qquad \Delta=V_p^{1/3},\qquad \nu_\mathrm{eff}=\nu+\nu_t,
-$$
-
-with $C_s=0.17$ by default, as in the FVM; `filter_width` fixes $\Delta$ in metres. LES works with core spreading and grid-based diffusion. See the [ring](../tutorials/vpm/02_vortex_ring/README.md) for a DNS/LES comparison and the [wind turbine](../tutorials/vpm/06_rotor_flow/README.md) for an LES wake.
-
-Smagorinsky does not vanish in laminar strain. On resolved vortex rings it dissipates four to eleven times more energy than the molecular viscosity at $Re_\Gamma=3\times10^4$, which mostly lowers the effective Reynolds number. `sigma()` is selective instead. It uses the sigma model (Nicoud et al., 2011),
-
-$$
-\nu_t=s\,(C_\sigma\Delta)^2\frac{\sigma_3(\sigma_1-\sigma_2)(\sigma_2-\sigma_3)}{\sigma_1^2},\qquad
-s=\frac{\sin^2\theta}{\sin^2\theta+\sin^2\theta_0},
-$$
-
-with $\sigma_i$ the singular values of $\nabla\mathbf{u}$ and $C_\sigma=1.35$. The switch $s$ uses the angle $\theta$ between a particle's strength and the resolved vorticity $\nabla\times\mathbf{u}$ at the particle. It stays near zero while the particles represent the vorticity ($\theta\ll\theta_0=3^\circ$) and approaches one where the particle scale is no longer resolved. `subgrid_transport="strength_exchange"`, the default here, applies $\nu_t$ by particle strength exchange after each step. This conserves the total strength and leaves every core to the molecular viscosity: core spreading with a varying $\nu_t$ would grow neighbouring cores unevenly and spoil the overlap where the model acts. Strength exchange is not available between slip planes.
-
-`spectral_cusp()` acts on the GBD lattice instead of on the particles. After the molecular Laplacian of each step it multiplies every Fourier mode of the lattice vorticity by $\exp[-\nu_t(k|k_c)k^2\Delta t]$, with the eddy viscosity of eddy-damped quasi-normal theory for the transfer across a sharp cut-off (Chollet & Lesieur, 1981),
+`TurbulenceConfig.dns()` and `inviscid()` add no model. The LES is `spectral_cusp()`, which acts on the GBD lattice rather than on the particles. After the molecular Laplacian of each step it multiplies every Fourier mode of the lattice vorticity by $\exp[-\nu_t(k|k_c)k^2\Delta t]$, with the eddy viscosity of eddy-damped quasi-normal theory for the transfer across a sharp cut-off (Chollet & Lesieur, 1981),
 
 $$
 \nu_t(k\,|\,k_c)=C_K^{-3/2}\left[0.441+15.2\,e^{-3.03\,k_c/k}\right]\sqrt{\frac{E(k_c)}{k_c}},
 $$
 
-with $C_K=1.4$, $k_c=\pi/h$ by default, and $E(k_c)$ the energy spectrum of the lattice field averaged over $0.9k_c\le k\le k_c$, per unit volume of the vortical region (the lattice nodes that hold strength), in m³/s² as the theory needs. The amplitude follows the energy that has reached the cut-off, so a laminar vortex is left nearly untouched. The multiplier creates no vorticity divergence and keeps the total vorticity and the linear impulse. Its energy sink per step is written to `flow_integrals.csv` as `subgrid_kinetic_energy_rate`. It needs `gbd()`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, so it acts on spanwise-periodic flows. Next to walls it keeps the solid nodes empty and leaves them out of $E(k_c)$; in a coupled run it also leaves out the remeshing regions of the FVM domains, which the FVM vorticity replaces after every interval, so that the wall layers there do not set the eddy viscosity of the wake. The [interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) compare it with Smagorinsky and the DNS. On CUDA the transforms run with cuFFT; a step that finds no device memory for its transform box, for example while another job shares the GPU, is redone on the host with SciPy, with the same result to single-precision round-off, and the log notes the first such step.
+with $C_K=1.4$, $k_c=\pi/h$ by default, and $E(k_c)$ the energy spectrum of the lattice field averaged over $0.9k_c\le k\le k_c$, per unit volume of the vortical region (the lattice nodes that hold strength), in m³/s² as the theory needs. The amplitude follows the energy that has reached the cut-off, so a laminar vortex is left nearly untouched. The multiplier creates no vorticity divergence and keeps the total vorticity and the linear impulse. Its energy sink per step is written to `flow_integrals.csv` as `subgrid_kinetic_energy_rate`. It needs `gbd()`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, so it acts on spanwise-periodic flows. Next to walls it keeps the solid nodes empty and leaves them out of $E(k_c)$; in a coupled run it also leaves out the remeshing regions of the FVM domains, which the FVM vorticity replaces after every interval, so that the wall layers there do not set the eddy viscosity of the wake. The [interacting vortex rings](../tutorials/vpm/08_vortex_ring_interactions/README.md) compare it with the DNS. On CUDA the transforms run with cuFFT; a step that finds no device memory for its transform box, for example while another job shares the GPU, is redone on the host with SciPy, with the same result to single-precision round-off, and the log notes the first such step.
 
 ## Stabilization
 
@@ -105,7 +88,7 @@ Particles drift apart and stretch, so a long run gradually loses resolution. `St
 | Mechanism | Effect |
 | --- | --- |
 | `bounded_domain(bounds)` | Removes particles that leave a keep box; `outflow_fringe_depth` fades them out first (below). |
-| `selective_eddy_viscosity(coefficient)` | Adds $\nu_s=C\,h^2\max(\boldsymbol{\omega}\cdot\mathbf{S}\boldsymbol{\omega}/|\boldsymbol{\omega}|^2,0)$ (Winckelmans, 1995) where the strain stretches the vorticity. On by default with an LES model (below). |
+| `selective_eddy_viscosity(coefficient)` | Adds $\nu_s=C\,h^2\max(\boldsymbol{\omega}\cdot\mathbf{S}\boldsymbol{\omega}/|\boldsymbol{\omega}|^2,0)$ (Winckelmans, 1995) where the strain stretches the vorticity. Off unless set (below). |
 | `pedrizzetti_relaxation(factor=..., interval_steps=...)` | Aligns strengths with the local vorticity. |
 | `conservative_filter(...)` | Regenerates the particles on a regular lattice at intervals, conserving total strength and impulse within energy and enstrophy loss limits. |
 | `filament_refinement` | Splits over-stretched particles along their vortex lines: `FilamentRefinementConfig.adaptive(interval_steps=...)`. |
@@ -120,7 +103,7 @@ $$
 
 with $s\in[0,1]$ the normalized depth and $A$ the number of e-folds (`outflow_fringe_attenuation`, 8 by default). Make a fringe at least two wake wavelengths deep, as in the [coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md).
 
-With an LES `TurbulenceConfig`, the selective eddy viscosity is on by default with $C=0.5$ (`selective_eddy_viscosity_coefficient=None` selects it; set a number to change it, or `StabilizationConfig.disabled()` to remove it). A vortex tube stretched at the rate $\sigma=\boldsymbol{\omega}\cdot\mathbf{S}\boldsymbol{\omega}/|\boldsymbol{\omega}|^2$ settles at the radius $r^2=4\nu/\sigma$. Smagorinsky is small in a rotation-dominated core, so in the coupled cube wake ($h=0.045$ m, $\nu=10^{-3}$ m²/s) a stretched tube collapsed to one or two spacings, its divergence rose to about half its vorticity gradient (against 3% in the rest of the wake) and its vorticity grew from 11 to 720 s⁻¹ in four seconds. With $C=0.5$ the term holds such a tube above the particle spacing; it is about $1.5\times10^{-4}$ m²/s in the rest of that wake, the size of the Smagorinsky viscosity, and costs no extra induction evaluation.
+The selective eddy viscosity is off unless a coefficient is set; $C=0.5$ is the value of Winckelmans (1995). A vortex tube stretched at the rate $\sigma=\boldsymbol{\omega}\cdot\mathbf{S}\boldsymbol{\omega}/|\boldsymbol{\omega}|^2$ settles at the radius $r^2=4\nu/\sigma$. With $C=0.5$ the term holds such a tube above the particle spacing, where an under-resolved tube would otherwise collapse to one or two spacings and grow without bound, and it costs no extra induction evaluation.
 
 `ParticleStateLimits` checks every accepted step: finite values, a Lagrangian Courant limit, maximum strength, divergence, strength–vorticity misalignment and growth rates. `RunPlan(state_limit_action="stop")` ends a run cleanly at a crossed limit instead of raising an error.
 
@@ -130,9 +113,8 @@ A particle run usually ends because the particles stop representing a solenoidal
 
 1. Overlap the cores, $\sigma/h=1.5$. Against $\sigma=h$ it adds about a third to the lifetime without extra dissipation.
 2. Remesh only when core spreading has grown the cores (`regularization_core_radius_trigger`). Every regeneration on the lattice seeds lattice-symmetric modes, so remeshing at fixed short intervals shortens the run.
-3. If a sub-grid model is needed, use `sigma()`. It stays off laminar vortices that the particles resolve, so it does not lower the Reynolds number the way Smagorinsky does. It does not by itself stop a field from degrading: in the leapfrogging rings the LES and the DNS ended at the same time at both $Re_\Gamma=3000$ and $3\times10^4$.
-4. Add Pedrizzetti relaxation with moment restoration: `pedrizzetti_relaxation(factor=..., preserve_vortex_strength=False, preserve_moments=True)`. Choose the rate $f/\Delta t$ above the physical growth rates (about 1 s⁻¹ here) and well below the core vorticity. At $f/\Delta t\approx5$ s⁻¹ the rings ran to the end of the 12 s run, twice the DNS lifetime, with the same energy, enstrophy and paths. At 1.3 s⁻¹ the run nearly reached the divergence limit during the merger; at 13 s⁻¹ three-dimensional growth was delayed by about three seconds against the DNS.
-5. Judge every change by the energy, enstrophy, mode and path histories against the DNS over the time the DNS remains valid. A longer run with a different history is no longer the same flow.
+3. Add Pedrizzetti relaxation with moment restoration: `pedrizzetti_relaxation(factor=..., preserve_vortex_strength=False, preserve_moments=True)`. Choose the rate $f/\Delta t$ above the physical growth rates (about 1 s⁻¹ here) and well below the core vorticity. At $f/\Delta t\approx5$ s⁻¹ the rings ran to the end of the 12 s run, twice the DNS lifetime, with the same energy, enstrophy and paths. At 1.3 s⁻¹ the run nearly reached the divergence limit during the merger; at 13 s⁻¹ three-dimensional growth was delayed by about three seconds against the DNS.
+4. Judge every change by the energy, enstrophy, mode and path histories against the DNS over the time the DNS remains valid. A longer run with a different history is no longer the same flow.
 
 Fast induction adds noise: with `FMMInduction` the rings' DNS ended at 6.0 s, against 7.8 s with direct summation.
 

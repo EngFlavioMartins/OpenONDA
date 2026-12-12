@@ -3,7 +3,8 @@
 
 The FVM resolves the no-slip wing, its tips and its near wake on a body-fitted
 Cartesian mesh; vortex particles carry the trailing vortices and the outer
-wake. Both solvers use the same Smagorinsky closure. The freestream runs along
+wake. The FVM uses the Smagorinsky model, the particles the spectral eddy viscosity
+of the Kraichnan cusp. The freestream runs along
 x and the wing is pitched nose-up about its mid-chord, so the stream crosses the
 outer FVM faces normally or not at all.
 """
@@ -244,7 +245,7 @@ VPM_CASE = vpm.VPMCase(
             # stops if they carry more than 1 % of the total in one step (first run: t = 0.16 s).
             wall_fallback_limit=WALL_FALLBACK_LIMIT,
         ),
-        turbulence=vpm.TurbulenceConfig.smagorinsky(),
+        turbulence=vpm.TurbulenceConfig.spectral_cusp(),
         stabilization=vpm.StabilizationConfig.bounded_domain(
             VPM_DOMAIN,
             outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),

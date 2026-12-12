@@ -86,7 +86,7 @@ def budget_rows(case, time):
 def closures():
     summary = {}
     for flow in FLOWS:
-        for model in ("les", "les_cusp"):
+        for model in ("les_cusp",):
             rows = budget_rows(f"{flow}_{model}", BUDGET_TIME[flow])
             k = rows["wavenumber"].to_numpy()
             scale = 2.0 * setup.KINEMATIC_VISCOSITY * k**2 * rows["energy"].to_numpy()

@@ -1,6 +1,6 @@
 # Wind turbine: blade loading and a viscous wake
 
-A three-bladed turbine extracts power from axial wind. VLM supplies attached blade circulation and loads; a particle wake supplies induced velocity, molecular diffusion and LES. See [VLM](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion/LES](../../../docs/vpm.md#diffusion-and-les).
+A three-bladed turbine extracts power from axial wind. VLM supplies attached blade circulation and loads; a particle wake supplies induced velocity and molecular diffusion. See [VLM](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion](../../../docs/vpm.md#diffusion-and-les).
 
 | Quantity | Value |
 | --- | --- |
@@ -13,7 +13,7 @@ A three-bladed turbine extracts power from axial wind. VLM supplies attached bla
 
 The inputs are at the top of [setup.py](setup.py) and in [blade.json](assets/blade.json). The JSON contains chord/twist geometry and chordwise/spanwise panel counts. Inputs are rotor radius $R=6$ m, hub radius 1 m, wind speed $U=7$ m/s, density $\rho=1.225$ kg/m³ and viscosity $\nu=1.5\times10^{-5}$ m²/s. Tip-speed ratio $\lambda=\Omega R/U=7$ gives $\Omega=8.167$ rad/s; rotation ramps over one nominal revolution. Blade chord Reynolds numbers are approximately 0.47–1.15 million.
 
-The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading, Smagorinsky LES with $C_s=0.20$, and wake-core overlap 2.5. Selective viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. Check the resolution of these numerical models together with the blade panels and time step.
+The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading and wake-core overlap 2.5. The selective eddy viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. Check the resolution of these numerical models together with the blade panels and time step.
 
 ## Run
 
@@ -45,4 +45,4 @@ Loading CSVs are in `samples/rotor/`, with wake planes and lines every 0.018 s f
 
 Short startup intervals do not describe a developed rotor wake; use complete averaging windows when comparing loading and induction.
 
-The blade model omits boundary layers, transition, stall and profile drag. Wake LES does not add these blade-section physics. See the [BEM formulation](https://wisdem.readthedocs.io/en/master/wisdem/ccblade/theory.html) for the reference model.
+The blade model omits boundary layers, transition, stall and profile drag. The particle wake does not add these blade-section physics. See the [BEM formulation](https://wisdem.readthedocs.io/en/master/wisdem/ccblade/theory.html) for the reference model.

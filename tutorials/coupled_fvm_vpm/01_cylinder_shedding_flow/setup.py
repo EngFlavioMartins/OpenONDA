@@ -245,7 +245,7 @@ def build_case(
             integrator=VPM_INTEGRATORS[vpm_integrator](),
             # Full 3D induction of the particle layer and all its images in the span planes
             induction=vpm.SlipSlabInduction(vpm.FMMInduction(), z_min=-half_span, z_max=half_span),
-            # Laminar grid-based diffusion on the particle lattice
+            # Grid-based diffusion on the particle lattice
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=particle_spacing,
                 padding=max(5.0, diffusion_stages + 1.0),
@@ -256,7 +256,7 @@ def build_case(
                 # The Paper 1 runs were made without the solenoidal projection, now on by default
                 solenoidal_projection=False,
             ),
-            turbulence=vpm.TurbulenceConfig.inviscid(),
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
                 (*VPM_DOMAIN, -half_span, half_span),
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),

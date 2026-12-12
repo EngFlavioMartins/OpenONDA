@@ -12,8 +12,7 @@ with every term a shell density in k (its integral over k is the total rate):
   viscosity, on the solver's 7-point stencil with arithmetic face viscosities, applied to
   the M4' deposit of the particles and seen through their Gaussian cores:
   ``-Re(conj(k x w_hat) . (k x F_hat)) / k^4`` for the vorticity tendency ``F``;
-- ``D_sgs(k)``, the closure's sink: the particle eddy viscosity in the same operator for
-  Smagorinsky or sigma, or the multiplier of the spectral cusp model;
+- ``D_sgs(k)``, the closure's sink: the multiplier of the spectral cusp model;
 - ``D_sel(k)``, the selective eddy viscosity C h^2 max(w.S.w / |w|^2, 0) reconstructed
   from the resolved field when the run uses it (it is not stored in the backups);
 - ``dE(k)/dt`` from the backups half an interval before and after;
@@ -21,7 +20,7 @@ with every term a shell density in k (its integral over k is the total rate):
   the particles on the lattice every step. ``nu_num(k) = D_num(k) / (2 k^2 E(k))`` is its
   effective viscosity.
 
-``python -m assets.energy_transfer collision_les --times 2 4`` writes
+``python -m assets.energy_transfer collision_les_cusp --times 2 4`` writes
 ``samples/<case>/energy_transfer.csv``.
 """
 
@@ -172,26 +171,13 @@ def velocity_gradient(spectral, u):
 def closure_sinks(state, config, spectral, field, w, u, mapping):
     """Energy removed per k by the configured closure: model and selective viscosity.
 
-    Smagorinsky or sigma: the particle eddy viscosity on the lattice nodes in the GBD
-    operator. Spectral cusp: the multiplier of the closure, with E(k_c) of this lattice.
+    Spectral cusp: the multiplier of the closure, with E(k_c) of this lattice.
     Selective eddy viscosity: C h^2 max(w.S.w / |w|^2, 0) from the resolved field.
     """
     grid, h = spectral.grid, spectral.grid.spacing
     zero = np.zeros(int(spectral.bins.max()) + 1)
     turbulence = config["turbulence"]
-    if turbulence["model"] in ("smagorinsky", "sigma"):
-        eddy = scatter_scalar_weighted(
-            state["position"],
-            state["vortex_strength"],
-            state["eddy_viscosity"].astype(np.float32),
-            grid.origin,
-            h,
-            *grid.shape,
-            mapping=mapping,
-            fill_empty=True,
-        ).astype(np.float64)
-        model = spectral.dissipation(w, spectral.forward(variable_laplacian(field, eddy, h)))
-    elif turbulence["model"] == "spectral_cusp":
+    if turbulence["model"] == "spectral_cusp":
         closure = SpectralCuspClosure(
             turbulence["kolmogorov_constant"], turbulence["cutoff_wavenumber"]
         )

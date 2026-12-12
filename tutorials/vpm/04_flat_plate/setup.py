@@ -47,7 +47,6 @@ KINEMATIC_VISCOSITY = 1.0e-2  # [m^2/s]
 TIME_STEP_SIZE = 0.0125  # [s]
 RAMP_LENGTH = 0.6
 FINAL_TRAVEL = 24.0
-SMAGORINSKY_COEFFICIENT = 0.30
 SAMPLE_INTERVAL_TIME = 0.0625  # write a snapshot every this many seconds
 BACKUP_INTERVAL_TIME = 0.5  # checkpoints every five chord lengths
 ANIMATED_CASE = "exp_moving_aoa12"  # its wake is animated in the README
@@ -115,9 +114,7 @@ def run(mode: str, angle_of_attack: float) -> None:
         directory=TUTORIAL_DIR,
         variant=name,
         numerics=vpm.Numerics(
-            turbulence=vpm.TurbulenceConfig.smagorinsky(
-                smagorinsky_coefficient=SMAGORINSKY_COEFFICIENT
-            ),
+            stabilization=vpm.StabilizationConfig.selective_eddy_viscosity(0.5),
             time_step_size=TIME_STEP_SIZE,
             compute_device="cpu",
             vlm=vlm_setup,

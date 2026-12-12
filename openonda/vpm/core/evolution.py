@@ -140,9 +140,8 @@ class EvolutionStepper:
         self.stabilization.stage_clock(step=self._staged_step, time=self._staged_time)
 
         _gradients_required = (
-            (self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0) > 0.0
-            or self.stabilization_config.pedrizzetti_relaxation_enabled
-        )
+            self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0
+        ) > 0.0 or self.stabilization_config.pedrizzetti_relaxation_enabled
         if _gradients_required:
             self._update_velocity_and_gradients()
 

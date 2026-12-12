@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Leapfrogging and colliding vortex rings at Re_Gamma = 2e4: DNS against two LES closures.
+"""Leapfrogging and colliding vortex rings at Re_Gamma = 2e4: DNS against the spectral-cusp LES.
 
 Examples (from this case directory)::
 
@@ -58,7 +58,7 @@ SAMPLE_STEPS = 10
 BACKUP_INTERVAL = 0.5  # [s], also the flow integrals, which the backups need anyway
 
 TUTORIAL_DIR = Path(__file__).parent
-MODELS = ("dns", "les", "les_cusp")
+MODELS = ("dns", "les_cusp")
 CASES = tuple(f"{flow}_{model}" for flow in ("collision", "leapfrog") for model in MODELS)
 
 
@@ -119,12 +119,10 @@ def build_case(name):
         stabilization = vpm.StabilizationConfig.bounded_domain(
             domain, outflow_fringe_depth=(LEAPFROG_FRINGE, 0.0, 0.0, 0.0, 0.0, 0.0)
         )
-    # les: the equilibrium Smagorinsky model of the coupled cases, with the selective eddy
-    # viscosity it switches on. les_cusp: the spectral eddy viscosity with the Kraichnan
-    # cusp on the GBD lattice. dns: molecular viscosity only.
+    # les_cusp: the spectral eddy viscosity with the Kraichnan cusp on the GBD lattice, as in
+    # the coupled cases. dns: molecular viscosity only.
     turbulence = {
         "dns": vpm.TurbulenceConfig.dns(),
-        "les": vpm.TurbulenceConfig.equilibrium_smagorinsky(),
         "les_cusp": vpm.TurbulenceConfig.spectral_cusp(),
     }[model]
     return vpm.VPMCase(
