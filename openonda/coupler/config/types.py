@@ -16,6 +16,9 @@ __all__ = ["DOMAIN_SETTINGS", "Backup", "CouplerConfig", "differing_shared_setti
 TRANSFER_INSET_SPACINGS = 8.75
 BLEND_START_SPACINGS = 2.0
 BLEND_END_SPACINGS = 6.0
+# Explicit transfer bounds may miss the band inset by this much, in particle spacings: the mesher
+# can place the outer FVM boundary about one cell beyond the box a case asks for.
+BAND_INSET_TOLERANCE_SPACINGS = 1.5
 
 
 DOMAIN_SETTINGS = frozenset(
@@ -364,6 +367,8 @@ class CouplerConfig:
             raise ValueError("transfer_region_bounds must be contained within the FVM domain")
         if np.any(inner[1::2] <= inner[::2]):
             raise ValueError("the transfer inset leaves no transfer region inside the FVM domain")
+        if self.band_blending_weight > 0.0 and self.transfer_region_bounds is not None:
+            self._validate_band_inset(outer, inner, particle_spacing, slip_planes)
         start, end = self.blend_depths(particle_spacing)
         if end == 0.0:
             return
@@ -383,6 +388,32 @@ class CouplerConfig:
                     f"FVM vorticity. Enlarge the FVM domain along {name}, or reduce "
                     "transfer_inset_spacings or the blending depths, or set transfer_region_bounds"
                 )
+
+    def _validate_band_inset(
+        self, outer: np.ndarray, inner: np.ndarray, particle_spacing: float, slip_planes: bool
+    ) -> None:
+        """Require explicit bounds at ``band_inset_spacings`` from the outer FVM boundary.
+
+        :meth:`band_depth` measures the band from there. Bounds left at
+        ``transfer_inset_spacings`` would move the replacement region inward by the width of the
+        band without notice.
+        """
+        n_axes = 2 if slip_planes else 3
+        inset = np.column_stack((inner[::2] - outer[::2], outer[1::2] - inner[1::2]))[:n_axes]
+        spacings = inset / float(particle_spacing)
+        wrong = np.abs(spacings - self.band_inset_spacings) > BAND_INSET_TOLERANCE_SPACINGS
+        if np.any(wrong):
+            faces = ", ".join(
+                f"{'xyz'[axis]}{('min', 'max')[side]} {spacings[axis, side]:.3g}"
+                for axis, side in np.argwhere(wrong)
+            )
+            raise ValueError(
+                "with band_blending_weight > 0, transfer_region_bounds must lie "
+                f"band_inset_spacings = {self.band_inset_spacings:g} particle spacings inside the "
+                f"outer FVM boundary (within {BAND_INSET_TOLERANCE_SPACINGS:g}), but the inset is "
+                f"{faces}. The replacement region would shrink. Move the bounds out, or leave "
+                "transfer_region_bounds unset"
+            )
 
     def to_dict(self) -> dict[str, object]:
         """Return the settings that change the solution, for restart validation.
