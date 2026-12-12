@@ -45,6 +45,7 @@ KINEMATIC_VISCOSITY = 1.0e-2  # [m^2/s]
 
 # Time and wake resolution
 TIME_STEP_SIZE = 0.0125  # [s]
+PARTICLE_SPACING = FREESTREAM_SPEED * TIME_STEP_SIZE  # [m], the wake row length; also the GBD lattice
 RAMP_LENGTH = 0.6
 FINAL_TRAVEL = 24.0
 SAMPLE_INTERVAL_TIME = 0.0625  # write a snapshot every this many seconds
@@ -114,16 +115,20 @@ def run(mode: str, angle_of_attack: float) -> None:
         directory=TUTORIAL_DIR,
         variant=name,
         numerics=vpm.Numerics(
-            stabilization=vpm.StabilizationConfig.selective_eddy_viscosity(0.5),
             time_step_size=TIME_STEP_SIZE,
-            compute_device="cpu",
             vlm=vlm_setup,
-            viscous=vpm.ViscousConfig.cs(
+            # Grid-based diffusion with the spectral-cusp LES on its lattice
+            viscous=vpm.ViscousConfig.gbd(
+                particle_spacing=PARTICLE_SPACING,
+                padding=5,
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
+                threshold_mode="absolute",
+                threshold=0.01 * FREESTREAM_SPEED / CHORD * PARTICLE_SPACING**3,
             ),
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             freestream_velocity=freestream_velocity,
-            induction=vpm.DirectInduction(),
-            max_n_particles=120_000,
+            induction=vpm.FMMInduction(),
+            max_n_particles=2_000_000,
         ),
         run=vpm.RunPlan(end_time=n_steps * TIME_STEP_SIZE),
         output=vpm.Output(schedule=vpm.EverySteps(frame_steps)),

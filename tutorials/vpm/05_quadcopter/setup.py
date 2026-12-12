@@ -47,6 +47,12 @@ SAMPLE_INTERVAL_TIME = 12 * TIME_STEP_SIZE  # six field snapshots per revolution
 INTEGRAL_INTERVAL_TIME = STEPS_PER_REVOLUTION * TIME_STEP_SIZE
 BACKUP_INTERVAL_TIME = 2 * STEPS_PER_REVOLUTION * TIME_STEP_SIZE
 
+# Particle lattice and domain: the wake leaves through a fringe below the rotors
+PARTICLE_SPACING = 0.01  # [m], about 15 cells per tip radius
+DOMAIN = (-0.6, 0.6, -0.6, 0.6, -1.6, 0.25)  # [m]
+OUTFLOW_FRINGE = 0.4  # [m] on the z- face
+PARTICLE_LIMIT = 6_000_000
+
 WAKE_PLANES = (("sampled_zplane", -0.35), ("sampled_zplane_deep", -0.70))
 
 
@@ -114,19 +120,24 @@ def run() -> None:
         numerics=vpm.Numerics(
             time_step_size=TIME_STEP_SIZE,
             vlm=vlm_setup,
-            viscous=vpm.ViscousConfig.cs(
+            integrator=vpm.RK2(),
+            # Grid-based diffusion with the spectral-cusp LES on its lattice
+            viscous=vpm.ViscousConfig.gbd(
+                particle_spacing=PARTICLE_SPACING,
+                padding=5.0,
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
+                threshold_mode="absolute",
+                threshold=0.01 * ANGULAR_VELOCITY * PARTICLE_SPACING**3,
+                solenoidal_projection=True,
             ),
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             induction=vpm.FMMInduction(),
             freestream_velocity=[0.0, 0.0, -CLIMB_SPEED],
-            stabilization=vpm.StabilizationConfig(
-                selective_eddy_viscosity_coefficient=2.0,
-                pedrizzetti_relaxation_factor=0.1,
-                pedrizzetti_relaxation_preserve_vortex_strength=False,
-                pedrizzetti_relaxation_preserve_moments=True,
-                remove_particles_by_bounds=[-1.0, 1.0, -1.0, 1.0, -1.0, 0.3],
+            stabilization=vpm.StabilizationConfig.bounded_domain(
+                DOMAIN, outflow_fringe_depth=(0.0, 0.0, 0.0, 0.0, OUTFLOW_FRINGE, 0.0)
             ),
-            max_n_particles=500_000,
+            domain_bounds=DOMAIN,
+            max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=END_TIME, state_limit_action="stop"),
         output=vpm.Output(schedule=vpm.EverySteps(sample_steps)),

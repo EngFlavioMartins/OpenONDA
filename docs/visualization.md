@@ -42,7 +42,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `assets/render_wing_flow_animation.py` |
 | `wing_flow_story.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md): the starting vortex close up, the FVM velocity near the body, then the vortices shed from the trailing edge and the force fluctuations they cause (developed flow to $t=96$ s) | `assets/render_wing_flow_story.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
-| `delta_wing.mp4` | [Two heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | `assets/render_delta_wing_animation.py` |
+| `heaving_wings.mp4` | [Two heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | `assets/render_heaving_wings_animation.py` |
 | `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
 | `quadcopter_flow.mp4` | [Quadcopter in climb](../tutorials/vpm/05_quadcopter/README.md) | `assets/render_quadcopter_animation.py` |
 

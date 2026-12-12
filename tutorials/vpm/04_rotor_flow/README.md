@@ -1,48 +1,37 @@
-# Wind turbine: blade loading and a viscous wake
+# Wind turbine: the NTNU model rotor with lifting-surface blades
 
-A three-bladed turbine extracts power from axial wind. VLM supplies attached blade circulation and loads; a particle wake supplies induced velocity and molecular diffusion. See [VLM](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion](../../../docs/vpm.md#diffusion-and-les).
+The NTNU "Blind Test" model turbine at its design point, with the blades as lifting surfaces (VLM) and the wake as vortex particles. Rotor, operating point, wake lattice, LES, spin-up, run length and wake samples are those of the [coupled rotor](../../coupled_fvm_vpm/06_rotor_flow/README.md), where the FVM resolves the blades in a turning box, so the two wakes can be compared directly. See [VLM](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion and LES](../../../docs/vpm.md#diffusion-and-les).
 
 | Quantity | Value |
 | --- | --- |
-| Rotor radius; hub radius | 6 m; 1 m, three blades |
-| Wind speed; density; viscosity | 7 m/s; 1.225 kg/m³; $1.5\times10^{-5}$ m²/s |
-| Tip-speed ratio | $\lambda=\Omega R/U=7$, $\Omega=8.167$ rad/s |
-| Step; duration | 0.006 s; 10.002 s, 13 revolutions |
+| Rotor | D = 0.894 m, three blades of the NREL S826, r = 0.055–0.447 m; no nacelle |
+| Operating point | $U_\infty=10$ m/s, $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s; air, $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s |
+| Blade | 32 strips × 6 chordwise panels; chord and twist of the Blind Test tables |
+| Wake | Grid-based diffusion at $h=12$ mm with the spectral-cusp LES; to 7 D, outflow fringe over 1.5 D |
+| Step; spin-up; end | $2\times10^{-4}$ s (234 per revolution); three revolutions; 1.35 s, 28.8 revolutions |
 
 ## Physics and numerical model
 
-The inputs are at the top of [setup.py](setup.py) and in [blade.json](assets/blade.json). The JSON contains chord/twist geometry and chordwise/spanwise panel counts. Inputs are rotor radius $R=6$ m, hub radius 1 m, wind speed $U=7$ m/s, density $\rho=1.225$ kg/m³ and viscosity $\nu=1.5\times10^{-5}$ m²/s. Tip-speed ratio $\lambda=\Omega R/U=7$ gives $\Omega=8.167$ rad/s; rotation ramps over one nominal revolution. Blade chord Reynolds numbers are approximately 0.47–1.15 million.
+The inputs are at the top of [setup.py](setup.py). [assets/blade.py](assets/blade.py) builds the blade surface `assets/blade.json` from the chord and twist of the Blind Test 5 invitation (Sætran et al. 2017, Zenodo [doi:10.5281/zenodo.1218555](https://doi.org/10.5281/zenodo.1218555), Table C.1, in `assets/references/`), with the sections stacked on their quarter chord as in the coupled rotor. The lifting surface is flat across the chord, so the camber of the S826 enters through its thin-airfoil zero-lift angle, $\alpha_{L0}=-6.6°$, computed from the camber line of `s826_coordinates.csv`: each section is turned by that angle about its quarter chord. The surface starts at the first airfoil row, $r=0.055$ m; inboard the root is a cylinder that carries no lift. The VLM is inviscid and attached: it has no profile drag, stall or laminar separation, which at a chord Reynolds number near $10^5$ lower the power of the real blade.
 
-The time step is 0.006 s and duration 10.002 s (1667 steps, 13 revolutions). The Gaussian wake uses treecode induction ($\theta=0.3$, third-order multipoles), core spreading and wake-core overlap 2.5. The selective eddy viscosity uses coefficient 0.5; filament splitting checks every five steps when strength doubles. Check the resolution of these numerical models together with the blade panels and time step.
+The blade strips are 12.3 mm wide and the tip sheds a 12 mm wake row per step, both about one particle spacing. The wake uses grid-based diffusion at the particle spacing of the coupled rotor with the spectral-cusp eddy viscosity on its lattice, the solenoidal projection, FMM induction and a particle limit of 8 million. The rotor spins up over three revolutions, as the coupled rotor, so the induction builds with the speed.
+
+The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$, the definitions of Bartl et al. (2018). The measured values, $C_P=0.468$ and $C_T=0.893$ in a tunnel with 12.8 % blockage, correspond to $C_P=0.36$–0.45 and $C_T=0.76$–0.87 in free stream; the coupled rotor's README gives the three corrections ([assets/blockage_correction.py](assets/blockage_correction.py)).
 
 ## Run
 
-Run commands from this directory.
+Run commands from this directory. The particles run on a GPU (CUDA, Vulkan or Metal).
 
 ```bash
 ./allrun.sh
-./allplot.sh
+python -m assets.validation
+paraview --state=assets/paraview_state.py
 ```
 
-The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
-
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups; `python setup.py` also continues automatically. `./allplot.sh` renders the animation `assets/rotor_flow.gif`.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups. `python setup.py --end-time 0.1` runs a short test. `python -m assets.render_rotor_wake_animation` renders the animation `assets/rotor_flow.gif`.
 
 ## Results
 
-For disk area $A=\pi R^2$, the coefficients are
+The blade loads are in `samples/rotor/vlm_forces.csv` at every step. The wake is sampled as in the coupled rotor from 0.9 s: traverses `wake_x<N>D_<line>.csv` at 1, 3, 5 and 6 D (horizontal, vertical and both diagonals), planes `wake_plane_x<N>D` and the streamwise lines through the tip and the mid blade. `python -m assets.validation` averages $C_P$ and $C_T$ over the whole revolutions after 0.95 s and prints them against the measurement, its free-stream band and, when its analysis is there, the coupled rotor. The ParaView state shows the blades and the particle wake beside the thrust and power histories.
 
-$$
-C_T=\frac{T}{\tfrac12\rho U^2A},\qquad
-C_P=\frac{P}{\tfrac12\rho U^3A},
-$$
-
-where positive $P$ is extracted shaft power; the thrust and power histories are in `vlm_forces.csv` and the blade loading in `vlm_spanwise_blade_<n>.csv`. The BEM reference uses the same blade geometry, a thin-plate lift polar and hub/tip losses. The final five nominal revolutions define the mean loading and wake profiles.
-
-Wake planes lie at the disk, 1 diameter and 2 diameters downstream (`wake_<n>D.pvd`). Streamwise lines span $x/D=-1$ to 3 on the axis and at $r/R=0.25$, 0.65 and 1.10 (`streamwise_r000.csv` to `streamwise_r110.csv`). Ideal actuator-disk velocities are $u_d/U=1-a$ at the disk and $u_\infty/U=1-2a$ in the far wake; 1D or 2D need not be far enough for that limit. Finite-distance vortex-cylinder induction is a separate approximate comparison.
-
-Loading CSVs are in `samples/rotor/`, with wake planes and lines every 0.018 s from 5 s. Particle frames and backups every 0.024 s are in `solution/rotor/`; open `vlm.pvd` and `vpm.pvd` in ParaView. `assets/rotor_flow.gif` animates the particle wake from rest with the thrust and power coefficients. Compare successive revolution windows, refine the panels, time step and wake cores, and compare developed loads and induction with the BEM reference.
-
-Short startup intervals do not describe a developed rotor wake; use complete averaging windows when comparing loading and induction.
-
-The blade model omits boundary layers, transition, stall and profile drag. The particle wake does not add these blade-section physics. See the [BEM formulation](https://wisdem.readthedocs.io/en/master/wisdem/ccblade/theory.html) for the reference model.
+To be filled from the run.

@@ -241,6 +241,8 @@ def run_case(
         numerics=vpm.Numerics(
             time_step_size=TIME_STEP_SIZE,
             viscous=viscous,
+            # GBD runs with the spectral-cusp LES on its lattice; the particle schemes have no closure
+            turbulence=vpm.TurbulenceConfig.spectral_cusp() if scheme == "gbd" else vpm.TurbulenceConfig.dns(),
             integrator=vpm.RK2(),
             induction=induction_config(scheme),
             max_n_particles=MAX_PARTICLES,

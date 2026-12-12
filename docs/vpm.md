@@ -6,7 +6,7 @@ The vortex-particle method (VPM) follows vorticity instead of velocity. Each par
 | --- | --- |
 | Building particle fields; the four diffusion schemes | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | Lifting surfaces, startup loads and wakes | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) |
-| Prescribed wing motion | [Heaving delta wings](../tutorials/vpm/03_heaving_wings/README.md) |
+| Prescribed wing motion | [Tandem heaving wings](../tutorials/vpm/03_heaving_wings/README.md) |
 | Rotating blades, wake refinement | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md), [quadcopter](../tutorials/vpm/05_quadcopter/README.md) |
 | Planar flow with one particle layer | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) |
 | LES against DNS; spectra and sub-grid dissipation | [Interacting vortex rings](../tutorials/vpm/06_vortex_ring_interactions/README.md) |
@@ -61,7 +61,7 @@ Check the fast methods against `DirectInduction` on a small case before trusting
 
 | `ViscousConfig` | Physical model | Tutorial |
 | --- | --- | --- |
-| `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [flat plate](../tutorials/vpm/02_flat_plate/README.md) |
+| `cs()` | Core spreading: $d\sigma^2/dt=4\nu_\mathrm{eff}$, exact heat spreading of a Gaussian. Cores grow, so long runs need regularization. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `rwm()` | Random walk: Brownian steps of variance $2\nu\Delta t$. Uniform viscosity; average an ensemble. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `dvh()` | Diffused vortex hydrodynamics: heat-kernel spreading onto a grid, then regeneration. Uniform viscosity. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md) |
 | `gbd()` | Grid-based diffusion: strengths diffuse on a grid with an explicit Laplacian, then regenerate as particles. Supports variable viscosity and the spectral-cusp LES. | [Lamb–Oseen](../tutorials/vpm/01_lamb_oseen_vortex/README.md), [coupled cases](coupling.md) |
@@ -86,7 +86,6 @@ Particles drift apart and stretch, so a long run gradually loses resolution. `St
 | Mechanism | Effect |
 | --- | --- |
 | `bounded_domain(bounds)` | Removes particles that leave a keep box; `outflow_fringe_depth` fades them out first (below). |
-| `selective_eddy_viscosity(coefficient)` | Adds $\nu_s=C\,h^2\max(\boldsymbol{\omega}\cdot\mathbf{S}\boldsymbol{\omega}/|\boldsymbol{\omega}|^2,0)$ (Winckelmans, 1995) where the strain stretches the vorticity. Off unless set (below). |
 | `pedrizzetti_relaxation(factor=..., interval_steps=...)` | Aligns strengths with the local vorticity. |
 | `conservative_filter(...)` | Regenerates the particles on a regular lattice at intervals, conserving total strength and impulse within energy and enstrophy loss limits. |
 | `filament_refinement` | Splits over-stretched particles along their vortex lines: `FilamentRefinementConfig.adaptive(interval_steps=...)`. |
@@ -100,8 +99,6 @@ $$
 $$
 
 with $s\in[0,1]$ the normalized depth and $A$ the number of e-folds (`outflow_fringe_attenuation`, 8 by default). Make a fringe at least two wake wavelengths deep, as in the [coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md).
-
-The selective eddy viscosity is off unless a coefficient is set; $C=0.5$ is the value of Winckelmans (1995). A vortex tube stretched at the rate $\sigma=\boldsymbol{\omega}\cdot\mathbf{S}\boldsymbol{\omega}/|\boldsymbol{\omega}|^2$ settles at the radius $r^2=4\nu/\sigma$. With $C=0.5$ the term holds such a tube above the particle spacing, where an under-resolved tube would otherwise collapse to one or two spacings and grow without bound, and it costs no extra induction evaluation.
 
 `ParticleStateLimits` checks every accepted step: finite values, a Lagrangian Courant limit, maximum strength, divergence, strength–vorticity misalignment and growth rates. `RunPlan(state_limit_action="stop")` ends a run cleanly at a crossed limit instead of raising an error.
 
@@ -166,7 +163,6 @@ from openonda import vpm
 
 h, a, nu = 0.2, 0.35, 0.01  # particle spacing [m], core radius [m], viscosity [m²/s]
 
-
 class GaussianColumn:
     """Vortex column of unit circulation along z, sampled on a cubic lattice."""
 
@@ -186,7 +182,6 @@ class GaussianColumn:
             kinematic_viscosity=np.full(n, nu),
             spacing=h,
         )
-
 
 case = vpm.VPMCase(
     name="gaussian_column",

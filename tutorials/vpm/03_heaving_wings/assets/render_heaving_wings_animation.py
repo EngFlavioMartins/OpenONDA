@@ -4,13 +4,13 @@ Each frame shows the particles and wing surfaces written at one output time,
 coloured by the wing that shed them and brightened by their vorticity. The
 inset traces the lift coefficient of each wing up to that time. By default the
 animation plays at half the physical speed. The result is
-``assets/delta_wing.gif``, shown at the top of the main README.
+``assets/heaving_wings.gif``, shown at the top of the main README.
 
-python -m assets.render_delta_wing_animation               the README banner GIF, 1280 x 460
-python -m assets.render_delta_wing_animation presentation  a 1920 x 1080 H.264 video for slides, in
+python -m assets.render_heaving_wings_animation             the README banner GIF, 1280 x 460
+python -m assets.render_heaving_wings_animation presentation  a 1920 x 1080 H.264 video for slides, in
                                                            docs/assets/presentation/, one frame per
                                                            saved state; its frames are kept in
-                                                           solution/delta_wing/presentation_frames/
+                                                           solution/<case>/presentation_frames/
 """
 
 from __future__ import annotations
@@ -36,10 +36,11 @@ from openonda.plotting import (
 )
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-SOLUTION_DIR = CASE_DIR / "solution" / "delta_wing"
-FORCES = CASE_DIR / "samples" / "delta_wing" / "vlm_surface_forces.csv"
-OUTPUT = CASE_DIR / "assets" / "delta_wing.gif"
-PRESENTATION = PRESENTATION_DIR / "delta_wing.mp4"
+CASE = "in_phase"  # the run to animate: single, in_phase or anti_phase
+SOLUTION_DIR = CASE_DIR / "solution" / CASE
+FORCES = CASE_DIR / "samples" / CASE / "vlm_surface_forces.csv"
+OUTPUT = CASE_DIR / "assets" / "heaving_wings.gif"
+PRESENTATION = PRESENTATION_DIR / "heaving_wings.mp4"
 PRESENTATION_FRAMES = SOLUTION_DIR / "presentation_frames"
 
 IMAGE_SIZE = (1280, 460)  # [px], the README banner
@@ -59,7 +60,7 @@ FORMATS = {
 VIDEO_FRAMES_PER_SECOND = 10  # video: saved states per second
 # Video: the particles as discs (openonda.plotting) in their wing's colour map, transparent below
 # DISC_CUT and opaque from DISC_OPAQUE, as fractions of the colour scale.
-DISC_RADIUS = 0.8 * 5.0 * 0.005  # [m], 0.8 of the particle spacing, U dt
+DISC_RADIUS = 0.8 * 0.02  # [m], 0.8 of the particle spacing
 DISC_CUT, DISC_OPAQUE = 0.25, 0.7
 
 GALLERY_STYLE = {
@@ -80,8 +81,8 @@ GALLERY_STYLE = {
     "ytick.right": False,
     "legend.frameon": False,
 }
-WING_COLOURS = {"front_wing": "#f39c1f", "rear_wing": "#9bd75a"}
-WING_COLORMAPS = tuple(  # by group id: the front wing sheds group 0, the rear wing group 1
+WING_COLOURS = {"fore_wing": "#f39c1f", "hind_wing": "#9bd75a"}
+WING_COLORMAPS = tuple(  # by group id: the fore wing sheds group 0, the hind wing group 1
     LinearSegmentedColormap.from_list(
         name, [to_rgb(colour) * np.array(0.45), colour, "#ffffff"], N=16
     )
@@ -103,8 +104,8 @@ def wing_loads() -> pd.DataFrame:
 
 
 def motion_period(data: pd.DataFrame) -> float:
-    """Heave period, measured from the sampled heave velocity of the front wing."""
-    front = data[data.surface == "front_wing"].sort_values("time")
+    """Heave period, measured from the sampled heave velocity of the fore wing."""
+    front = data[data.surface == "fore_wing"].sort_values("time")
     peaks, _ = find_peaks(front.translation_velocity_z)
     return float(np.median(np.diff(front.time.to_numpy()[peaks])))
 

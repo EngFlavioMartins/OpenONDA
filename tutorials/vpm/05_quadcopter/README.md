@@ -1,6 +1,6 @@
 # Quadcopter in climb
 
-Four counter-rotating, two-bladed rotors generate interacting wakes in axial climb. See [VLM blade/wake setup](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [core spreading](../../../docs/vpm.md#diffusion-and-les).
+Four counter-rotating, two-bladed rotors generate interacting wakes in axial climb. See [VLM blade/wake setup](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion and LES](../../../docs/vpm.md#diffusion-and-les).
 
 | Quantity | Value |
 | --- | --- |
@@ -15,7 +15,7 @@ The inputs are at the top of [setup.py](setup.py). Each rotor has radius $R=0.15
 
 The speed is 4000 rpm and axial climb speed is 5 m/s. Density is 1.225 kg/m³ and viscosity is $1.5\times10^{-5}$ m²/s. Blade chord Reynolds numbers are approximately 22,000–63,000. Rotation starts at operating speed, with the leading edges facing the rotational relative wind.
 
-The wake uses Gaussian particles, transposed fast-multipole (FMM) induction, core spreading and a selective eddy viscosity of coefficient 2. It damps the stretched, collapsing tubes of the merged wake; with weaker damping an earlier run's wake column clumped after about eight revolutions. Pedrizzetti relaxation, a factor of 0.1 per step with moment restoration, keeps the particle strengths aligned with the vorticity they induce; without it the strengths drifted out of alignment within three revolutions. Particles are not split: adaptive filament splitting multiplied the particles in the stretched starting vortex until they outgrew the particle capacity. Particles outside $x,y\in[-1,1]$ m and $z\in[-1,0.3]$ m are removed, about $6.7R$ below the rotors; enlarge this region before studying a longer retained wake.
+The wake uses Gaussian particles and transposed fast-multipole (FMM) induction. Viscous diffusion runs on a grid-based (GBD) lattice of spacing $h=10$ mm, about 15 cells per tip radius, with the spectral-cusp LES on the same lattice and a solenoidal projection that keeps the particle strengths consistent with the vorticity they induce. Particles live in $x,y\in[-0.6,0.6]$ m and $z\in[-1.6,0.25]$ m; the wake leaves through a 0.4 m outflow fringe on the lower face, about $9R$ below the rotors. The case needs a GPU.
 
 There are 72 steps per revolution (5° per step), with $\Delta t=2.083\times10^{-4}$ s. The run spans 20 revolutions, or 0.3 s. At a 3 m/s climb the four starting vortices lifted vorticity back into the rotor plane between the slipstreams, and the blades struck it; the 5 m/s climb carries it away. Wake planes and particle frames are written six times per revolution, flow integrals once per revolution and backups every two revolutions.
 

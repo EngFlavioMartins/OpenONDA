@@ -45,7 +45,7 @@ PRESENTATION_FRAMES = SOLUTION_DIR / "presentation_frames"
 IMAGE_SIZE = (800, 500)  # [px], as the other gallery animations
 RENDER_SCALE = 2  # GIF: render at twice the size, then downsample smoothly
 VIEW_DIRECTION = (-0.6, -1.0, 0.7)  # toward the camera, from upstream of the rotor
-OMEGA_MAX = 8.0  # [1/s], the tip vortices; the stronger root and blade vorticity saturates
+OMEGA_MAX = 150.0  # [1/s], about 7 U/R: the tip vortices; the stronger root and blade vorticity saturates
 # Each frame is a figure 5 in tall at height / 5 dpi; `text` scales the gallery font sizes for a
 # 1080p slide, whose scene is drawn at its own size. `stride` keeps every third particle output
 # in the GIF, which keeps it small, and every output in the video. `distance` is the camera
@@ -62,8 +62,8 @@ FORMATS = {
 VIDEO_FRAMES_PER_SECOND = 10  # video: saved states per second
 # Video: the particles as vorticity discs (openonda.plotting), transparent below DISC_CUT and
 # opaque from DISC_OPAQUE.
-DISC_RADIUS = 0.8 * (6.0 - 1.0) / 22  # [m], 0.8 of the particle spacing, blade span / 22 panels
-DISC_CUT, DISC_OPAQUE = 2.4, 6.4  # [1/s]
+DISC_RADIUS = 0.8 * 0.012  # [m], 0.8 of the particle spacing
+DISC_CUT, DISC_OPAQUE = 45.0, 120.0  # [1/s]
 
 # README gallery style: white DejaVu Serif text on black, a stepped blue vorticity scale
 GALLERY_STYLE = {

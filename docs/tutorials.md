@@ -42,8 +42,8 @@ When checking convergence, refine the spacing and the time step together. Result
 | --- | --- | --- |
 | [Lamb–Oseen vortices](../tutorials/vpm/01_lamb_oseen_vortex/README.md) | Viscous vortex, dipole and merger | Building particle fields; CS, RWM, DVH and GBD diffusion |
 | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | Inclined flat plate | Lifting surfaces, startup loads, wake shedding, moving frames |
-| [Heaving delta wings](../tutorials/vpm/03_heaving_wings/README.md) | Two heaving wings | Prescribed motion, wake–wing interaction |
-| [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | Wind turbine | Rotating blades, power and thrust, filament splitting |
+| [Tandem heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | Two heaving and pitching wings of aspect ratio 4, $St=0.4$ | Prescribed motion, wake–wing interaction, phase between the wings |
+| [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$ | Rotating blades, power, thrust and wake traverses against measurements and the coupled rotor |
 | [Quadcopter](../tutorials/vpm/05_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
 | [Interacting vortex rings](../tutorials/vpm/06_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with the spectral-cusp LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
 
@@ -58,7 +58,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Tandem cylinders](../tutorials/coupled_fvm_vpm/05_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, three-dimensional | Two FVM domains sharing one particle wake, optionally one of them heaving |
 | [Wind turbine](../tutorials/coupled_fvm_vpm/06_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$, $Re_c\approx10^5$ at the tip | One FVM box turning with three meshed blades, blade surfaces lofted from a published planform and airfoil, power, thrust and wake traverses against wind-tunnel measurements |
 
-Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04, 05 and 07 are compared with published simulations and the wind turbine, case 06, with wind-tunnel measurements, each listed in its `assets/published_values.csv`.
+Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 and 05 are compared with published simulations and the wind turbine, case 06, with wind-tunnel measurements, each listed in its `assets/published_values.csv`.
 
 ## Variants
 
