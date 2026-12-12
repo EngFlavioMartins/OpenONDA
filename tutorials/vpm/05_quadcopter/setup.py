@@ -10,11 +10,12 @@ To change the stretching formulation, set the induction's `stretching_scheme` to
 "direct", "mixed" or "transposed".
 
 Usage:
-    python setup.py
+    python setup.py [--end-time SECONDS]
 """
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -59,7 +60,7 @@ WAKE_PLANES = (("sampled_zplane", -0.35), ("sampled_zplane_deep", -0.70))
 TUTORIAL_DIR = Path(__file__).resolve().parent
 
 
-def run() -> None:
+def run(end_time: float = END_TIME) -> None:
     counterclockwise_file = TUTORIAL_DIR / "assets" / "blade_ccw.json"
     clockwise_file = TUTORIAL_DIR / "assets" / "blade_cw.json"
     blade_parameters = {
@@ -139,7 +140,7 @@ def run() -> None:
             domain_bounds=DOMAIN,
             max_n_particles=PARTICLE_LIMIT,
         ),
-        run=vpm.RunPlan(end_time=END_TIME, state_limit_action="stop"),
+        run=vpm.RunPlan(end_time=end_time, state_limit_action="stop"),
         output=vpm.Output(schedule=vpm.EverySteps(sample_steps)),
         samplers=vpm.Samplers(
             samples=(
@@ -163,4 +164,6 @@ def run() -> None:
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--end-time", type=float, default=END_TIME, help="[s] stop earlier, e.g. for a test")
+    run(parser.parse_args().end_time)
