@@ -496,6 +496,7 @@ def adjust_boundary_flux_for_continuity(
     n_interior: int,
     n_faces: int,
     mesh_face_flux: np.ndarray | None = None,
+    deforming_face_area: np.ndarray | None = None,
 ) -> np.ndarray:
     """Rescale adjustable outflow boundary fluxes so the net is zero.
 
@@ -519,6 +520,14 @@ def adjust_boundary_flux_for_continuity(
     the moving faces, ``volumetric_face_flux - mesh_face_flux``; a rigid mesh
     sweeps no net volume through its closed boundary.
 
+    A deforming mesh does sweep a net volume, the rate of change of the body
+    volume, so with ``deforming`` the balance is that of the absolute flux,
+    ``∮ volumetric_face_flux·dS = 0``. Without enough floating outflow, the
+    remaining imbalance then goes to the mixed-velocity faces of a coupling
+    patch as one uniform normal velocity: the particle data of the patch are
+    balanced against the body volume rate only at the ends of a coupling
+    interval.
+
     ``volumetric_face_flux`` is mutated in place.
     """
     floating = (
@@ -531,19 +540,28 @@ def adjust_boundary_flux_for_continuity(
     net_local = 0.0
     outflow_local = 0.0
     adjustable_slices: list[tuple[int, int, np.ndarray]] = []
+    mixed_slices: list[tuple[int, int]] = []
+    mixed_area_local = 0.0
+    face_area = deforming_face_area
+    deforming = face_area is not None
     for boundary in boundaries:
         start = int(boundary["start_face"])
         nf = int(boundary["n_faces"])
         if nf == 0:
             continue
         patch_flux = volumetric_face_flux[start : start + nf]
+        if deforming:
+            net_patch_flux = patch_flux
         if mesh_face_flux is not None:
             patch_flux = patch_flux - mesh_face_flux[start : start + nf]
         # Cyclic faces pair internally and never carry net domain flux.
         if np.any(boundary_neighbour_cell[start : start + nf] >= 0):
             continue
-        net_local += float(np.sum(patch_flux))
+        net_local += float(np.sum(net_patch_flux if deforming else patch_flux))
         strategy = boundary_strategy(boundary.get("velocity_type"), "velocity")
+        if deforming and strategy == BoundaryStrategy.MIXED_VELOCITY:
+            mixed_slices.append((start, nf))
+            mixed_area_local += float(np.sum(face_area[start : start + nf]))
         if strategy in floating:
             # Scale exactly the faces the pressure matrix treats as
             # adjustable: the assembly's own classification when present.
@@ -556,8 +574,16 @@ def adjust_boundary_flux_for_continuity(
     if parallel is not None and parallel.is_partitioned:
         net = float(parallel.global_sum(net_local))
         outflow_total = float(parallel.global_sum(outflow_local))
+        mixed_area = float(parallel.global_sum(mixed_area_local)) if deforming else 0.0
     else:
-        net, outflow_total = net_local, outflow_local
+        net, outflow_total, mixed_area = net_local, outflow_local, mixed_area_local
+
+    if deforming and outflow_total <= abs(net) and mixed_area > 0.0:
+        for start, nf in mixed_slices:
+            volumetric_face_flux[start : start + nf] -= (
+                net / mixed_area * face_area[start : start + nf]
+            )
+        return volumetric_face_flux
 
     # Already balanced (relative test, dimensionless): nothing to do.
     if abs(net) <= 1e-11 * outflow_total:
@@ -1029,7 +1055,13 @@ def assemble_pressure_correction_equation_rhie_chow(
         )
     if pressure_requires_constraint:
         adjust_boundary_flux_for_continuity(
-            flux_vf, boundaries, mesh_data, n_interior, n_faces, mesh_face_flux=mesh_face_flux
+            flux_vf,
+            boundaries,
+            mesh_data,
+            n_interior,
+            n_faces,
+            mesh_face_flux=mesh_face_flux,
+            deforming_face_area=geo_data["face_area"] if "_cell_volume_old" in geo_data else None,
         )
 
     # 4. Assemble Matrix and RHS

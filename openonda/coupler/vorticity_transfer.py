@@ -972,6 +972,9 @@ class VorticityTransfer:
         self._solid_bodies: tuple = ()
         self.solid_boundary: SolidBoundary | None = None
         self._lattice_anchor: np.ndarray | None = None
+        # Velocity of the solid in body axes at body points, m/s, for deforming
+        # walls; ``None`` for a solid at rest in body coordinates.
+        self.solid_velocity: Callable[[np.ndarray], np.ndarray] | None = None
         self._transfer_lattice: TransferLattice | None = None
         self._face_cells: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._fvm_transfer_cell_mask: np.ndarray | None = None
@@ -1186,7 +1189,7 @@ class VorticityTransfer:
             wall_triangles = frame.to_body(frame.to_frame(wall_triangles))
         self._wall_triangles = wall_triangles
 
-    def build(self, fvm: FVMSolver, lattice_anchor: np.ndarray | None) -> None:
+    def build(self, fvm: FVMSolver, lattice_anchor: np.ndarray | None, *, log: bool = True) -> None:
         """Build the transfer lattice, the interpolation stencils and the solid masks.
 
         Parameters
@@ -1198,6 +1201,9 @@ class VorticityTransfer:
             :meth:`natural_lattice_anchor`, or one shifted by whole particle
             spacings or less to the phase shared by several domains. ``None``
             on a rank without the gathered cells.
+        log : bool, default=True
+            Whether to log the replacement region; a deforming mesh rebuilds
+            it every interval without.
 
         Raises
         ------
@@ -1238,9 +1244,11 @@ class VorticityTransfer:
             if (
                 self.solid_boundary is not None
                 and self._frame is not None
-                and self._frame.moves
+                and (self._frame.moves or getattr(fvm.mesh_motion, "deformation", None) is not None)
                 and self._vpm_lattice is not None
             ):
+                # Deforming walls: the particle solver holds the walls of the
+                # last transfer, the transfer those of the accepted mesh.
                 self._wall_scatter_correction = self._body_wall_scatter_correction()
             if lattice_anchor is None:
                 raise RuntimeError("the transfer lattice of the gathered cells needs an anchor")
@@ -1398,6 +1406,8 @@ class VorticityTransfer:
                         ),
                     )
                 )
+            if not log:
+                return
             logger.info(
                 format_coupler_log(
                     "replacement region",
@@ -1494,6 +1504,7 @@ class VorticityTransfer:
                 )
                 fluid = wall_weight > 0.0
                 stencil = self._velocity_interpolator.prepare(query[fluid])
+                solid = wall_weight < 1.0
                 stencils.append(
                     (
                         user[: len(positions)],
@@ -1502,21 +1513,31 @@ class VorticityTransfer:
                         wall_weight[fluid],
                         reflected,
                         stencil,
+                        (solid, query[solid], 1.0 - wall_weight[solid]),
                     )
                 )
             self._target_stencils = stencils
 
         def fvm_target_at_node(points: np.ndarray) -> np.ndarray:
             # Stokes integral of n x u on the six face midpoints of each lattice cube.
-            # The velocity is zero in the solid.
+            # The velocity is zero in a solid at rest in body coordinates, and
+            # that of the deformation in a deforming solid.
             strength = np.zeros((np.count_nonzero(needed), 3), dtype=np.float64)
-            for axis, (upper_face, lower_face, fluid, weight, reflected, stencil) in enumerate(
-                self._target_stencils
-            ):
+            for axis, (
+                upper_face,
+                lower_face,
+                fluid,
+                weight,
+                reflected,
+                stencil,
+                (solid, solid_query, solid_weight),
+            ) in enumerate(self._target_stencils):
                 velocity = np.zeros((len(fluid), 3), dtype=np.float64)
                 velocity[fluid] = (
                     stencil.sample(fvm_velocity, fvm_velocity_gradient) * weight[:, None]
                 )
+                if self.solid_velocity is not None and len(solid_query):
+                    velocity[solid] += solid_weight[:, None] * self.solid_velocity(solid_query)
                 velocity[reflected, 2] *= -1.0
                 normal = np.zeros(3)
                 normal[axis] = 1.0

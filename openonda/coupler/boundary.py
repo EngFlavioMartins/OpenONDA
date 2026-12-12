@@ -219,6 +219,8 @@ def evaluate_vpm_velocity(
     particle_spacing: float,
     evaluated_velocity: np.ndarray | None = None,
     bounds_face_centre: np.ndarray | None = None,
+    target_flux: float = 0.0,
+    source_velocity: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict[str, float]]:
     """Evaluate the particle velocity on the outer FVM boundary and correct its net flux.
 
@@ -227,7 +229,11 @@ def evaluate_vpm_velocity(
     velocities in m/s, normals are unit vectors and areas are in m². The returned
     face velocity has shape ``(N, 3)``. ``bounds_face_centre`` locates the faces
     on ``fvm_domain_bounds`` in their body coordinates; it defaults to
-    ``face_centre``.
+    ``face_centre``. ``target_flux``, in m³/s, is the net outflow the boundary
+    must carry, the rate of change of the volume of deforming bodies; the
+    particles see no such source, so only their own net flux is tested;
+    ``source_velocity``, shape ``(N, 3)``, adds the source flow that carries it,
+    and the uniform correction takes what remains.
     """
     normal = np.asarray(face_normal, dtype=np.float64).reshape(-1, 3)
     areas = np.asarray(face_area, dtype=np.float64).reshape(-1)
@@ -272,7 +278,12 @@ def evaluate_vpm_velocity(
                     f"tolerance={tolerance:.3e}. The flux correction would hide an error "
                     "of the particle velocity."
                 )
-            correction = raw_flux / total_area
+            source_flux = 0.0
+            if source_velocity is not None:
+                source = np.asarray(source_velocity, dtype=np.float64).reshape(-1, 3)
+                velocity = velocity + source
+                source_flux = float(np.dot(np.einsum("ij,ij->i", source, normal), areas))
+            correction = (raw_flux + source_flux - target_flux) / total_area
             velocity = velocity - correction * normal
         corrected_flux = float(np.dot(np.einsum("ij,ij->i", velocity, normal), areas))
         logger.info(
@@ -283,7 +294,7 @@ def evaluate_vpm_velocity(
                 ("relative to boundary velocity scale", f"{raw_relative:.3e}"),
                 ("acceptance limit", f"{tolerance:.3e}"),
                 ("correction, normal velocity", f"{correction:.3e}", "m/s"),
-                ("residual flux", f"{corrected_flux:.3e}", "m^3/s"),
+                ("residual flux", f"{corrected_flux - target_flux:.3e}", "m^3/s"),
             )
         )
 
@@ -298,7 +309,7 @@ def evaluate_vpm_velocity(
         "raw_relative": raw_relative,
         "acceptance_limit": tolerance,
         "applied_correction": abs(correction),
-        "corrected_mismatch": abs(corrected_flux),
+        "corrected_mismatch": abs(corrected_flux - target_flux),
     }
     return velocity, diagnostics
 
@@ -372,6 +383,10 @@ def evaluate_vpm_boundary(
                     particle_spacing=coupler.vpm_particle_spacing,
                     evaluated_velocity=vpm_boundary_condition_velocity,
                     bounds_face_centre=getattr(coupler, "face_centre_body", None),
+                    target_flux=coupler.outer_flux_target(coupler.vpm_solver.time),
+                    source_velocity=coupler.outer_source_velocity(
+                        face_centre, coupler.vpm_solver.time
+                    ),
                 )
             )
             # The FVM takes inertial-frame velocities on its moving mesh.
@@ -577,6 +592,8 @@ def update_boundary_history_after_replacement(
                 particle_spacing=coupler.vpm_particle_spacing,
                 evaluated_velocity=corrected_boundary,
                 bounds_face_centre=getattr(coupler, "face_centre_body", None),
+                target_flux=coupler.outer_flux_target(coupler.vpm_solver.time),
+                source_velocity=coupler.outer_source_velocity(face_centre, coupler.vpm_solver.time),
             )
         )
         corrected_boundary = coupler.inertial_boundary_velocity(corrected_boundary)

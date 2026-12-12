@@ -689,6 +689,12 @@ class CoupledSolver:
             if phase is not None and len(self.domains) > 1:
                 anchor = phase + np.round((anchor - phase) / spacing) * spacing
             domain.vorticity_transfer.build(domain.fvm_solver, anchor)
+            domain._transfer_geometry_time = domain.fvm_solver.time
+            domain._setup_wall_revisions = tuple(
+                body.revision for body in domain.vorticity_transfer._solid_bodies
+            )
+            domain.check_rigid_outer_boundary()
+            domain.attach_solid_velocity()
         if len(self.domains) > 1:
             with collective_phase(self._comm, "remeshing regions of the FVM domains"):
                 if self._is_root:
@@ -736,7 +742,7 @@ class CoupledSolver:
         """Give the VPM the FVM wall geometry, the strain-excluded regions and the lattice phase."""
         vpm = self.vpm_solver
         with_walls = [domain for domain in self.domains if domain.vorticity_transfer.solid_boundary]
-        if any(domain.frame.moves for domain in with_walls):
+        if any(domain.frame.moves or domain.deforming for domain in with_walls):
             self._place_vpm_walls(None, self.time)
         elif with_walls:
             from .geometry import SolidBoundary
@@ -817,7 +823,8 @@ class CoupledSolver:
             boundary = domain.vorticity_transfer.solid_boundary
             if boundary is None:
                 continue
-            if domain.frame.moves:
+            if domain.frame.moves or domain.deforming:
+                # Deforming walls are those of the last transfer, at the interval start.
                 pose = domain._interval_pose if interval else domain.frame.pose_after(np.array([]))
                 boundary = PlacedSolidBoundary(boundary, domain.frame, pose, time)
             placed.append(boundary)
@@ -839,7 +846,8 @@ class CoupledSolver:
         current poses otherwise; ``time`` labels the geometry revision.
         """
         if any(
-            domain.frame.moves and domain.vorticity_transfer.solid_boundary is not None
+            (domain.frame.moves or domain.deforming)
+            and domain.vorticity_transfer.solid_boundary is not None
             for domain in self.domains
         ):
             self._place_vpm_walls(interval, time)
@@ -1100,6 +1108,18 @@ class CoupledSolver:
         """
         if self._started:
             return
+        stale = [
+            domain
+            for domain in self.domains
+            if domain.deforming and domain._transfer_geometry_time != domain.fvm_solver.time
+        ]
+        for domain in stale:
+            # A continued run starts from the deformed walls of its backup.
+            domain.refresh_deforming_geometry()
+        if stale:
+            with collective_phase(self._comm, "deformed walls of a continued run"):
+                if self._is_root:
+                    self._place_vpm_walls(None, self.time)
         for domain in self.domains:
             domain.fvm_solver.apply_velocity_boundaries(domain.fvm_solver.time)
         with collective_phase(self._comm, "initial freestream"):

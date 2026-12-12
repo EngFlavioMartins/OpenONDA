@@ -59,6 +59,7 @@ def _rotate_tensors_to_body(tensors: np.ndarray, rotation: np.ndarray) -> np.nda
     left = np.ascontiguousarray(left.transpose(0, 2, 1))
     return (left.reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
 
+
 class CoupledDomain:
     """One FVM domain of a coupled run: its solver, frame, transfer and boundary data.
 
@@ -137,6 +138,8 @@ class CoupledDomain:
         self._last_transfer_result = None
         self._step_transfer_stats: dict[str, float | int] | None = None
         self._interval_pose = None
+        # FVM time of the mesh the transfer geometry was built from.
+        self._transfer_geometry_time: float | None = None
         # Wall time in s of this domain's phases in the current coupling interval.
         self._interval_seconds = dict.fromkeys(INTERVAL_PHASES, 0.0)
         self.fvm_time_step_size = float(fvm_case.numerics.time_step_size)
@@ -218,6 +221,84 @@ class CoupledDomain:
         """Convert a particle velocity, with the particle freestream, to the inertial frame."""
         return self.coupler.inertial_boundary_velocity(velocity)
 
+    # Deforming walls
+
+    @property
+    def deforming(self) -> bool:
+        """Whether the walls of this domain's mesh deform."""
+        return getattr(self.fvm_solver.mesh_motion, "deformation", None) is not None
+
+    def outer_flux_target(self, time: float) -> float:
+        """Net outflow in m³/s that the outer boundary carries at ``time``.
+
+        It is the rate of change of the body volume of deforming walls, zero
+        otherwise.
+        """
+        if not self.deforming:
+            return 0.0
+        return -self.fvm_solver.mesh_motion.wall_volume_rate(time)
+
+    def outer_source_velocity(self, face_centre: np.ndarray, time: float) -> np.ndarray | None:
+        """Velocity in m/s that the deforming solid induces at frame points; ``None`` without.
+
+        The particles carry the vorticity of the fluid only. A deforming body
+        adds the source flow of its volume change and the flow of the
+        vorticity of its own motion, the curl of the deformation velocity,
+        which the particles inside the walls cannot hold. Far from the body
+        they are those of a source of strength ``dV/dt`` and a vortex element
+        of the solid vorticity at the body centre: line elements between the
+        slip planes of a particle slab, point elements otherwise.
+        """
+        if not self.deforming:
+            return None
+        motion = self.fvm_solver.mesh_motion
+        rate = -motion.wall_volume_rate(time)
+        vorticity = motion.solid_vorticity(time)[np.newaxis]
+        centre = motion.wall_centroid(time)[np.newaxis]
+        if self.frame.moves:
+            centre = self.frame.from_body(centre, self._interval_pose)
+            vorticity = self.frame.vectors_from_body(vorticity, self._interval_pose)
+        offset = np.asarray(face_centre, dtype=np.float64).reshape(-1, 3) - centre
+        if self.vorticity_transfer._slip_z is not None:
+            # Line elements per unit span of the walls.
+            span = motion.wall_span()
+            offset[:, 2] = 0.0
+            squared = np.einsum("ij,ij->i", offset, offset)[:, np.newaxis]
+            circulation = np.array([0.0, 0.0, vorticity[0, 2]])
+            return (rate * offset + np.cross(circulation, offset)) / (2.0 * np.pi * span * squared)
+        distance = np.linalg.norm(offset, axis=1)[:, np.newaxis]
+        return (rate * offset + np.cross(vorticity, offset)) / (4.0 * np.pi * distance**3)
+
+    def check_rigid_outer_boundary(self) -> None:
+        """Stop a run whose deformation reaches the outer boundary (collective)."""
+        if not self.deforming:
+            return
+        patch = self.config.outer_boundary_patch
+        weight = self.fvm_solver.mesh_motion.maximum_patch_weight(patch)
+        if weight > 0.0:
+            raise ValueError(
+                f"The deformation of {self.name!r} moves the coupling patch {patch!r} "
+                f"(blending weight {weight:.3g}); reduce rigid_distance + blend_distance "
+                "below the distance from the walls to the outer boundary"
+            )
+
+    def attach_solid_velocity(self) -> None:
+        """Give the transfer the velocity of the deforming solid at the accepted time."""
+        if not self.deforming:
+            return
+        motion = self.fvm_solver.mesh_motion
+        fvm = self.fvm_solver
+        self.vorticity_transfer.solid_velocity = lambda points: motion.solid_velocity(
+            points, fvm.time
+        )
+
+    def refresh_deforming_geometry(self) -> None:
+        """Read the deformed cells and walls and rebuild the transfer on its lattice (collective)."""
+        transfer = self.vorticity_transfer
+        transfer.read_mesh(self.fvm_solver)
+        transfer.build(self.fvm_solver, transfer._lattice_anchor, log=False)
+        self._transfer_geometry_time = self.fvm_solver.time
+
     # Geometry of the outer boundary
 
     def read_outer_boundary(self) -> None:
@@ -269,6 +350,9 @@ class CoupledDomain:
     def transfer_vorticity_to_vpm(self):
         """Replace the particles of this domain's remeshing region by its FVM vorticity."""
         started = time.perf_counter()
+        if self.deforming and self._transfer_geometry_time != self.fvm_solver.time:
+            # The walls and cells moved since the transfer geometry was built.
+            self.refresh_deforming_geometry()
         velocity = self._gather_velocity_field()
         gradient = self._gather_velocity_gradient_field()
         frame = self.frame

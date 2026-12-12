@@ -91,7 +91,12 @@ def restart_configuration(coupler) -> dict:
     for domain in coupler.domains:
         settings = dict(domain.config.to_dict())
         transfer = domain.vorticity_transfer
-        revisions = [body.revision for body in transfer._solid_bodies]
+        # Deforming walls change every interval; their set-up walls identify them.
+        revisions = (
+            list(domain._setup_wall_revisions)
+            if domain.deforming
+            else [body.revision for body in transfer._solid_bodies]
+        )
         if any(revision is None for revision in revisions):
             raise RuntimeError("Solid bodies need stable geometry revisions for coupled restart")
         if revisions:
@@ -335,7 +340,8 @@ def load_coupled_backup(
     listed. Paths starting with ``vpm.`` are passed to the VPM backup reader
     without the prefix; the others name coupling settings. The FVM domains are
     restored first: the walls and strain-excluded regions of the meshes that
-    move in the particle frame then take their restored poses before the
+    move in the particle frame, and deforming walls, then take their restored
+    poses and shapes before the
     particles are restored and checked against them. Collective under MPI.
     """
     comm = coupler._comm
@@ -373,6 +379,9 @@ def load_coupled_backup(
     for domain in coupler.domains:
         entry = info["domains"][domain.name]
         domain.fvm_solver.load_backup(path / info["files"][entry["fvm"]])
+        if domain.deforming:
+            # Deforming walls take their restored shape before the particles are checked.
+            domain.refresh_deforming_geometry()
     step = int(info["step"])
     coupling_time = float(info["time"])
     with collective_phase(comm, "VPM restore"):

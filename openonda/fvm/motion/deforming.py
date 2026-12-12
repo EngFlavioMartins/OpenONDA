@@ -329,6 +329,18 @@ class DeformingMeshMotion(RigidMeshMotion):
             wall_reference = np.concatenate(parallel.comm.allgather(wall_reference))
         if not len(wall_reference):
             raise ValueError(f"MeshDeformation patches {self.deformation.patches} have no faces")
+        # The deforming walls as fan triangles in body coordinates, on every
+        # rank: their velocity flux is the rate of change of the body volume.
+        triangles = [np.zeros((0, 3), dtype=np.int64)]
+        for face in wall_faces:
+            nodes = self._faces[face, : self._counts[face]]
+            triangles.append(
+                np.column_stack((np.full(len(nodes) - 2, nodes[0]), nodes[1:-1], nodes[2:]))
+            )
+        wall_triangles = reference[np.concatenate(triangles)]
+        if parallel.is_partitioned:
+            wall_triangles = np.concatenate(parallel.comm.allgather(wall_triangles))
+        self._wall_triangles = wall_triangles.reshape(-1, 3, 3)
         tree = cKDTree(wall_reference)
         distance, _ = tree.query(reference, distance_upper_bound=self.deformation.outer_distance)
         weight = self.deformation.weight(np.where(np.isfinite(distance), distance, np.inf))
@@ -388,6 +400,93 @@ class DeformingMeshMotion(RigidMeshMotion):
     def points_at(self, time: float, pose: RigidPose) -> np.ndarray:
         """Return the mesh points at ``time`` for the rigid ``pose`` in m."""
         return pose.apply(self.deformed_reference(time))
+
+    def wall_volume_rate(self, time: float) -> float:
+        """Velocity flux through the deforming walls at ``time``, in m³/s.
+
+        The wall normals point out of the fluid, so this is minus the rate of
+        change of the body volume; the closed outer boundary of an
+        incompressible flow carries the same net outflow with the opposite
+        sign. The rigid motion sweeps no net volume. Every rank holds all
+        wall triangles; the call is local.
+        """
+        corners = self._wall_triangles.reshape(-1, 3)
+        if not len(corners):
+            return 0.0
+        kinematics = self.deformation.kinematics
+        points = (corners + kinematics.displacement(corners, time)).reshape(-1, 3, 3)
+        velocity = kinematics.velocity(corners, time).reshape(-1, 3, 3)
+        area = 0.5 * np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+        return float(np.einsum("ij,ij->", velocity.mean(axis=1), area))
+
+    def solid_vorticity(self, time: float) -> np.ndarray:
+        """Integral of the curl of the deformation velocity over the solid, body axes, m³/s.
+
+        It is the surface integral of ``n x v`` over the deforming walls, with
+        ``n`` out of the solid; the walls of a body that spans cyclic or slip
+        planes give the vorticity of that span.
+        """
+        corners = self._wall_triangles.reshape(-1, 3)
+        if not len(corners):
+            return np.zeros(3)
+        kinematics = self.deformation.kinematics
+        points = (corners + kinematics.displacement(corners, time)).reshape(-1, 3, 3)
+        velocity = kinematics.velocity(corners, time).reshape(-1, 3, 3)
+        area = 0.5 * np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+        # The face area vectors point out of the fluid, into the solid.
+        return -np.cross(area, velocity.mean(axis=1)).sum(axis=0)
+
+    def wall_span(self) -> float:
+        """Extent of the deforming walls along z in m."""
+        corners = self._wall_triangles.reshape(-1, 3)
+        return float(np.ptp(corners[:, 2])) if len(corners) else 0.0
+
+    def wall_centroid(self, time: float) -> np.ndarray:
+        """Area-weighted centre of the deformed deforming walls in body coordinates, m."""
+        corners = self._wall_triangles.reshape(-1, 3)
+        points = (corners + self.deformation.kinematics.displacement(corners, time)).reshape(
+            -1, 3, 3
+        )
+        area = 0.5 * np.linalg.norm(
+            np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]), axis=1
+        )
+        return (points.mean(axis=1) * area[:, np.newaxis]).sum(axis=0) / max(
+            float(area.sum()), np.finfo(float).tiny
+        )
+
+    def solid_velocity(self, points: np.ndarray, time: float) -> np.ndarray:
+        """Deformation velocity, in body axes and m/s, of body points inside the deformed solid.
+
+        The solid moves with the deformation itself, unblended. ``points``
+        are deformed body coordinates, shape ``(n, 3)``; their undeformed
+        positions follow from a few fixed-point steps ``X = x - d(X, t)``.
+        """
+        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        kinematics = self.deformation.kinematics
+        reference = points.copy()
+        for _ in range(4):
+            reference = points - kinematics.displacement(reference, time)
+        return kinematics.velocity(reference, time)
+
+    def maximum_patch_weight(self, patch: str) -> float:
+        """Largest blending weight of the points of ``patch`` over all ranks (collective).
+
+        A coupling patch must stay rigid: its weight must be zero.
+        """
+        weight = np.zeros(len(self._reference["vertex_position"]))
+        weight[self._moving_points] = self._weight
+        largest = 0.0
+        for boundary in self._boundaries:
+            if boundary["name"] != patch:
+                continue
+            start = int(boundary["start_face"])
+            for face in range(start, start + int(boundary["n_faces"])):
+                nodes = self._faces[face, : self._counts[face]]
+                largest = max(largest, float(weight[nodes].max(initial=0.0)))
+        parallel = self._solver.parallel
+        if parallel.is_partitioned:
+            largest = max(parallel.comm.allgather(largest))
+        return largest
 
     def _point_deformation_velocity(self, time: float) -> np.ndarray:
         """Deformation velocity of every point in body axes, before the rotation, in m/s."""

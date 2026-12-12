@@ -96,6 +96,14 @@ An elastically mounted body (`fvm.ElasticMount`) moves with the fluid force, so 
 
 A planar coupled flow, one particle layer between slip planes normal to z, accepts rotations about z only.
 
+### Deforming walls
+
+A body whose walls deform, a swimming fish or a flapping membrane, takes an `fvm.MeshMotion` with a `deformation` ([deforming walls](fvm.md#deforming-walls)); the rigid motion of the same `MeshMotion` moves its domain as above. The deformation must die out before the coupling patch: a run whose blending weight is nonzero on `outer_boundary_patch` stops at set-up, so keep `rigid_distance + blend_distance` below the distance from the walls to the outer FVM boundary.
+
+The transfer region and lattice stay fixed in body coordinates. After each FVM interval the coupler reads the deformed cells and walls again and rebuilds the stencils, the solid masks and the walls of the transfer on the same lattice; the particles see the walls of the last transfer during the next interval. In the cut lattice cubes the velocity inside the solid is the deformation velocity, so the deforming wall carries no slip sheet. The particles hold only the vorticity of the fluid, and a deforming body adds two flows they cannot carry: the source flow of its volume change and the flow of the vorticity of its own motion, the curl of the deformation velocity inside the walls. On the outer FVM boundary the coupler adds both as a source of strength $\dot V$ and a vortex element of the solid vorticity $\int_S \mathbf{n}\times\mathbf{v}\,dA$ at the centre of the walls (line elements between slip planes), and balances the boundary flux to $\dot V$ instead of zero. The FVM balances its own absolute boundary flux at every step, the mismatch between the interval ends going to the coupling patch as one uniform normal velocity. On a cylinder whose wall carries a travelling wave of 0.05 D amplitude, the two flows took the largest boundary mismatch from 2 % to 0.5 % of the free stream; a cylinder pulsating by 3 % of its radius ran at 0.5 %, against 0.25 % for the rigid cylinder.
+
+A restart restores the deformed walls before the particles are checked against them, and continues bit for bit.
+
 ## Configuration
 
 An `fvm.FVMCase` (mesh, boundaries, inner-flow output) and a `vpm.VPMCase` (particle wake and its output) in the same directory define the flow; `coupler.CouplerConfig` defines the vorticity transfer, the coupling iterations and the coupled backups. `CouplerConfig.freestream` may ramp the free-stream velocity with a `coupler.VelocityRamp`. The FVM case selects its CFL target and maximum step; the VPM case sets the maximum coupling interval. With the recommended interface defaults, the cube case uses:
