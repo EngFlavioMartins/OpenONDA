@@ -19,6 +19,18 @@ class _MissingConfigurationValue(Enum):
 
 MISSING_CONFIGURATION_VALUE = _MissingConfigurationValue.MISSING
 
+# Settings of the particle eddy-viscosity LES (Smagorinsky, sigma). Backups written
+# before 13 Dec 2026 hold them for every turbulence model, where they had no effect
+# unless the model was a particle LES.
+_PARTICLE_LES_KEYS = (
+    "smagorinsky_coefficient",
+    "filter_width",
+    "sigma_coefficient",
+    "consistency_angle",
+    "subgrid_transport",
+)
+_PARTICLE_LES_MODELS = frozenset({"smagorinsky", "sigma"})
+
 _PATH = re.compile(r"[A-Za-z_][A-Za-z_0-9]*(?:\[\d+\])*(?:\.[A-Za-z_][A-Za-z_0-9]*(?:\[\d+\])*)*\Z")
 _PART = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)|\[(\d+)\]")
 
@@ -55,6 +67,11 @@ def restart_configuration_values(configuration: dict[str, Any]) -> dict[str, Any
     """Return the physical configuration, leaving validated input untouched."""
     result = deepcopy(configuration)
     result.pop("compute_device", None)
+    turbulence = result.get("turbulence")
+    if isinstance(turbulence, dict) and turbulence.get("model") not in _PARTICLE_LES_MODELS:
+        # Without a particle LES these settings never acted on the particles.
+        for name in _PARTICLE_LES_KEYS:
+            turbulence.pop(name, None)
     viscous = result.get("viscous")
     if isinstance(viscous, dict) and viscous.get("gbd_solenoidal_projection") is False:
         # Backups written before the option existed hold no key; without the projection
