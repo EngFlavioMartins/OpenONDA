@@ -718,3 +718,22 @@ SetActiveSource(fvmpvd)
 ## Please refer to the documentation of paraview.simple
 ## https://www.paraview.org/paraview-docs/nightly/python/
 ##--------------------------------------------
+
+
+# ----------------------------------------------------------------
+# Force history beside the flow (tutorials/paraview_case.py)
+# ----------------------------------------------------------------
+import sys  # noqa: E402
+
+sys.path.insert(0, str(CASE_DIR.parents[1]))
+from paraview_case import Chart, Series, add_charts  # noqa: E402
+
+add_charts(
+    layout1,
+    [
+        Chart("Drag", "Drag coefficient, C_D", [Series("C_D", "forces_history.csv", "drag_coefficient", match=("cube",))]),
+        Chart("Lift", "Lift coefficient, C_L", [Series("C_L", "forces_history.csv", "lift_coefficient", match=("cube",))]),
+    ],
+    CASE_DIR / "samples",
+)
+SetActiveView(renderView1)
