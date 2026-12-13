@@ -1395,6 +1395,107 @@ def _segment_meets_box(
 
 
 @njit(cache=True, fastmath=False)
+def _containing_leaf(
+    point: np.ndarray,
+    root_lower: np.ndarray,
+    finest: float,
+    max_level: int,
+    level_codes: np.ndarray,
+    level_ids: np.ndarray,
+    level_starts: np.ndarray,
+) -> int:
+    """Return the leaf that contains ``point``, or -1 outside the octree."""
+    limit = 1 << max_level
+    cell = np.empty(3, dtype=np.int64)
+    for axis in range(3):
+        cell[axis] = min(
+            max(np.int64(np.floor((point[axis] - root_lower[axis]) / finest)), 0), limit - 1
+        )
+    containing = -1
+    for level in range(max_level, -1, -1):
+        width = 1 << (max_level - level)
+        containing = _level_leaf(
+            level_codes,
+            level_ids,
+            level_starts,
+            level,
+            (cell[0] // width) * width,
+            (cell[1] // width) * width,
+            (cell[2] // width) * width,
+            limit,
+        )
+        if containing >= 0:
+            break
+    return containing
+
+
+@njit(cache=True, fastmath=False)
+def _lattice_box(
+    point: np.ndarray,
+    size: float,
+    root_lower: np.ndarray,
+    finest: float,
+    limit: int,
+    first: np.ndarray,
+    last: np.ndarray,
+) -> None:
+    """Write the finest-lattice cells of the box of half-width ``size`` around ``point``."""
+    for axis in range(3):
+        first[axis] = min(
+            max(np.int64(np.floor(((point[axis] - size) - root_lower[axis]) / finest)), 0),
+            limit - 1,
+        )
+        last[axis] = min(
+            max(
+                np.int64(np.ceil(((point[axis] + size) - root_lower[axis]) / finest)) - 1,
+                0,
+            ),
+            limit - 1,
+        )
+
+
+@njit(cache=True, fastmath=False)
+def _nearest_on_edges(
+    point: np.ndarray,
+    edges: np.ndarray,
+    selected_mask: int,
+    edge_masks: np.ndarray,
+    vertices: np.ndarray,
+    edge_first: np.ndarray,
+    edge_second: np.ndarray,
+    best: np.ndarray,
+    distance_squared: float,
+) -> tuple[np.ndarray, float]:
+    """Return the nearer of ``best`` and the nearest point of the selected ``edges``."""
+    for position in range(len(edges)):
+        edge = edges[position]
+        if edge_masks[edge] & ~selected_mask:
+            continue
+        start_point = vertices[edge_first[edge]]
+        end_point = vertices[edge_second[edge]]
+        direction = end_point - start_point
+        length_squared = (direction[0] * direction[0] + direction[1] * direction[1]) + direction[
+            2
+        ] * direction[2]
+        offset = point - start_point
+        fraction = (
+            (direction[0] * offset[0] + direction[1] * offset[1]) + direction[2] * offset[2]
+        ) / (length_squared + 1.0e-300)
+        if fraction < 0.0 or length_squared < 1.0e-300:
+            candidate = start_point
+        elif fraction > 1.0:
+            candidate = end_point
+        else:
+            candidate = start_point + direction * fraction
+        gap = candidate - point
+        candidate_distance = (gap[0] * gap[0] + gap[1] * gap[1]) + gap[2] * gap[2]
+        if candidate_distance < distance_squared:
+            best = candidate.copy()
+            distance_squared = candidate_distance
+    return best, distance_squared
+
+
+@njit(cache=True, fastmath=False)
 def _nearest_feature_edges_kernel(
     points: np.ndarray,
     selected_masks: np.ndarray,
@@ -1457,43 +1558,15 @@ def _nearest_feature_edges_kernel(
     visit = 0
     for index in range(len(points)):
         point = points[index]
-        cell = np.empty(3, dtype=np.int64)
-        for axis in range(3):
-            cell[axis] = min(
-                max(np.int64(np.floor((point[axis] - root_lower[axis]) / finest)), 0), limit - 1
-            )
-        containing = -1
-        for level in range(max_level, -1, -1):
-            width = 1 << (max_level - level)
-            containing = _level_leaf(
-                level_codes,
-                level_ids,
-                level_starts,
-                level,
-                (cell[0] // width) * width,
-                (cell[1] // width) * width,
-                (cell[2] // width) * width,
-                limit,
-            )
-            if containing >= 0:
-                break
+        containing = _containing_leaf(
+            point, root_lower, finest, max_level, level_codes, level_ids, level_starts
+        )
         # As an array index, -1 takes the last leaf
         size = 0.75 * widths[containing if containing >= 0 else len(widths) - 1] * finest
         best = point.copy()
         distance_squared = 1.0e300
         for _iteration in range(3):
-            for axis in range(3):
-                first[axis] = min(
-                    max(np.int64(np.floor(((point[axis] - size) - root_lower[axis]) / finest)), 0),
-                    limit - 1,
-                )
-                last[axis] = min(
-                    max(
-                        np.int64(np.ceil(((point[axis] + size) - root_lower[axis]) / finest)) - 1,
-                        0,
-                    ),
-                    limit - 1,
-                )
+            _lattice_box(point, size, root_lower, finest, limit, first, last)
             n_found = _morton_leaves_in_box(
                 first, last, max_level, level_codes, level_ids, level_starts, stack, found
             )
@@ -1569,32 +1642,17 @@ def _nearest_feature_edges_kernel(
                     cache_start[leaf] = cache_used
                     cache_count[leaf] = n_edges
                     cache_used += n_edges
-                for position in range(n_edges):
-                    edge = leaf_edges[position]
-                    if edge_masks[edge] & ~selected_masks[index]:
-                        continue
-                    start_point = vertices[edge_first[edge]]
-                    end_point = vertices[edge_second[edge]]
-                    direction = end_point - start_point
-                    length_squared = (
-                        direction[0] * direction[0] + direction[1] * direction[1]
-                    ) + direction[2] * direction[2]
-                    offset = point - start_point
-                    fraction = (
-                        (direction[0] * offset[0] + direction[1] * offset[1])
-                        + direction[2] * offset[2]
-                    ) / (length_squared + 1.0e-300)
-                    if fraction < 0.0 or length_squared < 1.0e-300:
-                        candidate = start_point
-                    elif fraction > 1.0:
-                        candidate = end_point
-                    else:
-                        candidate = start_point + direction * fraction
-                    gap = candidate - point
-                    candidate_distance = (gap[0] * gap[0] + gap[1] * gap[1]) + gap[2] * gap[2]
-                    if candidate_distance < distance_squared:
-                        best = candidate.copy()
-                        distance_squared = candidate_distance
+                best, distance_squared = _nearest_on_edges(
+                    point,
+                    leaf_edges[:n_edges],
+                    selected_masks[index],
+                    edge_masks,
+                    vertices,
+                    edge_first,
+                    edge_second,
+                    best,
+                    distance_squared,
+                )
             if distance_squared < 1.0e300:
                 break
             size *= 2.0
