@@ -177,69 +177,80 @@ def _compute_pressure_face_conductance(
     which the flux kernels evaluate with the interpolated pressure gradient.
     """
     n_faces = mesh_data["n_faces"]
-    n_interior = mesh_data["n_interior_faces"]
-    owners = mesh_data["owners"]
-    neighbours = mesh_data["neighbours"]
-
-    scalar_diagonal = np.asarray(pressure_velocity_coefficient).ndim == 1
-    sf = geo_data["face_area_vector"]
-    cf_vec = geo_data["cell_connection_vector"]
-    weights = geo_data["face_interpolation_weight"]
-    boundary_neighbour_cell = mesh_data["boundary_neighbour_cell"]
-    conductance = np.empty(n_faces, dtype=np.float64)
-    chunk_size = 250_000
-    for start in range(0, n_faces, chunk_size):
-        stop = min(start + chunk_size, n_faces)
-        face_slice = slice(start, stop)
-        sf_block = sf[face_slice]
-        cf_block = cf_vec[face_slice]
-        mag_sf = vector_magnitude(sf_block)
-        mag_cf = vector_magnitude(cf_block)
-        if np.any(mag_sf <= 1e-30) or np.any(mag_cf <= 1e-30):
-            raise ValueError("Pressure conductance requires non-zero face area and cell distance")
-
-        own = owners[face_slice]
-        neighbour = np.full(stop - start, -1, dtype=np.int32)
-        interior_stop = min(stop, n_interior)
-        if interior_stop > start:
-            neighbour[: interior_stop - start] = neighbours[start:interior_stop]
-        boundary_start = max(start, n_interior)
-        if stop > boundary_start:
-            neighbour[boundary_start - start :] = boundary_neighbour_cell[boundary_start:stop]
-        coupled = neighbour >= 0
-
-        face_pressure_velocity_coefficient = np.asarray(
-            pressure_velocity_coefficient[own], dtype=np.float64
-        ).copy()
-        if np.any(coupled):
-            w = weights[face_slice][coupled]
-            if scalar_diagonal:
-                face_pressure_velocity_coefficient[coupled] = (
-                    w * pressure_velocity_coefficient[neighbour[coupled]]
-                    + (1.0 - w) * pressure_velocity_coefficient[own[coupled]]
-                )
-            else:
-                w_vector = w[:, np.newaxis]
-                face_pressure_velocity_coefficient[coupled] = (
-                    w_vector * pressure_velocity_coefficient[neighbour[coupled]]
-                    + (1.0 - w_vector) * pressure_velocity_coefficient[own[coupled]]
-                )
-        if scalar_diagonal:
-            effective_pressure_velocity_coefficient = face_pressure_velocity_coefficient
-        else:
-            normal = sf_block / mag_sf[:, np.newaxis]
-            effective_pressure_velocity_coefficient = vector_dot(
-                normal * normal, face_pressure_velocity_coefficient
-            )
-        edge = cf_block / mag_cf[:, np.newaxis]
-        orthogonal_area = mag_sf * mag_sf / vector_dot(sf_block, edge)
-        conductance[face_slice] = effective_pressure_velocity_coefficient * orthogonal_area / mag_cf
-
+    coefficient = np.ascontiguousarray(pressure_velocity_coefficient, dtype=np.float64)
+    if coefficient.ndim == 1:
+        coefficient = coefficient[:, np.newaxis]
+    conductance, bad_geometry = _pressure_face_conductance_kernel(
+        mesh_data["owners"],
+        mesh_data["neighbours"],
+        mesh_data["boundary_neighbour_cell"],
+        geo_data["face_area_vector"],
+        geo_data["cell_connection_vector"],
+        geo_data["face_interpolation_weight"],
+        coefficient,
+        int(mesh_data["n_interior_faces"]),
+        int(n_faces),
+    )
+    if bad_geometry:
+        raise ValueError("Pressure conductance requires non-zero face area and cell distance")
     if np.any(conductance < -1e-14):
         raise ValueError(
             "Negative pressure-face conductance; check face orientation and mesh geometry"
         )
     return np.maximum(conductance, 0.0)
+
+
+@njit(cache=True)
+def _pressure_face_conductance_kernel(
+    owners: np.ndarray,
+    neighbours: np.ndarray,
+    boundary_neighbour_cell: np.ndarray,
+    face_area_vector: np.ndarray,
+    connection: np.ndarray,
+    weights: np.ndarray,
+    coefficient: np.ndarray,
+    n_interior: int,
+    n_faces: int,
+) -> tuple[np.ndarray, bool]:
+    """One pass of :func:`_compute_pressure_face_conductance` over the faces.
+
+    ``coefficient`` has one column (scalar diagonal) or three (one per velocity
+    component, projected on the face normal). The geometry is read on every
+    call, so moving and deforming meshes need no cache invalidation.
+    """
+    conductance = np.empty(n_faces)
+    vector_coefficient = coefficient.shape[1] == 3
+    for face in range(n_faces):
+        owner = owners[face]
+        other = neighbours[face] if face < n_interior else boundary_neighbour_cell[face]
+        mag_sf_squared = 0.0
+        mag_cf_squared = 0.0
+        sf_dot_cf = 0.0
+        for axis in range(3):
+            mag_sf_squared += face_area_vector[face, axis] * face_area_vector[face, axis]
+            mag_cf_squared += connection[face, axis] * connection[face, axis]
+            sf_dot_cf += face_area_vector[face, axis] * connection[face, axis]
+        mag_sf = np.sqrt(mag_sf_squared)
+        mag_cf = np.sqrt(mag_cf_squared)
+        if mag_sf <= 1e-30 or mag_cf <= 1e-30:
+            return conductance, True
+        w = weights[face]
+        if vector_coefficient:
+            value = 0.0
+            for axis in range(3):
+                d = coefficient[owner, axis]
+                if other >= 0:
+                    d = w * coefficient[other, axis] + (1.0 - w) * coefficient[owner, axis]
+                normal = face_area_vector[face, axis] / mag_sf
+                value += normal * normal * d
+        else:
+            value = coefficient[owner, 0]
+            if other >= 0:
+                value = w * coefficient[other, 0] + (1.0 - w) * coefficient[owner, 0]
+        # |S|^2 / (S . e) / |d| with e = d / |d|.
+        orthogonal_area = mag_sf * mag_sf * mag_cf / sf_dot_cf
+        conductance[face] = value * orthogonal_area / mag_cf
+    return conductance, False
 
 
 @njit(cache=True)

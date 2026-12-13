@@ -312,29 +312,77 @@ def _skew_correction_pass(
                 )
 
 
+@njit(cache=True)
+def _has_skewed_face(
+    owners: np.ndarray,
+    paired: np.ndarray,
+    weights: np.ndarray,
+    connections: np.ndarray,
+    face_centres: np.ndarray,
+    cell_centres: np.ndarray,
+    n_interior: int,
+) -> bool:
+    """Return whether any face would get a correction in :func:`_skew_correction_pass`."""
+    for face in range(len(owners)):
+        if face >= n_interior and paired[face - n_interior] < 0:
+            continue
+        owner = owners[face]
+        weight = weights[face]
+        offset_squared = 0.0
+        connection_squared = 0.0
+        for axis in range(3):
+            delta = (
+                face_centres[face, axis]
+                - cell_centres[owner, axis]
+                - weight * connections[face, axis]
+            )
+            offset_squared += delta * delta
+            connection_squared += connections[face, axis] * connections[face, axis]
+        if np.sqrt(offset_squared) > 1e-12 * np.sqrt(connection_squared):
+            return True
+    return False
+
+
 def _correct_gauss_skewness(
     field_gradient: np.ndarray, mesh_data: MeshData, geo_data: GeometryData
 ) -> None:
     """Move the Gauss face values from the owner-neighbour line to the face centroid.
 
-    Linear interpolation gives the value where the line between the two cell
-    centres crosses the face plane.  On a skewed face that point is offset by
-    ``delta = x_f - x_P - w d`` from the face centroid, and the Gauss sum is not
-    exact even for a linear field.  Each pass adds ``(grad phi)_f * delta`` to the face
-    value, with ``(grad phi)_f`` interpolated from the current cell gradients, and
-    recomputes the cell gradients from the uncorrected sum plus this
-    increment.  Interior and cyclic faces are corrected; a plain boundary face
-    already uses its face-centre value.  ``field_gradient[:n_cells]`` is updated
- in place.
+       Linear interpolation gives the value where the line between the two cell
+       centres crosses the face plane.  On a skewed face that point is offset by
+       ``delta = x_f - x_P - w d`` from the face centroid, and the Gauss sum is not
+       exact even for a linear field.  Each pass adds ``(grad phi)_f * delta`` to the face
+       value, with ``(grad phi)_f`` interpolated from the current cell gradients, and
+       recomputes the cell gradients from the uncorrected sum plus this
+       increment.  Interior and cyclic faces are corrected; a plain boundary face
+       already uses its face-centre value.  ``field_gradient[:n_cells]`` is updated
+    in place.
     """
     n_cells = mesh_data["n_cells"]
     n_interior = mesh_data["n_interior_faces"]
     n_faces = mesh_data["n_faces"]
     paired_boundary = mesh_data["boundary_neighbour_cell"][n_interior:n_faces]
     parallel = mesh_data.get("_parallel_context")
+    partitioned = parallel is not None and parallel.is_partitioned
+    # On a mesh without skewed faces both passes change nothing. The check runs on
+    # every call because a deforming mesh can become skewed; all ranks must agree
+    # before the halo exchanges are skipped.
+    skewed = _has_skewed_face(
+        mesh_data["owners"][:n_faces],
+        paired_boundary,
+        geo_data["face_interpolation_weight"],
+        geo_data["cell_connection_vector"],
+        geo_data["face_centre"],
+        geo_data["cell_centre"],
+        n_interior,
+    )
+    if partitioned:
+        skewed = parallel.global_max(1.0 if skewed else 0.0) > 0.0
+    if not skewed:
+        return
     uncorrected = field_gradient[:n_cells].copy()
     for _ in range(GAUSS_SKEW_CORRECTIONS):
-        if parallel is not None and parallel.is_partitioned:
+        if partitioned:
             parallel.exchange_halo(field_gradient[:n_cells])
         _skew_correction_pass(
             field_gradient,
