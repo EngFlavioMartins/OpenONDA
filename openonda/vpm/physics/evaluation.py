@@ -41,6 +41,97 @@ _FOURIER_GRID_EXTRA_CELLS = 8
 _FOURIER_GRID_MIN_SLACK = 4
 # The helicity pair term divides by the cube of the separation (m); closer pairs add nothing.
 _MINIMUM_SEPARATION = 1e-12
+# Value of the Gaussian pair tensors at zero separation, times sigma^n.
+_GAUSSIAN_TENSOR_ORIGIN = 1.0 / (np.pi**1.5)
+# Taylor coefficients in rho^2 of the Gaussian energy and dissipation tensors, used
+# for rho = r / sigma_e < 0.5 where the closed forms cancel.
+_ENERGY_ISOTROPIC_SERIES = (
+    1.0 / 3.0,
+    -2.0 / 15.0,
+    3.0 / 70.0,
+    -2.0 / 189.0,
+    5.0 / 2376.0,
+    -1.0 / 2860.0,
+    7.0 / 140400.0,
+    -4307.0 / 691891200.0,
+)
+_ENERGY_RADIAL_SERIES = (
+    1.0 / 15.0,
+    -1.0 / 35.0,
+    1.0 / 126.0,
+    -1.0 / 594.0,
+    1.0 / 3432.0,
+    -1.0 / 23400.0,
+    3769.0 / 691891200.0,
+)
+_DISSIPATION_ISOTROPIC_SERIES = (
+    2.0 / 3.0,
+    -4.0 / 5.0,
+    3.0 / 7.0,
+    -4.0 / 27.0,
+    5.0 / 132.0,
+    -1.0 / 130.0,
+    7.0 / 5400.0,
+    -1.0 / 5355.0,
+)
+_DISSIPATION_RADIAL_SERIES = (
+    2.0 / 5.0,
+    -2.0 / 7.0,
+    1.0 / 9.0,
+    -1.0 / 33.0,
+    1.0 / 156.0,
+    -1.0 / 900.0,
+    1.0 / 6120.0,
+)
+
+
+@ti.func
+def _series(x, coefficients: ti.template()):
+    """Evaluate sum_k c_k x^k by Horner's rule."""
+    value = coefficients[ti.static(len(coefficients) - 1)] * x
+    for k in ti.static(range(len(coefficients) - 2, 0, -1)):
+        value = x * (coefficients[k] + value)
+    return coefficients[0] + value
+
+
+@ti.func
+def _gaussian_energy_tensor(r_sigma_e, sigma_e, g_val, zeta_val, accumulator: ti.template()):
+    """Return the isotropic and radial parts of the Gaussian transverse Green tensor."""
+    rho_sq = r_sigma_e * r_sigma_e
+    isotropic = _GAUSSIAN_TENSOR_ORIGIN / (3.0 * sigma_e)
+    radial = ti.cast(0.0, accumulator)
+    if r_sigma_e < 0.5:
+        isotropic = _GAUSSIAN_TENSOR_ORIGIN / sigma_e * _series(rho_sq, _ENERGY_ISOTROPIC_SERIES)
+        radial = _GAUSSIAN_TENSOR_ORIGIN / (sigma_e**3) * _series(rho_sq, _ENERGY_RADIAL_SERIES)
+    else:
+        g_dimensionless = g_val * sigma_e
+        zeta_dimensionless = zeta_val * sigma_e**3
+        aux = (2.0 * rho_sq - 1.0) * g_dimensionless
+        aux += 0.5 * zeta_dimensionless
+        aux /= 4.0 * rho_sq
+        isotropic = (g_dimensionless - aux) / sigma_e
+        radial = (-g_dimensionless / rho_sq + 3.0 * aux / rho_sq) / (sigma_e * sigma_e * sigma_e)
+    return isotropic, radial
+
+
+@ti.func
+def _gaussian_dissipation_tensor(r_sigma_e, sigma_e, zeta_val, q_val, accumulator: ti.template()):
+    """Return the isotropic and radial parts of the projected Gaussian enstrophy tensor."""
+    rho_sq = r_sigma_e * r_sigma_e
+    isotropic = _GAUSSIAN_TENSOR_ORIGIN / (sigma_e**3) * (2.0 / 3.0)
+    radial = ti.cast(0.0, accumulator)
+    if r_sigma_e < 0.5:
+        isotropic = (
+            _GAUSSIAN_TENSOR_ORIGIN / (sigma_e**3) * _series(rho_sq, _DISSIPATION_ISOTROPIC_SERIES)
+        )
+        radial = (
+            _GAUSSIAN_TENSOR_ORIGIN / (sigma_e**5) * _series(rho_sq, _DISSIPATION_RADIAL_SERIES)
+        )
+    else:
+        zeta_dimensionless = zeta_val * sigma_e**3
+        isotropic = (zeta_dimensionless - q_val / rho_sq / r_sigma_e) / (sigma_e**3)
+        radial = (-zeta_dimensionless + 3.0 * q_val / (rho_sq * r_sigma_e)) / (sigma_e**5 * rho_sq)
+    return isotropic, radial
 
 
 @ti.data_oriented
@@ -149,15 +240,133 @@ class ParticleFieldEvaluation:
     def _define_flow_integral_kernels(
         self, kernel_functions: dict[str, Callable], kernel_dict: dict[str, Callable]
     ) -> None:
-        """Define kernels for computing total flow integrals."""
+        """Define the kernel of the total flow integrals."""
 
         g_ = kernel_functions["g_sigma"]
         q_ = kernel_functions["q_sigma"]
         zeta_ = kernel_functions["zeta_sigma"]
-
         angular_correction_func = kernel_dict["angular_impulse_correction_constant_"]
         use_physical_gaussian_energy = self.particle_kernel == "gaussian"
-        gaussian_tensor_origin = 1.0 / (np.pi**1.5)
+        _acc = self.accumulator_dtype
+
+        @ti.func
+        def reset_results(results: ti.template()):
+            zero = ti.cast(0.0, _acc)
+            results[None].total_kinetic_energy = zero
+            results[None].total_helicity = zero
+            results[None].total_enstrophy = zero
+            results[None].test_filtered_enstrophy = zero
+            results[None].viscous_kinetic_energy_rate = zero
+            results[None].vortex_strength_magnitude_sum = zero
+            results[None].vortex_strength_x = zero
+            results[None].vortex_strength_y = zero
+            results[None].vortex_strength_z = zero
+            results[None].imp_x = zero
+            results[None].imp_y = zero
+            results[None].imp_z = zero
+            results[None].ang_x = zero
+            results[None].ang_y = zero
+            results[None].ang_z = zero
+
+        @ti.func
+        def single_particle_integrals(
+            position: ti.template(),
+            vortex_strength: ti.template(),
+            core_radius: ti.template(),
+            results: ti.template(),
+            i: ti.i32,
+        ):
+            """Add the strength, linear impulse and angular impulse of particle ``i``.
+
+            The angular impulse carries the per-particle kernel correction
+            A = (1/3) Sigma r_i x (r_i x Gamma_i) - (2/9) C Sigma sigma_i^2 Gamma_i, which
+            stays inside the sum because the core radii vary.
+            """
+            str_i = vortex_strength[i]
+            pos_i = position[i]
+            # Sum of magnitudes Sigma |Gamma|, not |Sigma Gamma|.
+            ti.atomic_add(results[None].vortex_strength_magnitude_sum, str_i.norm())
+            ti.atomic_add(results[None].vortex_strength_x, str_i[ti.static(0)])
+            ti.atomic_add(results[None].vortex_strength_y, str_i[ti.static(1)])
+            ti.atomic_add(results[None].vortex_strength_z, str_i[ti.static(2)])
+            # Linear impulse I = 0.5 Sigma r x Gamma.
+            cross_product = pos_i.cross(str_i)
+            ti.atomic_add(results[None].imp_x, cross_product[ti.static(0)] * 0.5)
+            ti.atomic_add(results[None].imp_y, cross_product[ti.static(1)] * 0.5)
+            ti.atomic_add(results[None].imp_z, cross_product[ti.static(2)] * 0.5)
+            angular_contrib = pos_i.cross(pos_i.cross(str_i))
+            correction_factor = ti.cast(
+                (2.0 / 9.0) * angular_correction_func() * core_radius[i] ** 2, _acc
+            )
+            corrected = angular_contrib * (1.0 / 3.0) - correction_factor * str_i
+            ti.atomic_add(results[None].ang_x, corrected[ti.static(0)])
+            ti.atomic_add(results[None].ang_y, corrected[ti.static(1)])
+            ti.atomic_add(results[None].ang_z, corrected[ti.static(2)])
+
+        @ti.func
+        def pair_integrals(
+            position: ti.template(),
+            vortex_strength: ti.template(),
+            core_radius: ti.template(),
+            particle_volume: ti.template(),
+            viscosities_eff: ti.template(),
+            i: ti.i32,
+            j: ti.i32,
+        ):
+            """Return the energy, helicity, enstrophy, test-filtered enstrophy and
+            viscous energy rate of the particle pair (i, j).
+
+            Every quadratic integral of the blob field is a convolution of two blobs, so
+            its kernel is evaluated at the convolved width sqrt(sigma_i^2 + sigma_j^2).
+            This width is exact for the Gaussian and approximate for algebraic kernels.
+            """
+            str_i = vortex_strength[i]
+            str_j = vortex_strength[j]
+            r_ij = position[i] - position[j]
+            r_mag = r_ij.norm()
+            sigma_e = ti.sqrt(core_radius[i] * core_radius[i] + core_radius[j] * core_radius[j])
+            r_sigma_e = r_mag / sigma_e
+            zeta_val = zeta_(r_sigma_e) / sigma_e**3
+            g_val = g_(r_sigma_e) / sigma_e
+            q_val = q_(r_sigma_e)
+
+            energy = ti.cast(0.0, _acc)
+            if ti.static(use_physical_gaussian_energy):
+                # Gaussian blobs use the transverse Green tensor, the norm of the
+                # induced velocity; 1/2 omega psi also counts the longitudinal part.
+                tensor = _gaussian_energy_tensor(r_sigma_e, sigma_e, g_val, zeta_val, _acc)
+                energy = ti.cast(
+                    0.5
+                    * (
+                        tensor[0] * str_i.dot(str_j) + tensor[1] * str_i.dot(r_ij) * str_j.dot(r_ij)
+                    ),
+                    _acc,
+                )
+            else:
+                energy = ti.cast(g_val * str_j.dot(str_i) * 0.5, _acc)
+            helicity = ti.cast(0.0, _acc)
+            if r_mag > _MINIMUM_SEPARATION:
+                helicity = ti.cast(q_val * r_ij.dot(str_i.cross(str_j)) / r_mag**3, _acc)
+            # Test filter width 2 V^(1/3), twice the LES filter width, added to sigma_e.
+            d_test = (
+                2.0 * (particle_volume[i] ** (1.0 / 3.0) + particle_volume[j] ** (1.0 / 3.0)) * 0.5
+            )
+            sigma_t = ti.sqrt(sigma_e * sigma_e + d_test * d_test)
+            zeta_test = zeta_(r_mag / sigma_t) / sigma_t**3
+            enstrophy = ti.cast(zeta_val * str_i.dot(str_j), _acc)
+            enstrophy_test = ti.cast(zeta_test * str_i.dot(str_j), _acc)
+            pair_nu = ti.cast(0.5 * (viscosities_eff[i] + viscosities_eff[j]), _acc)
+            dissipation = ti.cast(0.0, _acc)
+            if ti.static(use_physical_gaussian_energy):
+                # The viscous energy loss uses the projected vorticity |P omega|^2.
+                tensor = _gaussian_dissipation_tensor(r_sigma_e, sigma_e, zeta_val, q_val, _acc)
+                projected_enstrophy = tensor[0] * str_i.dot(str_j) + tensor[1] * str_i.dot(
+                    r_ij
+                ) * str_j.dot(r_ij)
+                dissipation = -pair_nu * projected_enstrophy
+            else:
+                dissipation = -pair_nu * enstrophy
+            return energy, helicity, enstrophy, enstrophy_test, dissipation
 
         @ti.kernel
         def compute_flow_integrals_kernel(
@@ -169,328 +378,30 @@ class ParticleFieldEvaluation:
             results: ti.template(),
             n_particles_total: ti.i32,
         ):
-            """
-            Compute all flow integrals in a single optimized GPU kernel.
-
-            This combines energy, helicity, enstrophy, dissipation rates, strength,
-            and impulses into one efficient computation using unbounded definitions.
-
-            Angular impulse includes the per-particle kernel correction:
-
-                A = (1/3) Sigma r_i x (r_i x Gamma_i)
-                    - (2/9) C Sigma sigma_i^2 Gamma_i
-
-            The correction must remain inside the sum when core radii vary.
-            Replacing it by a mean core radius times ``Sigma_Gamma`` is only equivalent for
-            uniform cores and gives a false angular-impulse drift as soon as
-            core spreading changes individual core_radius.
-            """
-            N = n_particles_total
-
-            # Initialize every field to zero explicitly
-            results[None].total_kinetic_energy = ti.cast(0.0, self.accumulator_dtype)
-            results[None].total_helicity = ti.cast(0.0, self.accumulator_dtype)
-            results[None].total_enstrophy = ti.cast(0.0, self.accumulator_dtype)
-            results[None].test_filtered_enstrophy = ti.cast(0.0, self.accumulator_dtype)
-            results[None].viscous_kinetic_energy_rate = ti.cast(0.0, self.accumulator_dtype)
-            results[None].vortex_strength_magnitude_sum = ti.cast(0.0, self.accumulator_dtype)
-            results[None].vortex_strength_x = ti.cast(0.0, self.accumulator_dtype)
-            results[None].vortex_strength_y = ti.cast(0.0, self.accumulator_dtype)
-            results[None].vortex_strength_z = ti.cast(0.0, self.accumulator_dtype)
-            results[None].imp_x = ti.cast(0.0, self.accumulator_dtype)
-            results[None].imp_y = ti.cast(0.0, self.accumulator_dtype)
-            results[None].imp_z = ti.cast(0.0, self.accumulator_dtype)
-            results[None].ang_x = ti.cast(0.0, self.accumulator_dtype)
-            results[None].ang_y = ti.cast(0.0, self.accumulator_dtype)
-            results[None].ang_z = ti.cast(0.0, self.accumulator_dtype)
-
-            # Single loop for simple quantities (strength and impulses)
-            for i in range(N):
-                str_i = vortex_strength[i]
-                pos_i = position[i]
-
-                # Total strength magnitude: Sigma|Gamma| (sum of magnitudes, not |Sigma_Gamma|)
-                str_mag = str_i.norm()
-                ti.atomic_add(results[None].vortex_strength_magnitude_sum, str_mag)
-
-                # Total vortex-strength vector: Sigma_Gamma (atomic for thread safety)
-                ti.atomic_add(results[None].vortex_strength_x, str_i[ti.static(0)])
-                ti.atomic_add(results[None].vortex_strength_y, str_i[ti.static(1)])
-                ti.atomic_add(results[None].vortex_strength_z, str_i[ti.static(2)])
-
-                # Linear impulse: I = 0.5 * Sigma (r x Gamma)
-                cross_product = pos_i.cross(str_i)
-                ti.atomic_add(results[None].imp_x, cross_product[ti.static(0)] * 0.5)
-                ti.atomic_add(results[None].imp_y, cross_product[ti.static(1)] * 0.5)
-                ti.atomic_add(results[None].imp_z, cross_product[ti.static(2)] * 0.5)
-
-                # Angular impulse (raw, without correction): (1/3) Sigma (r x (r x Gamma))
-                r_cross_vortex_strength = pos_i.cross(str_i)
-                angular_contrib = pos_i.cross(r_cross_vortex_strength)
-                correction_factor = ti.cast(
-                    (2.0 / 9.0) * angular_correction_func() * core_radius[i] ** 2,
-                    self.accumulator_dtype,
-                )
-                corrected = angular_contrib * (1.0 / 3.0) - correction_factor * str_i
-                ti.atomic_add(results[None].ang_x, corrected[ti.static(0)])
-                ti.atomic_add(results[None].ang_y, corrected[ti.static(1)])
-                ti.atomic_add(results[None].ang_z, corrected[ti.static(2)])
-
-            # Double loop for pairwise quantities (energy, helicity, enstrophy)
-            for i in range(N):
-                pos_i = position[i]
-                str_i = vortex_strength[i]
-                radii_i = core_radius[i]
-
-                local_energy = ti.cast(0.0, self.accumulator_dtype)
-                local_helicity = ti.cast(0.0, self.accumulator_dtype)
-                local_enstrophy = ti.cast(0.0, self.accumulator_dtype)
-                local_enstrophy_test = ti.cast(0.0, self.accumulator_dtype)
-                local_dissipation = ti.cast(0.0, self.accumulator_dtype)
-
-                for j in range(N):
-                    pos_j = position[j]
-                    str_j = vortex_strength[j]
-                    radii_j = core_radius[j]
-
-                    # Unbounded domain: direct distance
-                    r_ij = pos_i - pos_j
-                    r_mag = r_ij.norm()
-
-                    # Every quadratic field integral of the blob field is a
-                    # *convolution* of two blobs, so its regularised kernel is
-                    # evaluated at the convolved width
-                    #
-                    #     sigma_e = sqrt(sigma_i^2 + sigma_j^2)
-                    #
-                    # not at the pair mean sigma = (sigma_i+sigma_j)/2.  This applies to
-                    # E = 1/2int omega*psi, to H = int omega*u and to int |omega|^2 alike: each is
-                    # SigmaSigma Gamma_i*Gamma_j (k_sigma_i * k_sigma_j)(r_ij).  Using sigma inflates the
-                    # near field (+41 % on the single-blob self energy) and
-                    # breaks the exact dE/dt = -nuint |omega|^2 balance under core
-                    # spreading.  With sigma_e that identity closes to machine
-                    # precision, including for unequal cores and per-particle
-                    # nu_eff, so the LES energy budget can be checked.
-                    #
-                    # zeta_sigma * zeta_sigma = zeta_{sigmasqrt2} is a *Gaussian* identity, so sigma_e is
-                    # exact for the Gaussian and an approximation for the
-                    # algebraic kernels, whose double-mollified Green's
-                    # function is not in their own family.  The enstrophy,
-                    # E and H share this assumption for every kernel, so the
-                    # three stay consistent; the exact factor for the
-                    # Winckelmans and other algebraic kernels is not derived.
-                    sigma_e = ti.sqrt(radii_i * radii_i + radii_j * radii_j)
-                    r_sigma_e = r_mag / sigma_e
-                    zeta_val = zeta_(r_sigma_e) / sigma_e**3
-                    g_val = g_(r_sigma_e) / sigma_e
-                    q_val = q_(r_sigma_e)
-
-                    # Accumulate pairwise contributions (explicit cast avoids
-                    # implicit f32<->f64 promotion warnings from Taichi JIT)
-                    _acc = self.accumulator_dtype
-                    if ti.static(use_physical_gaussian_energy):
-                        # For Gaussian blobs, kinetic energy is the norm of
-                        # the induced velocity, not the scalar inverse-
-                        # Laplacian form 1/2*omega*psi. The latter also
-                        # counts the longitudinal part of an individual
-                        # nonsolenoidal blob and is 50% too large for one
-                        # isolated particle. This is the exact Gaussian
-                        # transverse Green tensor convolution.
-                        rho_sq = r_sigma_e * r_sigma_e
-                        tensor_isotropic = gaussian_tensor_origin / (3.0 * sigma_e)
-                        tensor_radial = ti.cast(0.0, _acc)
-                        if r_sigma_e < 0.5:
-                            tensor_isotropic = (
-                                gaussian_tensor_origin
-                                / sigma_e
-                                * (
-                                    1.0 / 3.0
-                                    + rho_sq
-                                    * (
-                                        -2.0 / 15.0
-                                        + rho_sq
-                                        * (
-                                            3.0 / 70.0
-                                            + rho_sq
-                                            * (
-                                                -2.0 / 189.0
-                                                + rho_sq
-                                                * (
-                                                    5.0 / 2376.0
-                                                    + rho_sq
-                                                    * (
-                                                        -1.0 / 2860.0
-                                                        + rho_sq
-                                                        * (
-                                                            7.0 / 140400.0
-                                                            - 4307.0 / 691891200.0 * rho_sq
-                                                        )
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                            tensor_radial = (
-                                gaussian_tensor_origin
-                                / (sigma_e**3)
-                                * (
-                                    1.0 / 15.0
-                                    + rho_sq
-                                    * (
-                                        -1.0 / 35.0
-                                        + rho_sq
-                                        * (
-                                            1.0 / 126.0
-                                            + rho_sq
-                                            * (
-                                                -1.0 / 594.0
-                                                + rho_sq
-                                                * (
-                                                    1.0 / 3432.0
-                                                    + rho_sq
-                                                    * (
-                                                        -1.0 / 23400.0
-                                                        + 3769.0 / 691891200.0 * rho_sq
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        else:
-                            g_dimensionless = g_val * sigma_e
-                            zeta_dimensionless = zeta_val * sigma_e**3
-                            tensor_aux = (2.0 * rho_sq - 1.0) * g_dimensionless
-                            tensor_aux += 0.5 * zeta_dimensionless
-                            tensor_aux /= 4.0 * rho_sq
-                            tensor_isotropic = (g_dimensionless - tensor_aux) / sigma_e
-                            tensor_radial = (
-                                -g_dimensionless / rho_sq + 3.0 * tensor_aux / rho_sq
-                            ) / (sigma_e * sigma_e * sigma_e)
-                        dot_ij = str_i.dot(str_j)
-                        radial_i = str_i.dot(r_ij)
-                        radial_j = str_j.dot(r_ij)
-                        local_energy += ti.cast(
-                            0.5 * (tensor_isotropic * dot_ij + tensor_radial * radial_i * radial_j),
-                            _acc,
-                        )
-                    else:
-                        # Non-Gaussian kernels do not expose an exact
-                        # transverse pair convolution; they use the
-                        # regularized potential diagnostic instead of
-                        # the Gaussian identity.
-                        local_energy += ti.cast(g_val * str_j.dot(str_i) * 0.5, _acc)
-                    if r_mag > _MINIMUM_SEPARATION:
-                        local_helicity += ti.cast(
-                            q_val * r_ij.dot(str_i.cross(str_j)) / r_mag**3,
-                            _acc,
-                        )
-                    # Test-filtered enstrophy: the same quadratic form at a
-                    # widened width sqrt(sigma_i^2 + sigma_j^2 + Delta_test^2).
-                    # Delta_test = 2 V^(1/3) is twice the LES filter width V^(1/3) of
-                    # smagorinsky.py.
-                    d_test = (
-                        2.0
-                        * (particle_volume[i] ** (1.0 / 3.0) + particle_volume[j] ** (1.0 / 3.0))
-                        * 0.5
+            """Compute every flow integral of the unbounded particle field."""
+            reset_results(results)
+            for i in range(n_particles_total):
+                single_particle_integrals(position, vortex_strength, core_radius, results, i)
+            for i in range(n_particles_total):
+                local = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0], dt=_acc)
+                for j in range(n_particles_total):
+                    local += ti.Vector(
+                        pair_integrals(
+                            position,
+                            vortex_strength,
+                            core_radius,
+                            particle_volume,
+                            viscosities_eff,
+                            i,
+                            j,
+                        ),
+                        dt=_acc,
                     )
-                    sigma_t = ti.sqrt(sigma_e * sigma_e + d_test * d_test)
-                    zeta_test = zeta_(r_mag / sigma_t) / sigma_t**3
-                    pair_enstrophy = ti.cast(zeta_val * str_i.dot(str_j), _acc)
-                    local_enstrophy_test += ti.cast(zeta_test * str_i.dot(str_j), _acc)
-                    pair_nu = ti.cast(0.5 * (viscosities_eff[i] + viscosities_eff[j]), _acc)
-                    local_enstrophy += pair_enstrophy
-                    if ti.static(use_physical_gaussian_energy):
-                        # Viscous kinetic-energy loss uses the projected
-                        # vorticity norm |P omega|^2, not the norm of the
-                        # nonsolenoidal blob field itself. This is the
-                        # Gaussian pair convolution of P = I - kk/k^2 and
-                        # remains consistent with the transverse energy
-                        # tensor above.
-                        rho_sq = r_sigma_e * r_sigma_e
-                        diss_isotropic = gaussian_tensor_origin / (sigma_e**3) * (2.0 / 3.0)
-                        diss_radial = ti.cast(0.0, _acc)
-                        if r_sigma_e < 0.5:
-                            diss_isotropic = (
-                                gaussian_tensor_origin
-                                / (sigma_e**3)
-                                * (
-                                    2.0 / 3.0
-                                    + rho_sq
-                                    * (
-                                        -4.0 / 5.0
-                                        + rho_sq
-                                        * (
-                                            3.0 / 7.0
-                                            + rho_sq
-                                            * (
-                                                -4.0 / 27.0
-                                                + rho_sq
-                                                * (
-                                                    5.0 / 132.0
-                                                    + rho_sq
-                                                    * (
-                                                        -1.0 / 130.0
-                                                        + rho_sq
-                                                        * (7.0 / 5400.0 - 1.0 / 5355.0 * rho_sq)
-                                                    )
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                            diss_radial = (
-                                gaussian_tensor_origin
-                                / (sigma_e**5)
-                                * (
-                                    2.0 / 5.0
-                                    + rho_sq
-                                    * (
-                                        -2.0 / 7.0
-                                        + rho_sq
-                                        * (
-                                            1.0 / 9.0
-                                            + rho_sq
-                                            * (
-                                                -1.0 / 33.0
-                                                + rho_sq
-                                                * (
-                                                    1.0 / 156.0
-                                                    + rho_sq
-                                                    * (-1.0 / 900.0 + 1.0 / 6120.0 * rho_sq)
-                                                )
-                                            )
-                                        )
-                                    )
-                                )
-                            )
-                        else:
-                            zeta_dimensionless = zeta_val * sigma_e**3
-                            diss_isotropic = (zeta_dimensionless - q_val / rho_sq / r_sigma_e) / (
-                                sigma_e**3
-                            )
-                            diss_radial = (
-                                -zeta_dimensionless + 3.0 * q_val / (rho_sq * r_sigma_e)
-                            ) / (sigma_e**5 * rho_sq)
-                        radial_i = str_i.dot(r_ij)
-                        radial_j = str_j.dot(r_ij)
-                        projected_enstrophy = (
-                            diss_isotropic * str_i.dot(str_j) + diss_radial * radial_i * radial_j
-                        )
-                        local_dissipation -= pair_nu * projected_enstrophy
-                    else:
-                        local_dissipation -= pair_nu * pair_enstrophy
-
-                # Atomic accumulation of local sums
-                ti.atomic_add(results[None].total_kinetic_energy, local_energy)
-                ti.atomic_add(results[None].total_helicity, local_helicity)
-                ti.atomic_add(results[None].total_enstrophy, local_enstrophy)
-                ti.atomic_add(results[None].test_filtered_enstrophy, local_enstrophy_test)
-                ti.atomic_add(results[None].viscous_kinetic_energy_rate, local_dissipation)
+                ti.atomic_add(results[None].total_kinetic_energy, local[0])
+                ti.atomic_add(results[None].total_helicity, local[1])
+                ti.atomic_add(results[None].total_enstrophy, local[2])
+                ti.atomic_add(results[None].test_filtered_enstrophy, local[3])
+                ti.atomic_add(results[None].viscous_kinetic_energy_rate, local[4])
 
         self.compute_flow_integrals_kernel = compute_flow_integrals_kernel
 
