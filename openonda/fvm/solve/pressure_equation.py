@@ -897,6 +897,172 @@ def _refresh_pressure_ghosts(
     return (kinematic_pressure_gradient,)
 
 
+def _rhie_chow_drive(
+    geo_data,
+    correction_workspace,
+    momentum_diagonal,
+    velocity_relaxation,
+    mesh_data,
+    reuse_matrix,
+    kinematic_pressure_gradient,
+    kinematic_pressure,
+    frozen_velocity_h_over_a,
+    velocity_star,
+    n_cells,
+    boundaries,
+):
+    """Return the Rhie-Chow coefficients, conductance, H/A and boundary drive of one correction."""
+    volumes = geo_data["cell_volume"]
+    if correction_workspace is None:
+        # Restore physical momentum_diagonal from relaxed momentum_diagonal for Rhie-Chow D-coefficients
+        physical_momentum_diagonal = momentum_diagonal * velocity_relaxation
+        pressure_velocity_coefficient = _compute_rhie_chow_coefficients(
+            volumes, physical_momentum_diagonal
+        )
+        face_conductance = _compute_pressure_face_conductance(
+            mesh_data, geo_data, pressure_velocity_coefficient
+        )
+    else:
+        pressure_velocity_coefficient = correction_workspace.pressure_velocity_coefficient
+        face_conductance = correction_workspace.face_conductance
+    if reuse_matrix and (correction_workspace is None or correction_workspace.matrix is None):
+        raise ValueError("reuse_matrix requires an assembled pressure-correction workspace")
+
+    if kinematic_pressure_gradient is None:
+        kinematic_pressure_gradient = gradients.gradient(kinematic_pressure, mesh_data, geo_data)
+    scalar_diagonal = np.asarray(pressure_velocity_coefficient).ndim == 1
+    pressure_velocity_coefficient_vector = (
+        pressure_velocity_coefficient[:, np.newaxis]
+        if scalar_diagonal
+        else pressure_velocity_coefficient
+    )
+    if frozen_velocity_h_over_a is None:
+        # Freeze the predictor before updating its pressure ghosts. Rebuilding
+        # H/A from the refreshed gradient would change the momentum source.
+        velocity_h_over_a = (
+            velocity_star[:n_cells]
+            + pressure_velocity_coefficient_vector * kinematic_pressure_gradient[:n_cells]
+        )
+    else:
+        velocity_h_over_a = np.asarray(frozen_velocity_h_over_a, dtype=np.float64)
+        if velocity_h_over_a.shape != (n_cells, 3):
+            raise ValueError(
+                "frozen_velocity_h_over_a must have shape "
+                f"({n_cells}, 3), got {velocity_h_over_a.shape}"
+            )
+    if (
+        correction_workspace is not None
+        and correction_workspace.velocity_h_over_a is velocity_h_over_a
+        and correction_workspace.pressure_free_boundary_flux is not None
+    ):
+        pressure_free_boundary_flux = correction_workspace.pressure_free_boundary_flux
+    else:
+        pressure_free_boundary_flux = fixed_flux_pressure_face_drive(
+            velocity_h_over_a,
+            mesh_data,
+            geo_data,
+            boundaries,
+            velocity_star=velocity_star,
+            pressure_velocity_coefficient=pressure_velocity_coefficient,
+            predictor_pressure_gradient=kinematic_pressure_gradient,
+        )
+    kinematic_pressure_gradient = update_fixed_flux_pressure_boundaries(
+        kinematic_pressure,
+        velocity_star,
+        pressure_velocity_coefficient,
+        mesh_data,
+        geo_data,
+        boundaries,
+        kinematic_pressure_gradient=kinematic_pressure_gradient,
+        pressure_free_face_flux=pressure_free_boundary_flux,
+    )
+    assert kinematic_pressure_gradient is not None
+    return (
+        pressure_velocity_coefficient,
+        face_conductance,
+        kinematic_pressure_gradient,
+        scalar_diagonal,
+        velocity_h_over_a,
+        pressure_free_boundary_flux,
+    )
+
+
+def _assemble_pressure_system(
+    pressure_requires_constraint,
+    boundaries,
+    mesh_data,
+    geo_data,
+    flux_vf,
+    n_interior,
+    n_faces,
+    mesh_face_flux,
+    reuse_matrix,
+    correction_workspace,
+    flux_cf,
+    flux_ff,
+    matrix_workspace,
+    pressure_constraint,
+    velocity_h_over_a,
+    pressure_velocity_coefficient,
+    face_conductance,
+    pressure_free_boundary_flux,
+):
+    """Constrain the fluxes, assemble the pressure matrix and RHS, and keep the workspace."""
+    if pressure_requires_constraint is None:
+        pressure_requires_constraint = _pressure_requires_constraint(
+            boundaries, mesh_data, geo_data
+        )
+    if pressure_requires_constraint:
+        adjust_boundary_flux_for_continuity(
+            flux_vf,
+            boundaries,
+            mesh_data,
+            n_interior,
+            n_faces,
+            mesh_face_flux=mesh_face_flux,
+            deforming_face_area=geo_data["face_area"] if "_cell_volume_old" in geo_data else None,
+        )
+
+    # 4. Assemble Matrix and RHS
+    flux_data = {"flux_vf": flux_vf}
+    if reuse_matrix:
+        assert correction_workspace is not None
+        assert correction_workspace.matrix is not None
+        pressure_matrix = correction_workspace.matrix
+    else:
+        assert flux_cf is not None and flux_ff is not None
+        flux_data.update({"flux_cf": flux_cf, "flux_ff": flux_ff})
+        pressure_matrix = matrix_assembly.assemble_matrix(
+            flux_data, mesh_data, workspace=matrix_workspace
+        )
+    pressure_right_hand_side = matrix_assembly.assemble_rhs(flux_data, mesh_data)
+
+    # 5. Fix Pressure Reference only for an all-Neumann pressure problem.
+    if pressure_requires_constraint:
+        pressure_matrix, pressure_right_hand_side = _constrain_all_neumann_pressure(
+            pressure_matrix,
+            pressure_right_hand_side,
+            mesh_data,
+            pressure_constraint,
+            reuse_matrix,
+        )
+
+    if (
+        correction_workspace is None
+        or correction_workspace.velocity_h_over_a is not velocity_h_over_a
+    ):
+        # A later PISO corrector brings a new H/A but reuses the matrix
+        # assembled for this momentum predictor.
+        correction_workspace = PressureCorrectionWorkspace(
+            pressure_velocity_coefficient,
+            face_conductance,
+            correction_workspace.matrix if reuse_matrix else pressure_matrix,
+            velocity_h_over_a,
+            pressure_free_boundary_flux,
+        )
+    return pressure_matrix, pressure_right_hand_side, correction_workspace
+
+
 def assemble_pressure_correction_equation_rhie_chow(
     velocity_star: np.ndarray,
     momentum_diagonal: np.ndarray,
@@ -1008,71 +1174,27 @@ def assemble_pressure_correction_equation_rhie_chow(
     # pressure/non-orthogonal corrections in one PIMPLE outer iteration, so
     # retain its inverse and face conductance instead of rebuilding two
     # full-mesh arrays on every inner solve.
-    volumes = geo_data["cell_volume"]
-    if correction_workspace is None:
-        # Restore physical momentum_diagonal from relaxed momentum_diagonal for Rhie-Chow D-coefficients
-        physical_momentum_diagonal = momentum_diagonal * velocity_relaxation
-        pressure_velocity_coefficient = _compute_rhie_chow_coefficients(
-            volumes, physical_momentum_diagonal
-        )
-        face_conductance = _compute_pressure_face_conductance(
-            mesh_data, geo_data, pressure_velocity_coefficient
-        )
-    else:
-        pressure_velocity_coefficient = correction_workspace.pressure_velocity_coefficient
-        face_conductance = correction_workspace.face_conductance
-    if reuse_matrix and (correction_workspace is None or correction_workspace.matrix is None):
-        raise ValueError("reuse_matrix requires an assembled pressure-correction workspace")
-
-    if kinematic_pressure_gradient is None:
-        kinematic_pressure_gradient = gradients.gradient(kinematic_pressure, mesh_data, geo_data)
-    scalar_diagonal = np.asarray(pressure_velocity_coefficient).ndim == 1
-    pressure_velocity_coefficient_vector = (
-        pressure_velocity_coefficient[:, np.newaxis]
-        if scalar_diagonal
-        else pressure_velocity_coefficient
-    )
-    if frozen_velocity_h_over_a is None:
-        # Freeze the predictor before updating its pressure ghosts. Rebuilding
-        # H/A from the refreshed gradient would change the momentum source.
-        velocity_h_over_a = (
-            velocity_star[:n_cells]
-            + pressure_velocity_coefficient_vector * kinematic_pressure_gradient[:n_cells]
-        )
-    else:
-        velocity_h_over_a = np.asarray(frozen_velocity_h_over_a, dtype=np.float64)
-        if velocity_h_over_a.shape != (n_cells, 3):
-            raise ValueError(
-                "frozen_velocity_h_over_a must have shape "
-                f"({n_cells}, 3), got {velocity_h_over_a.shape}"
-            )
-    if (
-        correction_workspace is not None
-        and correction_workspace.velocity_h_over_a is velocity_h_over_a
-        and correction_workspace.pressure_free_boundary_flux is not None
-    ):
-        pressure_free_boundary_flux = correction_workspace.pressure_free_boundary_flux
-    else:
-        pressure_free_boundary_flux = fixed_flux_pressure_face_drive(
-            velocity_h_over_a,
-            mesh_data,
-            geo_data,
-            boundaries,
-            velocity_star=velocity_star,
-            pressure_velocity_coefficient=pressure_velocity_coefficient,
-            predictor_pressure_gradient=kinematic_pressure_gradient,
-        )
-    kinematic_pressure_gradient = update_fixed_flux_pressure_boundaries(
-        kinematic_pressure,
-        velocity_star,
+    (
         pressure_velocity_coefficient,
-        mesh_data,
+        face_conductance,
+        kinematic_pressure_gradient,
+        scalar_diagonal,
+        velocity_h_over_a,
+        pressure_free_boundary_flux,
+    ) = _rhie_chow_drive(
         geo_data,
+        correction_workspace,
+        momentum_diagonal,
+        velocity_relaxation,
+        mesh_data,
+        reuse_matrix,
+        kinematic_pressure_gradient,
+        kinematic_pressure,
+        frozen_velocity_h_over_a,
+        velocity_star,
+        n_cells,
         boundaries,
-        kinematic_pressure_gradient=kinematic_pressure_gradient,
-        pressure_free_face_flux=pressure_free_boundary_flux,
     )
-    assert kinematic_pressure_gradient is not None
 
     # Pre-allocate flux arrays
     flux_cf = None if reuse_matrix else np.zeros(n_faces)
@@ -1145,58 +1267,26 @@ def assemble_pressure_correction_equation_rhie_chow(
     # constraint test and adjustPhi are global reductions that every partition
     # enters, including interior-only partitions with no physical boundary
     # faces; skipping them locally deadlocks the next PETSc collective.
-    if pressure_requires_constraint is None:
-        pressure_requires_constraint = _pressure_requires_constraint(
-            boundaries, mesh_data, geo_data
-        )
-    if pressure_requires_constraint:
-        adjust_boundary_flux_for_continuity(
-            flux_vf,
-            boundaries,
-            mesh_data,
-            n_interior,
-            n_faces,
-            mesh_face_flux=mesh_face_flux,
-            deforming_face_area=geo_data["face_area"] if "_cell_volume_old" in geo_data else None,
-        )
-
-    # 4. Assemble Matrix and RHS
-    flux_data = {"flux_vf": flux_vf}
-    if reuse_matrix:
-        assert correction_workspace is not None
-        assert correction_workspace.matrix is not None
-        pressure_matrix = correction_workspace.matrix
-    else:
-        assert flux_cf is not None and flux_ff is not None
-        flux_data.update({"flux_cf": flux_cf, "flux_ff": flux_ff})
-        pressure_matrix = matrix_assembly.assemble_matrix(
-            flux_data, mesh_data, workspace=matrix_workspace
-        )
-    pressure_right_hand_side = matrix_assembly.assemble_rhs(flux_data, mesh_data)
-
-    # 5. Fix Pressure Reference only for an all-Neumann pressure problem.
-    if pressure_requires_constraint:
-        pressure_matrix, pressure_right_hand_side = _constrain_all_neumann_pressure(
-            pressure_matrix,
-            pressure_right_hand_side,
-            mesh_data,
-            pressure_constraint,
-            reuse_matrix,
-        )
-
-    if (
-        correction_workspace is None
-        or correction_workspace.velocity_h_over_a is not velocity_h_over_a
-    ):
-        # A later PISO corrector brings a new H/A but reuses the matrix
-        # assembled for this momentum predictor.
-        correction_workspace = PressureCorrectionWorkspace(
-            pressure_velocity_coefficient,
-            face_conductance,
-            correction_workspace.matrix if reuse_matrix else pressure_matrix,
-            velocity_h_over_a,
-            pressure_free_boundary_flux,
-        )
+    pressure_matrix, pressure_right_hand_side, correction_workspace = _assemble_pressure_system(
+        pressure_requires_constraint,
+        boundaries,
+        mesh_data,
+        geo_data,
+        flux_vf,
+        n_interior,
+        n_faces,
+        mesh_face_flux,
+        reuse_matrix,
+        correction_workspace,
+        flux_cf,
+        flux_ff,
+        matrix_workspace,
+        pressure_constraint,
+        velocity_h_over_a,
+        pressure_velocity_coefficient,
+        face_conductance,
+        pressure_free_boundary_flux,
+    )
     return pressure_matrix, pressure_right_hand_side, flux_vf, correction_workspace
 
 
