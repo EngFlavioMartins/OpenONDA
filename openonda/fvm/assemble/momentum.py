@@ -260,6 +260,128 @@ def _add_transient_source(
             b += coefficient * old_component
 
 
+def _component_face_fluxes(
+    velocity: np.ndarray,
+    i_comp: int,
+    velocity_gradient_component: np.ndarray,
+    kinematic_viscosity: np.ndarray,
+    volumetric_face_flux: np.ndarray,
+    volumetric_flux: np.ndarray,
+    mesh_data: dict,
+    geo_data: dict,
+    boundaries: list,
+    convection_scheme: str,
+    interior_diffusion: dict | None,
+    interior_convection: dict | None,
+    needs_coefficients: bool,
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Return the summed diffusion and convection face fluxes of one velocity component
+    and its slip diagonal."""
+    # 1. Diffusion term div(nu grad velocity).
+    diff_flux = diffusion.assemble_diffusion_term(
+        velocity[:, i_comp],
+        velocity_gradient_component,
+        kinematic_viscosity,
+        mesh_data,
+        geo_data,
+        boundaries,
+        volumetric_face_flux=volumetric_face_flux,
+        vector_field=velocity,
+        component=i_comp,
+        include_total_flux=False,
+        separate_slip_diagonal=True,
+        interior_fluxes=interior_diffusion,
+        coefficients=needs_coefficients,
+    )
+    # The total face flux is a diagnostic output of the generic assembly
+    # API.  Momentum matrix/RHS assembly only consumes cf/ff/vf, so do not
+    # retain it while allocating the convection arrays.
+    diff_flux.pop("flux_tf", None)
+    slip_diagonal = diff_flux.pop("slip_diagonal")
+
+    # 2. Convection term: div (UU). velocity_gradient_component feeds the gradient-based
+    #    TVD limiter for high-resolution schemes (ignored by the others).
+    conv_flux = convection.assemble_convection_term(
+        velocity[:, i_comp],
+        volumetric_flux,
+        mesh_data,
+        geo_data,
+        boundaries,
+        scheme=convection_scheme,
+        scalar_field_gradient=velocity_gradient_component,
+        include_total_flux=False,
+        component=i_comp,
+        interior_fluxes=interior_convection,
+        coefficients=needs_coefficients,
+    )
+    conv_flux.pop("flux_tf", None)
+
+    # 3. Combine in the diffusion buffers.  Allocating four additional
+    # face arrays here added about 45 MiB per reference-mesh rank.
+    for key in conv_flux:
+        diff_flux[key] += conv_flux[key]
+    del conv_flux
+    return diff_flux, slip_diagonal
+
+
+def _component_matrix(
+    combined_flux: dict[str, np.ndarray],
+    slip_diagonal: np.ndarray,
+    common_matrix: object,
+    common_diagonal: np.ndarray | None,
+    has_directional_mixed_bc: bool,
+    mesh_data: dict,
+    matrix_workspace: object,
+    time_step_size: float | None,
+    previous_time_step_size: float | None,
+    use_bdf2: bool,
+    vol: np.ndarray,
+) -> tuple:
+    """Return the matrix and diagonal of one velocity component and the shared matrix."""
+    # 4. Assemble one shared matrix in the standard path.  The directional
+    # mixed BC contributes D*n_i**2 at the boundary and therefore needs a
+    # distinct scalar matrix for each Cartesian component.
+    if common_matrix is None or has_directional_mixed_bc:
+        assembled_matrix = matrix_assembly.assemble_matrix(
+            combined_flux,
+            mesh_data,
+            workspace=matrix_workspace,
+        )
+        # A reusable workspace owns one mutable CSR object.  Preserve each
+        # component before the next workspace update overwrites its data.
+        if has_directional_mixed_bc and matrix_workspace is not None:
+            assembled_matrix = assembled_matrix.copy()
+        if time_step_size is not None:
+            if use_bdf2:
+                assert previous_time_step_size is not None
+                transient_factor = backward_coefficients(time_step_size, previous_time_step_size)[0]
+            else:
+                transient_factor = 1.0
+            transient_diagonal = transient_factor * vol / time_step_size
+            assembled_matrix.setdiag(assembled_matrix.diagonal() + transient_diagonal)
+        if has_directional_mixed_bc:
+            A = assembled_matrix
+            equation_diagonal = A.diagonal()
+        else:
+            common_matrix = assembled_matrix
+            common_diagonal = common_matrix.diagonal()
+            A = common_matrix
+            equation_diagonal = common_diagonal
+    else:
+        assert common_matrix is not None
+        assert common_diagonal is not None
+        A = common_matrix
+        equation_diagonal = common_diagonal
+    if np.any(slip_diagonal):
+        # The wall-normal slip coefficient belongs to this
+        # component only; the others keep sharing the common matrix.
+        if A is common_matrix:
+            A = common_matrix.copy()
+        A.setdiag(A.diagonal() + slip_diagonal)
+        equation_diagonal = A.diagonal()
+    return A, equation_diagonal, common_matrix, common_diagonal
+
+
 def assemble_momentum_equation(
     velocity: np.ndarray,
     kinematic_pressure: np.ndarray,
@@ -384,101 +506,40 @@ def assemble_momentum_equation(
         # Only the first component, or every component with a directional
         # mixed boundary, builds a matrix and so needs cf and ff.
         needs_coefficients = common_matrix is None or has_directional_mixed_bc
-        velocity_component = velocity[:, i_comp]
 
         velocity_gradient_component = (
             velocity_gradient[:, :, i_comp] if velocity_gradient.ndim == 3 else velocity_gradient
         )  # (n_cells, 3) or full
 
-        # 1. Diffusion term div(nu grad velocity).
-        diff_flux = diffusion.assemble_diffusion_term(
-            velocity_component,
+        combined_flux, slip_diagonal = _component_face_fluxes(
+            velocity,
+            i_comp,
             velocity_gradient_component,
             kinematic_viscosity,
-            mesh_data,
-            geo_data,
-            boundaries,
-            volumetric_face_flux=volumetric_face_flux,
-            vector_field=velocity,
-            component=i_comp,
-            include_total_flux=False,
-            separate_slip_diagonal=True,
-            interior_fluxes=_interior_slice(interior_diffusion, i_comp),
-            coefficients=needs_coefficients,
-        )
-        # The total face flux is a diagnostic output of the generic assembly
-        # API.  Momentum matrix/RHS assembly only consumes cf/ff/vf, so do not
-        # retain it while allocating the convection arrays.
-        diff_flux.pop("flux_tf", None)
-        slip_diagonal = diff_flux.pop("slip_diagonal")
-
-        # 2. Convection term: div (UU). velocity_gradient_component feeds the gradient-based
-        #    TVD limiter for high-resolution schemes (ignored by the others).
-        conv_flux = convection.assemble_convection_term(
-            velocity_component,
+            volumetric_face_flux,
             volumetric_flux,
             mesh_data,
             geo_data,
             boundaries,
-            scheme=convection_scheme,
-            scalar_field_gradient=velocity_gradient_component,
-            include_total_flux=False,
-            component=i_comp,
-            interior_fluxes=_interior_slice(interior_convection, i_comp),
-            coefficients=needs_coefficients,
+            convection_scheme,
+            _interior_slice(interior_diffusion, i_comp),
+            _interior_slice(interior_convection, i_comp),
+            needs_coefficients,
         )
-        conv_flux.pop("flux_tf", None)
 
-        # 3. Combine in the diffusion buffers.  Allocating four additional
-        # face arrays here added about 45 MiB per reference-mesh rank.
-        for key in conv_flux:
-            diff_flux[key] += conv_flux[key]
-        combined_flux = diff_flux
-        del conv_flux
-
-        # 4. Assemble one shared matrix in the standard path.  The directional
-        # mixed BC contributes D*n_i**2 at the boundary and therefore needs a
-        # distinct scalar matrix for each Cartesian component.
-        if common_matrix is None or has_directional_mixed_bc:
-            assembled_matrix = matrix_assembly.assemble_matrix(
-                combined_flux,
-                mesh_data,
-                workspace=matrix_workspace,
-            )
-            # A reusable workspace owns one mutable CSR object.  Preserve each
-            # component before the next workspace update overwrites its data.
-            if has_directional_mixed_bc and matrix_workspace is not None:
-                assembled_matrix = assembled_matrix.copy()
-            if time_step_size is not None:
-                if use_bdf2:
-                    assert previous_time_step_size is not None
-                    transient_factor = backward_coefficients(
-                        time_step_size, previous_time_step_size
-                    )[0]
-                else:
-                    transient_factor = 1.0
-                transient_diagonal = transient_factor * vol / time_step_size
-                assembled_matrix.setdiag(assembled_matrix.diagonal() + transient_diagonal)
-            if has_directional_mixed_bc:
-                A = assembled_matrix
-                equation_diagonal = A.diagonal()
-            else:
-                common_matrix = assembled_matrix
-                common_diagonal = common_matrix.diagonal()
-                A = common_matrix
-                equation_diagonal = common_diagonal
-        else:
-            assert common_matrix is not None
-            assert common_diagonal is not None
-            A = common_matrix
-            equation_diagonal = common_diagonal
-        if np.any(slip_diagonal):
-            # The wall-normal slip coefficient belongs to this
-            # component only; the others keep sharing the common matrix.
-            if A is common_matrix:
-                A = common_matrix.copy()
-            A.setdiag(A.diagonal() + slip_diagonal)
-            equation_diagonal = A.diagonal()
+        A, equation_diagonal, common_matrix, common_diagonal = _component_matrix(
+            combined_flux,
+            slip_diagonal,
+            common_matrix,
+            common_diagonal,
+            has_directional_mixed_bc,
+            mesh_data,
+            matrix_workspace,
+            time_step_size,
+            previous_time_step_size,
+            use_bdf2,
+            vol,
+        )
         b = matrix_assembly.assemble_rhs(combined_flux, mesh_data)
 
         # 5. Add pressure gradient to RHS: -grad kinematic_pressure * V
@@ -514,7 +575,7 @@ def assemble_momentum_equation(
         # Without an explicit drop, the previous component's combined face
         # arrays survive while Python evaluates the next diffusion/convection
         # call on the right-hand side of its assignment.
-        del combined_flux, diff_flux
+        del combined_flux
 
     del interior_diffusion, interior_convection
     return results
