@@ -130,7 +130,7 @@ The FVM cost per cell and step comes from the pitching-airfoil run (case 07) of 
 | Wall time, two passes, Workstation | 15,625 intervals × (2 × 18–22 s FVM + 16 s) ≈ **9.4–10.9 days** (the FVM alone 6.5–8.0 days); 13.4 days before the gradient fix. More ranks (DelftBlue) shorten the FVM part |
 | Meshing | With the nacelle: 34.6 GB of RAM, 64 min with 24 threads on DelftBlue (11 Dec); `assets/coupled_rotor_mesh.npz` is 193 MB. Three blades without it: 15.0 GB of RAM, 86.5 min with 8 threads on the Workstation (9 Dec); 82 MB. One blade alone: 5.5 GB, 35–55 min |
 
-The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 16,875. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 1.05` (4.3 revolutions of statistics, and `end_time=1.05`, `window_periods=4` for S3 in `part2_analysis/analyse.py`).
+The pre-run measures the real rate: multiply its seconds per interval (the later intervals, without start-up) by 16,875. Run with two passes (`./allrun.sh --outer-correctors 2`). If that is still too long: `--end-time 1.05` (4.3 revolutions of statistics).
 
 ### Output and disk
 
@@ -190,7 +190,7 @@ nohup ./allrun.sh --outer-correctors 2 > run.log 2>&1 &
 
 ## Results
 
-`paraview --state=assets/paraview_state.py` shows the blades, the FVM vorticity in the turning box and the particle wake beside the thrust and power histories. The statistics come from the analysis of the run in `analysis/S3/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py) over the whole revolutions 20–28, 0.936–1.311 s.
+`paraview --state=assets/paraview_state.py` shows the blades, the FVM vorticity in the turning box and the particle wake beside the thrust and power histories. The statistics are taken over the whole revolutions 20–28, 0.936–1.311 s.
 
 | File | Content |
 | --- | --- |
@@ -203,7 +203,7 @@ The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac
 ### Verification on 8 Dec (container, 15 GB RAM, no GPU)
 
 - **Configuration.** `python setup.py --help` and `--check` run, and the coupler accepts the transfer layout (`validate_transfer_region`). The three STLs are closed and outward, 94.4 cm³ each. The blades lie 14.7 cells from the coupling faces, and the tip moves 3.0 mm per interval against the wall-guard limit of 3.0 mm, with a half thickness of 2 mm there.
-- **Analysis.** The validation script read synthetic per-blade forces correctly and waited cleanly without data. `part2_analysis/checks.py` passes 3 of 3 with S3 redefined for this case.
+- **Analysis.** The validation script read synthetic per-blade forces correctly and waited cleanly without data.
 - **Mesh of blade 0 alone at full resolution.** 652,265 cells, 11 GB, 636 s single-process. It passes the surface-topology check and the wall projection. It fails the last check: **6 fluid-cell centres lie inside the blade, 0.01–0.05 mm from its surface**. These are sliver cells:
   - three at the leading-edge apex, at r = 0.215 and 0.308 m;
   - three at the trailing edge of the root transition, at r = 0.054 m.

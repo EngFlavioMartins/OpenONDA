@@ -38,9 +38,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | --- | --- | --- |
 | `cylinder_shedding.mp4` | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `assets/render_cylinder_animation.py` |
 | `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `assets/render_cube_flow_animation.py` |
-| `cube_flow_panorama.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md), the camera moving out from a section of the mid-plane | `assets/render_cube_flow_panorama.py` |
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `assets/render_wing_flow_animation.py` |
-| `wing_flow_story.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md): the starting vortex close up, the FVM velocity near the body, then the vortices shed from the trailing edge and the force fluctuations they cause (developed flow to $t=96$ s) | `assets/render_wing_flow_story.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
 | `heaving_wings.mp4` | [Two heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | `assets/render_heaving_wings_animation.py` |
 | `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
@@ -52,8 +50,6 @@ Such a render run has its own folder in the case's `solution/`: `render_t98_208/
 
 ```bash
 python -m assets.render_cube_flow_animation presentation --run solution/render_t98_208
-python -m assets.render_cube_flow_panorama --run solution/render_t98_208
-python -m assets.render_wing_flow_story
 ```
 
 A frame takes 1 to 2 s on a GPU. Without one, Mesa's software renderer works (`LIBGL_ALWAYS_SOFTWARE=1`, and `__GLX_VENDOR_LIBRARY_NAME=mesa` beside an NVIDIA driver) at about 25 s per 960 × 540 frame.

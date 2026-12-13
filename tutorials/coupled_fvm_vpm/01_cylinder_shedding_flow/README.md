@@ -45,7 +45,6 @@ Run commands from this directory.
 ```bash
 (cd reference_flow && ./allrun.sh)   # the FVM-only references
 ./allrun.sh                          # the 18 coupled runs of the study
-python -m assets.study               # statistics and errors
 ```
 
 `./allrun.sh` resumes each coupled run from its latest coupled backup. Each run writes to `solution/sensitivity_analysis/<name>`.
@@ -81,7 +80,7 @@ The error of a run is the coupling error $e = Q_\mathrm{FVM\text{-}VPM}/Q_\mathr
 
 ### Statistics window and its uncertainty
 
-Runs are compared over $40\le tU_\infty/D\le55$, the window every run covers. The lift amplitude still grows in this window, so a difference between two runs is resolved only when it exceeds the uncertainty of the window (`assets/window_uncertainty.py`). The uncertainty has two terms:
+Runs are compared over $40\le tU_\infty/D\le55$, the window every run covers. The lift amplitude still grows in this window, so a difference between two runs is resolved only when it exceeds the uncertainty of the window. The uncertainty has two terms:
 - $\sigma_w$, the spread of a statistic between 15 s windows of the developed flow, slid in steps of 2.5 s from 55 s to the end of each run that reaches 95 s (the coupled run D3 and the FVM-only references);
 - $s_d$, the spread between those runs of the drift of the 40–55 s value from the developed mean.
 
@@ -89,7 +88,7 @@ An error is a difference of two runs over the same window, so its standard uncer
 
 ## Results
 
-To be filled from the runs of the current transfer. `python -m assets.study` prints the state and error of every run and writes `analysis/study_summary.csv`: every statistic, error and window uncertainty, the interface measures (boundary mismatch per side, circulation-budget error, near-wall circulation ratio) and the wall time per flow time, one row per run. `paraview --state=assets/paraview_state.py` shows the FVM and particle vorticity of D3 around the box.
+`paraview --state=assets/paraview_state.py` shows the FVM and particle vorticity of D3 around the box.
 
 ## Rules for a user
 

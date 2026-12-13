@@ -23,4 +23,4 @@ Run commands from this directory.
 ./allrun.sh
 ```
 
-`./allcontinue.sh` resumes the latest accepted backup. Each case writes force coefficients, wake profiles and centreline samples to `samples/<name>/`; `python -m assets.study` in the case folder compares the coupled runs with them.
+`./allcontinue.sh` resumes the latest accepted backup. Each case writes force coefficients, wake profiles and centreline samples to `samples/<name>/`.

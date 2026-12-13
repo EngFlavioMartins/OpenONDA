@@ -43,7 +43,7 @@ Run commands from this directory.
 
 ## Results
 
-`paraview --state=assets/paraview_state.py` shows the two FVM boxes and the shared particle wake beside the drag and lift histories of both cylinders. The statistics come from the analysis of each run in `analysis/S4a/` and `analysis/S4b/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py).
+`paraview --state=assets/paraview_state.py` shows the two FVM boxes and the shared particle wake beside the drag and lift histories of both cylinders. 
 
 | File | Content |
 | --- | --- |
