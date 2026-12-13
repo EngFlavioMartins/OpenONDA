@@ -13,6 +13,7 @@ import math
 import threading
 from types import SimpleNamespace
 
+from numba import prange
 import numpy as np
 import psutil
 from scipy.fft import irfftn, next_fast_len, rfftn
@@ -109,33 +110,62 @@ def _scatter(
     return grid
 
 
-@njit(cache=True, boundscheck=True)
+def _check_stencil_bounds(grid_shape: tuple[int, ...], first: np.ndarray, order: int) -> None:
+    # The compiled scatter and gather loops skip per-access bounds checks; one
+    # check of the first nodes covers every access.
+    if len(first) and (
+        first.min() < 0 or np.any(first.max(axis=0) + order > np.asarray(grid_shape[:3]))
+    ):
+        raise IndexError("cardinal stencil reaches outside the field grid")
+
+
 def _scatter_into(
     grid: np.ndarray, first: np.ndarray, weights: np.ndarray, values: np.ndarray
 ) -> None:
+    _check_stencil_bounds(grid.shape, first, weights.shape[-1])
+    _scatter_into_compiled(grid, first, weights, values)
+
+
+@njit(cache=True)
+def _scatter_into_compiled(
+    grid: np.ndarray, first: np.ndarray, weights: np.ndarray, values: np.ndarray
+) -> None:
+    # Particle by particle, so each particle's stencil is read once and its grid
+    # nodes are close in memory; serial, because stencils overlap.
     order = weights.shape[-1]
-    for a in range(order):
-        for b in range(order):
-            for c in range(order):
-                for i in range(len(first)):
-                    factor = weights[i, 0, a] * weights[i, 1, b] * weights[i, 2, c]
-                    grid[first[i, 0] + a, first[i, 1] + b, first[i, 2] + c] += factor * values[i]
+    for i in range(len(first)):
+        x0, y0, z0 = first[i, 0], first[i, 1], first[i, 2]
+        for a in range(order):
+            for b in range(order):
+                factor_ab = weights[i, 0, a] * weights[i, 1, b] * values[i]
+                for c in range(order):
+                    grid[x0 + a, y0 + b, z0 + c] += factor_ab * weights[i, 2, c]
 
 
-@njit(cache=True, boundscheck=True)
 def _gather(field: np.ndarray, first: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    _check_stencil_bounds(field.shape, first, weights.shape[-1])
+    return _gather_compiled(field, first, weights)
+
+
+@njit(cache=True, parallel=True)
+def _gather_compiled(field: np.ndarray, first: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    # Same products and the same summation order per particle as a node-major
+    # loop, so the result does not depend on the thread count.
     values = np.zeros(len(first), dtype=np.float64)
     order = weights.shape[-1]
-    for a in range(order):
-        for b in range(order):
-            for c in range(order):
-                for i in range(len(first)):
+    for i in prange(len(first)):
+        x0, y0, z0 = first[i, 0], first[i, 1], first[i, 2]
+        total = 0.0
+        for a in range(order):
+            for b in range(order):
+                for c in range(order):
                     factor = (
                         np.float64(weights[i, 0, a])
                         * np.float64(weights[i, 1, b])
                         * np.float64(weights[i, 2, c])
                     )
-                    values[i] += factor * field[first[i, 0] + a, first[i, 1] + b, first[i, 2] + c]
+                    total += factor * field[x0 + a, y0 + b, z0 + c]
+        values[i] = total
     return values
 
 
@@ -235,7 +265,7 @@ def _image_tail_completion(
             values[channel] += (integral / period + s * period * slope / 24.0) / (4.0 * math.pi)
 
 
-@njit(cache=True, boundscheck=True)
+@njit(cache=True, boundscheck=True, parallel=True)
 def _kernel_channels(
     result: np.ndarray,
     axes: tuple[np.ndarray, ...],
@@ -250,9 +280,11 @@ def _kernel_channels(
     period: float,
 ) -> None:
     pi15 = math.pi**-1.5
-    for ix, lag_x in enumerate(axes[0]):
+    for ix in prange(len(axes[0])):
+        lag_x = axes[0][ix]
         if not valid[0][ix]:
             continue
+        values = np.zeros(9, dtype=np.float64)
         rx = float(lag_x + int(offset[0])) * steps[0]
         for iy, lag_y in enumerate(axes[1]):
             if not valid[1][iy]:
@@ -261,7 +293,7 @@ def _kernel_channels(
             for iz, lag_z in enumerate(axes[2]):
                 if not valid[2][iz]:
                     continue
-                values = np.zeros(9, dtype=np.float64)
+                values[:] = 0.0
                 for shift in shifts:
                     rz = float(lag_z + int(offset[2]) - int(shift)) * steps[2]
                     r2 = rx * rx + ry * ry + rz * rz
