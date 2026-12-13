@@ -12,7 +12,7 @@ runs it. Meshes are generated with :mod:`openonda.fvm.mesher`::
     with fvm.FVMSolver(case) as solver:
         solver.run()
 
-The first case of ``docs/fvm.md`` gives the boundaries and numerics in full.
+The first case of ``docs/user_guide/fvm_cases.md`` gives the boundaries and numerics in full.
 """
 
 from openonda.core.deformation import (

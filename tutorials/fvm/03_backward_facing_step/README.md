@@ -27,11 +27,11 @@ u(y)=6U_b\,\eta(1-\eta),
 \qquad v=w=0.
 $$
 
-The walls are no-slip, the outlet holds $p/\rho=0$ and the span faces are `empty` ([boundary conditions](../../../docs/fvm.md#boundary-conditions)). The flow starts from the fully developed channel profile on each side of the step.
+The walls are no-slip, the outlet holds $p/\rho=0$ and the span faces are `empty` ([boundary conditions](../../../docs/user_guide/fvm_cases.md#boundary-conditions)). The flow starts from the fully developed channel profile on each side of the step.
 
 ## Models and numerics
 
-The PIMPLE solver advances the laminar flow with Gauss gradients and a time step adapted to the Courant number, up to 0.05 s ([time and discretisation](../../../docs/fvm.md#time-and-discretisation)). The reattachment point $x_r$ is where the streamwise velocity in the first cell row above the lower wall changes sign from negative to positive (`postprocessing/reattachment.py`).
+The PIMPLE solver advances the laminar flow with Gauss gradients and a time step adapted to the Courant number, up to 0.05 s ([time and discretisation](../../../docs/theory/fvm.md#time-and-discretisation)). The reattachment point $x_r$ is where the streamwise velocity in the first cell row above the lower wall changes sign from negative to positive (`postprocessing/reattachment.py`).
 
 ## Run
 

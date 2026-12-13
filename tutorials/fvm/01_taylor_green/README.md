@@ -20,7 +20,7 @@ A periodic array of counter-rotating vortices decays by viscosity alone. The exa
 
 ## Boundary and initial conditions
 
-The $x$ and $y$ faces are paired [cyclic boundaries](../../../docs/fvm.md#boundary-conditions) and the two span faces are `empty`. The exact velocity
+The $x$ and $y$ faces are paired [cyclic boundaries](../../../docs/user_guide/fvm_cases.md#boundary-conditions) and the two span faces are `empty`. The exact velocity
 
 $$
 u=U_0e^{-2\nu k^2t}\sin(kx)\cos(ky),
@@ -33,7 +33,7 @@ is set at $t=0$. The kinetic energy and the enstrophy both decay as $e^{-4\nu k^
 
 ## Models and numerics
 
-The PIMPLE solver advances the laminar flow with central convection (`CONVECTION_SCHEME`) and the default second-order `backward` time scheme ([time and discretisation](../../../docs/fvm.md#time-and-discretisation)). The time step is capped by the Courant number and never exceeds `TIME_STEP_SIZE`. The linear systems are solved directly (`spsolve`).
+The PIMPLE solver advances the laminar flow with central convection (`CONVECTION_SCHEME`) and the default second-order `backward` time scheme ([time and discretisation](../../../docs/theory/fvm.md#time-and-discretisation)). The time step is capped by the Courant number and never exceeds `TIME_STEP_SIZE`. The linear systems are solved directly (`spsolve`).
 
 ## Run
 

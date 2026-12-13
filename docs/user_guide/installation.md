@@ -54,8 +54,8 @@ paraview --state=postprocessing/paraview_state.py
 This case follows viscous decay of a periodic vortex. Cases need not live
 inside the repository: copy one anywhere and run it with the environment's
 `python`. Choose other flows from the [tutorial index](tutorials.md), or
-configure a case with the [FVM](fvm.md), [VPM/VLM](vpm.md), or
-[coupling](coupling.md) guide.
+configure a case with the [FVM](../theory/fvm.md), [VPM/VLM](../theory/vpm.md), or
+[coupling](../theory/coupling.md) guide.
 
 Figures use LaTeX typography (Palatino) when `latex` and `dvipng` are on the
 path, as in the one-command installation. Without them, Matplotlib's built-in

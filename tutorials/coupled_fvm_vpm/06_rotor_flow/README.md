@@ -32,7 +32,7 @@ The builder writes `geometry/blade_0.stl`, `blade_1.stl` and `blade_2.stl` at se
 | 0.25 (mid) | 43.3 | 6.4 | 29 |
 | 0.4425 (tip) | 25.9 | 3.9 | 17, and 2.6 across the thickness |
 
-**Layout: one box for the rotor.** The rotor sits in one square box that turns with it (`fvm.RotatingMotion` about $-x$), with the blades as three wall patches `blade_0`–`blade_2`. The particles stay in the inertial frame, and the coupling geometry is kept in the turning body coordinates ([moving bodies](../../../docs/coupling.md#moving-bodies)).
+**Layout: one box for the rotor.** The rotor sits in one square box that turns with it (`fvm.RotatingMotion` about $-x$), with the blades as three wall patches `blade_0`–`blade_2`. The particles stay in the inertial frame, and the coupling geometry is kept in the turning body coordinates ([moving bodies](../../../docs/theory/coupling.md#moving-bodies)).
 
 **Box size.** Each face lies at the transfer layout plus a clearance from the blades and the nacelle. The layout is an inset of 5 h and a blending ramp to 6 h, 11 h = 0.132 m in all. The 8.75 h inset of the cylinder calibration would make the box 1.6 times larger; the documented inset study gives a lift error of −1.67 % at 4 h against −1.42 % at 8.75 h. The clearances are:
 
@@ -47,7 +47,7 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 - **One cell size over each blade.** An axis-aligned refinement box crosses a blade turned by 120° or 240° obliquely, and a change of cell size along that line leaves irregular wall edges.
 - **Smooth root transition.** The blade blends from the root cylinder to the S826 with a smoothstep between r = 0.046 and 0.058 m (`geometry/blade_geometry.py`); a linear blend leaves sliver cells at the kinks.
 - **Root base.** The trailing-edge base stays 2.4 mm thick inboard of r = 0.075 m; thinner bases invert the wall layer or leave fluid-cell centres inside the blade.
-- **Centres inside the blade.** The wall faces are flat chords of the curved surface, so at the leading edge and the corners of the root base a thin wall cell can have its centre just inside the surface. The mesher accepts centres up to `inside_centre_tolerance` = 0.15 of the finest cell at the surface (112 µm here) and refuses deeper ones ([mesh checks](../../../docs/fvm.md)); `--mesh-only` prints each centre and its depth.
+- **Centres inside the blade.** The wall faces are flat chords of the curved surface, so at the leading edge and the corners of the root base a thin wall cell can have its centre just inside the surface. The mesher accepts centres up to `inside_centre_tolerance` = 0.15 of the finest cell at the surface (112 µm here) and refuses deeper ones ([mesh checks](../../../docs/theory/fvm.md)); `--mesh-only` prints each centre and its depth.
 
 `python setup.py --mesh-only` (`geometry/premesh.py`) prints the place of every defect that these checks find.
 
@@ -63,7 +63,7 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 ## Boundary and initial conditions
 
-The blades and the nacelle are no-slip walls that turn with the mesh. On the six faces of the FVM box the particles supply the normal velocity and the normal gradient of tangential velocity ([mixed boundary condition](../../../docs/coupling.md#boundary-conditions)). The inflow is uniform at 10 m/s with no inflow turbulence, and the rotor spins up with a sin² ramp over the first three revolutions (0.14 s). An outflow fringe removes the wake over the last 1.5 D of the particle domain. The tunnel walls and the tower are not modelled (see Limits).
+The blades and the nacelle are no-slip walls that turn with the mesh. On the six faces of the FVM box the particles supply the normal velocity and the normal gradient of tangential velocity ([mixed boundary condition](../../../docs/theory/coupling.md#boundary-conditions)). The inflow is uniform at 10 m/s with no inflow turbulence, and the rotor spins up with a sin² ramp over the first three revolutions (0.14 s). An outflow fringe removes the wake over the last 1.5 D of the particle domain. The tunnel walls and the tower are not modelled (see Limits).
 
 ## Models and numerics
 

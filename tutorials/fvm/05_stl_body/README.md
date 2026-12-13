@@ -16,13 +16,13 @@ The Cartesian mesher builds a three-dimensional mesh around a body read from an 
 
 ## Geometry and mesh
 
-`geometry/object.stl` holds the body. `create_mesher()` in [setup.py](setup.py) declares the mesh ([mesh setup](../../../docs/fvm.md#mesh-setup)): the box domain and its patch names, a background cell size of 0.5 m, a refinement box of 0.25 m around the body and its wake ($-1.5\le x\le2$, $|y|\le0.75$, $|z|\le0.5$ m) and 0.25 m on the body surface. The mesher refines the octree until the requested sizes are met, so cells come out at the octree level just below each request; the slice below shows 0.125 m cells next to the body. The mesh has 8176 cells and is stored in `mesh/` on the first run.
+`geometry/object.stl` holds the body. `create_mesher()` in [setup.py](setup.py) declares the mesh ([mesh setup](../../../docs/user_guide/fvm_cases.md#mesh-setup)): the box domain and its patch names, a background cell size of 0.5 m, a refinement box of 0.25 m around the body and its wake ($-1.5\le x\le2$, $|y|\le0.75$, $|z|\le0.5$ m) and 0.25 m on the body surface. The mesher refines the octree until the requested sizes are met, so cells come out at the octree level just below each request; the slice below shows 0.125 m cells next to the body. The mesh has 8176 cells and is stored in `mesh/` on the first run.
 
 To mesh another body, replace `geometry/object.stl` with a closed STL in metres, keep the patch name `body`, and size the domain and refinement box around it.
 
 ## Boundary and initial conditions
 
-The inlet fixes the velocity, the outlet holds $p/\rho=0$, the four side faces are slip walls and the body is no-slip ([boundary conditions](../../../docs/fvm.md#boundary-conditions)). The flow starts from the inlet velocity everywhere.
+The inlet fixes the velocity, the outlet holds $p/\rho=0$, the four side faces are slip walls and the body is no-slip ([boundary conditions](../../../docs/user_guide/fvm_cases.md#boundary-conditions)). The flow starts from the inlet velocity everywhere.
 
 ## Models and numerics
 

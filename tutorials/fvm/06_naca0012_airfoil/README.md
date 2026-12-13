@@ -15,11 +15,11 @@ Laminar flow past a NACA 0012 section at $Re_c=1000$. The case writes the airfoi
 
 ## Geometry and mesh
 
-`geometry/generate_surface.py` writes the NACA 0012 thickness distribution, 80 points along the chord, as a closed STL extruded over $\lvert z\rvert\le0.3$ m (`geometry/airfoil.stl`). `create_fvm_mesh()` meshes the slab $\lvert z\rvert\le0.25$ m around it, so the airfoil passes through both slab faces (`surface_may_cross_domain_boundary=True`), and `ExtrudedCartesianMesher` keeps one layer of cells, 0.1 m deep ([mesh setup](../../../docs/fvm.md#mesh-setup)). The mesh has 25,849 cells: 0.0156 m at the airfoil, 0.0625 m in the box $-1\le x\le3$, $\lvert y\rvert\le1$ m, and at most 0.5 m outside. The same construction gives the planar cylinder of the [coupled cylinder case](../../coupled_fvm_vpm/01_cylinder_shedding_flow/reference_flow/README.md).
+`geometry/generate_surface.py` writes the NACA 0012 thickness distribution, 80 points along the chord, as a closed STL extruded over $\lvert z\rvert\le0.3$ m (`geometry/airfoil.stl`). `create_fvm_mesh()` meshes the slab $\lvert z\rvert\le0.25$ m around it, so the airfoil passes through both slab faces (`surface_may_cross_domain_boundary=True`), and `ExtrudedCartesianMesher` keeps one layer of cells, 0.1 m deep ([mesh setup](../../../docs/user_guide/fvm_cases.md#mesh-setup)). The mesh has 25,849 cells: 0.0156 m at the airfoil, 0.0625 m in the box $-1\le x\le3$, $\lvert y\rvert\le1$ m, and at most 0.5 m outside. The same construction gives the planar cylinder of the [coupled cylinder case](../../coupled_fvm_vpm/01_cylinder_shedding_flow/reference_flow/README.md).
 
 ## Boundary and initial conditions
 
-The inlet fixes the freestream velocity, the outlet holds $p/\rho=0$, the top and bottom are freestream boundaries, the span faces are `empty` and the airfoil is no-slip ([boundary conditions](../../../docs/fvm.md#boundary-conditions)). The angle of attack turns the freestream, not the airfoil. The flow starts from the freestream.
+The inlet fixes the freestream velocity, the outlet holds $p/\rho=0$, the top and bottom are freestream boundaries, the span faces are `empty` and the airfoil is no-slip ([boundary conditions](../../../docs/user_guide/fvm_cases.md#boundary-conditions)). The angle of attack turns the freestream, not the airfoil. The flow starts from the freestream.
 
 ## Models and numerics
 

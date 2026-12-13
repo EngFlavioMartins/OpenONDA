@@ -15,11 +15,11 @@ A uniform stream meets a flat plate at zero incidence, and a laminar boundary la
 
 ## Geometry and mesh
 
-`geometry/mesh_plate.py` builds a structured grid with 10 cells upstream of the plate and 72 along it ([mesh setup](../../../docs/fvm.md#mesh-setup)). The first cell above the wall is 0.0015 m high and the cells grow by a factor 1.12 away from it.
+`geometry/mesh_plate.py` builds a structured grid with 10 cells upstream of the plate and 72 along it ([mesh setup](../../../docs/user_guide/fvm_cases.md#mesh-setup)). The first cell above the wall is 0.0015 m high and the cells grow by a factor 1.12 away from it.
 
 ## Boundary and initial conditions
 
-The lower boundary is a slip wall over $-0.25\le x<0$ and a no-slip plate from $x=0$, so the layer starts at the leading edge. The inlet imposes $(U_\infty,0,0)$, the top is a slip wall, the outlet holds $p/\rho=0$ and the span faces are `empty` ([boundary conditions](../../../docs/fvm.md#boundary-conditions)). The flow starts from $(U_\infty,0,0)$ and becomes steady after a few flow-through times.
+The lower boundary is a slip wall over $-0.25\le x<0$ and a no-slip plate from $x=0$, so the layer starts at the leading edge. The inlet imposes $(U_\infty,0,0)$, the top is a slip wall, the outlet holds $p/\rho=0$ and the span faces are `empty` ([boundary conditions](../../../docs/user_guide/fvm_cases.md#boundary-conditions)). The flow starts from $(U_\infty,0,0)$ and becomes steady after a few flow-through times.
 
 ## Models and numerics
 

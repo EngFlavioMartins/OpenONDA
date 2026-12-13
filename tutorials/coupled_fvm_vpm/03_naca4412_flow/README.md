@@ -23,15 +23,15 @@ A finite NACA 4412 wing is pitched nose-up in a uniform stream. The FVM resolves
 
 `geometry/naca_surface.py` writes the analytical NACA 4412 surface. The section is cut at 92.7 % of the chord and closed by a half-circle trailing edge of 10 mm radius, so the wing ends at 0.937 c; flat caps close the tips.
 
-The [body-fitted Cartesian mesh](../../../docs/fvm.md#mesh-setup) fills the FVM box $[-1.6,2.56]\times[-1.32,1.24]\times[-3.6,3.6]$ m on the lattice of the reference mesh, with cells of $h$, 0.02 m around the trailing edge and 0.01 m at its corners with the tips. The mesher leaves fluid-cell centres inside a body part thinner than its wall cells ([known limitation](../../../docs/fvm.md#mesh-setup)), and these refinements keep the 20 mm trailing edge resolved. The six box faces form one coupling patch with exact Cartesian cells at faces, edges and corners. The mesh is built on the first run and stored in `mesh/`.
+The [body-fitted Cartesian mesh](../../../docs/user_guide/fvm_cases.md#mesh-setup) fills the FVM box $[-1.6,2.56]\times[-1.32,1.24]\times[-3.6,3.6]$ m on the lattice of the reference mesh, with cells of $h$, 0.02 m around the trailing edge and 0.01 m at its corners with the tips. The mesher leaves fluid-cell centres inside a body part thinner than its wall cells ([known limitation](../../../docs/user_guide/fvm_cases.md#mesh-setup)), and these refinements keep the 20 mm trailing edge resolved. The six box faces form one coupling patch with exact Cartesian cells at faces, edges and corners. The mesh is built on the first run and stored in `mesh/`.
 
 ## Boundary and initial conditions
 
-The wing is a no-slip wall. On the outer FVM faces the particles supply the normal velocity and the normal gradient of tangential velocity ([mixed boundary condition](../../../docs/coupling.md#boundary-conditions)); the FVM replaces the particle vorticity inside the transfer region. A 12 m outflow fringe fades the trailing vorticity. The flow starts impulsively from the freestream; the starting vortex leaves the near wake before the statistics window.
+The wing is a no-slip wall. On the outer FVM faces the particles supply the normal velocity and the normal gradient of tangential velocity ([mixed boundary condition](../../../docs/theory/coupling.md#boundary-conditions)); the FVM replaces the particle vorticity inside the transfer region. A 12 m outflow fringe fades the trailing vorticity. The flow starts impulsively from the freestream; the starting vortex leaves the near wake before the statistics window.
 
 ## Models and numerics
 
-The FVM uses PIMPLE with a Courant target of 0.9 (about 0.0037 s, set by the 0.01 m cells) and a first step of 0.0035 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/vpm.md)).
+The FVM uses PIMPLE with a Courant target of 0.9 (about 0.0037 s, set by the 0.01 m cells) and a first step of 0.0035 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)).
 
 The coupling interval is 0.08 s or 0.04 s (0.067 s on average, about 18 FVM steps), shorter only where the particle CFL number would pass 0.9: the coupling error falls as the interval grows up to that limit. The 0.04 s intervals come from the profile and slice times, which match those of the reference. Every interval equals the sum of its FVM steps, so output times are fixed in physical time.
 

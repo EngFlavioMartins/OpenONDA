@@ -22,7 +22,7 @@ A counter-rotating dipole translates under its own induction, and a co-rotating 
 
 ## Geometry and mesh
 
-There is no body. `initial_conditions.py` places the particles on a triangular transverse lattice extruded along $z$ ([particle distributions](../../../docs/vpm.md#particle-distributions)), so each vortex is a finite column of length 5 m. DVH and GBD use a lattice over a domain that `setup.py` sizes from the initial support plus a physical spread margin of $3.6\sqrt{4\nu t_{\rm end}}$; their grid padding is additional numerical support.
+There is no body. `initial_conditions.py` places the particles on a triangular transverse lattice extruded along $z$ ([particle distributions](../../../docs/user_guide/vpm_cases.md#particle-distributions)), so each vortex is a finite column of length 5 m. DVH and GBD use a lattice over a domain that `setup.py` sizes from the initial support plus a physical spread margin of $3.6\sqrt{4\nu t_{\rm end}}$; their grid padding is additional numerical support.
 
 ## Boundary and initial conditions
 
@@ -30,7 +30,7 @@ The particles are in unbounded space. Each vortex starts as a Gaussian column; i
 
 ## Models and numerics
 
-All schemes use RK2 transport and transposed stretching. CS and RWM use direct induction; DVH and GBD use the treecode ([diffusion models](../../../docs/vpm.md#diffusion-and-les)). GBD runs with the spectral-cusp LES on its lattice, as every other GBD case; at $Re_\Gamma=530$ the vortices are resolved, so the closure should leave them unchanged, which the comparison with the other schemes checks.
+All schemes use RK2 transport and transposed stretching. CS and RWM use direct induction; DVH and GBD use the treecode ([diffusion models](../../../docs/theory/vpm.md#diffusion-and-les)). GBD runs with the spectral-cusp LES on its lattice, as every other GBD case; at $Re_\Gamma=530$ the vortices are resolved, so the closure should leave them unchanged, which the comparison with the other schemes checks.
 
 RWM uses 28 (`dipole`) and 14 (`merging`) independent realizations. Its Brownian scatter is sampling noise: the post-processing averages signed velocity and vorticity across seeds at each time, then extracts centres, radii and separation from the ensemble-mean field. Its intervals are the 95 % ensemble uncertainty; they measure neither particle spread nor physical turbulence ([RWM methodology](reference_data/rwm_statistical_methodology.md)).
 

@@ -57,7 +57,7 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 # FVM mesh and near wake
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.015  # m, two octree levels finer, about seven cells across the separating layer
-# FVM box placement (docs/coupling.md): the replacement region ends 2.3 D behind the axis, past
+# FVM box placement (docs/user_guide/coupling.md, rule 3): the replacement region ends 2.3 D behind the axis, past
 # the recirculation region; the lateral faces lie where the wake fluctuation in the moving box
 # stays below 0.2 U.
 BOX_UPSTREAM = 1.6  # D

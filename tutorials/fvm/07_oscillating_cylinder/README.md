@@ -15,11 +15,11 @@ A circular cylinder heaves across a uniform stream at $Re_D=100$, at the frequen
 
 ## Geometry and mesh
 
-`geometry/mesh_cylinder.py` builds an O-grid with 128 cells around the cylinder and 96 radially, a first cell of $0.005D$ and a far-field circle of diameter $50D$, one cell (`DEPTH`) across the span. `fvm.HeavingMotion` inside `fvm.MeshMotion` moves the whole grid, far field included, with the cylinder ([moving meshes](../../../docs/fvm.md#moving-meshes)).
+`geometry/mesh_cylinder.py` builds an O-grid with 128 cells around the cylinder and 96 radially, a first cell of $0.005D$ and a far-field circle of diameter $50D$, one cell (`DEPTH`) across the span. `fvm.HeavingMotion` inside `fvm.MeshMotion` moves the whole grid, far field included, with the cylinder ([moving meshes](../../../docs/theory/fvm.md#moving-meshes)).
 
 ## Boundary and initial conditions
 
-On a moving mesh the `cylinder` wall is a no-slip wall that moves with the mesh. The upstream half of the far-field circle prescribes the stream; the downstream half holds $p/\rho=0$ and lets the stream enter where the flow reverses ([boundary conditions](../../../docs/fvm.md#boundary-conditions)). These boundary values are in the inertial frame: far from the cylinder the stream is the same whether or not the boundary moves through it. The span faces are `empty`. The flow starts from the freestream.
+On a moving mesh the `cylinder` wall is a no-slip wall that moves with the mesh. The upstream half of the far-field circle prescribes the stream; the downstream half holds $p/\rho=0$ and lets the stream enter where the flow reverses ([boundary conditions](../../../docs/user_guide/fvm_cases.md#boundary-conditions)). These boundary values are in the inertial frame: far from the cylinder the stream is the same whether or not the boundary moves through it. The span faces are `empty`. The flow starts from the freestream.
 
 ## Models and numerics
 

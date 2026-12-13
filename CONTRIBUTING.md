@@ -9,11 +9,11 @@ forbids and runs on every push and pull request.
 | The text says ... | It belongs in |
 |---|---|
 | What a quantity is, its unit, its physical reason | a short comment or docstring next to it |
-| An equation, a model, a scheme, a reference | `docs/`, cited as Author (year) |
+| An equation, a model, a scheme, a reference | `docs/theory/`, cited as Author (year) from `docs/theory/references.bib` |
 | Why the code changed, what broke before | the commit message; `CHANGELOG.md` if a user would notice |
 | A failed run, a test result, a timing | an issue, a run log outside the repository, or a test that asserts it |
 | A research decision, run status, machine, path | a separate research repository, not this one |
-| A limit a user must respect (for example box size against wake length) | the case README under "Limits", as a rule with its physical reason |
+| A limit a user must respect (for example box size against wake length) | the case README under "Limits"; a rule shared by cases is numbered in `docs/user_guide/coupling.md` with its physical reason |
 | A workaround for a library bug | one comment line with the issue link |
 
 ## Comments

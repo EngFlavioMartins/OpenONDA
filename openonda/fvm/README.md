@@ -1,7 +1,7 @@
 # Finite-volume solver
 
 For examples, boundary conditions, units, output, and parallel execution,
-see the [FVM guide](../../docs/fvm.md). The public API is
+see the [FVM guide](../../docs/theory/fvm.md). The public API is
 `from openonda import fvm`.
 
 The implementation is organized by numerical task:

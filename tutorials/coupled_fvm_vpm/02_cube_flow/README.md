@@ -20,17 +20,17 @@ A uniform stream passes a no-slip unit cube. The FVM resolves separation from th
 
 ## Geometry and mesh
 
-`geometry/cube.stl` defines the cube, centred at the origin. The [body-fitted Cartesian mesh](../../../docs/fvm.md#mesh-setup) fills the FVM box $[-1.8,5.05]\times[-1.8,1.8]^2$ m with cells of size $h$; it is built on the first run and stored in `mesh/`. The box ends 1.5 formation lengths behind the cube, so that the wake vortices are formed inside the FVM. The particle domain is $[-4.5,18]\times[-3,3]^2$ m with particles on a lattice of spacing $h$.
+`geometry/cube.stl` defines the cube, centred at the origin. The [body-fitted Cartesian mesh](../../../docs/user_guide/fvm_cases.md#mesh-setup) fills the FVM box $[-1.8,5.05]\times[-1.8,1.8]^2$ m with cells of size $h$; it is built on the first run and stored in `mesh/`. The box ends 1.5 formation lengths behind the cube, so that the wake vortices are formed inside the FVM. The particle domain is $[-4.5,18]\times[-3,3]^2$ m with particles on a lattice of spacing $h$.
 
 ## Boundary and initial conditions
 
-The cube is a no-slip wall. On the outer FVM faces (`numericalBoundary`) the particles supply the normal velocity and the normal gradient of tangential velocity through the [mixed boundary condition](../../../docs/coupling.md#boundary-conditions); the pressure has a fixed flux. The FVM replaces the particle vorticity inside the transfer region, with a two-cell buffer, a four-cell blending layer and a band blending weight of 0.3. Vorticity fades through an outflow fringe at $12\le x\le18$ m.
+The cube is a no-slip wall. On the outer FVM faces (`numericalBoundary`) the particles supply the normal velocity and the normal gradient of tangential velocity through the [mixed boundary condition](../../../docs/theory/coupling.md#boundary-conditions); the pressure has a fixed flux. The FVM replaces the particle vorticity inside the transfer region, with a two-cell buffer, a four-cell blending layer and a band blending weight of 0.3. Vorticity fades through an outflow fringe at $12\le x\le18$ m.
 
 The flow starts from the freestream plus a small compact vortex half a side behind the cube, tilted in the $y$-$z$ plane, which starts asymmetric shedding in both the coupled and the reference case.
 
 ## Models and numerics
 
-The FVM uses PIMPLE with the equilibrium Smagorinsky LES model, a Courant number of 0.9 and a step of at most 0.02 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/vpm.md)). The coupling interval is 0.1 s (5 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the transfer tolerances are met, at most 6 times; 2 or 3 iterations are usual.
+The FVM uses PIMPLE with the equilibrium Smagorinsky LES model, a Courant number of 0.9 and a step of at most 0.02 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.1 s (5 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the transfer tolerances are met, at most 6 times; 2 or 3 iterations are usual.
 
 ## Run
 
@@ -55,7 +55,7 @@ The slip walls of the reference domain speed up the stream at the cube. The comp
 
 ## Limits
 
-- The FVM box must contain the vortex formation region. With the box ending at $x=3.6$ m, a stretched wake vortex forms just behind the downstream face and the boundary velocity mismatch grows to half the freestream.
+- The FVM box must contain the vortex formation region ([rule 3](../../../docs/user_guide/coupling.md#rule-3-hold-the-formation-region-in-the-replacement-region)). With the box ending at $x=3.6$ m, a stretched wake vortex forms just behind the downstream face and the boundary velocity mismatch grows to half the freestream.
 - One coupling iteration per interval changes the drag by about 3 %, the size of the differences this case measures; keep the iterations on.
 - The reference is bounded by slip walls and the coupled flow is not; the blockage correction above is an estimate.
 

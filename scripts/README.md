@@ -7,4 +7,4 @@ plotting dependencies. Add `--dev` for the lint and packaging tools, and
 
 `environment/environment.yml` defines the shared Conda dependencies.
 The helpers under `install/` are called by the root installer; they are not
-separate user installation steps. See [installation](../docs/installation.md).
+separate user installation steps. See [installation](../docs/user_guide/installation.md).

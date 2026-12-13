@@ -28,6 +28,12 @@ listed at the top.
 
 ### Changed
 
+- Tutorials keep their files in `geometry/`, `reference_data/`, `postprocessing/` and `media/`
+  instead of `assets/`; helper scripts run as `python -m postprocessing.<name>`, and the
+  ParaView states open with `paraview --state=postprocessing/paraview_state.py`.
+- The documentation is split into `docs/user_guide/` and `docs/theory/`; the coupled-case
+  placement rules are numbered in `docs/user_guide/coupling.md`, and the references are in
+  `docs/theory/references.bib`.
 - A resumed VPM run may raise the Gaussian-mesh size caps (`max_sources`,
   `max_query_points`) and memory budgets, and may move the Gaussian-mesh evaluation
   between CUDA and host FFTs.

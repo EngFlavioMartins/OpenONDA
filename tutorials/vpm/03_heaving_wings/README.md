@@ -22,7 +22,7 @@ Two rectangular wings of aspect ratio 4 fly one behind the other, each heaving a
 
 ## Geometry and mesh
 
-`geometry/generate_surface.py` writes the flat wing surface `geometry/wing_surface.json`, 8 chordwise × 18 spanwise panels per half wing, clustered toward the tip ([VLM surfaces](../../../docs/vpm.md#vlm-surfaces-and-wakes)). The positions are given in the frame of the hind wing: the flow comes from $+x$, the hind wing pivots at $x=c/4$ from its leading edge at rest, and the fore wing sits $3c$ upstream. The particles live in $[-7.5,1.5]\times[-1,1]\times[-0.9,0.9]$ m, 24 chords behind the hind wing, with a 1.5 m outflow fringe.
+`geometry/generate_surface.py` writes the flat wing surface `geometry/wing_surface.json`, 8 chordwise × 18 spanwise panels per half wing, clustered toward the tip ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The positions are given in the frame of the hind wing: the flow comes from $+x$, the hind wing pivots at $x=c/4$ from its leading edge at rest, and the fore wing sits $3c$ upstream. The particles live in $[-7.5,1.5]\times[-1,1]\times[-0.9,0.9]$ m, 24 chords behind the hind wing, with a 1.5 m outflow fringe.
 
 ## Boundary and initial conditions
 
@@ -30,7 +30,7 @@ The wings start in the stream with no wake; each sheds its wake from the trailin
 
 ## Models and numerics
 
-The wings are thin lifting surfaces: the VLM is inviscid and attached. The wake is a chain of vortex loops, one per half stroke, linked by the tip vortices. Its particles use grid-based diffusion at $h=c/12.5$ with the spectral-cusp eddy viscosity on its lattice and FMM induction ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). The loads are averaged over the last six cycles.
+The wings are thin lifting surfaces: the VLM is inviscid and attached. The wake is a chain of vortex loops, one per half stroke, linked by the tip vortices. Its particles use grid-based diffusion at $h=c/12.5$ with the spectral-cusp eddy viscosity on its lattice and FMM induction ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). The loads are averaged over the last six cycles.
 
 ## Run
 

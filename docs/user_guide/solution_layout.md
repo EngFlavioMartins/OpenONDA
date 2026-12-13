@@ -15,4 +15,4 @@ A case writes its results below its `directory`, next to `setup.py` in the tutor
 | `samples/` | Sampler output: CSV histories of forces, line probes and global invariants, VTK frames of plane probes |
 | `mesh/<case_name>_mesh.npz` | The generated FVM mesh (with a `.vtu` copy), reused while its inputs are unchanged |
 
-Open a root `.pvd` file in ParaView to load every saved time. Copy the whole `solution/` folder when moving results, so the relative frame paths stay valid. Backups for restarting are described in [continuation](continuation.md); field units are in the [FVM](fvm.md) and [VPM](vpm.md) guides.
+Open a root `.pvd` file in ParaView to load every saved time. Copy the whole `solution/` folder when moving results, so the relative frame paths stay valid. Backups for restarting are described in [continuation](continuation.md); field units are in the [FVM](../theory/fvm.md) and [VPM](../theory/vpm.md) guides.

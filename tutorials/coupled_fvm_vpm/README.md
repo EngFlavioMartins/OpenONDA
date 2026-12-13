@@ -2,7 +2,7 @@
 
 In every case the finite-volume solver (FVM) resolves the walls and the near wake in a box around
 each body, and vortex particles (VPM) carry the outer wake. How the box is placed and how vorticity
-crosses its boundary is described in [docs/coupling.md](../../docs/coupling.md).
+crosses its boundary is described in [docs/coupling.md](../../docs/theory/coupling.md).
 
 | Case | Flow | Re | Body motion | Compared with |
 |---|---|---|---|---|

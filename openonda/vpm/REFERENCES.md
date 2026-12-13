@@ -1,6 +1,6 @@
 # VPM numerical references
 
-Physical models and numerical methods used by OpenONDA. See the [VPM guide](../../docs/vpm.md) for variables, units, configuration and tutorial cases.
+Physical models and numerical methods used by OpenONDA. See the [VPM guide](../../docs/theory/vpm.md) for variables, units, configuration and tutorial cases.
 
 ## Particle approximation and regularization
 

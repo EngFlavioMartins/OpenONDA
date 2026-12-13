@@ -20,7 +20,7 @@ The NTNU "Blind Test" model turbine at its design point, with the blades as lift
 
 ## Geometry and mesh
 
-[geometry/blade.py](geometry/blade.py) builds the blade surface `geometry/blade.json`, 32 strips × 6 chordwise panels, from the chord and twist of the Blind Test tables in `reference_data/`, with the sections stacked on their quarter chord as in the coupled rotor ([VLM surfaces](../../../docs/vpm.md#vlm-surfaces-and-wakes)). The lifting surface is flat across the chord, so the camber of the S826 enters through its thin-airfoil zero-lift angle, $\alpha_{L0}=-6.6°$, computed from the camber line of `reference_data/s826_coordinates.csv`: each section is turned by that angle about its quarter chord. The surface starts at the first airfoil row, $r=0.055$ m; inboard the root is a cylinder that carries no lift. The particles fill $[-0.6, 7.6]\times[-1.2,1.2]^2$ m, to about 7 D downstream, with an outflow fringe over 1.5 D.
+[geometry/blade.py](geometry/blade.py) builds the blade surface `geometry/blade.json`, 32 strips × 6 chordwise panels, from the chord and twist of the Blind Test tables in `reference_data/`, with the sections stacked on their quarter chord as in the coupled rotor ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The lifting surface is flat across the chord, so the camber of the S826 enters through its thin-airfoil zero-lift angle, $\alpha_{L0}=-6.6°$, computed from the camber line of `reference_data/s826_coordinates.csv`: each section is turned by that angle about its quarter chord. The surface starts at the first airfoil row, $r=0.055$ m; inboard the root is a cylinder that carries no lift. The particles fill $[-0.6, 7.6]\times[-1.2,1.2]^2$ m, to about 7 D downstream, with an outflow fringe over 1.5 D.
 
 ## Boundary and initial conditions
 
@@ -28,7 +28,7 @@ The rotor starts with no wake in a uniform stream and spins up over three revolu
 
 ## Models and numerics
 
-The blade strips are 12.3 mm wide and the tip sheds a 12 mm wake row per step, both about one particle spacing. The wake uses grid-based diffusion at the particle spacing with the spectral-cusp eddy viscosity on its lattice, the solenoidal projection, FMM induction and a particle limit of 8 million ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). Particles weaker than 0.1 s⁻¹ (about $0.01U/D$) are removed.
+The blade strips are 12.3 mm wide and the tip sheds a 12 mm wake row per step, both about one particle spacing. The wake uses grid-based diffusion at the particle spacing with the spectral-cusp eddy viscosity on its lattice, the solenoidal projection, FMM induction and a particle limit of 8 million ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). Particles weaker than 0.1 s⁻¹ (about $0.01U/D$) are removed.
 
 The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$, the definitions of Bartl et al. (2018).
 

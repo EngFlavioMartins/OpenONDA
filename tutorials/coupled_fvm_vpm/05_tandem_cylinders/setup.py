@@ -60,7 +60,7 @@ CELL_SIZE = 0.08  # m, at the coupling interface and across the span; also the p
 WALL_CELL_SIZE = 0.02  # m, two octree levels finer, about six cells across the separating layer
 SLAB_HALF_DEPTH_CELLS = 6  # half depth of the meshing slab [cells]
 # FVM box of each cylinder, ahead of and behind its centre, the same for both. Each replacement
-# region ends about one recirculation length behind its cylinder (docs/coupling.md); the gap of
+# region ends about one recirculation length behind its cylinder (docs/user_guide/coupling.md, rule 3); the gap of
 # about 0.8 D between the boxes is crossed by the particles alone.
 BOX_REACH = {"upstream": (1.6, 2.56), "downstream": (1.6, 2.56)}  # D
 BOX_SIDE = 2.4  # D, to each side: the wake fluctuation on the side faces stays below 0.2 U

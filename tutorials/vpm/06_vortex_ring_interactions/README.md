@@ -7,7 +7,7 @@ Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large W
 | Run | Closure |
 | --- | --- |
 | `dns` | Molecular viscosity only. |
-| `les_cusp` | Spectral eddy viscosity with the Kraichnan cusp, applied to the GBD lattice in Fourier space, as in the coupled cases ([LES](../../../docs/vpm.md#diffusion-and-les)). |
+| `les_cusp` | Spectral eddy viscosity with the Kraichnan cusp, applied to the GBD lattice in Fourier space, as in the coupled cases ([LES](../../../docs/theory/vpm.md#diffusion-and-les)). |
 
 The particle spacing resolves the initial cores but not the secondary vortices that the instability creates, so the DNS is under-resolved once the rings break down. The case measures what the closure then does: where in wavenumber it removes energy, how much, and how far each run gets before the lattice fills.
 
@@ -27,7 +27,7 @@ Lengths are in units of $R_0=1$ m and $\Gamma_0=1$ m²/s, so $t\Gamma_0/R_0^2$ i
 
 ## Geometry and mesh
 
-There is no body. `initial_conditions.py` places each ring's particles on a toroidal lattice of spacing $h$ ([particle distributions](../../../docs/vpm.md#particle-distributions)). Grid-based diffusion (GBD) regenerates the particles on its lattice every step, so the lattice also bounds the run: the case declares at most 1.8 million particles.
+There is no body. `initial_conditions.py` places each ring's particles on a toroidal lattice of spacing $h$ ([particle distributions](../../../docs/user_guide/vpm_cases.md#particle-distributions)). Grid-based diffusion (GBD) regenerates the particles on its lattice every step, so the lattice also bounds the run: the case declares at most 1.8 million particles.
 
 ## Boundary and initial conditions
 
@@ -37,7 +37,7 @@ The rings are listed as groups 0 and 1. GBD regenerates the particles on its lat
 
 ## Models and numerics
 
-Both flows use the particle numerics of the coupled cases, GBD with the M4′ kernel ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\Delta t>1$), when the particles have lost their vortex lines (vorticity-divergence error above 0.5; with the solenoidal projection it stays below 0.01), or when the regenerated lattice needs more than the 1.8 million particles that `setup.py` declares.
+Both flows use the particle numerics of the coupled cases, GBD with the M4′ kernel ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\Delta t>1$), when the particles have lost their vortex lines (vorticity-divergence error above 0.5; with the solenoidal projection it stays below 0.01), or when the regenerated lattice needs more than the 1.8 million particles that `setup.py` declares.
 
 `postprocessing/energy_transfer.py` splits the change of the energy spectrum of the particle field,
 

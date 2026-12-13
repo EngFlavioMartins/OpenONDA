@@ -38,7 +38,7 @@ source install.sh
 The installer creates an `OpenONDA` Conda environment, installs the package, and runs a short solve-and-restart case for each solver. If Conda is absent it first installs Miniforge into `~/miniforge3`; the environment brings MPI, PETSc, ParaView and LaTeX for the tutorial figures.
 
 Activate the environment in later sessions with
-`conda activate OpenONDA`, and check it with `openonda-verify-install`. The [installation guide](docs/installation.md) says what the installer changes and covers the optional CUDA dependencies.
+`conda activate OpenONDA`, and check it with `openonda-verify-install`. The [installation guide](docs/user_guide/installation.md) says what the installer changes and covers the optional CUDA dependencies.
 
 ## The first simulation
 
@@ -160,11 +160,11 @@ with fvm.FVMSolver(case) as solver:
 
 ## Learn more
 
-- [Installation](docs/installation.md): requirements, GPU set-up and the installation check.
-- [Tutorials](docs/tutorials.md): runnable examples grouped by solver and flow problem.
-- [Finite volumes](docs/fvm.md), [vortex particles and lifting surfaces](docs/vpm.md) and [FVM–VPM coupling](docs/coupling.md): the models and their settings.
-- [Continuing runs](docs/continuation.md), [saved results](docs/solution_layout.md) and [visualization](docs/visualization.md).
-- [Terminology](docs/terminology.md) of the FVM–VPM coupling: names, symbols and code identifiers.
+- [Installation](docs/user_guide/installation.md): requirements, GPU set-up and the installation check.
+- [Tutorials](docs/user_guide/tutorials.md): runnable examples grouped by solver and flow problem.
+- [Finite volumes](docs/theory/fvm.md), [vortex particles and lifting surfaces](docs/theory/vpm.md) and [FVM–VPM coupling](docs/theory/coupling.md): the models and their settings.
+- [Continuing runs](docs/user_guide/continuation.md), [saved results](docs/user_guide/solution_layout.md) and [visualization](docs/user_guide/visualization.md).
+- [Terminology](docs/theory/terminology.md) of the FVM–VPM coupling: names, symbols and code identifiers.
 - The full manual as one PDF: [`docs/OpenONDA_manual.pdf`](docs/OpenONDA_manual.pdf).
 
 ## Citing OpenONDA

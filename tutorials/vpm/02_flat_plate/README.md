@@ -19,7 +19,7 @@ A stationary plate in an inclined stream is compared with the same plate moving 
 
 ## Geometry and mesh
 
-`geometry/generate_surface.py` writes the plate surface into `geometry/surfaces/`: 8 chordwise and 14 spanwise panels per half-span, the spanwise panels growing by a factor 4 toward the tips ([VLM surfaces](../../../docs/vpm.md#vlm-surfaces-and-wakes)). Change the counts, chord and span in `setup.py` for another rectangular wing.
+`geometry/generate_surface.py` writes the plate surface into `geometry/surfaces/`: 8 chordwise and 14 spanwise panels per half-span, the spanwise panels growing by a factor 4 toward the tips ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). Change the counts, chord and span in `setup.py` for another rectangular wing.
 
 ## Boundary and initial conditions
 
@@ -27,7 +27,7 @@ The static plate stays at $x=0$ to 1 m while the stream moves toward positive $x
 
 ## Models and numerics
 
-The wake uses Gaussian particles, fast-multipole (FMM) induction and transposed stretching. Viscous diffusion runs on a grid-based (GBD) lattice whose spacing equals the convected row length, $h=U\Delta t=0.125$ m, and the spectral-cusp LES adds its eddy viscosity on the same lattice ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). The loads include the unsteady pressure from the changing bound potential jump. Each plate travels 24 chord lengths (2.4 s static, about 2.46 s moving).
+The wake uses Gaussian particles, fast-multipole (FMM) induction and transposed stretching. Viscous diffusion runs on a grid-based (GBD) lattice whose spacing equals the convected row length, $h=U\Delta t=0.125$ m, and the spectral-cusp LES adds its eddy viscosity on the same lattice ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). The loads include the unsteady pressure from the changing bound potential jump. Each plate travels 24 chord lengths (2.4 s static, about 2.46 s moving).
 
 ## Run
 

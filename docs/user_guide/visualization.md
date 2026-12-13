@@ -37,13 +37,13 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 
 | Video | Case | Script |
 | --- | --- | --- |
-| `cylinder_shedding.mp4` | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `postprocessing/render_cylinder_animation.py` |
-| `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `postprocessing/render_cube_flow_animation.py` |
-| `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `postprocessing/render_wing_flow_animation.py` |
-| `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | `postprocessing/render_flat_plate_animation.py` |
-| `heaving_wings.mp4` | [Two heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | `postprocessing/render_heaving_wings_animation.py` |
-| `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | `postprocessing/render_rotor_wake_animation.py` |
-| `quadcopter_flow.mp4` | [Quadcopter in climb](../tutorials/vpm/05_quadcopter/README.md) | `postprocessing/render_quadcopter_animation.py` |
+| `cylinder_shedding.mp4` | [Coupled cylinder](../../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `postprocessing/render_cylinder_animation.py` |
+| `cube_flow.mp4` | [Coupled cube](../../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `postprocessing/render_cube_flow_animation.py` |
+| `wing_flow.mp4` | [Coupled NACA 4412 wing](../../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `postprocessing/render_wing_flow_animation.py` |
+| `flat_plate_wake.mp4` | [Flat plate](../../tutorials/vpm/02_flat_plate/README.md) | `postprocessing/render_flat_plate_animation.py` |
+| `heaving_wings.mp4` | [Two heaving wings](../../tutorials/vpm/03_heaving_wings/README.md) | `postprocessing/render_heaving_wings_animation.py` |
+| `rotor_flow.mp4` | [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | `postprocessing/render_rotor_wake_animation.py` |
+| `quadcopter_flow.mp4` | [Quadcopter in climb](../../tutorials/vpm/05_quadcopter/README.md) | `postprocessing/render_quadcopter_animation.py` |
 
 The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The cube video comes from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second).
 

@@ -21,7 +21,7 @@ Four counter-rotating, two-bladed rotors generate interacting wakes in axial cli
 
 ## Geometry and mesh
 
-`geometry/generate_blade.py` writes the blade surfaces `geometry/blade_cw.json` and `geometry/blade_ccw.json`, each with 4 chordwise and 12 spanwise panels ([VLM surfaces](../../../docs/vpm.md#vlm-surfaces-and-wakes)). The rotor centres leave 6 cm between neighbouring tips, and the rotation directions alternate. The particles live in $x,y\in[-0.6,0.6]$ m and $z\in[-1.6,0.25]$ m; the wake leaves through a 0.4 m outflow fringe on the lower face, about $9R$ below the rotors.
+`geometry/generate_blade.py` writes the blade surfaces `geometry/blade_cw.json` and `geometry/blade_ccw.json`, each with 4 chordwise and 12 spanwise panels ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The rotor centres leave 6 cm between neighbouring tips, and the rotation directions alternate. The particles live in $x,y\in[-0.6,0.6]$ m and $z\in[-1.6,0.25]$ m; the wake leaves through a 0.4 m outflow fringe on the lower face, about $9R$ below the rotors.
 
 ## Boundary and initial conditions
 
@@ -29,7 +29,7 @@ Rotation starts at operating speed, with the leading edges facing the rotational
 
 ## Models and numerics
 
-The wake uses Gaussian particles and transposed fast-multipole (FMM) induction. Viscous diffusion runs on a grid-based (GBD) lattice of spacing $h$, with the spectral-cusp LES on the same lattice and a solenoidal projection that keeps the particle strengths consistent with the vorticity they induce ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). For each rotor, with $A=\pi R^2$,
+The wake uses Gaussian particles and transposed fast-multipole (FMM) induction. Viscous diffusion runs on a grid-based (GBD) lattice of spacing $h$, with the spectral-cusp LES on the same lattice and a solenoidal projection that keeps the particle strengths consistent with the vorticity they induce ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). For each rotor, with $A=\pi R^2$,
 
 $$
 C_T=\frac{T}{\rho A(\Omega R)^2},\qquad

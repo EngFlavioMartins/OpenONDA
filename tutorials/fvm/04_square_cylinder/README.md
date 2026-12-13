@@ -15,11 +15,11 @@ A square cylinder in a uniform stream at $Re_D=100$ sheds a laminar von Kármán
 
 ## Geometry and mesh
 
-`geometry/mesh_square.py` builds a structured body-fitted grid ([mesh setup](../../../docs/fvm.md#mesh-setup)). Cells are uniform, 0.0625 m, in $-2\le x/D\le8$, $\lvert y/D\rvert\le2$, and stretch by a factor 1.10 outside this core.
+`geometry/mesh_square.py` builds a structured body-fitted grid ([mesh setup](../../../docs/user_guide/fvm_cases.md#mesh-setup)). Cells are uniform, 0.0625 m, in $-2\le x/D\le8$, $\lvert y/D\rvert\le2$, and stretch by a factor 1.10 outside this core.
 
 ## Boundary and initial conditions
 
-The inlet fixes the velocity, the outlet holds $p/\rho=0$, the lateral boundaries $20D$ apart are slip walls (5 % blockage) and the cylinder is no-slip. The span faces are `empty` ([boundary conditions](../../../docs/fvm.md#boundary-conditions)). The flow starts from $(U_\infty,0.05U_\infty,0)$: the small cross-flow component breaks the symmetry and starts the shedding.
+The inlet fixes the velocity, the outlet holds $p/\rho=0$, the lateral boundaries $20D$ apart are slip walls (5 % blockage) and the cylinder is no-slip. The span faces are `empty` ([boundary conditions](../../../docs/user_guide/fvm_cases.md#boundary-conditions)). The flow starts from $(U_\infty,0.05U_\infty,0)$: the small cross-flow component breaks the symmetry and starts the shedding.
 
 ## Models and numerics
 

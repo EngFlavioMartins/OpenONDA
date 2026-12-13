@@ -18,14 +18,18 @@ REPOSITORY = "https://github.com/EngFlavioMartins/OpenONDA/blob/main/"
 # Reading order of the manual
 CHAPTERS = (
     "introduction",
-    "installation",
-    "tutorials",
-    "fvm",
-    "vpm",
-    "coupling",
-    "continuation",
-    "solution_layout",
-    "visualization",
+    "user_guide/installation",
+    "user_guide/tutorials",
+    "user_guide/fvm_cases",
+    "user_guide/vpm_cases",
+    "user_guide/coupling",
+    "user_guide/continuation",
+    "user_guide/solution_layout",
+    "user_guide/visualization",
+    "theory/fvm",
+    "theory/vpm",
+    "theory/coupling",
+    "theory/terminology",
 )
 
 
@@ -51,11 +55,12 @@ def slug(text):
 def chapter(name):
     """One guide with chapter-unique heading identifiers and resolved links."""
     text = introduction() if name == "introduction" else (DOCS / f"{name}.md").read_text()
-    source = ROOT if name == "introduction" else DOCS
+    source = ROOT if name == "introduction" else (DOCS / name).parent
+    key = name.replace("/", "-")
 
     def identify(match):
         hashes, title = match.group(1), match.group(2)
-        identifier = name if len(hashes) == 1 else f"{name}-{slug(title)}"
+        identifier = key if len(hashes) == 1 else f"{key}-{slug(title)}"
         return f"{hashes} {title} {{#{identifier}}}"
 
     text = re.sub(r"^(#+)\s+(.*)$", identify, text, flags=re.MULTILINE)
@@ -66,10 +71,11 @@ def chapter(name):
             return match.group(0)
         path, _, anchor = target.partition("#")
         if not path:
-            return f"[{label}](#{name}-{anchor})"
+            return f"[{label}](#{key}-{anchor})"
         resolved = (source / path).resolve()
-        if resolved.parent == DOCS and resolved.stem in CHAPTERS:
-            other = resolved.stem
+        inside = resolved.with_suffix("").relative_to(DOCS).as_posix() if resolved.is_relative_to(DOCS) else ""
+        if inside in CHAPTERS:
+            other = inside.replace("/", "-")
             return f"[{label}](#{other}-{anchor})" if anchor else f"[{label}](#{other})"
         relative = resolved.relative_to(ROOT).as_posix()
         return f"[{label}]({REPOSITORY}{relative}{'#' + anchor if anchor else ''})"
