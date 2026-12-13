@@ -742,11 +742,13 @@ class FMMDeviceWorkspace:
             for order in ti.static(range(1, _DERIVATIVE_ORDER + 1)):
                 radial[order] = radial[order - 1] * inverse_radius
             derivative = ti.Vector.zero(ti.f32, _DERIVATIVE_COUNT)
-            for index in ti.static(range(_DERIVATIVE_COUNT)):
-                value = ti.cast(0.0, ti.f32)
-                for term in ti.static(_DERIVATIVE_FORMULAS[index]):
-                    value += term[0] * power[0, term[1]] * power[1, term[2]] * power[2, term[3]]
-                derivative[index] = value * radial[ti.static(sum(_DERIVATIVE_INDICES[index]))]
+            # Blocks of 16 keep each unrolled loop under Taichi's 32-iteration warning.
+            for block in ti.static(range(0, _DERIVATIVE_COUNT, 16)):
+                for index in ti.static(range(block, min(block + 16, _DERIVATIVE_COUNT))):
+                    value = ti.cast(0.0, ti.f32)
+                    for term in ti.static(_DERIVATIVE_FORMULAS[index]):
+                        value += term[0] * power[0, term[1]] * power[1, term[2]] * power[2, term[3]]
+                    derivative[index] = value * radial[ti.static(sum(_DERIVATIVE_INDICES[index]))]
             source_base = self._expansion_slot[source] * _MOMENT_COUNT
             target_base = self._expansion_slot[target] * _LOCAL_COUNT
             for beta_index in ti.static(range(_LOCAL_COUNT)):
