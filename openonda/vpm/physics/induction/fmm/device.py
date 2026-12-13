@@ -376,6 +376,11 @@ class FMMDeviceWorkspace:
         self.velocity = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
         self.gradient = fields.matrix(3, 3, dtype=ti.f32, shape=self.max_n_particles)
         self.rate = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
+        # Source data in tree (Morton) order, so the near-field pair loop reads
+        # the particles of a cell contiguously instead of through sorted_indices.
+        self._sorted_position = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
+        self._sorted_strength = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
+        self._sorted_core_radius = fields.scalar(dtype=ti.f32, shape=self.max_n_particles)
         self._rate_sum = fields.vector(3, dtype=ti.f32, shape=())
         self._rate_norm_sum = fields.scalar(dtype=ti.f32, shape=())
         self._rate_defect = fields.scalar(dtype=ti.f32, shape=())
@@ -933,6 +938,14 @@ class FMMDeviceWorkspace:
             self.m2l_source[destination] = self.near_source[pair]
 
     @ti.kernel
+    def _sort_sources(self, particle_count: ti.i32):
+        for slot in range(particle_count):
+            particle = self.tree.sorted_indices[slot]
+            self._sorted_position[slot] = self.tree.position[particle]
+            self._sorted_strength[slot] = self.tree.vortex_strength[particle]
+            self._sorted_core_radius[slot] = self.tree.core_radius[particle]
+
+    @ti.kernel
     def _near_field_target_pass(self, inclusive_count: ti.template(), particle_count: ti.i32):
         """Accumulate exact near interactions once per target particle."""
         for target_slot in range(particle_count):
@@ -942,16 +955,17 @@ class FMMDeviceWorkspace:
             pair_start = inclusive_count[target_node] - pair_count
             velocity = self.velocity[target]
             gradient = self.gradient[target]
+            target_position = self._sorted_position[target_slot]
+            target_core_radius = self._sorted_core_radius[target_slot]
             for pair in range(pair_start, pair_start + pair_count):
                 source_node = self.m2l_source[pair]
                 source_start = self.tree.node_particle_start[source_node]
                 source_count = self.tree.node_particle_count[source_node]
                 for source_slot in range(source_start, source_start + source_count):
-                    source = self.tree.sorted_indices[source_slot]
-                    displacement = self.tree.position[target] - self.tree.position[source]
+                    displacement = target_position - self._sorted_position[source_slot]
                     radius = ti.sqrt(displacement.dot(displacement))
-                    sigma = 0.5 * (self.tree.core_radius[target] + self.tree.core_radius[source])
-                    source_strength = self.tree.vortex_strength[source]
+                    sigma = 0.5 * (target_core_radius + self._sorted_core_radius[source_slot])
+                    source_strength = self._sorted_strength[source_slot]
                     factors = self.radial_factors(radius / sigma, sigma, True)
                     velocity += source_strength.cross(displacement) * factors[0]
                     cross_value = displacement.cross(source_strength)
@@ -990,6 +1004,7 @@ class FMMDeviceWorkspace:
             stride *= 2
         self._initialize_near_cursor(source, destination, node_count)
         self._order_near_sources(destination, pair_count)
+        self._sort_sources(particle_count)
         self._near_field_target_pass(source, particle_count)
 
     @ti.kernel
@@ -1545,7 +1560,7 @@ class FMMInduction:
         interaction_bytes = pairs.storage_bytes + 4  # Queue high-water counter.
         near_adjacency_bytes = node_count * 3 * 4
         active_schedule_bytes = (node_count + 2 * capacity + 3 * _MAX_TREE_LEVELS + 2) * 4
-        output_bytes = capacity * (3 + 9 + 3) * 4
+        output_bytes = capacity * (3 + 9 + 3 + 7) * 4  # Outputs and sorted sources.
         # ``hierarchy_only`` retains only source-tree state plus the target
         # traversal stack.  The unused particle stack and target outputs are
         # one-element stubs, so they are not capacity-scaled.
