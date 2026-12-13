@@ -185,91 +185,18 @@ def _advance_gbd_laplacian(
     return n_diffusion_substeps, max_diffusion_number
 
 
-def gbd_diffusion(
+def _fit_gbd_lattice(
     lattice: "DiffusionLattice",
-    particles: "Particles",
+    pos_np: np.ndarray,
+    slab_bounds: tuple[float, float] | None,
     time_step_size: float,
     particle_spacing: float,
     kinematic_viscosity: float,
-    domain_padding: float = 3.0,
-    regen_threshold: float = 0.01,
-    regen_threshold_mode: str = "budget",
-    effective_viscosity: np.ndarray | None = None,
-    remeshing_kernel: str = "m4_prime",
-    wall_fallback_limit: float = 0.0,
-    spectral_closure: "SpectralCuspClosure | None" = None,
-    solenoidal_projection: "SolenoidalLatticeProjection | None" = None,
-    spectral_excluded_bounds: tuple[tuple[float, ...], ...] | None = None,
-) -> dict[str, np.ndarray] | None:
-    """GBD diffusion + particle regeneration (Cottet & Koumoutsakos 2000).
-
-    A ``spectral_closure`` damps the diffused lattice in Fourier space before the
-    regeneration (:class:`~openonda.vpm.turbulence.spectral_cusp.SpectralCuspClosure`);
-    a ``solenoidal_projection`` then removes its divergent part
-    (:class:`~openonda.vpm.physics.diffusion.solenoidal_projection.SolenoidalLatticeProjection`).
-    Both work between slip planes and next to walls; the closure leaves the solid and the
-    boxes of ``spectral_excluded_bounds`` out of its E(k_c).
-
-    Moment-preserving scatter -> explicit 7-point Laplacian -> weak-strength
-    removal -> spawn. Per-particle ``effective_viscosity`` (nu+nu_t) enables the
-    conservative componentwise operator ``div(nu_eff grad(omega))``; otherwise
-    the scalar molecular Laplacian is used. Regenerated particles inherit the
-    pre-regeneration nu_t. ``wall_fallback_limit`` is the fraction of the total
-    strength that may sit on wall-adjacent particles without bounded moment
-    support (see :meth:`compute_m4_wall_corrections`).
-
-    Algorithm
-    ---------
-    1. M4' or six-point Lagrange scatter: vortex strength -> grid.
-    2. Explicit diffusion: stable forward-Euler substeps of the constant
-       molecular Laplacian, or ``div(nu_eff grad(omega))`` with arithmetic
-       face viscosities when per-particle nu+nu_t is supplied (GPU kernel).
-       The latter is componentwise vorticity diffusion. For variable
-       viscosity it is not ``curl(div(2 nu_eff S))``, the complete
-       incompressible viscous-stress source used by the FVM solver.
-       Matching Smagorinsky constants does not make those models equivalent.
-    3. Weak-strength removal: discard weak grid nodes  (CPU NumPy - small).
-    4. Spawn new particles at surviving nodes       (CPU NumPy).
-
-    Vortex-strength scatter and diffusion run on the device. Variable
-    viscosity is mapped on the host and uploaded before diffusion; the
-    diffused strength grid is downloaded once for weak-strength removal.
-
-    If the macro-step exceeds the 3-D explicit limit, only the Laplacian is
-    substepped. Scatter, thresholding, and regeneration still occur once.
-    """
-    # One is also the correct reach for a skipped/zero-diffusivity GBD
-    # operation. A completed Laplacian below replaces this with the exact
-    # runtime stage count used by the current regeneration.
-    lattice.last_gbd_diffusion_substeps = 1
-    if remeshing_kernel not in {"m4_prime", "lagrange6"}:
-        raise ValueError("unsupported GBD remeshing kernel")
-    if remeshing_kernel == "lagrange6" and domain_padding < 4:
-        raise ValueError("remeshing_kernel='lagrange6' needs at least four grid cells of padding")
-    lattice.last_gbd_moment_correction = empty_gbd_moment_correction()
-    lattice.last_gbd_wall_transfer = empty_gbd_wall_transfer()
-    N = particles.n_particles_total
-    if N == 0:
-        return None
-    lattice.ping = True
-
-    slab_bounds = lattice.slip_slab_bounds
-    sources = read_diffusion_sources(particles, "GBD", slab_bounds)
-    pos_np = sources.position
-    vortex_strength = sources.vortex_strength
-    if slab_bounds is not None and remeshing_kernel != "m4_prime":
-        raise ValueError("slip-slab GBD requires remeshing_kernel='m4_prime'")
-
-    invalid = lattice.wall.interior_at_particles(pos_np)
-    if np.any(invalid):
-        invalid_strength = vortex_strength[invalid]
-        raise RuntimeError(
-            "GBD received particles strictly inside the solid before scatter: "
-            f"count={int(np.count_nonzero(invalid))}, "
-            f"vortex_strength_l1={float(np.linalg.norm(invalid_strength, axis=1).sum()):.6e}"
-        )
-
-    # -- Grid setup --------------------------------------------------------
+    effective_viscosity: np.ndarray | None,
+    domain_padding: float,
+    N: int,
+) -> tuple[np.ndarray, tuple[int, int, int]]:
+    """Fit the active lattice box around the particles; return its origin and node counts."""
     # Use a fixed grid origin when the domain was pre-configured, to avoid
     # the asymmetric flat-end artefact (see DiffusionLattice.fixed_grid_min).
     required_z_bounds = None
@@ -299,11 +226,24 @@ def gbd_diffusion(
                 f"spacing={particle_spacing:.9g}, fixed_grid_min="
                 f"{None if lattice.fixed_grid_min is None else float(lattice.fixed_grid_min[2])}"
             )
-    node_mapping = nearest_node_mapping(
-        pos_np, vortex_strength, grid_min_np, particle_spacing, nx, ny, nz
-    )
+    return grid_min_np, (nx, ny, nz)
 
-    # -- M4' scatter (GPU) -------------------------------------------------
+
+def _scatter_to_lattice(
+    lattice: "DiffusionLattice",
+    particles: "Particles",
+    pos_np: np.ndarray,
+    vortex_strength: np.ndarray,
+    grid_min_np: np.ndarray,
+    particle_spacing: float,
+    dims: tuple[int, int, int],
+    remeshing_kernel: str,
+    wall_fallback_limit: float,
+    slab_bounds: tuple[float, float] | None,
+) -> None:
+    """Scatter the particle strengths onto the lattice, with wall corrections and slab images."""
+    nx, ny, nz = dims
+    N = particles.n_particles_total
     with lattice.profiler.section("GBD remeshing"):
         lattice.wall.prepare_mask(grid_min_np, particle_spacing, nx, ny, nz)
         lattice.zero_grid_kernel(lattice.current_grid, nx, ny, nz)
@@ -389,10 +329,25 @@ def gbd_diffusion(
         lattice.ping = not lattice.ping
     lattice.apply_body_mask(nx, ny, nz)
 
-    # -- Explicit Laplacian diffusion (GPU) --------------------------------
-    # Variable nu_eff is stored at nodes and averaged to conservative face
-    # fluxes. This advances div(nu_eff grad(omega)), not curl(div(2 nu_eff S)).
-    # With no LES coefficient, use the scalar molecular Laplacian.
+
+def _lattice_effective_viscosity(
+    lattice: "DiffusionLattice",
+    pos_np: np.ndarray,
+    vortex_strength: np.ndarray,
+    effective_viscosity: np.ndarray | None,
+    node_mapping,
+    grid_min_np: np.ndarray,
+    particle_spacing: float,
+    dims: tuple[int, int, int],
+    time_step_size: float,
+    slab_bounds: tuple[float, float] | None,
+    N: int,
+) -> tuple[np.ndarray | None, int | None]:
+    """Map nu + nu_t of the particles to the lattice nodes; return the grid and its fill radius.
+
+    Without an effective viscosity both are ``None`` and the scalar molecular Laplacian is used.
+    """
+    nx, ny, nz = dims
     effective_viscosity_grid_np = None
     fill_radius = None
     if effective_viscosity is not None:
@@ -431,25 +386,23 @@ def gbd_diffusion(
                 particle_spacing,
                 slab_bounds,
             ).astype(np.float32)
-    with lattice.profiler.section("GBD diffusion"):
-        lattice.last_gbd_diffusion_substeps, _max_diffusion_number = _advance_gbd_laplacian(
-            lattice,
-            nx=nx,
-            ny=ny,
-            nz=nz,
-            time_step_size=float(time_step_size),
-            particle_spacing=float(particle_spacing),
-            kinematic_viscosity=float(kinematic_viscosity),
-            effective_viscosity_grid=effective_viscosity_grid_np,
-        )
+    return effective_viscosity_grid_np, fill_radius
 
-    # -- Body mask (GPU, optional) -----------------------------------------
-    lattice.apply_body_mask(nx, ny, nz)
 
-    # -- Weak-strength removal (CPU - read diffused grid back once) --------
-    with lattice.profiler.section("GBD grid download"):
-        grid_np = lattice.download_active_vec_grid(lattice.current_grid, nx, ny, nz)
-
+def _apply_lattice_closures(
+    lattice: "DiffusionLattice",
+    grid_np: np.ndarray,
+    grid_min_np: np.ndarray,
+    particle_spacing: float,
+    time_step_size: float,
+    slab_bounds: tuple[float, float] | None,
+    spectral_closure: "SpectralCuspClosure | None",
+    solenoidal_projection: "SolenoidalLatticeProjection | None",
+    spectral_excluded_bounds: tuple[tuple[float, ...], ...] | None,
+    regen_threshold: float,
+    regen_threshold_mode: str,
+) -> None:
+    """Damp the diffused lattice with the spectral closure and project it, in place."""
     if spectral_closure is not None:
         solid = lattice.wall.mask_host if lattice.wall.active else None
         if solid is not None and solid.shape != grid_np.shape[:3]:
@@ -496,6 +449,169 @@ def gbd_diffusion(
             "solenoidal projection",
             ("longitudinal share removed", f"{projection.longitudinal_fraction:.4e}"),
         )
+
+
+def gbd_diffusion(
+    lattice: "DiffusionLattice",
+    particles: "Particles",
+    time_step_size: float,
+    particle_spacing: float,
+    kinematic_viscosity: float,
+    domain_padding: float = 3.0,
+    regen_threshold: float = 0.01,
+    regen_threshold_mode: str = "budget",
+    effective_viscosity: np.ndarray | None = None,
+    remeshing_kernel: str = "m4_prime",
+    wall_fallback_limit: float = 0.0,
+    spectral_closure: "SpectralCuspClosure | None" = None,
+    solenoidal_projection: "SolenoidalLatticeProjection | None" = None,
+    spectral_excluded_bounds: tuple[tuple[float, ...], ...] | None = None,
+) -> dict[str, np.ndarray] | None:
+    """GBD diffusion + particle regeneration (Cottet & Koumoutsakos 2000).
+
+    A ``spectral_closure`` damps the diffused lattice in Fourier space before the
+    regeneration (:class:`~openonda.vpm.turbulence.spectral_cusp.SpectralCuspClosure`);
+    a ``solenoidal_projection`` then removes its divergent part
+    (:class:`~openonda.vpm.physics.diffusion.solenoidal_projection.SolenoidalLatticeProjection`).
+    Both work between slip planes and next to walls; the closure leaves the solid and the
+    boxes of ``spectral_excluded_bounds`` out of its E(k_c).
+
+    Moment-preserving scatter -> explicit 7-point Laplacian -> weak-strength
+    removal -> spawn. Per-particle ``effective_viscosity`` (nu+nu_t) enables the
+    conservative componentwise operator ``div(nu_eff grad(omega))``; otherwise
+    the scalar molecular Laplacian is used. Regenerated particles inherit the
+    pre-regeneration nu_t. ``wall_fallback_limit`` is the fraction of the total
+    strength that may sit on wall-adjacent particles without bounded moment
+    support (see :meth:`compute_m4_wall_corrections`).
+
+    Algorithm
+    ---------
+    1. M4' or six-point Lagrange scatter: vortex strength -> grid.
+    2. Explicit diffusion: stable forward-Euler substeps of the constant
+       molecular Laplacian, or ``div(nu_eff grad(omega))`` with arithmetic
+       face viscosities when per-particle nu+nu_t is supplied (GPU kernel).
+       The latter is componentwise vorticity diffusion. For variable
+       viscosity it is not ``curl(div(2 nu_eff S))``, the complete
+       incompressible viscous-stress source used by the FVM solver.
+       Matching Smagorinsky constants does not make those models equivalent.
+    3. Weak-strength removal: discard weak grid nodes  (CPU NumPy - small).
+    4. Spawn new particles at surviving nodes       (CPU NumPy).
+
+    Vortex-strength scatter and diffusion run on the device. Variable
+    viscosity is mapped on the host and uploaded before diffusion; the
+    diffused strength grid is downloaded once for weak-strength removal.
+
+    If the macro-step exceeds the 3-D explicit limit, only the Laplacian is
+    substepped. Scatter, thresholding, and regeneration still occur once.
+    """
+    # One is also the correct reach for a skipped/zero-diffusivity GBD
+    # operation. A completed Laplacian below replaces this with the exact
+    # runtime stage count used by the current regeneration.
+    lattice.last_gbd_diffusion_substeps = 1
+    if remeshing_kernel not in {"m4_prime", "lagrange6"}:
+        raise ValueError("unsupported GBD remeshing kernel")
+    if remeshing_kernel == "lagrange6" and domain_padding < 4:
+        raise ValueError("remeshing_kernel='lagrange6' needs at least four grid cells of padding")
+    lattice.last_gbd_moment_correction = empty_gbd_moment_correction()
+    lattice.last_gbd_wall_transfer = empty_gbd_wall_transfer()
+    N = particles.n_particles_total
+    if N == 0:
+        return None
+    lattice.ping = True
+
+    slab_bounds = lattice.slip_slab_bounds
+    sources = read_diffusion_sources(particles, "GBD", slab_bounds)
+    pos_np = sources.position
+    vortex_strength = sources.vortex_strength
+    if slab_bounds is not None and remeshing_kernel != "m4_prime":
+        raise ValueError("slip-slab GBD requires remeshing_kernel='m4_prime'")
+
+    invalid = lattice.wall.interior_at_particles(pos_np)
+    if np.any(invalid):
+        invalid_strength = vortex_strength[invalid]
+        raise RuntimeError(
+            "GBD received particles strictly inside the solid before scatter: "
+            f"count={int(np.count_nonzero(invalid))}, "
+            f"vortex_strength_l1={float(np.linalg.norm(invalid_strength, axis=1).sum()):.6e}"
+        )
+
+    grid_min_np, (nx, ny, nz) = _fit_gbd_lattice(
+        lattice,
+        pos_np,
+        slab_bounds,
+        time_step_size,
+        particle_spacing,
+        kinematic_viscosity,
+        effective_viscosity,
+        domain_padding,
+        N,
+    )
+    node_mapping = nearest_node_mapping(
+        pos_np, vortex_strength, grid_min_np, particle_spacing, nx, ny, nz
+    )
+
+    _scatter_to_lattice(
+        lattice,
+        particles,
+        pos_np,
+        vortex_strength,
+        grid_min_np,
+        particle_spacing,
+        (nx, ny, nz),
+        remeshing_kernel,
+        wall_fallback_limit,
+        slab_bounds,
+    )
+
+    # -- Explicit Laplacian diffusion (GPU) --------------------------------
+    # Variable nu_eff is stored at nodes and averaged to conservative face
+    # fluxes. This advances div(nu_eff grad(omega)), not curl(div(2 nu_eff S)).
+    # With no LES coefficient, use the scalar molecular Laplacian.
+    effective_viscosity_grid_np, fill_radius = _lattice_effective_viscosity(
+        lattice,
+        pos_np,
+        vortex_strength,
+        effective_viscosity,
+        node_mapping,
+        grid_min_np,
+        particle_spacing,
+        (nx, ny, nz),
+        time_step_size,
+        slab_bounds,
+        N,
+    )
+    with lattice.profiler.section("GBD diffusion"):
+        lattice.last_gbd_diffusion_substeps, _max_diffusion_number = _advance_gbd_laplacian(
+            lattice,
+            nx=nx,
+            ny=ny,
+            nz=nz,
+            time_step_size=float(time_step_size),
+            particle_spacing=float(particle_spacing),
+            kinematic_viscosity=float(kinematic_viscosity),
+            effective_viscosity_grid=effective_viscosity_grid_np,
+        )
+
+    # -- Body mask (GPU, optional) -----------------------------------------
+    lattice.apply_body_mask(nx, ny, nz)
+
+    # -- Weak-strength removal (CPU - read diffused grid back once) --------
+    with lattice.profiler.section("GBD grid download"):
+        grid_np = lattice.download_active_vec_grid(lattice.current_grid, nx, ny, nz)
+
+    _apply_lattice_closures(
+        lattice,
+        grid_np,
+        grid_min_np,
+        particle_spacing,
+        time_step_size,
+        slab_bounds,
+        spectral_closure,
+        solenoidal_projection,
+        spectral_excluded_bounds,
+        regen_threshold,
+        regen_threshold_mode,
+    )
 
     regenerated = select_regenerated_nodes(
         lattice.logger,
