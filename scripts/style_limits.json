@@ -8,9 +8,9 @@
   "commit_hashes": 4,
   "incidents": 43,
   "history_words": 0,
-  "non_ascii_python": 13,
+  "non_ascii_python": 5,
   "banners": 84,
-  "object_type": 10,
+  "object_type": 0,
   "broad_excepts": 70,
   "long_comment_blocks": 0
 }

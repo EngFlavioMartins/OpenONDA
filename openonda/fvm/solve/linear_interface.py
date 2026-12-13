@@ -296,7 +296,7 @@ def _run_krylov(
 
     Solves ``A e = r0 / ||r0||`` with ``r0 = b - A x0`` and returns
     ``x0 + ||r0|| e``.  The unit-normalized RHS keeps the recurrence scalars
-    (rho, omega) away from underflow on tiny-scale systems — SciPy otherwise
+    (rho, omega) away from underflow on tiny-scale systems - SciPy otherwise
     reports breakdown (``info=-10``) on RHS vectors that are pure assembly
     roundoff (~1e-19).  ``tol`` targets ``||b - A x|| <= tol * normFactor``
     with the deviation-based ``normFactor`` (see
@@ -810,7 +810,7 @@ def solve_linear_system(
     matrix_values_unchanged: bool = False,
     matrix_workspace: "MatrixAssemblyWorkspace | None" = None,
 ) -> tuple[np.ndarray, LinearSolveResult]:
-    """Solve ``A·x = b`` using the explicitly selected serial or PETSc path.
+    """Solve ``A*x = b`` using the explicitly selected serial or PETSc path.
 
     Returns the solution and its :class:`LinearSolveResult`. SciPy solves use
     DILU-preconditioned BiCGSTAB, AMG-preconditioned CG (pressure) or a sparse

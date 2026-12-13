@@ -252,7 +252,7 @@ class FMMDeviceWorkspace:
         Fixed particle capacity. Allocation scales with capacity, not active
         count.
     radial_factors : callable
-        Kernel-specific finite P2P velocity/Jacobian factors in m⁻³ and m⁻⁵.
+        Kernel-specific finite P2P velocity/Jacobian factors in m^-3 and m^-5.
     kernel_name : {"gaussian", "winckelmans"}
         Radial kernel used by the shared strict LBVH target traversal. Other
         FMM kernels use the exact direct arbitrary-target operator.
@@ -291,7 +291,7 @@ class FMMDeviceWorkspace:
             for this capacity, so increasing it changes memory use.
         radial_factors : callable
             Taichi function of ``(r/sigma, sigma, with_gradient)`` returning
-            the finite induced velocity and Jacobian factors in m⁻³ and m⁻⁵.
+            the finite induced velocity and Jacobian factors in m^-3 and m^-5.
         kernel_name : str
             Radial-kernel name used by the shared LBVH target traversal.
         velocity_tail_cutoff, gradient_tail_cutoff : float
@@ -299,7 +299,7 @@ class FMMDeviceWorkspace:
             interaction is admissible for velocity and gradient evaluation.
         max_evaluation_points : int
             Maximum arbitrary-target batch size. Larger queries are processed
-            in consecutive batches without changing their results.
+ in consecutive batches without changing their results.
         leaf_size, separation_factor : int, float
             See :class:`FMMInduction`. Both are compiled into the kernels.
 
@@ -1100,7 +1100,7 @@ class FMMDeviceWorkspace:
         position : ti.Vector.field
             Source/target positions with logical shape ``(count, 3)`` in m.
         vortex_strength : ti.Vector.field
-            Particle-strength vectors ``Gamma`` with shape ``(count, 3)`` in m³/s.
+            Particle-strength vectors ``Gamma`` with shape ``(count, 3)`` in m^3/s.
         core_radius : ti.field
             Core radii with shape ``(count,)`` in m.
         count : int
@@ -1460,7 +1460,7 @@ class FMMInduction:
             raise RuntimeError("FMMInduction must be bound before evaluation")
         if source_count <= current.max_n_particles:
             return
-        if getattr(self, "_fixed_source_key", None) is not None:
+        if self._fixed_source_key is not None:
             raise RuntimeError("cannot grow FMM workspace inside fixed-source target scope")
         capacity = min(
             self.max_n_particles,
@@ -1478,7 +1478,7 @@ class FMMInduction:
         self, capacity: int, max_pairs: int | _ListCapacities, active_cells: int
     ) -> None:
         """Replace only disposable scratch; stage inputs and published outputs stay intact."""
-        if getattr(self, "_fixed_source_key", None) is not None:
+        if self._fixed_source_key is not None:
             raise RuntimeError("cannot grow FMM workspace inside fixed-source target scope")
         current = self.workspace
         if current is None:
@@ -1510,7 +1510,7 @@ class FMMInduction:
         evaluator must not close it implicitly; the evaluator's solver chooses
         teardown. Rebinding a closed evaluator is supported.
         """
-        if getattr(self, "_fixed_source_key", None) is not None:
+        if self._fixed_source_key is not None:
             raise RuntimeError("cannot close FMM scratch inside an immutable-source scope")
         current = self.workspace
         if current is not None:
@@ -1649,19 +1649,19 @@ class FMMInduction:
 
         Parameters
         ----------
-        position : object
+        position : ti.Field
             Stage positions, logical shape ``(count, 3)``, in m.
-        vortex_strength : object
-            Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m³/s.
-        core_radius : object
+        vortex_strength : ti.Field
+            Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m^3/s.
+        core_radius : ti.Field
             Stage core radii, shape ``(count,)``, in m.
         count : int
             Active particle prefix.
-        velocity_out : object
+        velocity_out : ti.Field
             Output velocity field, shape ``(count, 3)``, in m/s.
-        vortex_strength_rate_out : object
-            Output strength-rate field, shape ``(count, 3)``, in m³/s².
-        velocity_gradient_out : object or None, default=None
+        vortex_strength_rate_out : ti.Field
+            Output strength-rate field, shape ``(count, 3)``, in m^3/s^2.
+        velocity_gradient_out : ti.Field or None, default=None
             Optional output gradient, shape ``(count, 3, 3)``, in 1/s.
         strength_rate_enabled : bool, default=True
             Copy the FMM stretching rate when true; otherwise explicitly zero
@@ -1684,7 +1684,7 @@ class FMMInduction:
         """
         if self.physics is None or self.workspace is None:
             raise RuntimeError("FMMInduction must be bound before evaluation")
-        if getattr(self, "_fixed_source_key", None) is not None:
+        if self._fixed_source_key is not None:
             raise RuntimeError("cannot advance an FMM stage inside an immutable-source scope")
         count = int(count)
         if count < 0 or count > self.max_n_particles:
@@ -1768,7 +1768,7 @@ class FMMInduction:
         """
         if self.workspace is None:
             raise RuntimeError("FMMInduction must be bound before fixed-source targets")
-        if getattr(self, "_fixed_source_key", None) is not None:
+        if self._fixed_source_key is not None:
             raise RuntimeError("nested fixed-source target scopes are unsupported")
         if int(count) < 0:
             raise ValueError("source count must be non-negative")
@@ -1800,20 +1800,20 @@ class FMMInduction:
 
         Parameters
         ----------
-        target_position : object
+        target_position : ti.Field
             Target points, shape ``(target_count, 3)``, in m.
         source_position, source_vortex_strength, source_core_radius : object
             Source fields with shapes ``(source_count, 3)``, ``(source_count,
-            3)``, and ``(source_count,)`` in m, m³/s, and m.
-        target_velocity : object or None
+            3)``, and ``(source_count,)`` in m, m^3/s, and m.
+        target_velocity : ti.Field or None
             Optional velocity output, shape ``(target_count, 3)``, in m/s.
-        target_velocity_gradient : object or None
+        target_velocity_gradient : ti.Field or None
             Optional gradient output, shape ``(target_count, 3, 3)``, in 1/s.
         target_count, source_count : int
             Active target and source counts.
         include_freestream : bool
             Add ``background_velocity`` to velocity output when true.
-        background_velocity : object
+        background_velocity : array_like
             Freestream vector in m/s.
 
         Raises
@@ -1838,7 +1838,7 @@ class FMMInduction:
                 f"FMMInduction has no target-query operator for the {self.kernel.name} kernel; "
                 f"use DirectInduction or one of the kernels {sorted(treecode_kernel_names())}"
             )
-        fixed = getattr(self, "_fixed_source_key", None)
+        fixed = self._fixed_source_key
         if fixed is not None and not (
             fixed[0] is source_position
             and fixed[1] is source_vortex_strength
