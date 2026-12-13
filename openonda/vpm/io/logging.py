@@ -112,7 +112,6 @@ def _solver_rows(system: "VPMSolver") -> list[log_style.Row]:
 
 
 def _particle_system_rows(system: "VPMSolver") -> list[log_style.Row]:
-    """Return the rows of the particle storage."""
     capacity = f"{system.numerics.max_n_particles:,}"
     rows: list[log_style.Row] = [
         ("particles, maximum", capacity),
@@ -158,7 +157,6 @@ def _diffusion_interval_rows(system: "VPMSolver") -> list[log_style.Row]:
 
 
 def _turbulence_rows(system: "VPMSolver") -> list[log_style.Row]:
-    """Return the rows of the turbulence model."""
     if system.spectral_closure is not None:
         return system.spectral_closure.report_rows()
     if system.flow_model == "inviscid":

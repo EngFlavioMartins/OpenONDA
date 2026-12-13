@@ -57,7 +57,7 @@ _JACOBI_TOLERANCE = 1.0e-36
 # float32 default float type the literal would round to zero.
 _TINY_VOLUME = float(np.finfo(np.float64).tiny)
 
-# Result layout: masks, four maxima, two particle indices, limiting position.
+# The result holds the masks, four maxima, two particle indices and the limiting position.
 _RESULT_SIZE = 11
 
 MAX_STRAIN_EXCLUDED_BOXES = 8

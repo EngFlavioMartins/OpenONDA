@@ -21,7 +21,7 @@ from ...runtime.host_staging import HostStagingBuffers
 from ..induction.base import TaichiField
 from .wall import BodyWall
 
-# Radius assigned to freshly regenerated particles: sigma = _REGEN_RADIUS_RATIO * particle_spacing
+# Core radius of a regenerated particle in units of the particle spacing.
 _REGEN_RADIUS_RATIO = 2.5
 
 
@@ -445,7 +445,7 @@ class DiffusionLattice:
             if body_mask[i, j, k] != 0:
                 dst[i, j, k] = ti.Vector.zero(ti.f32, 3)
                 continue
-            # Neumann BC: clamp neighbour indices to the active domain
+            # A zero-gradient boundary clamps neighbour indices to the active domain.
             im = ti.max(i - 1, 0)
             ip = ti.min(i + 1, nx - 1)
             jm = ti.max(j - 1, 0)

@@ -172,7 +172,7 @@ class PhysicsBase:
         # Velocity-evaluation method - the single source of truth for how the
         # target-query fields are computed. Bound once through configure_velocity();
         # standalone workspaces default to direct O(N^2) summation.
-        # DIRECT: exact O(N^2); select TreecodeInduction for large clouds.
+        # Direct summation is exact and O(N^2); large clouds select TreecodeInduction.
         self.velocity_method = "direct"  # "direct" | "treecode"
         self.velocity_theta = 0.3  # Barnes-Hut opening angle (treecode only)
         self.treecode_multipole_order = 1

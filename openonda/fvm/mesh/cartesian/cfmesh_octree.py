@@ -18,7 +18,7 @@ from ..progress import mesh_event
 from .config import BoxRefinement
 
 Leaf = tuple[int, int, int, int, int, int]
-# Classifies new leaves: rows (x, y, z, width, level) to rows with their kind
+# A classifier maps leaf rows (x, y, z, width, level) to rows with their kind.
 LeafClassifier = Callable[[np.ndarray], np.ndarray]
 # Child corner offsets in cfMesh's z, y, x nesting order, x fastest
 _CHILD_CORNERS = (np.arange(8)[:, None] >> np.arange(3)) & 1

@@ -303,7 +303,7 @@ class GaussianSlabFieldSession:
 
     @property
     def cleanup_uncertain(self) -> bool:
-        """A failed drain/construction must prevent resetting the host runtime."""
+        """Whether a failed drain or construction forbids resetting the host runtime."""
         return self._cleanup_uncertain
 
     def _close_field(self) -> None:

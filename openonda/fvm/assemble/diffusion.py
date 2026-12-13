@@ -267,9 +267,8 @@ def assemble_diffusion_term_boundary_fixed_value(
     # Owner cells for these boundary faces
     owners_b = mesh_data["owners"][b_face_indices]
 
-    # Boundary element indices
-    # In uFVM: boundary elements are stored after interior elements
-    # Element index = n_cells + (face_index - n_interior_faces)
+    # Boundary elements follow the cells, so a boundary face's element index is
+    # n_cells + (face_index - n_interior_faces).
     b_elem_start = start_face - n_interior_faces
     b_elem_indices = np.arange(n_cells + b_elem_start, n_cells + b_elem_start + n_faces)
 
@@ -281,23 +280,19 @@ def assemble_diffusion_term_boundary_fixed_value(
         float(np.asarray(diffusivity).item()) if np.isscalar(diffusivity) else diffusivity[owners_b]
     )
 
-    # Geometric diffusion for boundary: |Sf| / wall_distance
+    # The boundary geometric diffusion is |Sf| / wall_distance.
     mag_sf_b = np.linalg.norm(sf_b, axis=1)
     geo_diff_b = mag_sf_b / wall_distance
 
     scalar_field_b = scalar_field[b_elem_indices]
     scalar_field_c = scalar_field[owners_b]
 
-    # Linear flux coefficients
-    # For Dirichlet BC: flux = diffusivity * (scalar_field_b - scalar_field_c) / dist
-    # Matrix: A[owner, owner] += diffusivity * geo_diff
-    # RHS: b[owner] -= diffusivity * geo_diff * scalar_field_b (known boundary value)
+    # A Dirichlet face adds diffusivity * geo_diff to A[owner, owner] and moves
+    # diffusivity * geo_diff * scalar_field_b, the known boundary value, to the right-hand side.
     flux_cf = boundary_diffusivity * geo_diff_b
     flux_ff = np.zeros_like(flux_cf)  # No neighbour contribution (BC is fixed)
 
-    # The explicit correction carries the known boundary value.
-    # This goes to RHS: b[owner] -= flux_vf
-    # So flux_vf = -diffusivity * geo_diff * scalar_field_b
+    # The explicit part carries the known boundary value; b[owner] -= flux_vf.
     flux_vf = -boundary_diffusivity * geo_diff_b * scalar_field_b
 
     # Skew correction: the owner centre is offset by r_t from the face normal

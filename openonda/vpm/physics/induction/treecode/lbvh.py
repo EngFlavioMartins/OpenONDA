@@ -799,20 +799,20 @@ class TaichiTreecode:
                 self.node_depth[0] = 0
             return
 
-        # Step 1: AABB (parallel min/max reduction)
+        # Find the bounding box with a parallel min/max reduction.
         self._compute_aabb_kernel(N)
 
-        # Step 2: Morton codes (30-bit) - reads the AABB written above
+        # Compute 30-bit Morton codes from the bounding box written above.
         self._compute_morton_codes_kernel(N, self._aabb_min, self._aabb_max)
 
-        # Step 3: stable on-device radix sort of particle indices by Morton key.
+        # Sort particle indices by Morton key with a stable on-device radix sort.
         self._sort_morton(N)
 
-        # Step 4: GPU Karras tree - fully parallel, one thread per internal node
-        # (no serialize, no shared scratch -> Vulkan-correct).
+        # Build the Karras tree with one thread per internal node and no shared
+        # scratch, which keeps it correct on Vulkan.
         self._build_karras_parallel_kernel(N)
 
-        # Step 5: parents + depths, then the level-synchronous bottom-up.
+        # Find parents and depths, then accumulate multipoles level by level from the leaves.
         self._compute_parents_kernel(N)
         self._leaf_multipole_init_kernel(N)
         self._max_depth[None] = 0
