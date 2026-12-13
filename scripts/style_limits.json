@@ -11,6 +11,6 @@
   "non_ascii_python": 0,
   "banners": 0,
   "object_type": 0,
-  "broad_excepts": 70,
+  "broad_excepts": 12,
   "long_comment_blocks": 0
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import InitVar, dataclass, field
 from typing import TYPE_CHECKING, Literal, TypedDict, overload
 
 from numba import types
@@ -299,6 +300,143 @@ def validate_cell_edge_incidence(mesh_data: MeshData) -> dict[str, int]:
     }
 
 
+_TINY = np.finfo(np.float64).tiny
+
+
+@dataclass
+class _FaceQuality:
+    """Running extrema and sums of face quality over blocks of faces.
+
+    Parameters
+    ----------
+    n_cells : int
+        Number of cells, for the per-cell face-distance extrema.
+    """
+
+    n_cells: InitVar[int]
+    min_distance: np.ndarray = field(init=False)
+    max_distance: np.ndarray = field(init=False)
+    max_non_orthogonality: float = 0.0
+    sum_non_orthogonality: float = 0.0
+    non_orthogonality_values: list[np.ndarray] = field(default_factory=list)
+    quality_face_count: int = 0
+    max_skewness: float = 0.0
+    max_skewness_face: int = -1
+    skewness_values: list[np.ndarray] = field(default_factory=list)
+    min_owner_pyramid_cosine: float = 1.0
+    min_neighbour_pyramid_cosine: float = 1.0
+    inverted_owner_pyramids: int = 0
+    inverted_neighbour_pyramids: int = 0
+    max_adjacent_volume_scale_ratio: float = 1.0
+    max_adjacent_cell_size_ratio: float = 1.0
+    out_of_bounds_weights: int = 0
+
+    def __post_init__(self, n_cells: int) -> None:
+        self.min_distance = np.full(n_cells, np.inf, dtype=np.float64)
+        self.max_distance = np.zeros(n_cells, dtype=np.float64)
+
+    def add_faces(
+        self,
+        areas: np.ndarray,
+        magnitude: np.ndarray,
+        orientation: np.ndarray,
+        sf: np.ndarray,
+        face_centres: np.ndarray,
+        owners: np.ndarray,
+        cell_centre: np.ndarray,
+    ) -> None:
+        """Add the non-orthogonality and owner pyramids of a block of faces."""
+        cosine = np.clip(orientation / (areas * magnitude), -1.0, 1.0)
+        non_orthogonality = np.degrees(np.arccos(cosine))
+        self.max_non_orthogonality = max(
+            self.max_non_orthogonality, float(np.max(non_orthogonality, initial=0.0))
+        )
+        self.sum_non_orthogonality += float(np.sum(non_orthogonality))
+        self.quality_face_count += int(non_orthogonality.size)
+        if non_orthogonality.size:
+            self.non_orthogonality_values.append(non_orthogonality)
+
+        owner_vectors = face_centres - cell_centre[owners]
+        owner_distance = np.linalg.norm(owner_vectors, axis=1)
+        owner_pyramids = np.einsum("ij,ij->i", sf, owner_vectors)
+        self.inverted_owner_pyramids += int(np.count_nonzero(owner_pyramids <= 0.0))
+        owner_cosines = owner_pyramids / np.maximum(areas * owner_distance, _TINY)
+        self.min_owner_pyramid_cosine = min(
+            self.min_owner_pyramid_cosine, float(np.min(owner_cosines, initial=1.0))
+        )
+        np.minimum.at(self.min_distance, owners, owner_distance)
+        np.maximum.at(self.max_distance, owners, owner_distance)
+
+    def add_internal_faces(
+        self,
+        start: int,
+        areas: np.ndarray,
+        sf: np.ndarray,
+        face_centres: np.ndarray,
+        weights: np.ndarray,
+        owners: np.ndarray,
+        neighbours: np.ndarray,
+        cell_centre: np.ndarray,
+        volumes: np.ndarray,
+        cell_sizes: np.ndarray | None,
+    ) -> None:
+        """Add the neighbour pyramids, skewness and size ratios of internal faces."""
+        neighbour_vectors = cell_centre[neighbours] - face_centres
+        neighbour_distance = np.linalg.norm(neighbour_vectors, axis=1)
+        neighbour_pyramids = np.einsum("ij,ij->i", sf, neighbour_vectors)
+        self.inverted_neighbour_pyramids += int(np.count_nonzero(neighbour_pyramids <= 0.0))
+        neighbour_cosines = neighbour_pyramids / np.maximum(areas * neighbour_distance, _TINY)
+        self.min_neighbour_pyramid_cosine = min(
+            self.min_neighbour_pyramid_cosine, float(np.min(neighbour_cosines, initial=1.0))
+        )
+        self.out_of_bounds_weights += int(np.count_nonzero((weights < 0.0) | (weights > 1.0)))
+
+        interpolation = (1.0 - weights[:, np.newaxis]) * cell_centre[owners] + weights[
+            :, np.newaxis
+        ] * cell_centre[neighbours]
+        centre_distance = np.linalg.norm(cell_centre[neighbours] - cell_centre[owners], axis=1)
+        skewness = np.linalg.norm(face_centres - interpolation, axis=1) / (centre_distance + 1e-30)
+        local_maximum = float(np.max(skewness, initial=0.0))
+        if skewness.size:
+            self.skewness_values.append(skewness)
+        if local_maximum > self.max_skewness:
+            self.max_skewness = local_maximum
+            self.max_skewness_face = start + int(np.argmax(skewness))
+
+        self.max_adjacent_volume_scale_ratio = max(
+            self.max_adjacent_volume_scale_ratio,
+            _max_pair_ratio(np.cbrt(volumes[owners]), np.cbrt(volumes[neighbours])),
+        )
+        if cell_sizes is not None:
+            self.max_adjacent_cell_size_ratio = max(
+                self.max_adjacent_cell_size_ratio,
+                _max_pair_ratio(cell_sizes[owners], cell_sizes[neighbours]),
+            )
+        np.minimum.at(self.min_distance, neighbours, neighbour_distance)
+        np.maximum.at(self.max_distance, neighbours, neighbour_distance)
+
+    def max_aspect_ratio(self, chunk_size: int) -> float:
+        """Return the largest ratio of farthest to nearest face distance of a cell."""
+        result = 0.0
+        for start in range(0, len(self.min_distance), chunk_size):
+            stop = min(start + chunk_size, len(self.min_distance))
+            ratios = self.max_distance[start:stop] / np.maximum(
+                self.min_distance[start:stop], 1e-30
+            )
+            result = max(result, float(np.max(ratios, initial=0.0)))
+        return result
+
+
+def _max_pair_ratio(first: np.ndarray, second: np.ndarray) -> float:
+    """Return the largest ratio of the larger to the smaller value of each pair."""
+    ratio = np.maximum(first, second) / np.maximum(np.minimum(first, second), _TINY)
+    return float(np.max(ratio, initial=1.0))
+
+
+def _quantile_99(values: list[np.ndarray]) -> float:
+    return float(np.quantile(np.concatenate(values), 0.99) if values else 0.0)
+
+
 def validate_geometry(mesh_data: MeshData, geo_data: GeometryData) -> MeshQualityReport:
     """Validate geometry and return mesh-quality extrema."""
     n_cells = mesh_data["n_cells"]
@@ -317,34 +455,16 @@ def validate_geometry(mesh_data: MeshData, geo_data: GeometryData) -> MeshQualit
     neighbours = mesh_data["neighbours"]
     cell_centre = np.asarray(geo_data["cell_centre"])
     face_centre = np.asarray(geo_data["face_centre"])
-    # Boundary faces and core/layer interfaces are part of the solver's
-    # finite-volume geometry.  They use the same orientation and owner-pyramid
-    # checks as internal faces; excluding them would hide exactly the
-    # wall-distance failures that can make boundary diffusion singular.
-
-    # Accumulate quality extrema and sums in blocks to bound temporary
-    # storage alongside rank zero's global geometry.
+    # Boundary faces and core/layer interfaces get the same orientation and
+    # owner-pyramid checks as internal faces: a bad wall distance makes the
+    # boundary diffusion singular.
     _require(np.all(np.isfinite(volumes)), "Mesh cell volumes contain non-finite values")
     _require(np.all(np.isfinite(cell_centre)), "Mesh cell cell_centre contain non-finite values")
     _require(np.all(volumes > 0.0), "Mesh contains non-positive cell volumes")
-    min_distance = np.full(n_cells, np.inf, dtype=np.float64)
-    max_distance = np.zeros(n_cells, dtype=np.float64)
-    max_non_orthogonality = 0.0
-    sum_non_orthogonality = 0.0
-    non_orthogonality_values: list[np.ndarray] = []
-    quality_face_count = 0
-    max_skewness = 0.0
-    max_skewness_face = -1
-    skewness_values: list[np.ndarray] = []
-    min_owner_pyramid_cosine = 1.0
-    min_neighbour_pyramid_cosine = 1.0
-    inverted_owner_pyramids = 0
-    inverted_neighbour_pyramids = 0
-    max_adjacent_volume_scale_ratio = 1.0
-    max_adjacent_cell_size_ratio = 1.0
     cell_sizes = np.asarray(mesh_data.get("cell_sizes", ()), dtype=np.float64)
     has_cell_sizes = cell_sizes.shape == (n_cells,)
-    out_of_bounds_weights = 0
+    quality = _FaceQuality(n_cells)
+    # Blocks of faces bound the temporary storage beside the global geometry.
     chunk_size = 250_000
     for start in range(0, n_faces, chunk_size):
         stop = min(start + chunk_size, n_faces)
@@ -370,122 +490,46 @@ def validate_geometry(mesh_data: MeshData, geo_data: GeometryData) -> MeshQualit
             np.all(orientation > 0.0),
             "Face orientation is inconsistent with owner-neighbour/boundary direction",
         )
-        cosine = np.clip(orientation / (areas_block * magnitude), -1.0, 1.0)
-        non_orthogonality = np.degrees(np.arccos(cosine))
-        max_non_orthogonality = max(
-            max_non_orthogonality,
-            float(np.max(non_orthogonality, initial=0.0)),
-        )
-        sum_non_orthogonality += float(np.sum(non_orthogonality))
-        quality_face_count += int(non_orthogonality.size)
-        if non_orthogonality.size:
-            non_orthogonality_values.append(non_orthogonality)
-
         owner_block = owners[face_slice]
-        owner_vectors = face_centres_block - cell_centre[owner_block]
-        owner_distance = np.linalg.norm(owner_vectors, axis=1)
-        owner_pyramids = np.einsum("ij,ij->i", sf_block, owner_vectors)
-        bad_owner = np.flatnonzero(owner_pyramids <= 0.0)
-        inverted_owner_pyramids += int(len(bad_owner))
-        owner_cosines = owner_pyramids / np.maximum(
-            areas_block * owner_distance,
-            np.finfo(np.float64).tiny,
+        quality.add_faces(
+            areas_block,
+            magnitude,
+            orientation,
+            sf_block,
+            face_centres_block,
+            owner_block,
+            cell_centre,
         )
-        min_owner_pyramid_cosine = min(
-            min_owner_pyramid_cosine,
-            float(np.min(owner_cosines, initial=1.0)),
-        )
-        np.minimum.at(min_distance, owner_block, owner_distance)
-        np.maximum.at(max_distance, owner_block, owner_distance)
-
         internal_stop = min(stop, n_internal)
         if start < internal_stop:
-            count = internal_stop - start
-            local = slice(0, count)
-            neighbour_block = neighbours[start:internal_stop]
-            owner_internal = owner_block[local]
-            weight_internal = weights_block[local]
-            neighbour_vectors = cell_centre[neighbour_block] - face_centres_block[local]
-            neighbour_distance = np.linalg.norm(neighbour_vectors, axis=1)
-            neighbour_pyramids = np.einsum(
-                "ij,ij->i",
+            local = slice(0, internal_stop - start)
+            quality.add_internal_faces(
+                start,
+                areas_block[local],
                 sf_block[local],
-                neighbour_vectors,
+                face_centres_block[local],
+                weights_block[local],
+                owner_block[local],
+                neighbours[start:internal_stop],
+                cell_centre,
+                volumes,
+                cell_sizes if has_cell_sizes else None,
             )
-            bad_neighbour = np.flatnonzero(neighbour_pyramids <= 0.0)
-            inverted_neighbour_pyramids += int(len(bad_neighbour))
-            neighbour_cosines = neighbour_pyramids / np.maximum(
-                areas_block[local] * neighbour_distance,
-                np.finfo(np.float64).tiny,
-            )
-            min_neighbour_pyramid_cosine = min(
-                min_neighbour_pyramid_cosine,
-                float(np.min(neighbour_cosines, initial=1.0)),
-            )
-            out_of_bounds_weights += int(
-                np.count_nonzero((weight_internal < 0.0) | (weight_internal > 1.0))
-            )
-            interpolation = (1.0 - weight_internal[:, np.newaxis]) * cell_centre[
-                owner_internal
-            ] + weight_internal[:, np.newaxis] * cell_centre[neighbour_block]
-            centre_distance = np.linalg.norm(
-                cell_centre[neighbour_block] - cell_centre[owner_internal], axis=1
-            )
-            skewness = np.linalg.norm(face_centres_block[local] - interpolation, axis=1) / (
-                centre_distance + 1e-30
-            )
-            local_maximum = float(np.max(skewness, initial=0.0))
-            if skewness.size:
-                skewness_values.append(skewness)
-            if local_maximum > max_skewness:
-                max_skewness = local_maximum
-                max_skewness_face = start + int(np.argmax(skewness))
-            owner_scale = np.cbrt(volumes[owner_internal])
-            neighbour_scale = np.cbrt(volumes[neighbour_block])
-            volume_scale_ratio = np.maximum(owner_scale, neighbour_scale) / np.maximum(
-                np.minimum(owner_scale, neighbour_scale),
-                np.finfo(np.float64).tiny,
-            )
-            max_adjacent_volume_scale_ratio = max(
-                max_adjacent_volume_scale_ratio,
-                float(np.max(volume_scale_ratio, initial=1.0)),
-            )
-            if has_cell_sizes:
-                nominal_ratio = np.maximum(
-                    cell_sizes[owner_internal],
-                    cell_sizes[neighbour_block],
-                ) / np.maximum(
-                    np.minimum(cell_sizes[owner_internal], cell_sizes[neighbour_block]),
-                    np.finfo(np.float64).tiny,
-                )
-                max_adjacent_cell_size_ratio = max(
-                    max_adjacent_cell_size_ratio,
-                    float(np.max(nominal_ratio, initial=1.0)),
-                )
-            np.minimum.at(min_distance, neighbour_block, neighbour_distance)
-            np.maximum.at(max_distance, neighbour_block, neighbour_distance)
 
-    _require(np.all(np.isfinite(min_distance)), "Mesh cell has no adjacent face")
+    _require(np.all(np.isfinite(quality.min_distance)), "Mesh cell has no adjacent face")
     _require(
-        inverted_owner_pyramids == 0,
-        f"Mesh contains non-positive owner face pyramids: {inverted_owner_pyramids} faces",
+        quality.inverted_owner_pyramids == 0,
+        f"Mesh contains non-positive owner face pyramids: {quality.inverted_owner_pyramids} faces",
     )
     _require(
-        inverted_neighbour_pyramids == 0,
-        f"Mesh contains non-positive neighbour face pyramids: {inverted_neighbour_pyramids} faces",
+        quality.inverted_neighbour_pyramids == 0,
+        "Mesh contains non-positive neighbour face pyramids: "
+        f"{quality.inverted_neighbour_pyramids} faces",
     )
-    max_aspect_ratio = 0.0
-    for start in range(0, n_cells, chunk_size):
-        stop = min(start + chunk_size, n_cells)
-        ratios = max_distance[start:stop] / np.maximum(min_distance[start:stop], 1e-30)
-        max_aspect_ratio = max(max_aspect_ratio, float(np.max(ratios, initial=0.0)))
 
-    # Partitioned meshes store owned cells first and halo cells afterward.
-    # Halo-only LSQ rows are communication placeholders on some ranks and are
-    # not solved as local control volumes; including them can report enormous
-    # artificial condition numbers or deficient ranks for an otherwise valid
-    # global mesh.  Every owned cell is checked exactly once across the MPI
-    # communicator.
+    # Partitioned meshes store owned cells first and halo cells after them. Halo rows
+    # are communication placeholders, not local control volumes, so the LSQ checks
+    # cover the owned cells only; every cell is checked once across the communicator.
     parallel = mesh_data.get("_parallel_context")
     n_owned = parallel.n_owned if parallel is not None and parallel.is_partitioned else None
     n_quality_cells = n_owned if n_owned is not None else n_cells
@@ -498,26 +542,23 @@ def validate_geometry(mesh_data: MeshData, geo_data: GeometryData) -> MeshQualit
         "min_volume": float(np.min(volumes)),
         "max_volume": float(np.max(volumes)),
         "min_face_area": float(np.min(areas)),
-        "max_non_orthogonality_deg": max_non_orthogonality,
-        "p99_non_orthogonality_deg": float(
-            np.quantile(np.concatenate(non_orthogonality_values), 0.99)
-            if non_orthogonality_values
-            else 0.0
+        "max_non_orthogonality_deg": quality.max_non_orthogonality,
+        "p99_non_orthogonality_deg": _quantile_99(quality.non_orthogonality_values),
+        "mean_non_orthogonality_deg": quality.sum_non_orthogonality
+        / max(quality.quality_face_count, 1),
+        "out_of_bounds_interpolation_weights": quality.out_of_bounds_weights,
+        "max_skewness": quality.max_skewness,
+        "p99_internal_face_skewness": _quantile_99(quality.skewness_values),
+        "max_skewness_face": quality.max_skewness_face,
+        "max_aspect_ratio": quality.max_aspect_ratio(chunk_size),
+        "min_owner_face_pyramid_cosine": quality.min_owner_pyramid_cosine,
+        "min_neighbour_face_pyramid_cosine": quality.min_neighbour_pyramid_cosine,
+        "inverted_owner_face_pyramids": quality.inverted_owner_pyramids,
+        "inverted_neighbour_face_pyramids": quality.inverted_neighbour_pyramids,
+        "max_adjacent_volume_scale_ratio": quality.max_adjacent_volume_scale_ratio,
+        "max_adjacent_cell_size_ratio": (
+            quality.max_adjacent_cell_size_ratio if has_cell_sizes else None
         ),
-        "mean_non_orthogonality_deg": sum_non_orthogonality / max(quality_face_count, 1),
-        "out_of_bounds_interpolation_weights": out_of_bounds_weights,
-        "max_skewness": max_skewness,
-        "p99_internal_face_skewness": float(
-            np.quantile(np.concatenate(skewness_values), 0.99) if skewness_values else 0.0
-        ),
-        "max_skewness_face": max_skewness_face,
-        "max_aspect_ratio": max_aspect_ratio,
-        "min_owner_face_pyramid_cosine": min_owner_pyramid_cosine,
-        "min_neighbour_face_pyramid_cosine": min_neighbour_pyramid_cosine,
-        "inverted_owner_face_pyramids": inverted_owner_pyramids,
-        "inverted_neighbour_face_pyramids": inverted_neighbour_pyramids,
-        "max_adjacent_volume_scale_ratio": max_adjacent_volume_scale_ratio,
-        "max_adjacent_cell_size_ratio": (max_adjacent_cell_size_ratio if has_cell_sizes else None),
         "max_lsq_condition": (
             float(np.max(finite_lsq_condition)) if finite_lsq_condition.size else None
         ),
