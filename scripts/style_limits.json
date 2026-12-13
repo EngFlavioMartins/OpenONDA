@@ -1,0 +1,16 @@
+{
+  "dates": 106,
+  "machines": 49,
+  "personal_paths": 57,
+  "people": 5,
+  "papers": 30,
+  "case_references": 44,
+  "commit_hashes": 4,
+  "incidents": 54,
+  "history_words": 12,
+  "non_ascii_python": 555,
+  "banners": 92,
+  "object_type": 56,
+  "broad_excepts": 70,
+  "long_comment_blocks": 13
+}

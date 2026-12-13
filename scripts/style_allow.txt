@@ -1,0 +1,2 @@
+# Lines that match a pattern of check_style.py but are correct.
+# Format: path:substring of the matching line
