@@ -645,6 +645,73 @@ def _cell_type_counts(mesh_data: MeshData) -> dict[str, int]:
     }
 
 
+def _anchored_background_size(
+    cell_size_anchor,
+    max_cell_size,
+    refinements,
+    patch_refinements,
+    boundary_size_is_default,
+    resolved_boundary_cell_size,
+    domain,
+):
+    """Return the background cell size and refinement levels aligned to the anchor cell size."""
+    if cell_size_anchor is not None:
+        cell_size_anchor = float(cell_size_anchor)
+        if not math.isfinite(cell_size_anchor) or cell_size_anchor <= 0.0:
+            raise ValueError("cell_size_anchor must be finite and positive")
+        if cell_size_anchor > max_cell_size:
+            raise ValueError("cell_size_anchor must not exceed max_cell_size")
+        background_level = int(math.floor(math.log2(max_cell_size / cell_size_anchor) + 1e-12))
+        background_cell_size = cell_size_anchor * (2**background_level)
+        exact_controls = [
+            *(item.cell_size for item in refinements),
+            *(item.cell_size for item in patch_refinements),
+        ]
+        if not boundary_size_is_default:
+            exact_controls.append(resolved_boundary_cell_size)
+        for requested in exact_controls:
+            if requested > background_cell_size * (1.0 + 1e-12):
+                raise ValueError(
+                    f"cell size {requested:g} exceeds the resolved exact-lattice "
+                    f"background {background_cell_size:g}; increase max_cell_size "
+                    "to the next compatible power-of-two multiple"
+                )
+            ratio = requested / cell_size_anchor
+            level = round(math.log2(ratio)) if ratio >= 1.0 else -1
+            if level < 0 or not math.isclose(ratio, 2**level, rel_tol=1e-12, abs_tol=1e-12):
+                raise ValueError(
+                    f"cell size {requested:g} is incompatible with exact lattice anchor "
+                    f"{cell_size_anchor:g}; local sizes must be power-of-two multiples"
+                )
+        if boundary_size_is_default:
+            resolved_boundary_cell_size = background_cell_size
+        requested_bounds = np.asarray(domain.bounds, dtype=np.float64)
+        resolved_bounds: list[float] = []
+        tolerance = 1e-12 * background_cell_size
+        for axis in range(3):
+            lower = requested_bounds[2 * axis]
+            upper = requested_bounds[2 * axis + 1]
+            resolved_bounds.extend(
+                (
+                    background_cell_size * math.floor((lower + tolerance) / background_cell_size),
+                    background_cell_size * math.ceil((upper - tolerance) / background_cell_size),
+                )
+            )
+        requested_domain = domain
+        lower_x, upper_x, lower_y, upper_y, lower_z, upper_z = resolved_bounds
+        domain = BoxDomain((lower_x, upper_x, lower_y, upper_y, lower_z, upper_z), domain.patches)
+    else:
+        background_cell_size = max_cell_size
+        requested_domain = domain
+    return (
+        cell_size_anchor,
+        background_cell_size,
+        resolved_boundary_cell_size,
+        requested_domain,
+        domain,
+    )
+
+
 class CartesianMesher:
     """Build and validate an OpenONDA-native Cartesian mesh.
 
@@ -709,6 +776,50 @@ class CartesianMesher:
     :meth:`build` call performs the geometry/topology workflow and stores a
     :class:`GenerationReport`. Repeated builds recompute the mesh.
     """
+
+    def _resolve_coupling_sides(self, coupling_sides, domain, background_cell_size, surfaces):
+        """Return the domain grown so that its coupling sides lie on octree lattice planes."""
+        if coupling_sides:
+            # Keep the octree lattice that the workflow would place for this box
+            # (centred on it): the meshing of thin surface features depends on it.
+            # Exact sides must be lattice planes, so an axis with an odd number of
+            # background cells grows outward by half a cell on each side.
+            bounds = np.asarray(domain.bounds, dtype=np.float64)
+            centre = 0.5 * (bounds[::2] + bounds[1::2])
+            natural = []
+            for axis in range(3):
+                lower = (bounds[2 * axis] - centre[axis]) / background_cell_size
+                upper = (bounds[2 * axis + 1] - centre[axis]) / background_cell_size
+                natural.extend(
+                    (
+                        centre[axis] + background_cell_size * math.floor(lower + 1.0e-9),
+                        centre[axis] + background_cell_size * math.ceil(upper - 1.0e-9),
+                    )
+                )
+            domain = BoxDomain(tuple(float(value) for value in natural), domain.patches)
+            self.domain = domain
+            self._lattice_origin = tuple(float(value) for value in centre)
+            self.exact_sides, self.crossed_sides = exact_side_layout(
+                np.asarray(domain.bounds, dtype=np.float64),
+                coupling_sides,
+                [np.asarray(surface.bounds, dtype=np.float64) for surface in surfaces],
+                background_cell_size,
+            )
+            self._workflow_domain = BoxDomain(
+                tuple(
+                    float(value)
+                    for value in workflow_bounds(
+                        np.asarray(domain.bounds, dtype=np.float64),
+                        self.exact_sides,
+                        background_cell_size,
+                    )
+                ),
+                domain.patches,
+            )
+        else:
+            self.exact_sides, self.crossed_sides = (), ()
+            self._workflow_domain = domain
+        return domain
 
     def __init__(
         self,
@@ -798,58 +909,21 @@ class CartesianMesher:
             # Exact coupling planes are lattice planes: anchor the lattice at the
             # background spacing so that the box resolves outward onto it.
             cell_size_anchor = max_cell_size
-        if cell_size_anchor is not None:
-            cell_size_anchor = float(cell_size_anchor)
-            if not math.isfinite(cell_size_anchor) or cell_size_anchor <= 0.0:
-                raise ValueError("cell_size_anchor must be finite and positive")
-            if cell_size_anchor > max_cell_size:
-                raise ValueError("cell_size_anchor must not exceed max_cell_size")
-            background_level = int(math.floor(math.log2(max_cell_size / cell_size_anchor) + 1e-12))
-            background_cell_size = cell_size_anchor * (2**background_level)
-            exact_controls = [
-                *(item.cell_size for item in refinements),
-                *(item.cell_size for item in patch_refinements),
-            ]
-            if not boundary_size_is_default:
-                exact_controls.append(resolved_boundary_cell_size)
-            for requested in exact_controls:
-                if requested > background_cell_size * (1.0 + 1e-12):
-                    raise ValueError(
-                        f"cell size {requested:g} exceeds the resolved exact-lattice "
-                        f"background {background_cell_size:g}; increase max_cell_size "
-                        "to the next compatible power-of-two multiple"
-                    )
-                ratio = requested / cell_size_anchor
-                level = round(math.log2(ratio)) if ratio >= 1.0 else -1
-                if level < 0 or not math.isclose(ratio, 2**level, rel_tol=1e-12, abs_tol=1e-12):
-                    raise ValueError(
-                        f"cell size {requested:g} is incompatible with exact lattice anchor "
-                        f"{cell_size_anchor:g}; local sizes must be power-of-two multiples"
-                    )
-            if boundary_size_is_default:
-                resolved_boundary_cell_size = background_cell_size
-            requested_bounds = np.asarray(domain.bounds, dtype=np.float64)
-            resolved_bounds: list[float] = []
-            tolerance = 1e-12 * background_cell_size
-            for axis in range(3):
-                lower = requested_bounds[2 * axis]
-                upper = requested_bounds[2 * axis + 1]
-                resolved_bounds.extend(
-                    (
-                        background_cell_size
-                        * math.floor((lower + tolerance) / background_cell_size),
-                        background_cell_size
-                        * math.ceil((upper - tolerance) / background_cell_size),
-                    )
-                )
-            requested_domain = domain
-            lower_x, upper_x, lower_y, upper_y, lower_z, upper_z = resolved_bounds
-            domain = BoxDomain(
-                (lower_x, upper_x, lower_y, upper_y, lower_z, upper_z), domain.patches
-            )
-        else:
-            background_cell_size = max_cell_size
-            requested_domain = domain
+        (
+            cell_size_anchor,
+            background_cell_size,
+            resolved_boundary_cell_size,
+            requested_domain,
+            domain,
+        ) = _anchored_background_size(
+            cell_size_anchor,
+            max_cell_size,
+            refinements,
+            patch_refinements,
+            boundary_size_is_default,
+            resolved_boundary_cell_size,
+            domain,
+        )
         for refinement in refinements:
             bounds = refinement.bounds
             if not all(
@@ -863,46 +937,9 @@ class CartesianMesher:
         # Coupling boxes: exact Cartesian sides, meshed on an enlarged workflow
         # domain and clipped back (see ``coupling_box``).
         self._lattice_origin: tuple[float, float, float] | None = None
-        if coupling_sides:
-            # Keep the octree lattice that the workflow would place for this box
-            # (centred on it): the meshing of thin surface features depends on it.
-            # Exact sides must be lattice planes, so an axis with an odd number of
-            # background cells grows outward by half a cell on each side.
-            bounds = np.asarray(domain.bounds, dtype=np.float64)
-            centre = 0.5 * (bounds[::2] + bounds[1::2])
-            natural = []
-            for axis in range(3):
-                lower = (bounds[2 * axis] - centre[axis]) / background_cell_size
-                upper = (bounds[2 * axis + 1] - centre[axis]) / background_cell_size
-                natural.extend(
-                    (
-                        centre[axis] + background_cell_size * math.floor(lower + 1.0e-9),
-                        centre[axis] + background_cell_size * math.ceil(upper - 1.0e-9),
-                    )
-                )
-            domain = BoxDomain(tuple(float(value) for value in natural), domain.patches)
-            self.domain = domain
-            self._lattice_origin = tuple(float(value) for value in centre)
-            self.exact_sides, self.crossed_sides = exact_side_layout(
-                np.asarray(domain.bounds, dtype=np.float64),
-                coupling_sides,
-                [np.asarray(surface.bounds, dtype=np.float64) for surface in surfaces],
-                background_cell_size,
-            )
-            self._workflow_domain = BoxDomain(
-                tuple(
-                    float(value)
-                    for value in workflow_bounds(
-                        np.asarray(domain.bounds, dtype=np.float64),
-                        self.exact_sides,
-                        background_cell_size,
-                    )
-                ),
-                domain.patches,
-            )
-        else:
-            self.exact_sides, self.crossed_sides = (), ()
-            self._workflow_domain = domain
+        domain = self._resolve_coupling_sides(
+            coupling_sides, domain, background_cell_size, surfaces
+        )
         self._template_points: np.ndarray | None = None
         # cfMesh captures the edges between patches. Each feature region of a
         # surface, bounded by its sharp edges, therefore takes a patch of its
