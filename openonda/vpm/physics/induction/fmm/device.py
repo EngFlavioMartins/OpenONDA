@@ -88,6 +88,10 @@ _M2L_TERMS = tuple(
 # not grow eight pair arrays until a small accelerator runs out of memory.
 DEFAULT_LEAF_SIZE = 32
 _MAX_TREE_LEVELS = 96
+# Queue pairs one traversal thread classifies before it reserves its output
+# slots: the shared list counters are the bottleneck of the traversal, which
+# visits several million cell pairs at small leaf sizes.
+_TRAVERSAL_CHUNK = 16
 # Start each list at 16 pairs per particle, then grow from observed demand.
 # Overflowed final lists are never consumed by the field passes.
 _PAIR_CAPACITY_FACTOR = 16
@@ -561,89 +565,91 @@ class FMMDeviceWorkspace:
         self._queue_peak_count[None] = 1
 
     @ti.func
-    def _append_m2l_pair(self, target: ti.i32, source: ti.i32):
-        slot = ti.atomic_add(self._m2l_count[None], 1)
-        if slot < self.max_m2l_pairs:
-            self.m2l_target[slot] = target
-            self.m2l_source[slot] = source
-        else:
-            ti.atomic_max(self._list_error[None], 1)
-
-    @ti.func
-    def _append_near_pair(self, target: ti.i32, source: ti.i32):
-        slot = ti.atomic_add(self._near_count[None], 1)
-        if slot < self.max_near_pairs:
-            self.near_target[slot] = target
-            self.near_source[slot] = source
-        else:
-            ti.atomic_max(self._list_error[None], 1)
-
-    @ti.func
-    def _append_queue_pair(
-        self,
-        target: ti.i32,
-        source: ti.i32,
-        target_queue: ti.template(),
-        source_queue: ti.template(),
-        queue_count: ti.template(),
-    ):
-        slot = ti.atomic_add(queue_count[None], 1)
-        if slot < self.max_queue_pairs:
-            target_queue[slot] = target
-            source_queue[slot] = source
-        else:
-            ti.atomic_max(self._list_error[None], 1)
-
-    @ti.func
-    def _process_dual_tree_pair(
-        self,
-        target: ti.i32,
-        source: ti.i32,
-        target_queue: ti.template(),
-        source_queue: ti.template(),
-        queue_count: ti.template(),
-    ):
-        target_is_leaf = self._is_fmm_leaf(target)
-        source_is_leaf = self._is_fmm_leaf(source)
+    def _dual_tree_action(self, target: ti.i32, source: ti.i32) -> ti.i32:
+        """0: M2L pair, 1: near pair, 2: split the target, 3: split the source."""
+        action = 0
         if self._well_separated(target, source) == 1:
-            self._append_m2l_pair(target, source)
-        elif target_is_leaf == 1 and source_is_leaf == 1:
-            # Singleton self pairs still contribute a finite velocity Jacobian.
-            self._append_near_pair(target, source)
+            action = 0
         else:
-            split_target = source_is_leaf == 1
-            if target_is_leaf == 0 and source_is_leaf == 0:
-                split_target = self.tree.node_half_size[target] >= self.tree.node_half_size[source]
-            if split_target:
-                self._append_queue_pair(
-                    self.tree.node_left[target],
-                    source,
-                    target_queue,
-                    source_queue,
-                    queue_count,
-                )
-                self._append_queue_pair(
-                    self.tree.node_right[target],
-                    source,
-                    target_queue,
-                    source_queue,
-                    queue_count,
-                )
+            target_is_leaf = self._is_fmm_leaf(target)
+            source_is_leaf = self._is_fmm_leaf(source)
+            if target_is_leaf == 1 and source_is_leaf == 1:
+                # Singleton self pairs still contribute a finite velocity Jacobian.
+                action = 1
             else:
-                self._append_queue_pair(
-                    target,
-                    self.tree.node_left[source],
-                    target_queue,
-                    source_queue,
-                    queue_count,
-                )
-                self._append_queue_pair(
-                    target,
-                    self.tree.node_right[source],
-                    target_queue,
-                    source_queue,
-                    queue_count,
-                )
+                split_target = source_is_leaf == 1
+                if target_is_leaf == 0 and source_is_leaf == 0:
+                    split_target = (
+                        self.tree.node_half_size[target] >= self.tree.node_half_size[source]
+                    )
+                action = 2 if split_target else 3
+        return action
+
+    @ti.func
+    def _dual_tree_pass(
+        self,
+        source_count: ti.i32,
+        in_target: ti.template(),
+        in_source: ti.template(),
+        out_target: ti.template(),
+        out_source: ti.template(),
+        out_count: ti.template(),
+    ):
+        for chunk in range((source_count + _TRAVERSAL_CHUNK - 1) // _TRAVERSAL_CHUNK):
+            first = chunk * _TRAVERSAL_CHUNK
+            action = ti.Vector([-1] * _TRAVERSAL_CHUNK, dt=ti.i32)
+            m2l_total = 0
+            near_total = 0
+            queue_total = 0
+            for j in ti.static(range(_TRAVERSAL_CHUNK)):
+                if first + j < source_count:
+                    action[j] = self._dual_tree_action(in_target[first + j], in_source[first + j])
+                    if action[j] == 0:
+                        m2l_total += 1
+                    elif action[j] == 1:
+                        near_total += 1
+                    else:
+                        queue_total += 2
+            m2l_slot = 0
+            near_slot = 0
+            queue_slot = 0
+            if m2l_total > 0:
+                m2l_slot = ti.atomic_add(self._m2l_count[None], m2l_total)
+            if near_total > 0:
+                near_slot = ti.atomic_add(self._near_count[None], near_total)
+            if queue_total > 0:
+                queue_slot = ti.atomic_add(out_count[None], queue_total)
+            if (
+                m2l_slot + m2l_total > self.max_m2l_pairs
+                or near_slot + near_total > self.max_near_pairs
+                or queue_slot + queue_total > self.max_queue_pairs
+            ):
+                ti.atomic_max(self._list_error[None], 1)
+            else:
+                for j in ti.static(range(_TRAVERSAL_CHUNK)):
+                    if action[j] >= 0:
+                        target = in_target[first + j]
+                        source = in_source[first + j]
+                        if action[j] == 0:
+                            self.m2l_target[m2l_slot] = target
+                            self.m2l_source[m2l_slot] = source
+                            m2l_slot += 1
+                        elif action[j] == 1:
+                            self.near_target[near_slot] = target
+                            self.near_source[near_slot] = source
+                            near_slot += 1
+                        elif action[j] == 2:
+                            out_target[queue_slot] = self.tree.node_left[target]
+                            out_source[queue_slot] = source
+                            out_target[queue_slot + 1] = self.tree.node_right[target]
+                            out_source[queue_slot + 1] = source
+                            queue_slot += 2
+                        else:
+                            out_target[queue_slot] = target
+                            out_source[queue_slot] = self.tree.node_left[source]
+                            out_target[queue_slot + 1] = target
+                            out_source[queue_slot + 1] = self.tree.node_right[source]
+                            queue_slot += 2
 
     @ti.kernel
     def _dual_tree_a_to_b(self):
@@ -654,14 +660,14 @@ class FMMDeviceWorkspace:
         if self._queue_peak_count[None] <= self.max_queue_pairs:
             self._queue_count_b[None] = 0
             source_count = self._queue_count_a[None]
-        for pair in range(source_count):
-            self._process_dual_tree_pair(
-                self._queue_target_a[pair],
-                self._queue_source_a[pair],
-                self._queue_target_b,
-                self._queue_source_b,
-                self._queue_count_b,
-            )
+        self._dual_tree_pass(
+            source_count,
+            self._queue_target_a,
+            self._queue_source_a,
+            self._queue_target_b,
+            self._queue_source_b,
+            self._queue_count_b,
+        )
 
     @ti.kernel
     def _dual_tree_b_to_a(self):
@@ -672,14 +678,14 @@ class FMMDeviceWorkspace:
         if self._queue_peak_count[None] <= self.max_queue_pairs:
             self._queue_count_a[None] = 0
             source_count = self._queue_count_b[None]
-        for pair in range(source_count):
-            self._process_dual_tree_pair(
-                self._queue_target_b[pair],
-                self._queue_source_b[pair],
-                self._queue_target_a,
-                self._queue_source_a,
-                self._queue_count_a,
-            )
+        self._dual_tree_pass(
+            source_count,
+            self._queue_target_b,
+            self._queue_source_b,
+            self._queue_target_a,
+            self._queue_source_a,
+            self._queue_count_a,
+        )
 
     @ti.kernel
     def _finalize_interaction_lists(self):
