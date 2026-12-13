@@ -5,9 +5,10 @@ top of it, the deformation of :class:`~.mesh_motion.MeshDeformation`: every
 point ``X`` of the placed mesh moves to ``pose(X + w(X) d(X, t))``, with the
 deformation ``d`` of the wall patches blended to zero away from them.
 
-Cells change shape and volume, so the geometry is recomputed from the moved
-points at every placement and the discrete geometric (space) conservation law
-is imposed exactly:
+Cells change shape and volume, so the geometry of the deforming zone (the
+faces with a moving point and the cells they bound) is recomputed from the
+moved points at every placement, and the discrete geometric (space)
+conservation law is imposed exactly:
 
 * The cell volume is the volume of the polyhedron bounded by the fan
   triangles of its faces (each face split about the mean of its points), so
@@ -54,17 +55,6 @@ from .rigid import RigidMeshMotion
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
 
-# Geometry arrays recomputed from the points and written in place.
-_RECOMPUTED = (
-    "face_centre",
-    "face_area_vector",
-    "face_area",
-    "cell_centre",
-    "cell_volume",
-    "face_interpolation_weight",
-    "cell_connection_vector",
-    "wall_distance",
-)
 _LSQ_KEYS = (
     "least_squares_neighbour_field_index",
     "least_squares_owner_cell",
@@ -85,53 +75,232 @@ CELL_VOLUME_OLDER = "_cell_volume_older"
 
 
 @njit(cache=True, fastmath=False)
-def _swept_volumes(faces, counts, old_points, new_points, swept):
-    """Volume swept by each face as its points move on straight lines, in m^3.
+def _swept_volumes(faces, counts, selected, old_points, new_points, swept):
+    """Volume swept by the ``selected`` faces as their points move on straight lines, in m^3.
 
     Positive along the face area vector, out of the owner cell.
     """
-    for face in range(faces.shape[0]):
+    for index in range(selected.shape[0]):
+        face = selected[index]
         count = counts[face]
-        old_mean = np.zeros(3)
-        new_mean = np.zeros(3)
+        ox = oy = oz = nx = ny = nz = 0.0
         for k in range(count):
-            for axis in range(3):
-                old_mean[axis] += old_points[faces[face, k], axis]
-                new_mean[axis] += new_points[faces[face, k], axis]
-        for axis in range(3):
-            old_mean[axis] /= count
-            new_mean[axis] /= count
+            node = faces[face, k]
+            ox += old_points[node, 0]
+            oy += old_points[node, 1]
+            oz += old_points[node, 2]
+            nx += new_points[node, 0]
+            ny += new_points[node, 1]
+            nz += new_points[node, 2]
+        ox /= count
+        oy /= count
+        oz /= count
+        nx /= count
+        ny /= count
+        nz /= count
         total = 0.0
         for k in range(count):
             first = faces[face, k]
             second = faces[face, (k + 1) % count]
-            # Corner positions relative to the face mean, at start, middle and end.
-            a0 = np.empty(3)
-            b0 = np.empty(3)
-            a1 = np.empty(3)
-            b1 = np.empty(3)
-            displacement = np.empty(3)
-            for axis in range(3):
-                a0[axis] = old_points[first, axis] - old_mean[axis]
-                b0[axis] = old_points[second, axis] - old_mean[axis]
-                a1[axis] = new_points[first, axis] - new_mean[axis]
-                b1[axis] = new_points[second, axis] - new_mean[axis]
-                displacement[axis] = (
-                    (new_mean[axis] - old_mean[axis])
-                    + (new_points[first, axis] - old_points[first, axis])
-                    + (new_points[second, axis] - old_points[second, axis])
-                ) / 3.0
-            am = 0.5 * (a0 + a1)
-            bm = 0.5 * (b0 + b1)
-            s0 = np.cross(a0, b0)
-            sm = np.cross(am, bm)
-            s1 = np.cross(a1, b1)
-            # Each cross product is twice the triangle area vector.
-            area = (s0 + 4.0 * sm + s1) / 12.0
-            total += (
-                displacement[0] * area[0] + displacement[1] * area[1] + displacement[2] * area[2]
-            )
+            # Corners relative to the face mean at the start (0) and the end (1).
+            a0x = old_points[first, 0] - ox
+            a0y = old_points[first, 1] - oy
+            a0z = old_points[first, 2] - oz
+            b0x = old_points[second, 0] - ox
+            b0y = old_points[second, 1] - oy
+            b0z = old_points[second, 2] - oz
+            a1x = new_points[first, 0] - nx
+            a1y = new_points[first, 1] - ny
+            a1z = new_points[first, 2] - nz
+            b1x = new_points[second, 0] - nx
+            b1y = new_points[second, 1] - ny
+            b1z = new_points[second, 2] - nz
+            amx = 0.5 * (a0x + a1x)
+            amy = 0.5 * (a0y + a1y)
+            amz = 0.5 * (a0z + a1z)
+            bmx = 0.5 * (b0x + b1x)
+            bmy = 0.5 * (b0y + b1y)
+            bmz = 0.5 * (b0z + b1z)
+            # Each cross product is twice the triangle area vector; Simpson's rule in time.
+            sx = (a0y * b0z - a0z * b0y) + 4.0 * (amy * bmz - amz * bmy) + (a1y * b1z - a1z * b1y)
+            sy = (a0z * b0x - a0x * b0z) + 4.0 * (amz * bmx - amx * bmz) + (a1z * b1x - a1x * b1z)
+            sz = (a0x * b0y - a0y * b0x) + 4.0 * (amx * bmy - amy * bmx) + (a1x * b1y - a1y * b1x)
+            dx = (
+                (nx - ox)
+                + (new_points[first, 0] - old_points[first, 0])
+                + (new_points[second, 0] - old_points[second, 0])
+            ) / 3.0
+            dy = (
+                (ny - oy)
+                + (new_points[first, 1] - old_points[first, 1])
+                + (new_points[second, 1] - old_points[second, 1])
+            ) / 3.0
+            dz = (
+                (nz - oz)
+                + (new_points[first, 2] - old_points[first, 2])
+                + (new_points[second, 2] - old_points[second, 2])
+            ) / 3.0
+            total += (dx * sx + dy * sy + dz * sz) / 12.0
         swept[face] = total
+
+
+@njit(cache=True, fastmath=False)
+def _zone_face_geometry(faces, counts, selected, points, centre, area_vector, area, mean):
+    """Centre, area vector, area and point mean of the ``selected`` faces.
+
+    The fan triangles about the point mean, as compute_geometry builds them.
+    """
+    for index in range(selected.shape[0]):
+        face = selected[index]
+        count = counts[face]
+        mx = my = mz = 0.0
+        for k in range(count):
+            node = faces[face, k]
+            mx += points[node, 0]
+            my += points[node, 1]
+            mz += points[node, 2]
+        mx /= count
+        my /= count
+        mz /= count
+        cx = cy = cz = 0.0
+        sx = sy = sz = 0.0
+        total = 0.0
+        for k in range(count):
+            first = faces[face, k]
+            second = faces[face, (k + 1) % count]
+            ax = points[first, 0] - mx
+            ay = points[first, 1] - my
+            az = points[first, 2] - mz
+            bx = points[second, 0] - mx
+            by = points[second, 1] - my
+            bz = points[second, 2] - mz
+            tx = 0.5 * (ay * bz - az * by)
+            ty = 0.5 * (az * bx - ax * bz)
+            tz = 0.5 * (ax * by - ay * bx)
+            triangle = np.sqrt(tx * tx + ty * ty + tz * tz)
+            cx += (mx + points[first, 0] + points[second, 0]) / 3.0 * triangle
+            cy += (my + points[first, 1] + points[second, 1]) / 3.0 * triangle
+            cz += (mz + points[first, 2] + points[second, 2]) / 3.0 * triangle
+            sx += tx
+            sy += ty
+            sz += tz
+            total += triangle
+        safe = 1.0 if total == 0.0 else total
+        centre[face, 0] = cx / safe
+        centre[face, 1] = cy / safe
+        centre[face, 2] = cz / safe
+        area_vector[face, 0] = sx
+        area_vector[face, 1] = sy
+        area_vector[face, 2] = sz
+        area[face] = total
+        mean[face, 0] = mx
+        mean[face, 1] = my
+        mean[face, 2] = mz
+
+
+@njit(cache=True, fastmath=False)
+def _zone_cell_geometry(
+    selected, face_indices, face_offset, owners, face_centre, area_vector, mean, centre, volume
+):
+    """Centre and exact fan-triangle volume of the ``selected`` cells.
+
+    The centre is the volume-weighted centre of the face pyramids about the
+    mean of the face centres, as compute_geometry takes it; the volume is that
+    of :func:`exact_cell_volumes`.
+    """
+    for index in range(selected.shape[0]):
+        cell = selected[index]
+        first = face_offset[cell]
+        last = face_offset[cell + 1]
+        px = py = pz = 0.0
+        for entry in range(first, last):
+            face = face_indices[entry]
+            px += face_centre[face, 0]
+            py += face_centre[face, 1]
+            pz += face_centre[face, 2]
+        n = last - first
+        px /= n
+        py /= n
+        pz /= n
+        wx = wy = wz = 0.0
+        total = 0.0
+        for entry in range(first, last):
+            face = face_indices[entry]
+            sign = 1.0 if owners[face] == cell else -1.0
+            pyramid = (
+                sign
+                * (
+                    area_vector[face, 0] * (face_centre[face, 0] - px)
+                    + area_vector[face, 1] * (face_centre[face, 1] - py)
+                    + area_vector[face, 2] * (face_centre[face, 2] - pz)
+                )
+                / 3.0
+            )
+            wx += (0.75 * face_centre[face, 0] + 0.25 * px) * pyramid
+            wy += (0.75 * face_centre[face, 1] + 0.25 * py) * pyramid
+            wz += (0.75 * face_centre[face, 2] + 0.25 * pz) * pyramid
+            total += pyramid
+        safe = 1.0 if total == 0.0 else total
+        cx = wx / safe
+        cy = wy / safe
+        cz = wz / safe
+        centre[cell, 0] = cx
+        centre[cell, 1] = cy
+        centre[cell, 2] = cz
+        exact = 0.0
+        for entry in range(first, last):
+            face = face_indices[entry]
+            sign = 1.0 if owners[face] == cell else -1.0
+            exact += sign * (
+                area_vector[face, 0] * (mean[face, 0] - cx)
+                + area_vector[face, 1] * (mean[face, 1] - cy)
+                + area_vector[face, 2] * (mean[face, 2] - cz)
+            )
+        volume[cell] = exact / 3.0
+
+
+@njit(cache=True, fastmath=False)
+def _zone_face_secondary(
+    selected,
+    owners,
+    neighbours,
+    n_interior,
+    face_centre,
+    area_vector,
+    area,
+    cell_centre,
+    weight,
+    connection,
+    wall_distance,
+):
+    """Interpolation weight, owner-to-neighbour vector and wall distance of ``selected`` faces."""
+    for index in range(selected.shape[0]):
+        face = selected[index]
+        owner = owners[face]
+        nx = area_vector[face, 0] / area[face]
+        ny = area_vector[face, 1] / area[face]
+        nz = area_vector[face, 2] / area[face]
+        ox = face_centre[face, 0] - cell_centre[owner, 0]
+        oy = face_centre[face, 1] - cell_centre[owner, 1]
+        oz = face_centre[face, 2] - cell_centre[owner, 2]
+        if face < n_interior:
+            neighbour = neighbours[face]
+            owner_normal = ox * nx + oy * ny + oz * nz
+            neighbour_normal = (
+                (face_centre[face, 0] - cell_centre[neighbour, 0]) * nx
+                + (face_centre[face, 1] - cell_centre[neighbour, 1]) * ny
+                + (face_centre[face, 2] - cell_centre[neighbour, 2]) * nz
+            )
+            denominator = owner_normal - neighbour_normal
+            weight[face] = 0.5 if abs(denominator) < 1e-20 else owner_normal / denominator
+            for axis in range(3):
+                connection[face, axis] = cell_centre[neighbour, axis] - cell_centre[owner, axis]
+        else:
+            weight[face] = 1.0
+            connection[face, 0] = ox
+            connection[face, 1] = oy
+            connection[face, 2] = oz
+            wall_distance[face] = ox * nx + oy * ny + oz * nz
 
 
 @njit(cache=True, fastmath=False)
@@ -346,6 +515,27 @@ class DeformingMeshMotion(RigidMeshMotion):
         weight = self.deformation.weight(np.where(np.isfinite(distance), distance, np.inf))
         self._moving_points = np.flatnonzero(weight > 0.0)
         self._weight = weight[self._moving_points]
+        # The deforming zone: faces with a moving point, the cells they bound and
+        # every face of those cells. Elsewhere the geometry keeps its placed values.
+        moving = np.zeros(len(reference), dtype=bool)
+        moving[self._moving_points] = True
+        present = np.arange(self._faces.shape[1])[np.newaxis, :] < self._counts[:, np.newaxis]
+        self._zone_faces = np.flatnonzero(np.any(moving[self._faces] & present, axis=1))
+        owners = np.asarray(mesh_data["owners"])
+        neighbours = np.asarray(mesh_data["neighbours"])
+        inner = self._zone_faces[self._zone_faces < self._n_interior]
+        self._zone_cells = np.unique(np.concatenate((owners[self._zone_faces], neighbours[inner])))
+        face_indices = np.asarray(mesh_data["cell_face_indices"], dtype=np.int64)
+        face_offset = np.asarray(mesh_data["cell_face_offset"], dtype=np.int64)
+        self._cell_faces = (face_indices, face_offset)
+        lengths = face_offset[self._zone_cells + 1] - face_offset[self._zone_cells]
+        entries = np.repeat(face_offset[self._zone_cells], lengths) + (
+            np.arange(lengths.sum()) - np.repeat(np.cumsum(lengths) - lengths, lengths)
+        )
+        self._zone_cell_faces = np.unique(face_indices[entries])
+        self._all_faces = np.arange(self._n_faces, dtype=np.int64)
+        self._body = None
+        self._written_pose = None
         self._visualization_moving = None
         if "visualization_vertex_position" in self._reference:
             visual = self._reference["visualization_vertex_position"]
@@ -372,11 +562,9 @@ class DeformingMeshMotion(RigidMeshMotion):
         )
         self.swept_volume = np.zeros(self._n_faces)
         self._swept_volume_previous = np.zeros(self._n_faces)
-        self._face_mean = np.empty((self._n_faces, 3))
         self._ready = True
         # A run that starts later than the deformation's zero time starts deformed.
-        self._accepted_points = self.points_at(self.time, self.pose)
-        self._recompute_geometry(self._accepted_points)
+        self._accepted_points = self._recompute_geometry(self.pose)
         self._volume_old = np.array(geo_data["cell_volume"])
         self._volume_older = np.array(geo_data["cell_volume"])
         self._reference_volume = np.array(geo_data["cell_volume"])
@@ -493,12 +681,85 @@ class DeformingMeshMotion(RigidMeshMotion):
         if not self._ready:
             super()._write_geometry(pose)
             return
-        self._recompute_geometry(self.points_at(self.time, pose))
+        self._recompute_geometry(pose)
 
-    def _recompute_geometry(self, points: np.ndarray) -> None:
-        """Write the geometry of the mesh with ``points`` into the solver arrays."""
+    def _body_geometry(self, points: np.ndarray) -> dict[str, np.ndarray]:
+        """Geometry of the deformed mesh before the rigid pose, from its ``points``.
+
+        The first call computes every cell; later calls only the deforming zone.
+        """
+        mesh_data = self._mesh_data
+        owners = np.asarray(mesh_data["owners"])
+        neighbours = np.asarray(mesh_data["neighbours"])
+        if self._body is None:
+            body = compute_geometry(
+                points,
+                mesh_data["faces"],
+                owners,
+                neighbours,
+                self._n_cells,
+                self._n_faces,
+                self._n_interior,
+                (mesh_data["cell_face_indices"], mesh_data["cell_face_offset"]),
+            )
+            body["face_mean"] = np.empty((self._n_faces, 3))
+            _face_means(self._faces, self._counts, points, body["face_mean"])
+            body["cell_volume"] = exact_cell_volumes(
+                body["face_mean"],
+                body["face_area_vector"],
+                body["cell_centre"],
+                owners,
+                neighbours,
+                self._n_cells,
+                self._n_interior,
+            )
+            self._body = body
+            return body
+        body = self._body
+        _zone_face_geometry(
+            self._faces,
+            self._counts,
+            self._zone_faces,
+            points,
+            body["face_centre"],
+            body["face_area_vector"],
+            body["face_area"],
+            body["face_mean"],
+        )
+        _zone_cell_geometry(
+            self._zone_cells,
+            *self._cell_faces,
+            owners,
+            body["face_centre"],
+            body["face_area_vector"],
+            body["face_mean"],
+            body["cell_centre"],
+            body["cell_volume"],
+        )
+        _zone_face_secondary(
+            self._zone_cell_faces,
+            owners,
+            neighbours,
+            self._n_interior,
+            body["face_centre"],
+            body["face_area_vector"],
+            body["face_area"],
+            body["cell_centre"],
+            body["face_interpolation_weight"],
+            body["cell_connection_vector"],
+            body["wall_distance"],
+        )
+        return body
+
+    def _recompute_geometry(self, pose: RigidPose) -> np.ndarray:
+        """Write the geometry of the mesh deformed to ``self.time`` and placed by ``pose``.
+
+        Returns the mesh points in m.
+        """
         mesh_data = self._mesh_data
         geo_data = self._geo_data
+        body_points = self.deformed_reference(self.time)
+        points = pose.apply(body_points)
         mesh_data["vertex_position"][...] = points
         if self._visualization_moving is not None:
             visual = np.array(self._reference["visualization_vertex_position"])
@@ -507,45 +768,40 @@ class DeformingMeshMotion(RigidMeshMotion):
                 visual[moving], self.time
             )
             mesh_data["_visualization_mesh"]["vertex_position"][...] = self.pose.apply(visual)
-        geometry = compute_geometry(
-            points,
-            mesh_data["faces"],
-            mesh_data["owners"],
-            mesh_data["neighbours"],
-            self._n_cells,
-            self._n_faces,
-            self._n_interior,
-            (mesh_data["cell_face_indices"], mesh_data["cell_face_offset"]),
+        same_pose = self._written_pose is not None and (
+            np.array_equal(pose.rotation, self._written_pose.rotation)
+            and np.array_equal(pose.translation, self._written_pose.translation)
         )
-        _face_means(self._faces, self._counts, points, self._face_mean)
-        geometry["cell_volume"] = exact_cell_volumes(
-            self._face_mean,
-            geometry["face_area_vector"],
-            geometry["cell_centre"],
-            np.asarray(mesh_data["owners"]),
-            np.asarray(mesh_data["neighbours"]),
-            self._n_cells,
-            self._n_interior,
-        )
+        body = self._body_geometry(body_points)
+        # Outside the zone the placed geometry stays as written while the pose stays.
+        faces = self._zone_cell_faces if same_pose else self._all_faces
+        cells = self._zone_cells if same_pose else slice(None)
+        rotation = pose.rotation.T
+        for key in ("face_area", "face_interpolation_weight", "wall_distance"):
+            geo_data[key][faces] = body[key][faces]
+        geo_data["cell_volume"][cells] = body["cell_volume"][cells]
+        geo_data["face_centre"][faces] = body["face_centre"][faces] @ rotation + pose.translation
+        geo_data["cell_centre"][cells] = body["cell_centre"][cells] @ rotation + pose.translation
+        for key in ("face_area_vector", "cell_connection_vector"):
+            geo_data[key][faces] = body[key][faces] @ rotation
+        self._written_pose = RigidPose(np.array(pose.rotation), np.array(pose.translation))
         if self._parallel.is_partitioned:
             # Halo cells lack some of their faces locally: take their centres
             # and volumes from the owning ranks, then redo the face quantities
             # that use them.
             for key in ("cell_centre", "cell_volume"):
-                values = np.ascontiguousarray(geometry[key])
+                values = np.ascontiguousarray(geo_data[key])
                 self._parallel.exchange_halo(values)
-                geometry[key] = values
+                geo_data[key][...] = values
             _secondary_geometry(
-                geometry,
+                geo_data,
                 np.asarray(mesh_data["owners"]),
                 np.asarray(mesh_data["neighbours"]),
                 self._n_interior,
                 self._n_faces,
             )
         if self._cyclic is not None:
-            _cyclic_geometry(geometry, mesh_data, *self._cyclic, time=self.time)
-        for key in _RECOMPUTED:
-            geo_data[key][...] = geometry[key]
+            _cyclic_geometry(geo_data, mesh_data, *self._cyclic, time=self.time)
         if self._lsq:
             from ..fields.gradients import compute_lsq_geometry
 
@@ -568,6 +824,7 @@ class DeformingMeshMotion(RigidMeshMotion):
 
             turbulence.filter_width = _filter_width(mesh_data, geo_data)
         self._check_quality()
+        return points
 
     def _check_quality(self) -> None:
         """Stop before a deformation folds a cell or a wall pyramid; collective."""
@@ -629,9 +886,18 @@ class DeformingMeshMotion(RigidMeshMotion):
                 "ij,ij->i", face_velocity, self._geo_data["face_area_vector"]
             )
             return
+        # With the pose of the accepted placement only the deforming zone sweeps volume.
+        if np.array_equal(self.pose.rotation, self.accepted_pose.rotation) and np.array_equal(
+            self.pose.translation, self.accepted_pose.translation
+        ):
+            selected = self._zone_faces
+            self.swept_volume[:] = 0.0
+        else:
+            selected = self._all_faces
         _swept_volumes(
             self._faces,
             self._counts,
+            selected,
             self._accepted_points,
             self._mesh_data["vertex_position"],
             self.swept_volume,
@@ -701,9 +967,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         )
         self.pose = self.accepted_pose
         self.time = self.accepted_time
-        points = self.points_at(self.time, self.pose)
-        self._recompute_geometry(points)
-        self._accepted_points = np.array(points)
+        self._accepted_points = np.array(self._recompute_geometry(self.pose))
         self._volume_old = np.array(self._geo_data["cell_volume"])
         if state is not None and "deformation_cell_volume_older" in state:
             self._volume_older = np.array(state["deformation_cell_volume_older"])

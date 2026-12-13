@@ -12,6 +12,8 @@ listed at the top.
   cyclic meshes, with restarts.
 - Deforming walls in the FVM-VPM coupler: the particles see the deformed body, and the outer
   boundary data carry the flow of the moving wall.
+- A deforming mesh recomputes the geometry of its deforming zone only, which makes each
+  FVM step faster when the zone is a small part of the mesh.
 - On a deforming mesh the `power` column of `ForceSampler` is the power the fluid does on the
   wall, deformation included.
 - Coupled tutorial `07_swimming_fish`: a tethered fish-like body with carangiform kinematics at
