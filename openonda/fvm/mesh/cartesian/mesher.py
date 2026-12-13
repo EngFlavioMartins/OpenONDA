@@ -712,6 +712,187 @@ def _anchored_background_size(
     )
 
 
+def _relax_inner_columns(
+    mesh_data: MeshData,
+    outer_candidate: np.ndarray,
+    mean_inner_displacements: dict[int, np.ndarray],
+) -> tuple[np.ndarray, GeometryData, MeshQualityReport, float]:
+    """Translate the inner column points with the largest relaxation that validates.
+
+    Returns the accepted points, their geometry and quality, and the relaxation.
+    """
+    column_translation_relaxation: float | None = None
+    column_validation_error: MeshValidationError | None = None
+    accepted_base: tuple[GeometryData, MeshQualityReport] | None = None
+    for translation_relaxation in (1.0, 0.75, 0.5, 0.25, 0.125, 0.0):
+        trial = outer_candidate.copy()
+        for inner_id, displacement in mean_inner_displacements.items():
+            trial[inner_id] += translation_relaxation * displacement
+        mesh_data["vertex_position"] = trial
+        try:
+            validate_topology(mesh_data)
+            trial_base_geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
+            trial_base_quality = validate_geometry(mesh_data, trial_base_geometry)
+        except MeshValidationError as exc:
+            column_validation_error = exc
+            continue
+        column_translation_relaxation = translation_relaxation
+        accepted_base = (trial_base_geometry, trial_base_quality)
+        candidate = trial
+        break
+    if accepted_base is None:
+        raise column_validation_error  # every relaxation was rejected
+    base_geometry, base_quality = accepted_base
+    return candidate, base_geometry, base_quality, column_translation_relaxation
+
+
+def _wall_normal_targets(
+    mesh_data: MeshData,
+    candidate: np.ndarray,
+    base_geometry: GeometryData,
+    boundary_columns: list[tuple[int, int, str, dict[int, int]]],
+    constrained_outer_ids: set[int],
+) -> tuple[dict[int, np.ndarray], set[int]]:
+    """Return the wall-normal target of each straightened inner point and the points
+    of the transition cells, which do not move."""
+    # Restore the wrapper's original wall-normal intent.  Native
+    # cfMesh creates each outer/inner pair normal to the pre-optimized
+    # patch, but its later independent surface and volume smoothers can
+    # skew those two rings.  Re-align the first inner ring to the final
+    # constrained wall normals, accepting the largest validated
+    # relaxation that preserves all positive-volume/face checks.
+    target_requests: dict[int, list[np.ndarray]] = {}
+    target_patches: dict[int, set[str]] = {}
+    # Edge extraction inserts small non-hex transition cells. Moving
+    # their shared vertices to suit a neighbouring wrapper column can
+    # flatten those cells while retaining positive total volumes.
+    # Their native optimization is specified; only the mandatory
+    # surface-conformance displacement above applies to those points.
+    offsets = mesh_data["cell_face_offset"]
+    face_indices = mesh_data["cell_face_indices"]
+    protected_points: set[int] = set()
+    for cell in np.flatnonzero(np.diff(offsets) != 6):
+        for face in face_indices[offsets[cell] : offsets[cell + 1]]:
+            protected_points.update(map(int, mesh_data["faces"][face]))
+    face_area_vectors = np.asarray(base_geometry["face_area_vector"])
+    for start, stop, patch_name, column_map in boundary_columns:
+        for face_id in range(start, stop):
+            normal = face_area_vectors[face_id]
+            magnitude = float(np.linalg.norm(normal))
+            if magnitude <= np.finfo(np.float64).tiny:
+                continue
+            direction = normal / magnitude
+            outer_ids = tuple(map(int, mesh_data["faces"][face_id]))
+            inner_ids = tuple(int(column_map[outer_id]) for outer_id in outer_ids)
+            columns = np.asarray(
+                [
+                    candidate[inner_id] - candidate[outer_id]
+                    for outer_id, inner_id in zip(outer_ids, inner_ids, strict=True)
+                ]
+            )
+            mean_column = columns.mean(axis=0)
+            if float(np.dot(mean_column, direction)) < 0.0:
+                direction = -direction
+            thickness = float(np.median(np.linalg.norm(columns, axis=1)))
+            if thickness <= np.finfo(np.float64).tiny:
+                continue
+            for outer_id, inner_id in zip(outer_ids, inner_ids, strict=True):
+                target_patches.setdefault(inner_id, set()).add(patch_name)
+                target_requests.setdefault(inner_id, []).append(
+                    candidate[outer_id] + thickness * direction
+                )
+
+    targets = {
+        inner_id: np.asarray(requests, dtype=np.float64).mean(axis=0)
+        for inner_id, requests in target_requests.items()
+        if inner_id not in constrained_outer_ids
+        and inner_id not in protected_points
+        and len(target_patches[inner_id]) == 1
+    }
+    return targets, protected_points
+
+
+def _straighten_columns(
+    mesh_data: MeshData,
+    candidate: np.ndarray,
+    targets: dict[int, np.ndarray],
+    base_quality: MeshQualityReport,
+) -> tuple[np.ndarray, float, MeshData | None, np.ndarray | None, int]:
+    """Move the inner points toward their targets with the largest relaxation that validates.
+
+    Returns the points, the relaxation, the mesh and point ids of the VTK intersection
+    check, and the baseline count of intersecting cells.
+    """
+    accepted_relaxation: float | None = None
+    validation_error: MeshValidationError | None = None
+    from ...io.vtk_exporter import VTKExporter
+
+    # Only target points move during straightening. Every other cell
+    # has identical geometry in the baseline and each trial, so the
+    # VTK no-regression comparison needs their incident cells only.
+    # Keep the full path when the affected region is most of the mesh.
+    affected_cells = cells_incident_to_points(
+        mesh_data, np.fromiter(targets, dtype=np.int32, count=len(targets))
+    )
+    validation_mesh: MeshData | None = None
+    validation_point_ids: np.ndarray | None = None
+    validation_grid = None
+    if len(affected_cells):
+        if len(affected_cells) > int(mesh_data["n_cells"]) // 2:
+            validation_mesh = mesh_data
+        else:
+            validation_mesh, validation_point_ids = extract_cell_subset_mesh(
+                mesh_data, affected_cells, return_point_ids=True
+            )
+        validation_grid = VTKExporter(validation_mesh)._grid
+        baseline_vtk = validate_vtk_cell_intersections(
+            validation_grid,
+            maximum_intersections=int(validation_mesh["n_cells"]),
+        )
+        baseline_intersections = int(baseline_vtk["intersecting_cells"])
+    else:
+        baseline_intersections = 0
+    for relaxation in (1.0, 0.75, 0.5, 0.25, 0.125, 0.0):
+        trial = candidate.copy()
+        for inner_id, target in targets.items():
+            trial[inner_id] += relaxation * (target - candidate[inner_id])
+        mesh_data["vertex_position"] = trial
+        try:
+            geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
+            trial_quality = validate_geometry(mesh_data, geometry)
+            if trial_quality["max_skewness"] > max(1.0, base_quality["max_skewness"]):
+                raise MeshValidationError("Wrapper straightening worsens unacceptable skewness")
+            # Positive face-pyramid volumes do not detect every
+            # self-intersecting polyhedron created at multi-patch
+            # wrapper corners. Check every cell whose vertices moved.
+            if validation_mesh is not None and validation_grid is not None:
+                # Straightening changes coordinates only. Reuse the
+                # baseline's cell/face connectivity, but run VTK's
+                # intersection predicate on every candidate geometry.
+                if validation_point_ids is not None:
+                    validation_mesh["vertex_position"] = trial[validation_point_ids]
+                validation_grid.points = validation_mesh["vertex_position"]
+                validate_vtk_cell_intersections(
+                    validation_grid,
+                    maximum_intersections=baseline_intersections,
+                )
+        except MeshValidationError as exc:
+            validation_error = exc
+            continue
+        accepted_relaxation = relaxation
+        candidate = trial
+        break
+    if accepted_relaxation is None:
+        raise validation_error  # every relaxation was rejected
+    return (
+        candidate,
+        accepted_relaxation,
+        validation_mesh,
+        validation_point_ids,
+        baseline_intersections,
+    )
+
+
 class CartesianMesher:
     """Build and validate an OpenONDA-native Cartesian mesh.
 
@@ -1647,146 +1828,20 @@ class CartesianMesher:
             )
 
         try:
-            column_translation_relaxation: float | None = None
-            column_validation_error: MeshValidationError | None = None
-            accepted_base: tuple[GeometryData, MeshQualityReport] | None = None
-            for translation_relaxation in (1.0, 0.75, 0.5, 0.25, 0.125, 0.0):
-                trial = outer_candidate.copy()
-                for inner_id, displacement in mean_inner_displacements.items():
-                    trial[inner_id] += translation_relaxation * displacement
-                mesh_data["vertex_position"] = trial
-                try:
-                    validate_topology(mesh_data)
-                    trial_base_geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
-                    trial_base_quality = validate_geometry(mesh_data, trial_base_geometry)
-                except MeshValidationError as exc:
-                    column_validation_error = exc
-                    continue
-                column_translation_relaxation = translation_relaxation
-                accepted_base = (trial_base_geometry, trial_base_quality)
-                candidate = trial
-                break
-            if accepted_base is None:
-                raise column_validation_error  # every relaxation was rejected
-            base_geometry, base_quality = accepted_base
-
-            # Restore the wrapper's original wall-normal intent.  Native
-            # cfMesh creates each outer/inner pair normal to the pre-optimized
-            # patch, but its later independent surface and volume smoothers can
-            # skew those two rings.  Re-align the first inner ring to the final
-            # constrained wall normals, accepting the largest validated
-            # relaxation that preserves all positive-volume/face checks.
-            target_requests: dict[int, list[np.ndarray]] = {}
-            target_patches: dict[int, set[str]] = {}
-            # Edge extraction inserts small non-hex transition cells. Moving
-            # their shared vertices to suit a neighbouring wrapper column can
-            # flatten those cells while retaining positive total volumes.
-            # Their native optimization is specified; only the mandatory
-            # surface-conformance displacement above applies to those points.
-            offsets = mesh_data["cell_face_offset"]
-            face_indices = mesh_data["cell_face_indices"]
-            protected_points: set[int] = set()
-            for cell in np.flatnonzero(np.diff(offsets) != 6):
-                for face in face_indices[offsets[cell] : offsets[cell + 1]]:
-                    protected_points.update(map(int, mesh_data["faces"][face]))
-            face_area_vectors = np.asarray(base_geometry["face_area_vector"])
-            for start, stop, patch_name, column_map in boundary_columns:
-                for face_id in range(start, stop):
-                    normal = face_area_vectors[face_id]
-                    magnitude = float(np.linalg.norm(normal))
-                    if magnitude <= np.finfo(np.float64).tiny:
-                        continue
-                    direction = normal / magnitude
-                    outer_ids = tuple(map(int, mesh_data["faces"][face_id]))
-                    inner_ids = tuple(int(column_map[outer_id]) for outer_id in outer_ids)
-                    columns = np.asarray(
-                        [
-                            candidate[inner_id] - candidate[outer_id]
-                            for outer_id, inner_id in zip(outer_ids, inner_ids, strict=True)
-                        ]
-                    )
-                    mean_column = columns.mean(axis=0)
-                    if float(np.dot(mean_column, direction)) < 0.0:
-                        direction = -direction
-                    thickness = float(np.median(np.linalg.norm(columns, axis=1)))
-                    if thickness <= np.finfo(np.float64).tiny:
-                        continue
-                    for outer_id, inner_id in zip(outer_ids, inner_ids, strict=True):
-                        target_patches.setdefault(inner_id, set()).add(patch_name)
-                        target_requests.setdefault(inner_id, []).append(
-                            candidate[outer_id] + thickness * direction
-                        )
-
-            targets = {
-                inner_id: np.asarray(requests, dtype=np.float64).mean(axis=0)
-                for inner_id, requests in target_requests.items()
-                if inner_id not in constrained_outer_ids
-                and inner_id not in protected_points
-                and len(target_patches[inner_id]) == 1
-            }
-            accepted_relaxation: float | None = None
-            validation_error: MeshValidationError | None = None
-            from ...io.vtk_exporter import VTKExporter
-
-            # Only target points move during straightening. Every other cell
-            # has identical geometry in the baseline and each trial, so the
-            # VTK no-regression comparison needs their incident cells only.
-            # Keep the full path when the affected region is most of the mesh.
-            affected_cells = cells_incident_to_points(
-                mesh_data, np.fromiter(targets, dtype=np.int32, count=len(targets))
+            candidate, base_geometry, base_quality, column_translation_relaxation = (
+                _relax_inner_columns(mesh_data, outer_candidate, mean_inner_displacements)
             )
-            validation_mesh: MeshData | None = None
-            validation_point_ids: np.ndarray | None = None
-            validation_grid = None
-            if len(affected_cells):
-                if len(affected_cells) > int(mesh_data["n_cells"]) // 2:
-                    validation_mesh = mesh_data
-                else:
-                    validation_mesh, validation_point_ids = extract_cell_subset_mesh(
-                        mesh_data, affected_cells, return_point_ids=True
-                    )
-                validation_grid = VTKExporter(validation_mesh)._grid
-                baseline_vtk = validate_vtk_cell_intersections(
-                    validation_grid,
-                    maximum_intersections=int(validation_mesh["n_cells"]),
-                )
-                baseline_intersections = int(baseline_vtk["intersecting_cells"])
-            else:
-                baseline_intersections = 0
-            for relaxation in (1.0, 0.75, 0.5, 0.25, 0.125, 0.0):
-                trial = candidate.copy()
-                for inner_id, target in targets.items():
-                    trial[inner_id] += relaxation * (target - candidate[inner_id])
-                mesh_data["vertex_position"] = trial
-                try:
-                    geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
-                    trial_quality = validate_geometry(mesh_data, geometry)
-                    if trial_quality["max_skewness"] > max(1.0, base_quality["max_skewness"]):
-                        raise MeshValidationError(
-                            "Wrapper straightening worsens unacceptable skewness"
-                        )
-                    # Positive face-pyramid volumes do not detect every
-                    # self-intersecting polyhedron created at multi-patch
-                    # wrapper corners. Check every cell whose vertices moved.
-                    if validation_mesh is not None and validation_grid is not None:
-                        # Straightening changes coordinates only. Reuse the
-                        # baseline's cell/face connectivity, but run VTK's
-                        # intersection predicate on every candidate geometry.
-                        if validation_point_ids is not None:
-                            validation_mesh["vertex_position"] = trial[validation_point_ids]
-                        validation_grid.points = validation_mesh["vertex_position"]
-                        validate_vtk_cell_intersections(
-                            validation_grid,
-                            maximum_intersections=baseline_intersections,
-                        )
-                except MeshValidationError as exc:
-                    validation_error = exc
-                    continue
-                accepted_relaxation = relaxation
-                candidate = trial
-                break
-            if accepted_relaxation is None:
-                raise validation_error  # every relaxation was rejected
+
+            targets, protected_points = _wall_normal_targets(
+                mesh_data, candidate, base_geometry, boundary_columns, constrained_outer_ids
+            )
+            (
+                candidate,
+                accepted_relaxation,
+                validation_mesh,
+                validation_point_ids,
+                baseline_intersections,
+            ) = _straighten_columns(mesh_data, candidate, targets, base_quality)
             _merge_feature_regions(mesh_data, self._region_surfaces)
             for surface in self.surfaces:
                 validate_wall_vertex_conformance(mesh_data, surface.triangles, surface.patch)
