@@ -69,3 +69,16 @@ python scripts/check_style.py --update # after a clean-up, lower the stored limi
 
 A line that matches a pattern but is correct (the installer's default path, a GPU
 model in a benchmark table) goes in `scripts/style_allow.txt`.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+pytest tests/unit tests/verification   # CPU, about two minutes
+```
+
+`tests/unit/` checks single functions. `tests/verification/` checks the solvers against
+exact solutions: the second-order spatial accuracy of the FVM on the Taylor-Green
+vortex, the swirl of a Lamb-Oseen vortex induced by particles, the FMM against direct
+summation, and one step and a restart of each solver. A new model or scheme comes with a
+test that fails without it.

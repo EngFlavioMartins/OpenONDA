@@ -76,6 +76,7 @@ parallel = [
 
 # Lint and packaging tools for contributors.
 dev = [
+    "pytest>=8.0",
     "ruff>=0.9.0",
     "build>=1.2.0",
     "twine>=5.0.0",
@@ -104,6 +105,9 @@ include-package-data = false
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/verification"]
 
 # Lint and format settings
 [tool.ruff]
