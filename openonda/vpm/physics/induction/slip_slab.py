@@ -16,6 +16,8 @@ import taichi as ti
 from taichi.lang.field import ScalarField
 from taichi.lang.matrix import MatrixField
 
+from openonda.core.cleanup import on_failure
+
 from ...config.configuration_values import configuration_value
 from ...kernels.base import RadialVortexKernel, make_vortex_kernel
 from ...kernels.registry import kernel_definition
@@ -605,14 +607,15 @@ class SlipSlabInduction:
                 "Gaussian mesh cleanup remains uncertain"
             ) from self._mesh_cleanup_error
         if self._mesh_session is not None:
-            try:
+            with on_failure(self._latch_mesh_cleanup_error):
                 self._mesh_session.close()
                 if self._mesh_session.cleanup_uncertain:
                     raise RuntimeError("Gaussian mesh solver cleanup remains uncertain")
-            except BaseException as error:
-                self._mesh_cleanup_error = error
-                raise
             self._mesh_session = None
+
+    def _latch_mesh_cleanup_error(self, error: BaseException) -> None:
+        """Record a failed mesh-session release so later closes refuse to continue."""
+        self._mesh_cleanup_error = error
 
     def validate_source_arrays(self, position: np.ndarray, strength: np.ndarray) -> None:
         """Reject physical sources outside the slab before initialization/restart."""

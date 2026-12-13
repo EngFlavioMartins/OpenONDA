@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import psutil
 
+from openonda.core.cleanup import FailureCollector, on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
@@ -215,11 +216,14 @@ class GaussianBlockedCUDAFields:
         leaf, self._leaf = self._leaf, None
         if leaf is None:
             return
-        try:
-            leaf.close()
-        except BaseException as error:
+        failure = FailureCollector().run(leaf.close)
+        if failure is not None:
             self._failed_field = leaf
-            raise RuntimeError("Blocked Gaussian CUDA leaf cleanup remains uncertain") from error
+            raise RuntimeError("Blocked Gaussian CUDA leaf cleanup remains uncertain") from failure
+
+    def _forget_prepared_images(self, _error: BaseException | None = None) -> None:
+        """Invalidate the prepared images after a failed query."""
+        self._prepared_images = self._prepared_world_images = self._integer_images = None
 
     @staticmethod
     def _split(
@@ -364,7 +368,7 @@ class GaussianBlockedCUDAFields:
             "query_output_bytes": len(query) * 12 * self.dtype.itemsize,
         }
         stack = [(np.arange(len(self.host_x)), np.arange(len(query)))] if len(query) else []
-        try:
+        with on_failure(self._forget_prepared_images):
             while stack:
                 source, target = stack.pop()
                 try:
@@ -399,9 +403,6 @@ class GaussianBlockedCUDAFields:
             values = output.astype(self.dtype, copy=False)
             if not np.isfinite(values).all():
                 raise NonFiniteSolutionError("nonfinite complete blocked Gaussian CUDA field")
-        except BaseException:
-            self._prepared_images = self._prepared_world_images = self._integer_images = None
-            raise
         report["query_seconds"] = started.seconds
         cache_bytes = query.nbytes + values.nbytes
         if (

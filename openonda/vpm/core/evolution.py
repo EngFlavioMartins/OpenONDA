@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import taichi as ti
 
+from openonda.core.cleanup import on_failure
+
 from ..io.logging import step_timing
 from ..particles.container import inside_box
 from ..physics.diffusion.dvh import dvh_diffusion
@@ -299,34 +301,33 @@ class EvolutionStepper:
             )
             if trial_snapshot is not None and guard is not None:
                 guard.begin_trial()
-            try:
-                try:
-                    self.integrator.advance(
-                        position=self.particles.position,
-                        vortex_strength=self.particles.vortex_strength,
-                        core_radius=self.particles.core_radius,
-                        count=count,
-                        time=start_time,
-                        time_step_size=dt,
-                        right_hand_side=self.stage_rhs,
-                        accepted_position_projector=(
-                            None if accepted_projector is None else project_accepted
-                        ),
-                        accepted_revision=self.particles.state_revision,
-                    )
-                finally:
-                    # The RK combination writes the accepted source fields.
-                    self.particles.touch_state()
-            except BaseException as error:
+
+            def reject_trial(_error: BaseException) -> None:
                 if trial_snapshot is not None and guard is not None:
                     restore(trial_snapshot)
                     guard.end_trial(accepted=False)
-                if (
-                    isinstance(error, WallCorrectionTooLargeError)
-                    and can_retry_wall
-                    and self.vlm_solver is None
-                    and depth < 10
-                ):
+
+            try:
+                with on_failure(reject_trial):
+                    try:
+                        self.integrator.advance(
+                            position=self.particles.position,
+                            vortex_strength=self.particles.vortex_strength,
+                            core_radius=self.particles.core_radius,
+                            count=count,
+                            time=start_time,
+                            time_step_size=dt,
+                            right_hand_side=self.stage_rhs,
+                            accepted_position_projector=(
+                                None if accepted_projector is None else project_accepted
+                            ),
+                            accepted_revision=self.particles.state_revision,
+                        )
+                    finally:
+                        # The RK combination writes the accepted source fields.
+                        self.particles.touch_state()
+            except WallCorrectionTooLargeError:
+                if can_retry_wall and self.vlm_solver is None and depth < 10:
                     wall_retries += 1
                     half = 0.5 * dt
                     integrate(start_time, half, depth + 1)
@@ -338,12 +339,8 @@ class EvolutionStepper:
                     accepted_logs.extend(guard.end_trial(accepted=True))
                 accepted_intervals += 1
 
-        try:
+        with on_failure(lambda _: None if macro_snapshot is None else restore(macro_snapshot)):
             integrate(self.solver.time, time_step_size, 0)
-        except BaseException:
-            if macro_snapshot is not None:
-                restore(macro_snapshot)
-            raise
         if guard is not None:
             for args in accepted_logs:
                 guard.logger.warning(*args)

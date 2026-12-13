@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 from openonda.core import log_style
+from openonda.core.cleanup import FailureCollector
 from openonda.core.clock import time_tolerance
 from openonda.core.file_output import append_jsonl
 from openonda.core.parallel import collective_phase
@@ -546,12 +547,7 @@ def record_step(
     reporting_time = time.perf_counter() - reporting_started
     backup_started = time.perf_counter()
     backup_due = coupler._backup_due(step)
-    backup_failure = None
-    if backup_due:
-        try:
-            coupler.save_backup()
-        except BaseException as error:
-            backup_failure = error
+    backup_failure = FailureCollector().run(coupler.save_backup) if backup_due else None
     backup_time = time.perf_counter() - backup_started
     measured_end = time.perf_counter()
     phases = float(sum(timing) + output_seconds + reporting_time + backup_time)

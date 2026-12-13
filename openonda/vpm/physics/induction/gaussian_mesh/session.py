@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from openonda.core.cleanup import FailureCollector, note_cleanup_failure, on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
@@ -200,14 +201,13 @@ def _new_field(
         field = GaussianImageFields.__new__(GaussianImageFields)
 
         initialize = partial(GaussianImageFields.__init__, field, *args, **kwargs)
-    try:
+
+    def wrap(failure: BaseException) -> None:
+        cleanup_failure = FailureCollector().run(field.close)
+        raise _FieldConstructionError(failure, field, cleanup_failure) from failure
+
+    with on_failure(wrap):
         initialize()
-    except BaseException as failure:
-        try:
-            field.close()
-        except BaseException as cleanup_failure:
-            raise _FieldConstructionError(failure, field, cleanup_failure) from failure
-        raise _FieldConstructionError(failure, field) from failure
     return field
 
 
@@ -311,15 +311,23 @@ class GaussianSlabFieldSession:
         self._role = self._bounds = None
         self._shells = self._cutoff = None
         if field is not None:
-            try:
+            with on_failure(lambda _: self._mark_cleanup_uncertain(field)):
                 field.close()
-            except BaseException:
-                # A failed drain/release must not permit a second GPU field
-                # on a later call. Retain the failed resource for diagnosis.
-                self._failed_field = field
-                self._cleanup_uncertain = True
-                self.closed = True
-                raise
+
+    def _mark_cleanup_uncertain(self, field: object = None) -> None:
+        """Refuse further GPU fields after a failed or unknown device release.
+
+        A failed field is kept for diagnosis.
+        """
+        if field is not None:
+            self._failed_field = field
+        self._cleanup_uncertain = True
+        self.closed = True
+
+    def _uncertain_unless_wrapped(self, error: BaseException) -> None:
+        """Mark cleanup uncertain when construction failed outside its own cleanup."""
+        if not isinstance(error, _FieldConstructionError):
+            self._mark_cleanup_uncertain()
 
     def _source(
         self, position: np.ndarray, strength: np.ndarray, radius: np.ndarray
@@ -475,7 +483,11 @@ class GaussianSlabFieldSession:
         field_reused = False
         field_close_seconds = field_build_seconds = field_prepare_seconds = 0.0
         field_rebuild_reason = None
-        try:
+        with on_failure(
+            lambda failure: note_cleanup_failure(
+                failure, self._close_field, "Gaussian field cleanup"
+            )
+        ):
             if self._field is None:
                 field_rebuild_reason = "absent" if source_hit else "initial_or_changed_source"
             elif self._role != source_only:
@@ -493,49 +505,41 @@ class GaussianSlabFieldSession:
                 self._close_field()
                 field_close_seconds = phase_started.seconds
                 try:
-                    phase_started = Stopwatch()
-                    self._field = _new_field(
-                        *source,
-                        query,
-                        zmin=self.z_min,
-                        zmax=self.z_max,
-                        execution_backend=self.execution_backend,
-                        portable=self.settings.backend == "auto",
-                        tau=resolved.tau,
-                        spacing=resolved.spacing,
-                        cutoff=cutoff,
-                        order=resolved.order,
-                        dtype=self.dtype,
-                        correction_dtype=self.dtype,
-                        source_only_primary=source_only,
-                        complete_image_tail=True,
-                        max_images=len(images),
-                        max_query_points=self.settings.max_query_points,
-                        max_scratch_bytes=self.settings.max_scratch_bytes,
-                        max_correction_bytes=self.settings.max_correction_bytes,
-                        max_plan_bytes=self.settings.max_plan_bytes,
-                        max_total_bytes=self.settings.max_total_bytes,
-                        kernel=self.kernel,
-                    )
-                    field_build_seconds = phase_started.seconds
+                    with on_failure(self._uncertain_unless_wrapped):
+                        phase_started = Stopwatch()
+                        self._field = _new_field(
+                            *source,
+                            query,
+                            zmin=self.z_min,
+                            zmax=self.z_max,
+                            execution_backend=self.execution_backend,
+                            portable=self.settings.backend == "auto",
+                            tau=resolved.tau,
+                            spacing=resolved.spacing,
+                            cutoff=cutoff,
+                            order=resolved.order,
+                            dtype=self.dtype,
+                            correction_dtype=self.dtype,
+                            source_only_primary=source_only,
+                            complete_image_tail=True,
+                            max_images=len(images),
+                            max_query_points=self.settings.max_query_points,
+                            max_scratch_bytes=self.settings.max_scratch_bytes,
+                            max_correction_bytes=self.settings.max_correction_bytes,
+                            max_plan_bytes=self.settings.max_plan_bytes,
+                            max_total_bytes=self.settings.max_total_bytes,
+                            kernel=self.kernel,
+                        )
+                        field_build_seconds = phase_started.seconds
                 except _FieldConstructionError as outcome:
                     if outcome.cleanup_failure is not None:
-                        self._failed_field = outcome.field
-                        self._cleanup_uncertain = True
-                        self.closed = True
+                        self._mark_cleanup_uncertain(outcome.field)
                         outcome.failure.add_note(
                             f"Gaussian field cleanup failed: {outcome.cleanup_failure!r}"
                         )
                     # Preserve the numerical cause, not a wrapper -> primary
                     # -> wrapper exception cycle or a secondary close error.
                     raise outcome.failure from outcome.failure.__cause__
-                except BaseException:
-                    # Construction may itself have failed during cleanup,
-                    # before returning any handle. Do not retry allocations
-                    # when that cleanup result cannot be established.
-                    self._cleanup_uncertain = True
-                    self.closed = True
-                    raise
                 phase_started = Stopwatch()
                 self._field.prepare(images)
                 self._shells, self._cutoff = shells, cutoff
@@ -553,15 +557,6 @@ class GaussianSlabFieldSession:
             gradient = field.cp.asnumpy(gradient)
             if not np.isfinite(velocity).all() or not np.isfinite(gradient).all():
                 raise NonFiniteSolutionError("nonfinite complete Gaussian slab query")
-        except BaseException as failure:
-            try:
-                self._close_field()
-            except BaseException as cleanup_failure:
-                # Keep the operation that failed as the caller-visible error.
-                # _close_field retains the failed resource and prevents any
-                # subsequent allocation/reset when its drain is uncertain.
-                failure.add_note(f"Gaussian field cleanup also failed: {cleanup_failure!r}")
-            raise
         return (
             velocity,
             gradient,
@@ -617,9 +612,7 @@ class GaussianSlabFieldSession:
         failure: BaseException | None,
         _traceback: TracebackType | None,
     ) -> None:
-        try:
+        if failure is None:
             self.close()
-        except BaseException as cleanup_failure:
-            if failure is None:
-                raise
-            failure.add_note(f"Gaussian session cleanup also failed: {cleanup_failure!r}")
+        else:
+            note_cleanup_failure(failure, self.close, "Gaussian session cleanup")

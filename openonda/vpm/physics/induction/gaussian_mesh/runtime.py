@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from openonda.core.cleanup import note_cleanup_failure, on_failure
 from openonda.core.profiling import Stopwatch
 
 # CuPy is an optional GPU dependency without type information; its device
@@ -124,14 +125,10 @@ class FFTPlanPair:
         from cupy.cuda import cufft
 
         self.cufft = cufft
-        try:
-            with memory_pool.allocation_scope():
-                self._ensure_direction(True)
-                if not self.single_workspace:
-                    self._ensure_direction(False)
-        except BaseException:
-            self.close()
-            raise
+        with on_failure(lambda _: self.close()), memory_pool.allocation_scope():
+            self._ensure_direction(True)
+            if not self.single_workspace:
+                self._ensure_direction(False)
 
     def _check_work(self) -> None:
         self.work_bytes = sum(
@@ -159,43 +156,45 @@ class FFTPlanPair:
                 self.memory_pool.pool.free_all_blocks()
         started = Stopwatch()
         try:
-            if forward:
-                kind = self.cufft.CUFFT_R2C if self.dtype.itemsize == 4 else self.cufft.CUFFT_D2Z
-                self.forward = self.cufft.PlanNd(
-                    self.shape,
-                    self.shape,
-                    1,
-                    1,
-                    self.spectrum_shape,
-                    1,
-                    1,
-                    kind,
-                    1,
-                    "C",
-                    2,
-                    self.spectrum_shape[2],
-                )
-            else:
-                kind = self.cufft.CUFFT_C2R if self.dtype.itemsize == 4 else self.cufft.CUFFT_Z2D
-                self.inverse = self.cufft.PlanNd(
-                    self.shape,
-                    self.spectrum_shape,
-                    1,
-                    1,
-                    self.shape,
-                    1,
-                    1,
-                    kind,
-                    1,
-                    "C",
-                    2,
-                    self.shape[2],
-                )
-            self.plan_builds += 1
-            self._check_work()
-        except BaseException:
-            self.close()
-            raise
+            with on_failure(lambda _: self.close()):
+                if forward:
+                    kind = (
+                        self.cufft.CUFFT_R2C if self.dtype.itemsize == 4 else self.cufft.CUFFT_D2Z
+                    )
+                    self.forward = self.cufft.PlanNd(
+                        self.shape,
+                        self.shape,
+                        1,
+                        1,
+                        self.spectrum_shape,
+                        1,
+                        1,
+                        kind,
+                        1,
+                        "C",
+                        2,
+                        self.spectrum_shape[2],
+                    )
+                else:
+                    kind = (
+                        self.cufft.CUFFT_C2R if self.dtype.itemsize == 4 else self.cufft.CUFFT_Z2D
+                    )
+                    self.inverse = self.cufft.PlanNd(
+                        self.shape,
+                        self.spectrum_shape,
+                        1,
+                        1,
+                        self.shape,
+                        1,
+                        1,
+                        kind,
+                        1,
+                        "C",
+                        2,
+                        self.shape[2],
+                    )
+                self.plan_builds += 1
+                self._check_work()
         finally:
             self.plan_build_seconds += started.seconds
 
@@ -257,10 +256,7 @@ class FFTPlanPair:
             f"complex_alignment={self.complex_dtype.itemsize}, "
             f"plan_work_bytes={self.work_bytes}, single_workspace={self.single_workspace}"
         )
-        try:
-            self.close()
-        except BaseException as cleanup_error:
-            error.add_note(f"FFT cleanup also failed: {cleanup_error!r}")
+        note_cleanup_failure(error, self.close, "FFT cleanup")
 
     def rfft(self, array: CuPyArray, *, aligned_scratch: CuPyArray | None = None) -> CuPyArray:
         """Transform real data without allocating an implicit alignment copy.
@@ -297,11 +293,12 @@ class FFTPlanPair:
                 array = aligned_scratch
             self._ensure_direction(True)
             result = self.cp.empty(self.spectrum_shape, dtype=self.complex_dtype)
-            try:
+            with on_failure(
+                lambda error: self._execution_failed(
+                    error, direction="R2C", source=array, destination=result
+                )
+            ):
                 self.forward.fft(array, result, self.cufft.CUFFT_FORWARD)
-            except BaseException as error:
-                self._execution_failed(error, direction="R2C", source=array, destination=result)
-                raise
             return result
 
     def irfft(self, array: CuPyArray, output: CuPyArray) -> CuPyArray:
@@ -310,11 +307,12 @@ class FFTPlanPair:
         self._array(output, self.shape, self.dtype)
         with self.memory_pool.allocation_scope():
             self._ensure_direction(False)
-            try:
+            with on_failure(
+                lambda error: self._execution_failed(
+                    error, direction="C2R", source=array, destination=output
+                )
+            ):
                 self.inverse.fft(array, output, self.cufft.CUFFT_INVERSE)
-            except BaseException as error:
-                self._execution_failed(error, direction="C2R", source=array, destination=output)
-                raise
             output /= math.prod(self.shape)
         return output
 

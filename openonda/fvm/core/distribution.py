@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from openonda.core.cleanup import on_failure
 from openonda.core.parallel import collective_phase
 
 from ..io.backup import mesh_digest
@@ -68,8 +69,14 @@ def distribute_mesh(
             # rank zero holds at most one local mesh partition beside the global mesh.
             rank_order = [*range(1, parallel.size), 0]
             delivered: set[int] = set()
+
+            def refuse_undelivered(_error: BaseException) -> None:
+                for destination in range(1, parallel.size):
+                    if destination not in delivered:
+                        comm.send((False, None), dest=destination, tag=_PARTITION_TAG)
+
             for rank in rank_order:
-                try:
+                with on_failure(refuse_undelivered):
                     partition_data = localize_mesh_and_geometry(
                         global_mesh,
                         global_geo,
@@ -78,11 +85,6 @@ def distribute_mesh(
                         include_visualization_ghosts=configuration.output.ghost_layers == 1,
                     )
                     partition_data[0]["global_mesh_hash"] = global_hash
-                except BaseException:
-                    for destination in range(1, parallel.size):
-                        if destination not in delivered:
-                            comm.send((False, None), dest=destination, tag=_PARTITION_TAG)
-                    raise
                 if rank == 0:
                     local_partition_data = partition_data
                 else:

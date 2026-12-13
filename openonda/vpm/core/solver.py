@@ -15,6 +15,7 @@ import numpy as np
 from numpy.typing import NDArray
 import taichi as ti
 
+from openonda.core.cleanup import FailureCollector, on_failure
 from openonda.core.clock import time_tolerance
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.log_style import StepLog
@@ -197,7 +198,7 @@ class VPMSolver:
             console=case.logging.console,
             debug=case.logging.mode == "debug",
         )
-        try:
+        with on_failure(lambda _: self._cleanup_failed_construction()):
             self.solution_dir.mkdir(parents=True, exist_ok=True)
             self.samples_dir.mkdir(parents=True, exist_ok=True)
             self._initialize_numerics(case)
@@ -208,9 +209,6 @@ class VPMSolver:
             self._sampler_manager = SamplerManager(self)
             startup(self)
             write_vpm_metadata(self, status=RunStatus.created)
-        except BaseException:
-            self._cleanup_failed_construction()
-            raise
 
     def __enter__(self) -> "VPMSolver":
         """Return the solver; :meth:`close` runs when the block exits."""
@@ -590,11 +588,8 @@ class VPMSolver:
         if not self._run_started:
             self.run_status = RunStatus.running
         step_clock = Stopwatch()
-        try:
+        with on_failure(self._mark_evolution_failure):
             self.stepper.advance(defer_output=defer_output, time=time)
-        except BaseException as error:
-            self._mark_evolution_failure(error)
-            raise
         if time is not None:
             # An imposed time is the base of a later fixed step.
             self._anchor_clock()
@@ -701,12 +696,9 @@ class VPMSolver:
             raise RuntimeError("An externally clocked VPM solver must be advanced by its driver")
         if self._run_started:
             raise RuntimeError("VPMSolver.run() may be called only once")
-        try:
+        with on_failure(lambda error: self.close(failure=error)):
             if start_from is not None:
                 self._start_run_from(start_from)
-        except BaseException as error:
-            self.close(failure=error)
-            raise
         self._run_started = True
         self._run_clock = Stopwatch()
         self._run_initial_step = self.step
@@ -778,18 +770,17 @@ class VPMSolver:
                 failure = primary_failure
             self.run_status = status
             self.run_failure = failure
+            finalizers = FailureCollector()
             for finalizer in (
                 lambda: run_finished(self, self.run_status, self.run_failure),
                 lambda: write_vpm_metadata(self, status=self.run_status),
                 self.close,
             ):
-                try:
-                    finalizer()
-                except BaseException as finalizer_error:
-                    if primary_failure is None:
-                        primary_failure = finalizer_error
-                        self.run_status = RunStatus.failed
-                        self.run_failure = finalizer_error
+                finalizer_error = finalizers.run(finalizer)
+                if finalizer_error is not None and primary_failure is None:
+                    primary_failure = finalizer_error
+                    self.run_status = RunStatus.failed
+                    self.run_failure = finalizer_error
 
         if primary_failure is not None:
             raise primary_failure.with_traceback(primary_failure.__traceback__)
@@ -888,53 +879,35 @@ class VPMSolver:
         """
         if self._closed:
             return
-        primary_failure: BaseException | None = None
         # Only the slab's private CuPy solver is ours; never close a shared induction.
         from ..physics.induction.slip_slab import SlipSlabInduction
 
-        mesh_failure = self._mesh_cleanup_failure
-        if mesh_failure is None and type(self.induction) is SlipSlabInduction:
-            try:
-                self.induction.close_mesh_session()
-            except BaseException as error:
-                mesh_failure = self._mesh_cleanup_failure = error
-        if mesh_failure is not None:
-            primary_failure = mesh_failure
-        try:
-            self.stage_rhs.close()
-        except BaseException as error:
-            if primary_failure is None:
-                primary_failure = error
+        cleanup = FailureCollector(self._mesh_cleanup_failure)
+        if cleanup.failure is None and type(self.induction) is SlipSlabInduction:
+            self._mesh_cleanup_failure = cleanup.run(self.induction.close_mesh_session)
+        mesh_failure = cleanup.failure
+        cleanup.run(self.stage_rhs.close)
         for buffer in self._particle_snapshot_buffers.values():
-            try:
-                buffer.destroy()
-            except BaseException as error:
-                if primary_failure is None:
-                    primary_failure = error
+            cleanup.run(buffer.destroy)
         self._particle_snapshot_buffers = {}
         if not self._run_started and self._initial_conditions_built:
             status = RunStatus.completed if self._reached_end_time() else RunStatus.partial
             if self._evolution_failure is not None or mesh_failure is not None:
                 status = RunStatus.failed
             self.run_status = status
-            try:
-                write_vpm_metadata(self, status=status)
-            except BaseException as error:
-                if primary_failure is None:
-                    primary_failure = error
+            cleanup.run(write_vpm_metadata, self, status=status)
         self.logger.close()
-        if self._backend_claimed and mesh_failure is None:
-            try:
-                reset_taichi_backend(solver=self)
-                self._backend_claimed = False
-            except BaseException as error:
-                if primary_failure is None:
-                    primary_failure = error
-        if primary_failure is not None:
+        if (
+            self._backend_claimed
+            and mesh_failure is None
+            and cleanup.run(reset_taichi_backend, solver=self) is None
+        ):
+            self._backend_claimed = False
+        if cleanup.failure is not None:
             if failure is not None:
-                failure.add_note(f"VPM cleanup also failed: {primary_failure!r}")
+                failure.add_note(f"VPM cleanup also failed: {cleanup.failure!r}")
                 return
-            raise primary_failure
+            raise cleanup.failure
         self._closed = True
 
     def _velocity_key(self) -> tuple:

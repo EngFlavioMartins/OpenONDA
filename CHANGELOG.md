@@ -28,6 +28,10 @@ listed at the top.
 
 ### Changed
 
+- `openonda.plotting`: `set_publication_style`, `fit_y_label_margins`, `validate_figure`,
+  `BODY_FONT_SIZE_PT` and the colormaps `openonda_blue`, `openonda_amber` and `openonda_signed`
+  replace the `thesis_*` names, which remain as aliases.
+
 - Tutorials keep their files in `geometry/`, `reference_data/`, `postprocessing/` and `media/`
   instead of `assets/`; helper scripts run as `python -m postprocessing.<name>`, and the
   ParaView states open with `paraview --state=postprocessing/paraview_state.py`.

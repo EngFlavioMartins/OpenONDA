@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from openonda.core.cleanup import FailureCollector, on_failure
 from openonda.core.clock import time_tolerance
 from openonda.core.metadata import write_run_metadata
 from openonda.core.parallel import collective_phase
@@ -509,7 +510,7 @@ class CoupledSolver:
         self._is_root = True
         self._comm = None
         self.domains: tuple[CoupledDomain, ...] = ()
-        try:
+        with on_failure(self._abort_construction):
             domains = []
             for domain_case, domain_config in zip(fvm_cases, configs, strict=True):
                 fvm_solver: FVMSolver = self._resources.enter_context(
@@ -542,11 +543,12 @@ class CoupledSolver:
             self._initialize()
             self.run_status = RunStatus.created
             self.write_run_metadata(status=self.run_status)
-        except BaseException as error:
-            self._resources.__exit__(type(error), error, error.__traceback__)
-            if self._is_root:
-                close_coupler_logging()
-            raise
+
+    def _abort_construction(self, error: BaseException) -> None:
+        """Release the resources entered before construction failed."""
+        self._resources.__exit__(type(error), error, error.__traceback__)
+        if self._is_root:
+            close_coupler_logging()
 
     # The single domain of a one-domain run
 
@@ -988,12 +990,10 @@ class CoupledSolver:
                 exc_info=error,
             )
             _abort_unless_all_ranks_failed(self._comm, error)
-        try:
-            self.write_run_metadata(status=self.run_status)
-        except BaseException as error:
-            if failure is None:
-                failure = error
-                self.run_status = RunStatus.failed
+        metadata_failure = FailureCollector().run(self.write_run_metadata, status=self.run_status)
+        if metadata_failure is not None and failure is None:
+            failure = metadata_failure
+            self.run_status = RunStatus.failed
         self.close(failure=failure)
         if failure is not None:
             raise failure.with_traceback(failure.__traceback__)
@@ -1371,7 +1371,7 @@ class CoupledSolver:
         """
         if self._closed:
             return
-        cleanup_error: BaseException | None = None
+        cleanup = FailureCollector()
         if not self._run_started and self._started:
             self.run_status = (
                 RunStatus.failed
@@ -1380,27 +1380,23 @@ class CoupledSolver:
                 if self.time >= self.end_time - time_tolerance(self.end_time)
                 else RunStatus.partial
             )
-            try:
-                self.write_run_metadata(status=self.run_status)
-            except BaseException as error:
-                cleanup_error = error
+            cleanup.run(self.write_run_metadata, status=self.run_status)
         try:
-            self._resources.__exit__(
+            cleanup.run(
+                self._resources.__exit__,
                 None if failure is None else type(failure),
                 failure,
                 None if failure is None else failure.__traceback__,
             )
-        except BaseException as error:
-            cleanup_error = cleanup_error or error
         finally:
             if self._is_root:
                 close_coupler_logging()
             self._closed = True
-        if cleanup_error is not None:
+        if cleanup.failure is not None:
             if failure is not None:
-                failure.add_note(f"Coupled solver cleanup also failed: {cleanup_error!r}")
+                failure.add_note(f"Coupled solver cleanup also failed: {cleanup.failure!r}")
             else:
-                raise cleanup_error
+                raise cleanup.failure
 
     # Coupling-interval operations
 

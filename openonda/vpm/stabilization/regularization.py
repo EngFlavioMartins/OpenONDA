@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from openonda.core.cleanup import on_failure
+
 from ..diagnostics.resolution import particle_resolution_metrics
 
 if TYPE_CHECKING:
@@ -421,7 +423,7 @@ def regularize(ctx: StabilizationContext, cfg: StabilizationConfig) -> Regulariz
 
     projection_result = None
     adaptive_core_used = False
-    try:
+    with on_failure(lambda _: restore_old_field()):
         (
             new_core_radius,
             nullspace,
@@ -525,10 +527,6 @@ def regularize(ctx: StabilizationContext, cfg: StabilizationConfig) -> Regulariz
                 slip_slab=slip_slab,
             )
             uploaded, after_integrals = upload_and_integrate(projection_result.vortex_strength)
-
-    except Exception:
-        restore_old_field()
-        raise
 
     audited = uploaded.astype(np.float64)
     after_moments = gaussian_particle_moments(

@@ -12,6 +12,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 import taichi as ti
 
+from openonda.core.cleanup import on_failure
 from openonda.core.kinematics import (
     RigidMotion,
     RigidPose,
@@ -769,18 +770,18 @@ class VLMSolver:
         transported_before = self._transported_bound.to_numpy().copy()
         self._bound_transport_ready = False
         self._initialize_bound_transport()
-        try:
+        with on_failure(lambda _: self._reject_bound_exchange(transported_before)):
             yield
-        except BaseException:
-            # A rejected trial must not publish a partially accumulated
-            # reaction increments.  Restore the pre-trial accepted exchange and
-            # leave the next accepted step responsible for reinitialisation.
-            self._transported_bound.from_numpy(transported_before)
-            self._bound_exchange_rate.fill(0.0)
-            self._bound_transport_ready = False
-            raise
-        else:
-            self._bound_transport_ready = True
+        self._bound_transport_ready = True
+
+    def _reject_bound_exchange(self, transported_before: np.ndarray) -> None:
+        """Restore the accepted bound-vorticity exchange after a rejected trial.
+
+        The next accepted step reinitialises the exchange.
+        """
+        self._transported_bound.from_numpy(transported_before)
+        self._bound_exchange_rate.fill(0.0)
+        self._bound_transport_ready = False
 
     def add_stage_rates(
         self,

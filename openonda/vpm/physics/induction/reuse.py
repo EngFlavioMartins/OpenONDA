@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 import taichi as ti
 
+from openonda.core.cleanup import on_failure
+
 from .base import InductionMethod, TaichiDataType, TaichiField
 from .treecode.lbvh import _DeviceFields
 
@@ -49,14 +51,11 @@ class _InductionStorage:
         self.capacity = capacity
         self.dtype = dtype
         self._fields = _DeviceFields()
-        try:
+        with on_failure(lambda _: self._fields.destroy()):
             self.velocity = self._fields.vector(3, dtype=dtype, shape=capacity)
             self.gradient = self._fields.matrix(3, 3, dtype=dtype, shape=capacity)
             self.strength_rate = self._fields.vector(3, dtype=dtype, shape=capacity)
             self._fields.finalize()
-        except BaseException:
-            self._fields.destroy()
-            raise
 
     def destroy(self) -> None:
         self._fields.destroy()

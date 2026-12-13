@@ -17,6 +17,7 @@ from numbers import Integral
 import numpy as np
 
 from openonda.core._numba import cacheable_njit as njit
+from openonda.core.cleanup import on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
@@ -334,7 +335,7 @@ class GaussianCoreCorrectionGPU:
             "build_seconds": 0.0,
             "pool_high_water_bytes": 0,
         }
-        try:
+        with on_failure(lambda _: self.close()):
             start = Stopwatch()
             with cp.cuda.using_allocator(self.pool.malloc):
                 x = cp.array(source_x, dtype=cp.float64, order="C", copy=True)
@@ -423,9 +424,6 @@ class GaussianCoreCorrectionGPU:
                     build_seconds=start.seconds,
                     pool_high_water_bytes=self.pool.total_bytes(),
                 )
-        except BaseException:
-            self.close()
-            raise
 
     @contextmanager
     def _allocation_scope(self) -> Iterator[None]:
@@ -531,21 +529,19 @@ class GaussianCoreCorrectionGPU:
             return
         # No implicit cross-stream allocation lifetime protocol: drain the recorded
         # stream before releasing our allocation references on every path.
-        try:
+        with on_failure(self._latch_cleanup_failure):
             self._memory_pool.check_context()
             self.stream.synchronize()
-        except BaseException as error:
-            self._cleanup_failure = error
-            self.closed = True
-            raise
         self.closed = True
         for name in ("x", "gamma", "sigma", "begin", "end"):
             setattr(self, name, None)
-        try:
+        with on_failure(self._latch_cleanup_failure):
             self._memory_pool.close()
-        except BaseException as error:
-            self._cleanup_failure = error
-            raise
+
+    def _latch_cleanup_failure(self, error: BaseException) -> None:
+        """Record a failed device release so the index refuses later use."""
+        self._cleanup_failure = error
+        self.closed = True
 
     def __enter__(self) -> "GaussianCoreCorrectionGPU":
         if self.closed:

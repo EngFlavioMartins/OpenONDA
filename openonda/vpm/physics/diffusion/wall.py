@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import taichi as ti
 
+from openonda.core.cleanup import on_failure
 from openonda.core.grid_connectivity import connected_grid_components
 from openonda.core.m4_kernel import m4_prime
 
@@ -94,18 +95,19 @@ class BodyWall:
         slab_key = None if slab is None else np.asarray(slab, dtype=np.float64).tobytes()
         return key, ("none",) if slab_key is None else ("slab", slab_key)
 
+    def _forget_mask(self, _error: BaseException | None = None) -> None:
+        """Drop the cached mask and links after a failed preparation."""
+        self.mask_cache_key = None
+        self.mask_host = self.links_host = None
+
     def prepare_mask(
         self, grid_min: np.ndarray, particle_spacing: float, nx: int, ny: int, nz: int
     ) -> None:
         """Populate masks/links, reusing only exactly validated host geometry."""
         if not self.active or self.lattice.body_mask_grid is None:
             return
-        try:
+        with on_failure(self._forget_mask):
             geometry_key = self._geometry_key()
-        except BaseException:
-            self.mask_cache_key = None
-            self.mask_host = self.links_host = None
-            raise
         slab = self.lattice.slip_slab_bounds
         g = np.asarray(grid_min, dtype=np.float32).reshape(3)
         key = (
@@ -129,7 +131,7 @@ class BodyWall:
         # or link grid. Host evidence is independent of device allocation.
         self.mask_cache_key = None
         self.mask_host = self.links_host = None
-        try:
+        with on_failure(self._forget_mask):
             if geometry_key is not None:
                 if self.grid_geometry_cache is None:
                     self.grid_geometry_cache = BodyGridGeometryCache()
@@ -173,10 +175,6 @@ class BodyWall:
             self.mask_cache_key = (
                 None if invalid_queries else (*key[:-2], id(self.lattice.body_link_grid), key[-1])
             )
-        except BaseException:
-            self.mask_cache_key = None
-            self.mask_host = self.links_host = None
-            raise
 
     def _prepare_mask_fresh(
         self, g: np.ndarray, particle_spacing: float, nx: int, ny: int, nz: int

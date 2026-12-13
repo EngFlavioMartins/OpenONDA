@@ -12,6 +12,7 @@ from types import TracebackType
 from typing import Any, TextIO
 
 from openonda.core import log_style
+from openonda.core.cleanup import on_failure
 
 
 class MesherLog:
@@ -166,11 +167,8 @@ def mesher_log_session(
         standalone_report("mesh", ("log", str(logger.path)))
     token = _ACTIVE_MESHER_LOG.set(logger)
     try:
-        yield logger
-    except BaseException as error:
-        logger.close(failure=error)
-        raise
-    else:
+        with on_failure(lambda error: logger.close(failure=error)):
+            yield logger
         logger.close()
     finally:
         _ACTIVE_MESHER_LOG.reset(token)

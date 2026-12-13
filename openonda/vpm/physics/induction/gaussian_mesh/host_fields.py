@@ -20,6 +20,7 @@ from scipy.fft import irfftn, next_fast_len, rfftn
 from scipy.spatial import cKDTree  # pyrefly: ignore[missing-module-attribute]
 
 from openonda.core._numba import cacheable_njit as njit
+from openonda.core.cleanup import on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
@@ -793,7 +794,7 @@ class GaussianHostImageFields:
             "target_count": len(query),
             "finite_image_count": len(self._prepared_images),
         }
-        try:
+        with on_failure(self._forget_prepared_images):
             while True:
                 try:
                     output = self._smooth(query, report)
@@ -811,9 +812,6 @@ class GaussianHostImageFields:
             output += self._correction(query, report).astype(self.dtype)
             if not np.isfinite(output).all():
                 raise NonFiniteSolutionError("nonfinite complete Gaussian host field")
-        except BaseException:
-            self._prepared_images = self._prepared_world_images = self._integer_images = None
-            raise
         report["query_seconds"] = started.seconds
         return output[:, :3], output[:, 3:].reshape(-1, 3, 3), report
 
@@ -823,6 +821,10 @@ class GaussianHostImageFields:
         """Prepare ``images`` and evaluate them at the initial targets."""
         self.prepare(images)
         return self.evaluate_prepared(self.host_targets)
+
+    def _forget_prepared_images(self, _error: BaseException | None = None) -> None:
+        """Invalidate the prepared images after a failed query."""
+        self._prepared_images = self._prepared_world_images = self._integer_images = None
 
     def close(self) -> None:
         """Mark the host field closed; it holds no device storage."""

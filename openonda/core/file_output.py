@@ -27,6 +27,7 @@ import time
 
 import numpy as np
 
+from .cleanup import on_failure
 from .clock import time_tolerance
 
 __all__ = [
@@ -119,14 +120,11 @@ def atomic_path(destination: str | Path) -> Iterator[Path]:
     )
     os.close(descriptor)
     temporary = Path(name)
-    try:
+    with on_failure(lambda _: temporary.unlink(missing_ok=True)):
         yield temporary
         with temporary.open("rb") as stream:
             os.fsync(stream.fileno())
         os.replace(temporary, target)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
 
 
 def write_text_atomic(path: str | Path, text: str) -> Path:

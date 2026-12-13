@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from openonda.core import log_style
+from openonda.core.cleanup import FailureCollector, on_failure
 from openonda.core.clock import time_tolerance
 from openonda.core.digest import configuration_digest
 from openonda.core.errors import NonFiniteSolutionError
@@ -930,7 +931,7 @@ class FVMSolver(CouplerInterfaceMixin):
                 raise ValueError("FVM time-step size must be finite and positive")
             self._pending_step_size = step_time_step_size
         self._accepted_time_step_size = float(step_time_step_size)
-        try:
+        with on_failure(self._mark_evolution_failure):
             self.move_mesh(step_time_step_size)
 
             # Diagnostics from the previously completed step cache full-mesh
@@ -1004,9 +1005,6 @@ class FVMSolver(CouplerInterfaceMixin):
             with self.profiler.section("acceptance checks"):
                 self.last_diagnostics = build_step_diagnostics(self, step_time_step_size, residuals)
                 self._enforce_acceptance_limits(self.last_diagnostics)
-        except BaseException as error:
-            self._mark_evolution_failure(error)
-            raise
         self._step_phase = "candidate"
         return residuals
 
@@ -1322,14 +1320,16 @@ class FVMSolver(CouplerInterfaceMixin):
             def finalize_collectively(operation: str, callback) -> None:
                 """Run one finalizer on every rank before propagating errors."""
                 nonlocal primary_failure
-                try:
+
+                def collective() -> None:
                     with collective_phase(self.parallel.comm, operation):
                         callback()
-                except BaseException as error:
-                    if primary_failure is None:
-                        primary_failure = error
-                        self.run_failure = error
-                        self.run_status = RunStatus.failed
+
+                error = FailureCollector().run(collective)
+                if error is not None and primary_failure is None:
+                    primary_failure = error
+                    self.run_failure = error
+                    self.run_status = RunStatus.failed
 
             # Every rank enters each stage, so a failure on one rank cannot
             # leave a peer waiting in the next MPI operation.
@@ -1388,7 +1388,7 @@ class FVMSolver(CouplerInterfaceMixin):
         step_number = self.step + 1
         self.profiler.begin_step(step_number, self.time, step_time_step_size)
         self.logger.begin_step(step_number, self.time + step_time_step_size, step_time_step_size)
-        primary_failure: BaseException | None = None
+        accepted = False
         try:
             self.solve_step(step_time_step_size)
             control = self._configuration.numerics.time_step_control
@@ -1399,14 +1399,15 @@ class FVMSolver(CouplerInterfaceMixin):
                 control.maximum if control is not None else None,
             )
             self.accept_step(defer_output=defer_output, time=time)
-        except BaseException as error:
-            primary_failure = error
-            raise
+            accepted = True
         finally:
-            self._finish_step_timing(primary_failure)
+            self._finish_step_timing(accepted)
 
-    def _finish_step_timing(self, primary_failure: BaseException | None) -> None:
-        """Close the step record of the profiler and the log."""
+    def _finish_step_timing(self, accepted: bool) -> None:
+        """Close the step record of the profiler and the log.
+
+        A timing error after a failed step is dropped so it does not hide the step error.
+        """
         try:
             iterations: dict[str, float] = {}
             for result in getattr(self.algorithm, "last_linear_results", ()):
@@ -1414,12 +1415,12 @@ class FVMSolver(CouplerInterfaceMixin):
                 iterations[key] = iterations.get(key, 0.0) + float(result.iterations)
             record = self.profiler.end_step(details=iterations)
             published = step_log.end_step(
-                self.logger, self.profiler.step_seconds, accepted=primary_failure is None
+                self.logger, self.profiler.step_seconds, accepted=accepted
             )
             if record is not None and published:
                 step_log.record_profile(self.logger, record)
         except BaseException:
-            if primary_failure is None:
+            if accepted:
                 raise
 
     def accept_step(self, *, defer_output: bool = False, time: float | None = None) -> None:
@@ -1698,38 +1699,27 @@ class FVMSolver(CouplerInterfaceMixin):
         """
         if self._closed:
             return
-        primary_failure: BaseException | None = None
-        try:
-            self.io.close()
-        except BaseException as error:
-            primary_failure = error
-        try:
-            self.algorithm.close()
-        except BaseException as error:
-            if primary_failure is None:
-                primary_failure = error
+        cleanup = FailureCollector()
+        cleanup.run(self.io.close)
+        cleanup.run(self.algorithm.close)
         if failure is not None and self.run_status not in {
             RunStatus.failed,
             RunStatus.unstable,
         }:
             self.run_status = RunStatus.failed
         if not self.io.run_metadata_written:
-            try:
-                self.io.write_run_metadata(
-                    RunStatus.failed if primary_failure is not None else self.run_status
-                )
-            except BaseException as error:
-                if primary_failure is None:
-                    primary_failure = error
-        try:
-            step_log.close_log(
-                self.logger, status=self.run_status, failure=failure, profiler=self.profiler
+            cleanup.run(
+                self.io.write_run_metadata,
+                RunStatus.failed if cleanup.failure is not None else self.run_status,
             )
-        except BaseException as error:
-            if primary_failure is None:
-                primary_failure = error
-        if primary_failure is not None:
-            raise primary_failure
+        cleanup.run(
+            step_log.close_log,
+            self.logger,
+            status=self.run_status,
+            failure=failure,
+            profiler=self.profiler,
+        )
+        cleanup.raise_first()
         self._closed = True
 
     def __enter__(self) -> "FVMSolver":

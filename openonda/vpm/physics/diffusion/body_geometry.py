@@ -12,6 +12,8 @@ from types import MethodType
 
 import numpy as np
 
+from openonda.core.cleanup import on_failure
+
 # Tagged, hashable encoding of an immutable value: (type name, value or parts).
 ImmutableToken = tuple[str, object]
 # Body geometry identity plus the slip-slab bounds it was evaluated with.
@@ -170,7 +172,7 @@ class BodyGridGeometryCache:
         mask = np.empty(shape, dtype=bool)
         known = np.zeros(shape, dtype=bool)
         links = np.zeros(shape, dtype=np.int32)
-        try:
+        with on_failure(self._forget_record):
             if old is not None:
                 matches = [_matching_axis(a, b) for a, b in zip(old.axes32, axes32, strict=True)]
                 new_ix = np.ix_(*(new for new, _ in matches))
@@ -204,9 +206,10 @@ class BodyGridGeometryCache:
             else:
                 self.record = None
             return mask, links
-        except BaseException:
-            self.record = None
-            raise
+
+    def _forget_record(self, _error: BaseException | None = None) -> None:
+        """Drop the cached record after a failed preparation."""
+        self.record = None
 
     @staticmethod
     def _links(

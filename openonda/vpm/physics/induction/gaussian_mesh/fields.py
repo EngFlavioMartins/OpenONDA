@@ -12,6 +12,7 @@ import math
 import numpy as np
 from scipy.fft import next_fast_len
 
+from openonda.core.cleanup import FailureCollector, note_cleanup_failure, on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
@@ -561,7 +562,7 @@ class GaussianImageFields:
             retained_shape=self.compact_shape,
         )
         self.estimated_field_bytes = self.execution_plan.field_bytes
-        try:
+        with on_failure(self._close_after_construction_failure):
             self._memory_pool = CUDAMemoryPool(self.max_scratch_bytes)
             self.cp, self.pool = self._memory_pool.cp, self._memory_pool.pool
             self.stream = self._memory_pool.stream
@@ -694,15 +695,6 @@ class GaussianImageFields:
                     max_new_bytes=self.max_scratch_bytes,
                 )
                 self._source_stencils[odd] = first, weights
-        except BaseException as error:
-            try:
-                self.close()
-            except BaseException as cleanup_error:
-                error.add_note(
-                    f"Gaussian field construction cleanup also failed: {cleanup_error!r}"
-                )
-                raise error from cleanup_error
-            raise
 
     @staticmethod
     def _immutable_snapshot(array: np.ndarray) -> np.ndarray:
@@ -1229,7 +1221,7 @@ class GaussianImageFields:
             stencil: Diagnostics | None = None
             correction: Diagnostics | None = None
             evaluated_images: set[tuple[float, bool]] = set()
-            try:
+            with on_failure(self._drop_prepared_images):
                 # Set by every completed batch before they are accumulated.
                 current_gather_seconds = 0.0
                 current_stencil: Diagnostics = {}
@@ -1338,15 +1330,6 @@ class GaussianImageFields:
                         correction[name] = max(correction[name], current_correction[name])
                     evaluated_images.update(current_correction["evaluated_images"])
                     first_target, batches = last_target, batches + 1
-            except ValueError:
-                # Rejected target stencils never mutate the prepared fields;
-                # any partial query output is private and is not published.
-                raise
-            except BaseException:
-                # CUDA/evaluation failures cannot leave a seemingly validated
-                # reusable result.
-                self._prepared_images = self._prepared_world_images = None
-                raise
             if correction is None:
                 # Empty queries keep the usual diagnostic shape without
                 # allocating coordinate/stencil or correction workspaces.
@@ -1412,37 +1395,47 @@ class GaussianImageFields:
         if self._memory_pool is None:
             self.closed = True
             return
-        try:
+        with on_failure(self._latch_cleanup_failure):
             self._memory_pool.check_context()
             self.stream.synchronize()
-        except BaseException as error:
-            self._cleanup_failure = error
-            self.closed = True
-            raise
         self._prepared_images = self._prepared_world_images = None
         self.closed = True
-        failure = None
+        cleanup = FailureCollector()
         for name in ("_plans", "_correction"):
             resource = getattr(self, name)
-            if resource is not None:
-                try:
-                    resource.close()
-                except BaseException as error:
-                    failure = failure or error
-                else:
-                    setattr(self, name, None)
+            if resource is not None and cleanup.run(resource.close) is None:
+                setattr(self, name, None)
         self._compact_fields = self._kernel_scratch = self._inverse = None
         self._result_spectra = ()
         self.spectra.clear()
         self._source_stencils.clear()
         self._program = None
-        try:
-            self._memory_pool.close()
-        except BaseException as error:
-            failure = failure or error
-        if failure is not None:
-            self._cleanup_failure = failure
-            raise failure
+        cleanup.run(self._memory_pool.close)
+        if cleanup.failure is not None:
+            self._cleanup_failure = cleanup.failure
+            raise cleanup.failure
+
+    def _latch_cleanup_failure(self, error: BaseException) -> None:
+        """Record a failed device drain so the field refuses later use."""
+        self._cleanup_failure = error
+        self.closed = True
+
+    def _close_after_construction_failure(self, error: BaseException) -> None:
+        """Release partial construction and chain any cleanup failure to ``error``."""
+        cleanup_failure = note_cleanup_failure(
+            error, self.close, "Gaussian field construction cleanup"
+        )
+        if cleanup_failure is not None:
+            error.__cause__ = cleanup_failure
+            error.__suppress_context__ = True
+
+    def _drop_prepared_images(self, error: BaseException) -> None:
+        """Invalidate the prepared images after a device or evaluation failure.
+
+        A rejected target stencil (ValueError) leaves the prepared fields unchanged.
+        """
+        if not isinstance(error, ValueError):
+            self._prepared_images = self._prepared_world_images = None
 
     def __enter__(self) -> "GaussianImageFields":
         self._check_context()

@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from openonda.core.cleanup import note_cleanup_failure, on_failure
+
 from .runtime import Diagnostics
 
 if TYPE_CHECKING:
@@ -63,17 +65,20 @@ class PortableGaussianImageFields:
             initialize = partial(
                 GaussianHostImageFields.__init__, implementation, *self._args, **self._kwargs
             )
-        try:
+        with on_failure(
+            lambda error: self._release_or_retain(
+                implementation, error, "Finite field construction cleanup"
+            )
+        ):
             initialize()
-        except BaseException as error:
-            try:
-                implementation.close()
-            except BaseException as cleanup_error:
-                self._failed_implementation = implementation
-                error.add_note(f"Finite field construction cleanup failed: {cleanup_error!r}")
-                raise error from cleanup_error
-            raise
         return implementation
+
+    def _release_or_retain(self, implementation: Any, error: BaseException, label: str) -> None:
+        """Close ``implementation``; keep it and chain the failure when closing fails."""
+        cleanup_failure = note_cleanup_failure(error, implementation.close, label)
+        if cleanup_failure is not None:
+            self._failed_implementation = implementation
+            raise error from cleanup_failure
 
     def _build_implementation(self, backend: str) -> None:
         while True:
@@ -90,14 +95,9 @@ class PortableGaussianImageFields:
             raise error
         implementation, self._implementation = self._implementation, None
         if implementation is not None:
-            try:
-                implementation.close()
-            except BaseException as cleanup_error:
-                self._failed_implementation = implementation
-                error.add_note(
-                    f"Finite field cleanup after a GPU allocation failure failed: {cleanup_error!r}"
-                )
-                raise error from cleanup_error
+            self._release_or_retain(
+                implementation, error, "Finite field cleanup after a GPU allocation failure"
+            )
         if not self._using_cuda_blocks:
             self._using_cuda_blocks = True
             self.subdivision_reason = str(error)
