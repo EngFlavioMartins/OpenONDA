@@ -5,6 +5,7 @@ span- and chord-wise loading) and the lattice surface for VTK.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -182,6 +183,240 @@ class VLMDiagnostics:
             df.to_csv(csv_path, mode="a", header=False, index=False)
 
 
+def _block_span_direction(
+    vortex_point_position: np.ndarray, panel_index_grid: np.ndarray
+) -> np.ndarray:
+    """Return the unit span axis of one panel block from its bound vortex legs.
+
+    The axis follows the bound legs, so fins and rotated blades get their own
+    span axis; its largest component is positive so both halves share it.
+    """
+    block_bound_vortex_leg = (
+        vortex_point_position[panel_index_grid.ravel(), 2]
+        - vortex_point_position[panel_index_grid.ravel(), 1]
+    )
+    span_direction = block_bound_vortex_leg.mean(axis=0)
+    span_direction_magnitude = np.linalg.norm(span_direction)
+    span_direction = (
+        span_direction / span_direction_magnitude
+        if span_direction_magnitude > 1e-12
+        else np.array([0.0, 1.0, 0.0])
+    )
+    dominant_span_axis = int(np.argmax(np.abs(span_direction)))
+    if span_direction[dominant_span_axis] < 0.0:
+        span_direction = -span_direction
+    return span_direction
+
+
+@dataclass(frozen=True)
+class _PanelLoads:
+    """Per-panel lattice arrays and reference values for one loading extraction."""
+
+    panel_force: np.ndarray
+    unsteady_force: np.ndarray
+    unsteady_cp: np.ndarray
+    circulation: np.ndarray
+    panel_corner_position: np.ndarray
+    bound_vortex_midpoint: np.ndarray
+    bound_vortex_velocity: np.ndarray
+    kinematic_velocity: np.ndarray
+    vortex_point_position: np.ndarray
+    leading_edge_midpoint: np.ndarray
+    trailing_edge_midpoint: np.ndarray
+    panel_chord: np.ndarray
+    freestream_speed: float
+    dynamic_pressure: float
+    lift_axis: np.ndarray
+    drag_direction: np.ndarray
+    density: float
+
+    @classmethod
+    def from_solver(
+        cls, vlm_solver: VLMSolver, reference_velocity: np.ndarray, density: float
+    ) -> _PanelLoads:
+        """Return the per-panel arrays of a solved lattice in wind axes."""
+        lattice = vlm_solver.lattice
+        n_panels = lattice.n_panels
+        panel_corner_position = lattice.panel_corner_position.to_numpy()[:n_panels]
+        freestream_speed = float(np.linalg.norm(reference_velocity))
+        reference_direction = np.asarray(reference_velocity) / np.linalg.norm(reference_velocity)
+        # The panel chord runs from the leading-edge midpoint (P+Q)/2 to the
+        # trailing-edge midpoint (S+R)/2 of the panel corners.
+        trailing_edge_midpoint = 0.5 * (panel_corner_position[:, 3] + panel_corner_position[:, 2])
+        leading_edge_midpoint = 0.5 * (panel_corner_position[:, 0] + panel_corner_position[:, 1])
+        return cls(
+            panel_force=lattice.get_forces(),
+            unsteady_force=lattice.unsteady_panel_force.to_numpy()[:n_panels],
+            unsteady_cp=lattice.unsteady_pressure_jump_coefficient.to_numpy()[:n_panels],
+            circulation=lattice.get_circulation(),
+            panel_corner_position=panel_corner_position,
+            bound_vortex_midpoint=lattice.bound_vortex_midpoint.to_numpy()[:n_panels],
+            bound_vortex_velocity=lattice.bound_vortex_velocity.to_numpy()[:n_panels],
+            kinematic_velocity=lattice.bound_kinematic_velocity.to_numpy()[:n_panels],
+            vortex_point_position=lattice.vortex_point_position.to_numpy()[:n_panels],
+            leading_edge_midpoint=leading_edge_midpoint,
+            trailing_edge_midpoint=trailing_edge_midpoint,
+            panel_chord=np.linalg.norm(trailing_edge_midpoint - leading_edge_midpoint, axis=1),
+            freestream_speed=freestream_speed,
+            dynamic_pressure=0.5 * density * freestream_speed**2,
+            lift_axis=lift_direction(reference_direction),
+            drag_direction=reference_direction.copy(),
+            density=density,
+        )
+
+    def station_rows(
+        self,
+        station_panel_indices: np.ndarray,
+        span_direction: np.ndarray,
+        labels: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Return the spanwise row and the chordwise rows of one span station."""
+        station_panel_force = self.panel_force[station_panel_indices]
+        station_circulation = self.circulation[station_panel_indices]
+        station_panel_chord = self.panel_chord[station_panel_indices]
+        station_bound_vortex_midpoint = self.bound_vortex_midpoint[station_panel_indices]
+        station_relative_velocity = (
+            self.bound_vortex_velocity[station_panel_indices]
+            - self.kinematic_velocity[station_panel_indices]
+        )
+        span_coordinate = float(np.mean(station_bound_vortex_midpoint @ span_direction))
+        # Strip edges come from the panel corners, so a cell-centred circulation
+        # stays inside the physical tips in normalized plots.
+        station_corner_coordinates = (
+            self.panel_corner_position[station_panel_indices].reshape(-1, 3) @ span_direction
+        )
+        edges = {
+            "span_coordinate": span_coordinate,
+            "span_coordinate_absolute": abs(span_coordinate),
+            "min_span_edge": float(station_corner_coordinates.min()),
+            "max_span_edge": float(station_corner_coordinates.max()),
+        }
+        # The station width is the bound-leg length (V3-V2) projected on the span axis.
+        bound_vortex_leg = (
+            self.vortex_point_position[station_panel_indices, 2]
+            - self.vortex_point_position[station_panel_indices, 1]
+        )
+        spanwise_station_width = float(np.mean(np.abs(bound_vortex_leg @ span_direction)))
+        spanwise_station_width = max(spanwise_station_width, 1e-10)
+        local_chord = float(station_panel_chord.sum())
+        local_relative_speed = float(np.mean(np.linalg.norm(station_relative_velocity, axis=1)))
+
+        section_force = station_panel_force.sum(axis=0)
+        section_lift = float(np.dot(section_force, self.lift_axis))
+        section_drag = float(np.dot(section_force, self.drag_direction))
+        section_circulation = float(station_circulation.sum())
+        circulation_magnitude = abs(section_circulation)
+        lift_per_span = section_lift / spanwise_station_width
+        drag_per_span = section_drag / spanwise_station_width
+        section_lift_coefficient = (
+            lift_per_span / (self.dynamic_pressure * local_chord)
+            if self.dynamic_pressure * local_chord > 1e-15
+            else 0.0
+        )
+        section_lift_coefficient_from_circulation = (
+            2.0 * circulation_magnitude / (local_chord * local_relative_speed)
+            if local_chord * local_relative_speed > 1e-15
+            else 0.0
+        )
+        span_row = {
+            **labels,
+            **edges,
+            "local_chord": local_chord,
+            "spanwise_station_width": spanwise_station_width,
+            "circulation": section_circulation,
+            "circulation_magnitude": circulation_magnitude,
+            "relative_speed": local_relative_speed,
+            "section_lift_coefficient_from_circulation": section_lift_coefficient_from_circulation,
+            "lift_per_span": lift_per_span,
+            "drag_per_span": drag_per_span,
+            "section_lift_coefficient": section_lift_coefficient,
+            "section_force_x": float(section_force[0]),
+            "section_force_y": float(section_force[1]),
+            "section_force_z": float(section_force[2]),
+            "section_force_units": "N",
+            "force_density": float(self.density),
+        }
+
+        station_leading_edge_midpoint = self.leading_edge_midpoint[station_panel_indices]
+        panel_chord_centre = 0.5 * (
+            station_leading_edge_midpoint + self.trailing_edge_midpoint[station_panel_indices]
+        )
+        # The chord fraction is the distance of each panel centre from the station's leading edge.
+        if local_chord > 1e-10:
+            chord_fraction = (
+                np.linalg.norm(panel_chord_centre - station_leading_edge_midpoint[0], axis=1)
+                / local_chord
+            )
+        else:
+            chord_fraction = np.zeros(len(station_panel_indices))
+        pressure_coefficient_denominator = self.freestream_speed * station_panel_chord
+        circulation_pressure_jump_proxy = np.where(
+            pressure_coefficient_denominator > 1e-15,
+            2.0 * station_circulation / pressure_coefficient_denominator,
+            0.0,
+        )
+        circulation_pressure_jump_proxy += self.unsteady_cp[station_panel_indices]
+        chord_rows = []
+        for i, panel in enumerate(station_panel_indices):
+            chord_rows.append(
+                {
+                    **labels,
+                    **edges,
+                    "chord_index": i,
+                    "chord_fraction": float(chord_fraction[i]),
+                    "panel_chord": float(station_panel_chord[i]),
+                    "panel_circulation": float(station_circulation[i]),
+                    "circulation_pressure_jump_proxy": float(circulation_pressure_jump_proxy[i]),
+                    "panel_force_x": float(station_panel_force[i, 0]),
+                    "panel_force_y": float(station_panel_force[i, 1]),
+                    "panel_force_z": float(station_panel_force[i, 2]),
+                    "panel_force_units": "N",
+                    "force_density": float(self.density),
+                    "unsteady_force_x": float(self.unsteady_force[panel, 0]),
+                    "unsteady_force_y": float(self.unsteady_force[panel, 1]),
+                    "unsteady_force_z": float(self.unsteady_force[panel, 2]),
+                    "relative_velocity_x": float(station_relative_velocity[i, 0]),
+                    "relative_velocity_y": float(station_relative_velocity[i, 1]),
+                    "relative_velocity_z": float(station_relative_velocity[i, 2]),
+                    "relative_velocity_units": "m/s",
+                    "bound_x": float(station_bound_vortex_midpoint[i, 0]),
+                    "bound_y": float(station_bound_vortex_midpoint[i, 1]),
+                    "bound_z": float(station_bound_vortex_midpoint[i, 2]),
+                }
+            )
+        return span_row, chord_rows
+
+
+def _sorted_distributions(pd: Any, full_span: list[dict], full_chord: list[dict]) -> dict[str, Any]:
+    """Return the span and chord tables sorted root to tip with a normalized span.
+
+    The normalized span uses the strip edges, so panel-centred stations stay
+    strictly inside [-1, 1] and the tips remain free for a zero-circulation closure.
+    """
+    df_span = (
+        pd.DataFrame(full_span)
+        .sort_values(["half", "span_coordinate_absolute"])
+        .reset_index(drop=True)
+    )
+    df_chord = (
+        pd.DataFrame(full_chord)
+        .sort_values(["half", "span_coordinate_absolute", "chord_index"])
+        .reset_index(drop=True)
+    )
+    if not df_span.empty:
+        span_min = float(df_span["min_span_edge"].min())
+        span_max = float(df_span["max_span_edge"].max())
+        b = span_max - span_min
+        b = max(b, 1e-10)
+        y_mid = 0.5 * (span_max + span_min)
+        df_span["span_coordinate_normalized"] = 2.0 * (df_span["span_coordinate"] - y_mid) / b
+        df_chord["span_coordinate_normalized"] = 2.0 * (df_chord["span_coordinate"] - y_mid) / b
+    else:
+        df_span["span_coordinate_normalized"] = np.nan
+        df_chord["span_coordinate_normalized"] = np.nan
+    return {"spanwise": df_span, "chordwise": df_chord}
+
+
 class VLMLoadingDistribution:
     """Static helpers for extracting and exporting chord/span loading distributions."""
 
@@ -285,300 +520,42 @@ class VLMLoadingDistribution:
         if not vlm_solver._solved:
             return {"spanwise": pd.DataFrame(), "chordwise": pd.DataFrame()}
 
-        # per-panel data (no recompute)
-        panel_force = vlm_solver.lattice.get_forces()  # (N,3)
-        unsteady_force = vlm_solver.lattice.unsteady_panel_force.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]
-        unsteady_cp = vlm_solver.lattice.unsteady_pressure_jump_coefficient.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]
-        circulation = vlm_solver.lattice.get_circulation()  # (N,)
-        panel_corner_position = vlm_solver.lattice.panel_corner_position.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]  # (N,4,3)
-        bound_vortex_midpoint = vlm_solver.lattice.bound_vortex_midpoint.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]  # (N,3)
-        bound_vortex_velocity = vlm_solver.lattice.bound_vortex_velocity.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]  # (N,3)
-        kinematic_velocity = vlm_solver.lattice.bound_kinematic_velocity.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]  # (N,3)
-        vortex_point_position = vlm_solver.lattice.vortex_point_position.to_numpy()[
-            : vlm_solver.lattice.n_panels
-        ]  # (N,4,3)
-
         if reference_velocity is None or np.linalg.norm(reference_velocity) <= 1e-10:
             raise ValueError(
                 "Loading distributions need a nonzero reference velocity; "
                 "the VLM solver has not advanced and none was given"
             )
-        freestream_speed = float(np.linalg.norm(reference_velocity))
-        dynamic_pressure = 0.5 * density * freestream_speed**2
-
-        # Lift direction in wind axes (perpendicular to reference_velocity in the vertical plane)
-        reference_direction = np.asarray(reference_velocity) / np.linalg.norm(reference_velocity)
-        lift_axis = lift_direction(reference_direction)
-        drag_direction = reference_direction.copy()
-
-        # The dCp denominator is the panel chord TE_mid - LE_mid from panel_corner_position.
-        trailing_edge_midpoint = 0.5 * (
-            panel_corner_position[:, 3] + panel_corner_position[:, 2]
-        )  # S+R / 2
-        leading_edge_midpoint = 0.5 * (
-            panel_corner_position[:, 0] + panel_corner_position[:, 1]
-        )  # P+Q / 2
-        panel_chord = np.linalg.norm(trailing_edge_midpoint - leading_edge_midpoint, axis=1)  # (N,)
-
-        surface_blocks = VLMLoadingDistribution.build_surface_grid_index(vlm_solver, surface_name)
-
+        loads = _PanelLoads.from_solver(vlm_solver, reference_velocity, density)
         full_span: list[dict] = []
         full_chord: list[dict] = []
-
-        for surface_block in surface_blocks:
-            n_chordwise_panels = surface_block["n_chordwise_panels"]
-            n_spanwise_panels = surface_block["n_spanwise_panels"]
-            wing_uid = surface_block["wing_uid"]
-            segment_uid = surface_block["segment_uid"]
-
+        for surface_block in VLMLoadingDistribution.build_surface_grid_index(
+            vlm_solver, surface_name
+        ):
             for half, panel_index_grid in [
                 ("orig", surface_block["original_panel_indices"]),
                 ("mirror", surface_block["mirrored_panel_indices"]),
             ]:
                 if panel_index_grid is None:
                     continue
-
-                # Span axis s_hat for this block - do NOT assume the global y-axis.
-                # A vertical fin or a rotated rotor blade has bound legs with
-                # ~zero y-component, which would drive spanwise_station_width -> 0 and blow up
-                # L_prime/section_lift_coefficient.  The span direction is what the bound legs
-                # (V3-V2) actually point along; for a y-aligned wing this
-                # reduces exactly to the previous |dy| behaviour.
-                block_bound_vortex_leg = (
-                    vortex_point_position[panel_index_grid.ravel(), 2]
-                    - vortex_point_position[panel_index_grid.ravel(), 1]
-                )  # (n_spanwise_panels*n_chordwise_panels, 3)
-                span_direction = block_bound_vortex_leg.mean(axis=0)
-                span_direction_magnitude = np.linalg.norm(span_direction)
-                span_direction = (
-                    span_direction / span_direction_magnitude
-                    if span_direction_magnitude > 1e-12
-                    else np.array([0.0, 1.0, 0.0])
+                span_direction = _block_span_direction(
+                    loads.vortex_point_position, panel_index_grid
                 )
-                # Orient deterministically with the largest-magnitude component positive,
-                # so 'orig' and 'mirror' halves share one axis and stations sort
-                # consistently run-to-run.
-                dominant_span_axis = int(np.argmax(np.abs(span_direction)))
-                if span_direction[dominant_span_axis] < 0.0:
-                    span_direction = -span_direction
-
-                for j in range(n_spanwise_panels):
-                    station_panel_indices = panel_index_grid[
-                        j
-                    ]  # chord-panel indices for station j, shape (n_chordwise_panels,)
-                    station_panel_force = panel_force[
-                        station_panel_indices
-                    ]  # (n_chordwise_panels, 3)
-                    station_circulation = circulation[
-                        station_panel_indices
-                    ]  # (n_chordwise_panels,)
-                    station_panel_chord = panel_chord[
-                        station_panel_indices
-                    ]  # (n_chordwise_panels,)
-                    station_bound_vortex_midpoint = bound_vortex_midpoint[
-                        station_panel_indices
-                    ]  # (n_chordwise_panels, 3)
-                    station_relative_velocity = (
-                        bound_vortex_velocity[station_panel_indices]
-                        - kinematic_velocity[station_panel_indices]
-                    )  # (n_chordwise_panels, 3)
-
-                    # The spanwise station coordinate is the bound midpoint projected on s_hat.
-                    span_coordinate = float(np.mean(station_bound_vortex_midpoint @ span_direction))
-                    absolute_span_coordinate = abs(span_coordinate)
-
-                    # Physical strip edges projected on the same span axis.  The
-                    # loading lives at panel centres, but the surface span is set
-                    # by its corner coordinates.  Inferring the span from the
-                    # first/last panel centres maps those centres to +/-1 and makes
-                    # a finite, cell-centred circulation look non-zero at the
-                    # physical wing tip in exported plots.
-                    station_corner_coordinates = (
-                        panel_corner_position[station_panel_indices].reshape(-1, 3) @ span_direction
+                for j in range(surface_block["n_spanwise_panels"]):
+                    wing_uid = surface_block["wing_uid"]
+                    segment_uid = surface_block["segment_uid"]
+                    labels = {
+                        "wing_uid": wing_uid,
+                        "segment_uid": segment_uid,
+                        "station_id": f"{wing_uid}:{segment_uid}:{half}:{j}",
+                        "half": half,
+                        "span_index": j,
+                    }
+                    span_row, chord_rows = loads.station_rows(
+                        panel_index_grid[j], span_direction, labels
                     )
-                    min_span_edge = float(station_corner_coordinates.min())
-                    max_span_edge = float(station_corner_coordinates.max())
-
-                    # The station width is the bound-leg length (V3-V2) projected on s_hat.
-                    bound_vortex_leg = (
-                        vortex_point_position[station_panel_indices, 2]
-                        - vortex_point_position[station_panel_indices, 1]
-                    )  # (n_chordwise_panels, 3)
-                    spanwise_station_width = float(
-                        np.mean(np.abs(bound_vortex_leg @ span_direction))
-                    )
-                    spanwise_station_width = max(spanwise_station_width, 1e-10)
-
-                    local_chord = float(station_panel_chord.sum())
-                    local_relative_speed = float(
-                        np.mean(np.linalg.norm(station_relative_velocity, axis=1))
-                    )
-
-                    # sectional forces
-                    section_force = station_panel_force.sum(axis=0)  # (3,)
-                    section_lift = float(np.dot(section_force, lift_axis))
-                    section_drag = float(np.dot(section_force, drag_direction))
-                    section_circulation = float(station_circulation.sum())
-                    circulation_magnitude = abs(section_circulation)
-
-                    lift_per_span = section_lift / spanwise_station_width
-                    drag_per_span = section_drag / spanwise_station_width
-                    section_lift_coefficient = (
-                        lift_per_span / (dynamic_pressure * local_chord)
-                        if dynamic_pressure * local_chord > 1e-15
-                        else 0.0
-                    )
-                    section_lift_coefficient_from_circulation = (
-                        2.0 * circulation_magnitude / (local_chord * local_relative_speed)
-                        if local_chord * local_relative_speed > 1e-15
-                        else 0.0
-                    )
-
-                    full_span.append(
-                        {
-                            "wing_uid": wing_uid,
-                            "segment_uid": segment_uid,
-                            "station_id": f"{wing_uid}:{segment_uid}:{half}:{j}",
-                            "half": half,
-                            "span_index": j,
-                            "span_coordinate": span_coordinate,
-                            "span_coordinate_absolute": absolute_span_coordinate,
-                            "min_span_edge": min_span_edge,
-                            "max_span_edge": max_span_edge,
-                            "local_chord": local_chord,
-                            "spanwise_station_width": spanwise_station_width,
-                            "circulation": section_circulation,
-                            "circulation_magnitude": circulation_magnitude,
-                            "relative_speed": local_relative_speed,
-                            "section_lift_coefficient_from_circulation": section_lift_coefficient_from_circulation,
-                            "lift_per_span": lift_per_span,
-                            "drag_per_span": drag_per_span,
-                            "section_lift_coefficient": section_lift_coefficient,
-                            "section_force_x": float(section_force[0]),
-                            "section_force_y": float(section_force[1]),
-                            "section_force_z": float(section_force[2]),
-                            "section_force_units": "N",
-                            "force_density": float(density),
-                        }
-                    )
-
-                    # chordwise
-                    # x/c at panel midpoints is the cumulative chord from the LE.
-                    station_leading_edge_midpoint = leading_edge_midpoint[
-                        station_panel_indices
-                    ]  # (n_chordwise_panels, 3)
-                    station_trailing_edge_midpoint = trailing_edge_midpoint[
-                        station_panel_indices
-                    ]  # (n_chordwise_panels, 3)
-                    panel_chord_centre = 0.5 * (
-                        station_leading_edge_midpoint + station_trailing_edge_midpoint
-                    )
-                    # chord_fraction is the fractional distance along the chord.
-                    if local_chord > 1e-10:
-                        chord_fraction = (
-                            np.linalg.norm(
-                                panel_chord_centre - station_leading_edge_midpoint[0], axis=1
-                            )
-                            / local_chord
-                        )
-                    else:
-                        chord_fraction = np.zeros(n_chordwise_panels)
-
-                    pressure_coefficient_denominator = freestream_speed * station_panel_chord
-                    circulation_pressure_jump_proxy = np.where(
-                        pressure_coefficient_denominator > 1e-15,
-                        2.0 * station_circulation / pressure_coefficient_denominator,
-                        0.0,
-                    )
-                    circulation_pressure_jump_proxy += unsteady_cp[station_panel_indices]
-
-                    for i in range(n_chordwise_panels):
-                        full_chord.append(
-                            {
-                                "wing_uid": wing_uid,
-                                "segment_uid": segment_uid,
-                                "station_id": f"{wing_uid}:{segment_uid}:{half}:{j}",
-                                "half": half,
-                                "span_index": j,
-                                "span_coordinate": span_coordinate,
-                                "span_coordinate_absolute": absolute_span_coordinate,
-                                "min_span_edge": min_span_edge,
-                                "max_span_edge": max_span_edge,
-                                "chord_index": i,
-                                "chord_fraction": float(chord_fraction[i]),
-                                "panel_chord": float(station_panel_chord[i]),
-                                "panel_circulation": float(station_circulation[i]),
-                                "circulation_pressure_jump_proxy": float(
-                                    circulation_pressure_jump_proxy[i]
-                                ),
-                                "panel_force_x": float(station_panel_force[i, 0]),
-                                "panel_force_y": float(station_panel_force[i, 1]),
-                                "panel_force_z": float(station_panel_force[i, 2]),
-                                "panel_force_units": "N",
-                                "force_density": float(density),
-                                "unsteady_force_x": float(
-                                    unsteady_force[station_panel_indices[i], 0]
-                                ),
-                                "unsteady_force_y": float(
-                                    unsteady_force[station_panel_indices[i], 1]
-                                ),
-                                "unsteady_force_z": float(
-                                    unsteady_force[station_panel_indices[i], 2]
-                                ),
-                                "relative_velocity_x": float(station_relative_velocity[i, 0]),
-                                "relative_velocity_y": float(station_relative_velocity[i, 1]),
-                                "relative_velocity_z": float(station_relative_velocity[i, 2]),
-                                "relative_velocity_units": "m/s",
-                                "bound_x": float(station_bound_vortex_midpoint[i, 0]),
-                                "bound_y": float(station_bound_vortex_midpoint[i, 1]),
-                                "bound_z": float(station_bound_vortex_midpoint[i, 2]),
-                            }
-                        )
-
-        # Assemble and sort by stable physical station.  The signed span
-        # coordinate is retained for physical interpretation; the absolute
-        # coordinate keeps the per-time CSV block root-to-tip ordered.
-        df_span = (
-            pd.DataFrame(full_span)
-            .sort_values(["half", "span_coordinate_absolute"])
-            .reset_index(drop=True)
-        )
-        df_chord = (
-            pd.DataFrame(full_chord)
-            .sort_values(["half", "span_coordinate_absolute", "chord_index"])
-            .reset_index(drop=True)
-        )
-
-        # Full physical span for the normalized span coordinate.  Use strip
-        # edges, not the outermost
-        # cell centres: panel-centred output should remain strictly inside
-        # [-1, 1], leaving the actual tip locations available for the Gamma=0
-        # closure used by visualisation and higher-order reconstruction.
-        if not df_span.empty:
-            span_min = float(df_span["min_span_edge"].min())
-            span_max = float(df_span["max_span_edge"].max())
-            b = span_max - span_min
-            b = max(b, 1e-10)
-            y_mid = 0.5 * (span_max + span_min)
-            df_span["span_coordinate_normalized"] = 2.0 * (df_span["span_coordinate"] - y_mid) / b
-            df_chord["span_coordinate_normalized"] = 2.0 * (df_chord["span_coordinate"] - y_mid) / b
-        else:
-            df_span["span_coordinate_normalized"] = np.nan
-            df_chord["span_coordinate_normalized"] = np.nan
-
-        return {"spanwise": df_span, "chordwise": df_chord}
+                    full_span.append(span_row)
+                    full_chord.extend(chord_rows)
+        return _sorted_distributions(pd, full_span, full_chord)
 
     # EXPORT
 
