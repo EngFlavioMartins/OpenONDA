@@ -491,6 +491,280 @@ def _wrapper_cell_face_order(
     return cfmesh_cell_face_order
 
 
+class _WrapperCells:
+    """The cells of a wrapper layer under construction, one list of face records each.
+
+    A face record is (face vertices, output boundary patch or None); faces marked
+    None pair with another newly created cell face.
+    """
+
+    def __init__(
+        self,
+        state_id: dict[tuple[int, frozenset[int]], int],
+        point_keys: dict[int, frozenset[int]],
+        source_owners: np.ndarray,
+        n_core_cells: int,
+        n_patches: int,
+    ) -> None:
+        self.state_id = state_id
+        self.point_keys = point_keys
+        self.source_owners = source_owners
+        self.n_core_cells = n_core_cells
+        self.new_cells: list[list[tuple[np.ndarray, int | None]]] = []
+        self.interface_cells: list[tuple[int, int]] = []
+        self.source_cell_for_new: list[int] = []
+        self.layer_outer_signatures: set[tuple[int, ...]] = set()
+        # Preserve cfMesh's point-column correspondence.  The boundary face and
+        # its core interface are created from the same ordered source face, so
+        # every outer wall point has an unambiguous inner partner for that patch.
+        self.boundary_column_inner: list[dict[int, int]] = [{} for _patch in range(n_patches)]
+
+    def state(self, point_id: int, retained: Iterable[int]) -> int:
+        """Return the output point of ``point_id`` displaced by the ``retained`` patch keys."""
+        return self.state_id[(point_id, frozenset(retained))]
+
+    def add_face_columns(
+        self,
+        source_faces: list[np.ndarray],
+        n_internal: int,
+        face_patch: list[int],
+        patch_key: list[int],
+    ) -> None:
+        """Add one prism column above every boundary face."""
+        for face_id in range(n_internal, len(source_faces)):
+            face = source_faces[face_id]
+            patch_id = face_patch[face_id]
+            key = patch_key[patch_id]
+            cell_id = self.n_core_cells + len(self.new_cells)
+            self.interface_cells.append((face_id, cell_id))
+            full_states = [self.state(int(point), self.point_keys[int(point)]) for point in face]
+            outer_states = [
+                self.state(int(point), self.point_keys[int(point)] - {key}) for point in face
+            ]
+            for outer_state, full_state in zip(outer_states, full_states, strict=True):
+                previous = self.boundary_column_inner[patch_id].setdefault(outer_state, full_state)
+                if previous != full_state:
+                    raise ValueError(
+                        "cfMesh wrapper produced an inconsistent boundary-column point mapping"
+                    )
+            entries: list[tuple[np.ndarray, int | None]] = [
+                (np.asarray(outer_states, dtype=np.int32), patch_id)
+            ]
+            self.layer_outer_signatures.add(tuple(sorted(outer_states)))
+            for position in range(len(face)):
+                following = (position + 1) % len(face)
+                entries.append(
+                    (
+                        np.asarray(
+                            (
+                                full_states[position],
+                                full_states[following],
+                                outer_states[following],
+                                outer_states[position],
+                            ),
+                            dtype=np.int32,
+                        ),
+                        None,
+                    )
+                )
+            self.new_cells.append(entries)
+            self.source_cell_for_new.append(int(self.source_owners[face_id]))
+
+    def add_edge_cells(
+        self,
+        source_faces: list[np.ndarray],
+        edge_faces: dict[tuple[int, int], list[int]],
+        face_patch: list[int],
+        patch_key: list[int],
+    ) -> int:
+        """Add one cell along every feature edge between two patch keys; return their count."""
+        feature_edges = 0
+        for (start_point, end_point), attached_faces in sorted(edge_faces.items()):
+            # meshSurfaceEngine creates lexicographically ordered endpoint pairs
+            # and puts the face owning that directed edge first.
+            first_face, second_face = attached_faces
+            second = source_faces[second_face]
+            position = int(np.flatnonzero(second == start_point)[0])
+            if int(second[(position + 1) % len(second)]) == end_point:
+                attached_faces = [second_face, first_face]
+            patch_i = face_patch[attached_faces[0]]
+            patch_j = face_patch[attached_faces[1]]
+            key_i = patch_key[patch_i]
+            key_j = patch_key[patch_j]
+            if key_i == key_j:
+                continue
+            feature_edges += 1
+
+            def edge_states(
+                point_id: int, first_patch: int = patch_i, second_patch: int = patch_j
+            ) -> tuple[int, int, int, int]:
+                keys = self.point_keys[point_id]
+                return (
+                    self.state(point_id, keys),
+                    self.state(point_id, keys - {patch_key[second_patch]}),
+                    self.state(point_id, keys - {patch_key[first_patch]}),
+                    self.state(
+                        point_id,
+                        keys - {patch_key[first_patch], patch_key[second_patch]},
+                    ),
+                )
+
+            sf, p0s, p1s, ns = edge_states(start_point)
+            ef, p0e, p1e, ne = edge_states(end_point)
+            self.new_cells.append(
+                [
+                    (np.asarray((ef, sf, p1s, p1e), dtype=np.int32), None),
+                    (np.asarray((p0e, ne, ns, p0s), dtype=np.int32), patch_j),
+                    (np.asarray((sf, ef, p0e, p0s), dtype=np.int32), None),
+                    (np.asarray((p1s, ns, ne, p1e), dtype=np.int32), patch_i),
+                    (np.asarray((ef, p1e, ne, p0e), dtype=np.int32), None),
+                    (np.asarray((sf, p0s, ns, p1s), dtype=np.int32), None),
+                ]
+            )
+            self.source_cell_for_new.append(int(self.source_owners[attached_faces[0]]))
+
+        return feature_edges
+
+    def add_corner_cells(
+        self,
+        source_faces: list[np.ndarray],
+        point_patches: dict[int, set[int]],
+        point_faces: dict[int, list[int]],
+        face_patch: list[int],
+        patch_key: list[int],
+    ) -> int:
+        """Add one cell at every point where three patch keys meet; return their count."""
+        corner_points = 0
+        for point_id in sorted(point_patches):
+            patch_ids = _ordered_point_patch_ids(
+                point_id, point_faces[point_id], source_faces, face_patch
+            )
+            keys = tuple(dict.fromkeys(patch_key[patch_id] for patch_id in patch_ids))
+            if len(keys) != 3:
+                continue
+            corner_points += 1
+            first_key, second_key, third_key = keys
+            full_state = self.state(point_id, keys)
+            empty_state = self.state(point_id, ())
+            p00 = self.state(point_id, (first_key,))
+            p11 = self.state(point_id, (second_key,))
+            p22 = self.state(point_id, (third_key,))
+            p01 = self.state(point_id, (first_key, second_key))
+            p02 = self.state(point_id, (first_key, third_key))
+            p12 = self.state(point_id, (second_key, third_key))
+            self.new_cells.append(
+                [
+                    (np.asarray((full_state, p02, p00, p01), dtype=np.int32), None),
+                    (np.asarray((p12, p11, empty_state, p22), dtype=np.int32), patch_ids[0]),
+                    (np.asarray((full_state, p01, p11, p12), dtype=np.int32), None),
+                    (np.asarray((p02, p22, empty_state, p00), dtype=np.int32), patch_ids[1]),
+                    (np.asarray((full_state, p12, p22, p02), dtype=np.int32), None),
+                    (np.asarray((p01, p00, empty_state, p11), dtype=np.int32), patch_ids[2]),
+                ]
+            )
+            self.source_cell_for_new.append(int(self.source_owners[point_faces[point_id][0]]))
+        return corner_points
+
+    def complete_column_mapping(
+        self, boundary_faces: list[list[np.ndarray]], patch_key: list[int]
+    ) -> None:
+        """Map the outer points of the edge and corner cells to their inner partners.
+
+        Edge and corner cells introduce outer states that the face columns do not have.
+        Restoring the patch key in the subset lattice completes each patch's mapping and
+        checks the lattice topology.
+        """
+        state_source = {
+            output_point: (source_point, retained)
+            for (source_point, retained), output_point in self.state_id.items()
+        }
+        for patch_id, patch_faces in enumerate(boundary_faces):
+            key = patch_key[patch_id]
+            mapping = self.boundary_column_inner[patch_id]
+            for face in patch_faces:
+                for outer_value in face:
+                    outer = int(outer_value)
+                    source_point, retained = state_source[outer]
+                    if key in retained:
+                        raise ValueError(
+                            "cfMesh wrapper boundary point unexpectedly retains its patch key"
+                        )
+                    inner = self.state(source_point, retained | {key})
+                    previous = mapping.setdefault(outer, inner)
+                    if previous != inner:
+                        raise ValueError(
+                            "cfMesh wrapper produced an inconsistent boundary-column point mapping"
+                        )
+
+
+def _wrapper_faces(
+    new_cells,
+    n_core_cells,
+    source_faces,
+    points,
+    source_owners,
+    source_neighbours,
+    n_internal,
+    interface_cells,
+    patches,
+    layer_outer_signatures,
+):
+    """Return the oriented internal faces and the boundary faces of each patch, with owners."""
+    records: dict[tuple[int, ...], list[tuple[np.ndarray, int, int | None]]] = defaultdict(list)
+    for local_cell, cell_entries in enumerate(new_cells):
+        cell_id = n_core_cells + local_cell
+        for face, boundary_patch in cell_entries:
+            signature = tuple(sorted(map(int, face)))
+            records[signature].append((face, cell_id, boundary_patch))
+
+    cell_references = _wrapper_cell_references(
+        source_faces, points, source_owners, source_neighbours, n_core_cells, new_cells
+    )
+
+    def orient(face: np.ndarray, owner: int, neighbour: int | None = None) -> np.ndarray:
+        centre = points[face].mean(axis=0)
+        direction = (
+            cell_references[neighbour] - cell_references[owner]
+            if neighbour is not None
+            else centre - cell_references[owner]
+        )
+        if float(np.dot(_face_area_vector(points[face]), direction)) < 0.0:
+            return face[::-1].copy()
+        return face.copy()
+
+    # Existing core faces already obey OpenFOAM's owner-to-neighbour
+    # orientation. Re-estimating that orientation from cell references is
+    # unstable for the very small pyramids created during edge extraction.
+    internal_faces = source_faces[:n_internal]
+    internal_owners = list(map(int, source_owners[:n_internal]))
+    internal_neighbours = list(map(int, source_neighbours))
+    for face_id, layer_cell in interface_cells:
+        internal_faces.append(source_faces[face_id].copy())
+        internal_owners.append(int(source_owners[face_id]))
+        internal_neighbours.append(layer_cell)
+    boundary_faces: list[list[np.ndarray]] = [[] for _patch in patches]
+    boundary_owners: list[list[int]] = [[] for _patch in patches]
+    for signature, face_records in records.items():
+        if len(face_records) == 2:
+            first_record, second_record = face_records
+            if first_record[2] is not None or second_record[2] is not None:
+                raise ValueError(f"cfMesh wrapper boundary face was duplicated: {signature}")
+            internal_faces.append(orient(first_record[0], first_record[1], second_record[1]))
+            internal_owners.append(first_record[1])
+            internal_neighbours.append(second_record[1])
+        elif len(face_records) == 1:
+            face, owner, boundary_patch = face_records[0]
+            if boundary_patch is None:
+                raise ValueError(f"cfMesh wrapper has an unmatched internal face: {signature}")
+            boundary_faces[boundary_patch].append(
+                face.copy() if signature in layer_outer_signatures else orient(face, owner)
+            )
+            boundary_owners[boundary_patch].append(owner)
+        else:
+            raise ValueError(f"cfMesh wrapper produced a non-manifold face: {signature}")
+    return internal_faces, internal_owners, internal_neighbours, boundary_faces, boundary_owners
+
+
 def add_cfmesh_wrapper_layer(
     mesh_data: MeshData, *, patch_groups: Sequence[Sequence[str]] = ()
 ) -> None:
@@ -551,211 +825,34 @@ def add_cfmesh_wrapper_layer(
         source_points, point_patches, point_keys, penetration, displaced_points
     )
 
-    def state(point_id: int, retained: Iterable[int]) -> int:
-        return state_id[(point_id, frozenset(retained))]
+    cells_builder = _WrapperCells(state_id, point_keys, source_owners, n_core_cells, len(patches))
+    cells_builder.add_face_columns(source_faces, n_internal, face_patch, patch_key)
+    feature_edges = cells_builder.add_edge_cells(source_faces, edge_faces, face_patch, patch_key)
+    corner_points = cells_builder.add_corner_cells(
+        source_faces, point_patches, point_faces, face_patch, patch_key
+    )
+    new_cells = cells_builder.new_cells
+    interface_cells = cells_builder.interface_cells
+    source_cell_for_new = cells_builder.source_cell_for_new
+    layer_outer_signatures = cells_builder.layer_outer_signatures
+    boundary_column_inner = cells_builder.boundary_column_inner
 
-    state_source = {
-        output_point: (source_point, retained)
-        for (source_point, retained), output_point in state_id.items()
-    }
-
-    # Each record is (face vertices, output boundary patch or None). Faces
-    # marked None must pair with another newly created cell face.
-    new_cells: list[list[tuple[np.ndarray, int | None]]] = []
-    interface_cells: list[tuple[int, int]] = []
-    source_cell_for_new: list[int] = []
-    layer_outer_signatures: set[tuple[int, ...]] = set()
-    # Preserve cfMesh's point-column correspondence.  The boundary face and
-    # its core interface are created from the same ordered source face, so
-    # every outer wall point has an unambiguous inner partner for that patch.
-    # OpenONDA uses this only for its stricter post-native wall constraint.
-    boundary_column_inner: list[dict[int, int]] = [{} for _patch in patches]
-    for face_id in range(n_internal, len(source_faces)):
-        face = source_faces[face_id]
-        patch_id = face_patch[face_id]
-        key = patch_key[patch_id]
-        cell_id = n_core_cells + len(new_cells)
-        interface_cells.append((face_id, cell_id))
-        full_states = [state(int(point), point_keys[int(point)]) for point in face]
-        outer_states = [state(int(point), point_keys[int(point)] - {key}) for point in face]
-        for outer_state, full_state in zip(outer_states, full_states, strict=True):
-            previous = boundary_column_inner[patch_id].setdefault(outer_state, full_state)
-            if previous != full_state:
-                raise ValueError(
-                    "cfMesh wrapper produced an inconsistent boundary-column point mapping"
-                )
-        entries: list[tuple[np.ndarray, int | None]] = [
-            (np.asarray(outer_states, dtype=np.int32), patch_id)
-        ]
-        layer_outer_signatures.add(tuple(sorted(outer_states)))
-        for position in range(len(face)):
-            following = (position + 1) % len(face)
-            entries.append(
-                (
-                    np.asarray(
-                        (
-                            full_states[position],
-                            full_states[following],
-                            outer_states[following],
-                            outer_states[position],
-                        ),
-                        dtype=np.int32,
-                    ),
-                    None,
-                )
-            )
-        new_cells.append(entries)
-        source_cell_for_new.append(int(source_owners[face_id]))
-
-    feature_edges = 0
-    for (start_point, end_point), attached_faces in sorted(edge_faces.items()):
-        # meshSurfaceEngine creates lexicographically ordered endpoint pairs
-        # and puts the face owning that directed edge first.
-        first_face, second_face = attached_faces
-        second = source_faces[second_face]
-        position = int(np.flatnonzero(second == start_point)[0])
-        if int(second[(position + 1) % len(second)]) == end_point:
-            attached_faces = [second_face, first_face]
-        patch_i = face_patch[attached_faces[0]]
-        patch_j = face_patch[attached_faces[1]]
-        key_i = patch_key[patch_i]
-        key_j = patch_key[patch_j]
-        if key_i == key_j:
-            continue
-        feature_edges += 1
-
-        def edge_states(
-            point_id: int, first_patch: int = patch_i, second_patch: int = patch_j
-        ) -> tuple[int, int, int, int]:
-            keys = point_keys[point_id]
-            return (
-                state(point_id, keys),
-                state(point_id, keys - {patch_key[second_patch]}),
-                state(point_id, keys - {patch_key[first_patch]}),
-                state(
-                    point_id,
-                    keys - {patch_key[first_patch], patch_key[second_patch]},
-                ),
-            )
-
-        sf, p0s, p1s, ns = edge_states(start_point)
-        ef, p0e, p1e, ne = edge_states(end_point)
-        new_cells.append(
-            [
-                (np.asarray((ef, sf, p1s, p1e), dtype=np.int32), None),
-                (np.asarray((p0e, ne, ns, p0s), dtype=np.int32), patch_j),
-                (np.asarray((sf, ef, p0e, p0s), dtype=np.int32), None),
-                (np.asarray((p1s, ns, ne, p1e), dtype=np.int32), patch_i),
-                (np.asarray((ef, p1e, ne, p0e), dtype=np.int32), None),
-                (np.asarray((sf, p0s, ns, p1s), dtype=np.int32), None),
-            ]
+    internal_faces, internal_owners, internal_neighbours, boundary_faces, boundary_owners = (
+        _wrapper_faces(
+            new_cells,
+            n_core_cells,
+            source_faces,
+            points,
+            source_owners,
+            source_neighbours,
+            n_internal,
+            interface_cells,
+            patches,
+            layer_outer_signatures,
         )
-        source_cell_for_new.append(int(source_owners[attached_faces[0]]))
-
-    corner_points = 0
-    for point_id in sorted(point_patches):
-        patch_ids = _ordered_point_patch_ids(
-            point_id, point_faces[point_id], source_faces, face_patch
-        )
-        keys = tuple(dict.fromkeys(patch_key[patch_id] for patch_id in patch_ids))
-        if len(keys) != 3:
-            continue
-        corner_points += 1
-        first_key, second_key, third_key = keys
-        full_state = state(point_id, keys)
-        empty_state = state(point_id, ())
-        p00 = state(point_id, (first_key,))
-        p11 = state(point_id, (second_key,))
-        p22 = state(point_id, (third_key,))
-        p01 = state(point_id, (first_key, second_key))
-        p02 = state(point_id, (first_key, third_key))
-        p12 = state(point_id, (second_key, third_key))
-        new_cells.append(
-            [
-                (np.asarray((full_state, p02, p00, p01), dtype=np.int32), None),
-                (np.asarray((p12, p11, empty_state, p22), dtype=np.int32), patch_ids[0]),
-                (np.asarray((full_state, p01, p11, p12), dtype=np.int32), None),
-                (np.asarray((p02, p22, empty_state, p00), dtype=np.int32), patch_ids[1]),
-                (np.asarray((full_state, p12, p22, p02), dtype=np.int32), None),
-                (np.asarray((p01, p00, empty_state, p11), dtype=np.int32), patch_ids[2]),
-            ]
-        )
-        source_cell_for_new.append(int(source_owners[point_faces[point_id][0]]))
-
-    records: dict[tuple[int, ...], list[tuple[np.ndarray, int, int | None]]] = defaultdict(list)
-    for local_cell, cell_entries in enumerate(new_cells):
-        cell_id = n_core_cells + local_cell
-        for face, boundary_patch in cell_entries:
-            signature = tuple(sorted(map(int, face)))
-            records[signature].append((face, cell_id, boundary_patch))
-
-    cell_references = _wrapper_cell_references(
-        source_faces, points, source_owners, source_neighbours, n_core_cells, new_cells
     )
 
-    def orient(face: np.ndarray, owner: int, neighbour: int | None = None) -> np.ndarray:
-        centre = points[face].mean(axis=0)
-        direction = (
-            cell_references[neighbour] - cell_references[owner]
-            if neighbour is not None
-            else centre - cell_references[owner]
-        )
-        if float(np.dot(_face_area_vector(points[face]), direction)) < 0.0:
-            return face[::-1].copy()
-        return face.copy()
-
-    # Existing core faces already obey OpenFOAM's owner-to-neighbour
-    # orientation. Re-estimating that orientation from cell references is
-    # unstable for the very small pyramids created during edge extraction.
-    internal_faces = source_faces[:n_internal]
-    internal_owners = list(map(int, source_owners[:n_internal]))
-    internal_neighbours = list(map(int, source_neighbours))
-    for face_id, layer_cell in interface_cells:
-        internal_faces.append(source_faces[face_id].copy())
-        internal_owners.append(int(source_owners[face_id]))
-        internal_neighbours.append(layer_cell)
-    boundary_faces: list[list[np.ndarray]] = [[] for _patch in patches]
-    boundary_owners: list[list[int]] = [[] for _patch in patches]
-    for signature, face_records in records.items():
-        if len(face_records) == 2:
-            first_record, second_record = face_records
-            if first_record[2] is not None or second_record[2] is not None:
-                raise ValueError(f"cfMesh wrapper boundary face was duplicated: {signature}")
-            internal_faces.append(orient(first_record[0], first_record[1], second_record[1]))
-            internal_owners.append(first_record[1])
-            internal_neighbours.append(second_record[1])
-        elif len(face_records) == 1:
-            face, owner, boundary_patch = face_records[0]
-            if boundary_patch is None:
-                raise ValueError(f"cfMesh wrapper has an unmatched internal face: {signature}")
-            boundary_faces[boundary_patch].append(
-                face.copy() if signature in layer_outer_signatures else orient(face, owner)
-            )
-            boundary_owners[boundary_patch].append(owner)
-        else:
-            raise ValueError(f"cfMesh wrapper produced a non-manifold face: {signature}")
-
-    # Edge and corner cells introduce additional outer states that do not
-    # occur on the one-cell-per-face records above.  Complete every patch's
-    # outer-to-inner column mapping by restoring that patch key in the subset
-    # lattice.  This is also a direct executable check of the lattice topology.
-    for patch_id, patch_faces in enumerate(boundary_faces):
-        key = patch_key[patch_id]
-        mapping = boundary_column_inner[patch_id]
-        for face in patch_faces:
-            for outer_value in face:
-                outer = int(outer_value)
-                source_point, retained = state_source[outer]
-                if key in retained:
-                    raise ValueError(
-                        "cfMesh wrapper boundary point unexpectedly retains its patch key"
-                    )
-                inner = state(source_point, retained | {key})
-                previous = mapping.setdefault(outer, inner)
-                if previous != inner:
-                    raise ValueError(
-                        "cfMesh wrapper produced an inconsistent boundary-column point mapping"
-                    )
+    cells_builder.complete_column_mapping(boundary_faces, patch_key)
 
     combined_faces = internal_faces.copy()
     combined_owners = internal_owners.copy()
