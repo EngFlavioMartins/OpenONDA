@@ -169,10 +169,10 @@ class PhysicsBase:
         # those traversals share the LBVH instead of rebuilding it per caller.
         self._target_tree_key: tuple[int, int, int, int] | None = None
 
-        # Velocity-evaluation method — the single source of truth for how the
+        # Velocity-evaluation method - the single source of truth for how the
         # target-query fields are computed. Bound once through configure_velocity();
-        # standalone workspaces default to direct O(N²) summation.
-        # DIRECT: exact O(N²); select TreecodeInduction for large clouds.
+        # standalone workspaces default to direct O(N^2) summation.
+        # DIRECT: exact O(N^2); select TreecodeInduction for large clouds.
         self.velocity_method = "direct"  # "direct" | "treecode"
         self.velocity_theta = 0.3  # Barnes-Hut opening angle (treecode only)
         self.treecode_multipole_order = 1
@@ -587,7 +587,7 @@ class PhysicsBase:
         Parameters
         ----------
         method
-            "direct" (O(N²) GPU summation) or "treecode" (Barnes-Hut O(N log N)).
+            "direct" (O(N^2) GPU summation) or "treecode" (Barnes-Hut O(N log N)).
         theta
             Barnes-Hut opening angle (treecode only; smaller = more accurate).
         """
@@ -635,7 +635,7 @@ class PhysicsBase:
 
     @ti.kernel
     def _copy_mat3(self, src: ti.template(), dst: ti.template(), N: ti.i32):
-        """Copy the first N entries of one 3×3 matrix field into another."""
+        """Copy the first N entries of one 3x3 matrix field into another."""
         for i in range(N):
             dst[i] = src[i]
 
@@ -1022,7 +1022,7 @@ class PhysicsBase:
         Compute vorticity field at all particle position.
 
         Uses kernel superposition:
-            ω(x) = Σ_j ζ(x - x_j, σ_j) * Γ_j / V_j
+            omega(x) = Sigma_j zeta(x - x_j, sigma_j) * Gamma_j / V_j
 
         Parameters
         ----------

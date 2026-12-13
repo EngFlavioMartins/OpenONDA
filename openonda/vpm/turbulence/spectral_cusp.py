@@ -135,7 +135,7 @@ class SpectralCuspClosure:
         solid: np.ndarray | None = None,
         excluded_bounds: tuple[tuple[float, ...], ...] | None = None,
     ) -> SpectralCuspStatistics:
-        """Damp ``grid``, the vortex strength per node in m³/s, shape (nx, ny, nz, 3), in place.
+        """Damp ``grid``, the vortex strength per node in m^3/s, shape (nx, ny, nz, 3), in place.
 
         ``origin`` is the position in m of node (0, 0, 0); it places ``slab_bounds`` and
         ``excluded_bounds``. With ``slab_bounds``, the slip planes, the closure transforms

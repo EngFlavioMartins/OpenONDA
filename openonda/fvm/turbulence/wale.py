@@ -109,7 +109,7 @@ class WALEModel:
     def compute_eddy_viscosity(
         self, velocity: np.ndarray, velocity_gradient: np.ndarray | None = None
     ) -> np.ndarray:
-        """Compute the eddy viscosity of every cell, shape ``(n_cells,)``, in m²/s.
+        """Compute the eddy viscosity of every cell, shape ``(n_cells,)``, in m^2/s.
 
         ``velocity_gradient`` is the gradient of ``velocity`` if the caller has it;
         ``None`` computes it here.

@@ -100,7 +100,7 @@ def generate_vlm_mesh(
     Generate a VLM mesh from aircraft geometry.
 
     GPU-optimized: Collects all mesh data in numpy arrays, then does a single
-    batch transfer to GPU. This avoids thousands of small CPU→GPU transfers
+    batch transfer to GPU. This avoids thousands of small CPU->GPU transfers
     that cause hangs on Vulkan backend.
 
     Args:
@@ -435,7 +435,7 @@ def _mirror_vertices(
     Mirror vertex_position across symmetry plane.
 
     Vertex order is kept; ``_generate_segment_to_numpy`` negates the normal
-    of mirrored panels. Original and mirrored panels so share the root→tip
+    of mirrored panels. Original and mirrored panels so share the root->tip
     spanwise order that wake shedding relies on.
 
     Args:

@@ -1,7 +1,7 @@
 """Rectilinear hex meshes with an optional carved (body-fitted) box body.
 
 Single home for the tensor-grid mesh generation shared by the FVM solver
-and the FVM–VPM coupler:
+and the FVM-VPM coupler:
 
 * the 3-D generator :func:`box_mesh_3d` with six named outer patches; and
 * :func:`coupling_box_mesh`, the coupler-facing variant whose outer sides form

@@ -1,4 +1,4 @@
-"""Assemble finite-volume face coefficients into ``A φ = b``."""
+"""Assemble finite-volume face coefficients into ``A phi = b``."""
 
 from dataclasses import dataclass, field
 

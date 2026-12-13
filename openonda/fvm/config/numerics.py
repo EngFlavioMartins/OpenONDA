@@ -26,10 +26,10 @@ class TransportConfig:
     Parameters
     ----------
     density : float, default=1.225
-        Positive density in kg/m³. It dimensionalizes kinematic pressure and
+        Positive density in kg/m^3. It dimensionalizes kinematic pressure and
         surface forces and cancels from the velocity equations.
     kinematic_viscosity : float, default=1.5e-5
-        Positive molecular kinematic viscosity ``nu`` in m²/s.
+        Positive molecular kinematic viscosity ``nu`` in m^2/s.
     """
 
     density: float = 1.225

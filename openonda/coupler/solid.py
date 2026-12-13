@@ -131,7 +131,7 @@ class WallProjection:
 
     The first Runge--Kutta stage supplies the start of each particle path.
     Diagnostic and backup evaluations have no stage index and never change it.
-    The strengths are unchanged; the displacements ``δx_p`` and the resulting
+    The strengths are unchanged; the displacements ``delta_x_p`` and the resulting
     impulse changes are reported.
     """
 

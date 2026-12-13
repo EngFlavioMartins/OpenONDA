@@ -24,14 +24,14 @@ build(
             'Thrust',
             'Thrust coefficient, C_T',
             [
-                Series('VLM–VPM', 'vlm_forces.csv', 'force_x', scale=0.026549847338377806),
+                Series('VLM-VPM', 'vlm_forces.csv', 'force_x', scale=0.026549847338377806),
             ],
         ),
         Chart(
             'Power',
             'Power coefficient, C_P',
             [
-                Series('VLM–VPM', 'vlm_forces.csv', 'rotational_power', scale=0.0026549847338377805),
+                Series('VLM-VPM', 'vlm_forces.csv', 'rotational_power', scale=0.0026549847338377805),
             ],
         ),
     ],

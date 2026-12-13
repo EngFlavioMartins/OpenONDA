@@ -142,7 +142,7 @@ class MeshData(TypedDict):
 class GeometryData(TypedDict):
     """Cell and face geometry derived from a :class:`MeshData`.
 
-    Lengths are in mesh units, areas in units², volumes in units³.
+    Lengths are in mesh units, areas in units^2, volumes in units^3.
     """
 
     face_centre: FloatArray

@@ -56,7 +56,7 @@ def _per_direction(name: str, value: float | Sequence[float], n: int, *, minimum
 
 @dataclass(frozen=True, slots=True)
 class ElasticMount(RigidMotion):
-    """Linear spring–damper mount of a rigid body, driven by the fluid force on its walls.
+    """Linear spring-damper mount of a rigid body, driven by the fluid force on its walls.
 
     Parameters
     ----------
@@ -65,7 +65,7 @@ class ElasticMount(RigidMotion):
     stiffness : float or sequence of float
         Positive spring stiffness in N/m, one value or one per direction.
     damping : float or sequence of float, default=0
-        Non-negative damping coefficient in N·s/m, one value or one per direction.
+        Non-negative damping coefficient in N*s/m, one value or one per direction.
     directions : sequence of array-like, default=((1, 0, 0), (0, 1, 0))
         Orthogonal unit directions of the translational degrees of freedom; the
         body cannot move in any other direction.
@@ -202,7 +202,7 @@ class ElasticMount(RigidMotion):
         force: np.ndarray,
         acceleration: np.ndarray,
     ) -> np.ndarray:
-        """Body acceleration in m/s² on the trajectory of :meth:`response` at a state."""
+        """Body acceleration in m/s^2 on the trajectory of :meth:`response` at a state."""
         stiffness, damping, added = (
             np.array(value) for value in (self.stiffness, self.damping, self.added_mass)
         )

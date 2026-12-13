@@ -21,7 +21,7 @@ from ...runtime.host_staging import HostStagingBuffers
 from ..induction.base import TaichiField
 from .wall import BodyWall
 
-# Radius assigned to freshly regenerated particles: σ = _REGEN_RADIUS_RATIO * particle_spacing
+# Radius assigned to freshly regenerated particles: sigma = _REGEN_RADIUS_RATIO * particle_spacing
 _REGEN_RADIUS_RATIO = 2.5
 
 
@@ -71,7 +71,7 @@ class DiffusionLattice:
         self.last_gbd_moment_correction = empty_gbd_moment_correction()
         self.last_gbd_wall_transfer = empty_gbd_wall_transfer()
 
-        # Core radius assigned to regenerated particles (σ = ratio·particle_spacing).
+        # Core radius assigned to regenerated particles (sigma = ratio*particle_spacing).
         self.core_radius_ratio: float = _REGEN_RADIUS_RATIO
 
         # Slip-slab z bounds, set only by a bound slip-slab induction.
@@ -94,7 +94,7 @@ class DiffusionLattice:
         self.effective_viscosity_grid: TaichiField = None
         self._grid_shape: tuple[int, ...] | None = None
 
-        # Ping-pong flag: True → _grid_a is the current/source field.
+        # Ping-pong flag: True -> _grid_a is the current/source field.
         self.ping: bool = True
 
         self.wall = BodyWall(self)
@@ -434,11 +434,11 @@ class DiffusionLattice:
     ):
         """GPU 7-point explicit Laplacian diffusion step with Neumann BC.
 
-        Computes dst = src + α·∇²src where α = kinematic_viscosity·dt/particle_spacing².  Boundary nodes use
+        Computes dst = src + alpha*grad ^2src where alpha = kinematic_viscosity*dt/particle_spacing^2.  Boundary nodes use
         index clamping (Neumann / zero-gradient), which is equivalent to the
         ``np.pad(mode='edge')`` used in the CPU path.
 
-        Only the active sub-particle_volume ``[0, nx) × [0, ny) × [0, nz)`` is updated;
+        Only the active sub-particle_volume ``[0, nx) x [0, ny) x [0, nz)`` is updated;
         cells beyond (due to headroom allocation) are left at zero.
         """
         for i, j, k in ti.ndrange(nx, ny, nz):

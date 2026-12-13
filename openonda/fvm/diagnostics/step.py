@@ -73,7 +73,7 @@ class StepDiagnostics:
     sum_absolute_continuity_error : float
         Sum of absolute cell divergences in 1/s.
     net_boundary_volumetric_flux : float
-        Net boundary volumetric flux [m³/s] (near zero for incompressible flow).
+        Net boundary volumetric flux [m^3/s] (near zero for incompressible flow).
     max_courant_number : float
         Maximum Courant number.
     min_velocity / max_velocity : tuple[float, float, float]

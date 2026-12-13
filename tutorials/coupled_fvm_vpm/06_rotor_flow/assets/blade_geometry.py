@@ -5,7 +5,7 @@ the same blade as Table 3 of the Blind Test 1 report, ``assets/references/ntnu_b
 chord and twist at 30 radial stations; the section is the NREL S826 airfoil
 (``assets/references/s826_coordinates.csv``), joined to the root cylinder of
 13.5 mm diameter by a transition that the table places between r = 0.049 and 0.055 m. The twist is measured
-from the rotor plane; the cylinder rows carry the flag value 120°, which this builder does not
+from the rotor plane; the cylinder rows carry the flag value 120 deg, which this builder does not
 use (a circle has no orientation).
 
 Choices the published geometry does not fix, all named here and in the README:
@@ -301,7 +301,7 @@ def blade_triangles(azimuth_degrees=0.0, base_scale=1.0, thickness_scale=1.0, ro
 def check_closed(faces, tolerance=1.0e-12):
     """Check that a triangulation is a closed, consistently oriented, outward surface.
 
-    Returns the enclosed volume (m³) and the smallest triangle area; raises when an edge is not
+    Returns the enclosed volume (m^3) and the smallest triangle area; raises when an edge is not
     shared by exactly two triangles in opposite directions or when a triangle is degenerate.
     """
     points = faces.reshape(-1, 3)

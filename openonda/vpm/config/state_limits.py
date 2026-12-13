@@ -67,7 +67,7 @@ class ParticleStrengthLimit:
     Parameters
     ----------
     maximum : float or None, optional
-        Positive bound on ``max_p |Gamma_p|`` in m³/s. ``None`` disables the
+        Positive bound on ``max_p |Gamma_p|`` in m^3/s. ``None`` disables the
         case-dependent check. Particle strength obeys ``Gamma = omega * V``.
     """
 
@@ -158,7 +158,7 @@ class ParticleStateLimits:
     lagrangian_cfl : LagrangianCFLLimit
         Dimensionless material-deformation bound.
     maximum_particle_strength : ParticleStrengthLimit
-        Optional vortex-strength bound in m³/s.
+        Optional vortex-strength bound in m^3/s.
     divergence : DivergenceLimit
         Optional normalized vorticity-divergence bound.
     misalignment : MisalignmentLimit

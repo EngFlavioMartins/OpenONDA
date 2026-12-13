@@ -292,7 +292,7 @@ class RotatingMotion(_ExactAxisRotation):
     rotation_centre : array-like, shape (3,), default=(0, 0, 0)
         Fixed pivot in m.
     acceleration_time : float, default=0
-        Duration in s of a sin² spin-up from rest; zero starts at full speed.
+        Duration in s of a sin^2 spin-up from rest; zero starts at full speed.
     """
 
     angular_speed: float
@@ -535,7 +535,7 @@ class CompositeMotion(RigidMotion):
 class SmoothRampMotion(_ExactTranslation):
     """Accelerate smoothly from rest to a constant velocity.
 
-    ``V(t) = V_final sin²(pi (t - t0) / (2 T))`` for ``0 <= t - t0 < T`` and
+    ``V(t) = V_final sin^2(pi (t - t0) / (2 T))`` for ``0 <= t - t0 < T`` and
     ``V_final`` afterwards, so velocity and acceleration are continuous at
     both ends of the ramp. This is the body-motion law: a rigid body needs
     continuous velocity and acceleration, and the displacement has a closed
@@ -572,7 +572,7 @@ class SmoothRampMotion(_ExactTranslation):
         )
 
     def get_velocity(self, time: float) -> np.ndarray:
-        """Return the sin² ramp velocity in m/s."""
+        """Return the sin^2 ramp velocity in m/s."""
         elapsed = time - self.start_time
         if elapsed <= 0.0:
             return np.zeros(3)

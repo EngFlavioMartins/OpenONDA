@@ -228,7 +228,7 @@ class CoupledDomain:
         return getattr(self.fvm_solver.mesh_motion, "deformation", None) is not None
 
     def outer_flux_target(self, time: float) -> float:
-        """Net outflow in m³/s that the outer boundary carries at ``time``.
+        """Net outflow in m^3/s that the outer boundary carries at ``time``.
 
         It is the rate of change of the body volume of deforming walls, zero
         otherwise.

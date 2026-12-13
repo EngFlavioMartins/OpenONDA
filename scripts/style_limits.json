@@ -8,8 +8,8 @@
   "commit_hashes": 4,
   "incidents": 54,
   "history_words": 0,
-  "non_ascii_python": 555,
-  "banners": 92,
+  "non_ascii_python": 13,
+  "banners": 84,
   "object_type": 56,
   "broad_excepts": 70,
   "long_comment_blocks": 13

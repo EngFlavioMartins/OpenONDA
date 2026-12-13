@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coupled FVM–VPM flow past a circular cylinder at Re = 150.
+"""Coupled FVM-VPM flow past a circular cylinder at Re = 150.
 
 The flow is planar. The FVM resolves the no-slip wall and the near wake with
 one periodic cell across the span. A single layer of three-dimensional vortex
@@ -45,7 +45,7 @@ OUTFLOW_FRINGE = 15.0  # m, smooth vorticity removal near the downstream boundar
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 1_000_000
 
-# FVM–VPM transfer
+# FVM-VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 BLEND_START = 2  # cells below the transfer surface
 BLEND_END = 6  # cells below the transfer surface

@@ -122,13 +122,13 @@ class FVMSolver(CouplerInterfaceMixin):
         Native connectivity, patch ranges, owner/neighbour indices and counts.
     geo_data : dict[str, numpy.ndarray]
         Cell centres, volumes, face areas, interpolation weights and wall
-        distances in m, m² and m³.
+        distances in m, m^2 and m^3.
     velocity : numpy.ndarray
         Cell-centred velocity in m/s, including boundary ghosts.
     kinematic_pressure : numpy.ndarray
-        ``p/rho`` in m²/s², including boundary ghosts.
+        ``p/rho`` in m^2/s^2, including boundary ghosts.
     volumetric_face_flux : numpy.ndarray
-        ``phi = U_f · S_f`` in m³/s, positive from owner to neighbour.
+        ``phi = U_f * S_f`` in m^3/s, positive from owner to neighbour.
     time, time_step_size : float
         Accepted physical time and selected time-step size in s.
     step : int
@@ -576,7 +576,7 @@ class FVMSolver(CouplerInterfaceMixin):
 
         Loads or creates the initial fields, enforces boundary constraints
         on the velocity ghost layer, and computes the initial volumetric face
-        flux ``volumetric_face_flux = velocity·Sf`` from the velocity field.
+        flux ``volumetric_face_flux = velocity*Sf`` from the velocity field.
         """
         n_cells = self.mesh_data["n_cells"]
         n_total = self.mesh_data["n_faces"] - self.mesh_data["n_interior_faces"] + n_cells
@@ -739,7 +739,7 @@ class FVMSolver(CouplerInterfaceMixin):
             partitioned mode this is the rank-local owned-plus-halo field;
             owned values are exchanged so every halo is made consistent.
         kinematic_pressure : numpy.ndarray or None
-            Finite interior ``p/rho`` field, shape ``(n_cells,)``, in m²/s².
+            Finite interior ``p/rho`` field, shape ``(n_cells,)``, in m^2/s^2.
             ``None`` keeps the current pressure.
 
         Raises
@@ -818,7 +818,7 @@ class FVMSolver(CouplerInterfaceMixin):
         -------
         float or numpy.ndarray
             Molecular kinematic viscosity, or ``nu + nu_t`` per cell when a
-            turbulence model is active, in m²/s. Partitioned results include
+            turbulence model is active, in m^2/s. Partitioned results include
             the local halo layout.
 
         Raises

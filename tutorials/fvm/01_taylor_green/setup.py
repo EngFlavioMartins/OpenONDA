@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Periodic Taylor–Green vortex with analytic viscous decay (FVM, PIMPLE).
+"""Periodic Taylor-Green vortex with analytic viscous decay (FVM, PIMPLE).
 
 The velocity decays as exp(-2 nu t), so the energy and velocity errors are measured exactly.
 

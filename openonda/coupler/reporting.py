@@ -249,7 +249,7 @@ def domain_diagnostics(domain, transfer_result=None) -> dict:
     dict[str, object]
         Boundary-data, transfer and transfer-surface records. Vector
         quantities are split into scalar components for JSONL serialization;
-        strengths use m³/s, velocities m/s, and normalized errors are
+        strengths use m^3/s, velocities m/s, and normalized errors are
         dimensionless.
     """
     result = transfer_result if transfer_result is not None else domain._last_transfer_result

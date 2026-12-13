@@ -20,19 +20,19 @@ class FourierIntegrals:
     Attributes
     ----------
     total_kinetic_energy, previous_order_total_kinetic_energy : float
-        ``0.5 * integral(|u|² dV)`` and the value from the penultimate core
+        ``0.5 * integral(|u|^2 dV)`` and the value from the penultimate core
         expansion order.  These are mass-normalized kinetic integrals with
-        units m⁵/s²; multiply by density for physical kinetic energy.
+        units m^5/s^2; multiply by density for physical kinetic energy.
     total_enstrophy, test_filtered_enstrophy,
     previous_order_total_enstrophy : float
-        Vorticity-square integrals in m³/s², with the test-filtered value using
+        Vorticity-square integrals in m^3/s^2, with the test-filtered value using
         a filter width of ``2*h``.
     total_helicity, previous_order_total_helicity : float
-        ``integral(u dot omega dV)`` in m⁴/s².
+        ``integral(u dot omega dV)`` in m^4/s^2.
     radius_expansion_order : int
         Number of terms used for variable-core Gaussian reconstruction.
     viscous_kinetic_energy_rate : float or None
-        Viscous rate associated with the energy integral, in m⁵/s³, or None
+        Viscous rate associated with the energy integral, in m^5/s^3, or None
         when viscosity was not supplied.
     energy_measurement : str
         ``"periodic_fourier_energy"`` or ``"unbounded_energy"``; the label is
@@ -215,7 +215,7 @@ def _free_space_energy_and_power(
     """Linear correlations with the unbounded Gaussian transverse Green tensor.
 
     Zero padding prevents wraparound of particle pairs. Unlike division by
-    discrete k², this includes the far-field energy of a cloud with nonzero
+    discrete k^2, this includes the far-field energy of a cloud with nonzero
     net strength and is independent of the FFT box size.
     """
     shape = tuple(fft.next_fast_len(2 * n - 1) for n in compact.shape[:3])
@@ -297,11 +297,11 @@ def gaussian_fourier_integrals(
     Parameters
     ----------
     position, vortex_strength : ndarray, shape (N, 3)
-        Particle centres in metres and vector strengths ``Gamma`` in m³/s.
+        Particle centres in metres and vector strengths ``Gamma`` in m^3/s.
     core_radius, particle_volume : ndarray, shape (N,)
-        Particle core radii in metres and quadrature volumes in m³.
+        Particle core radii in metres and quadrature volumes in m^3.
     effective_viscosity : ndarray, shape (N,), optional
-        Per-particle viscosity in m²/s.  Its absence omits the viscous-rate
+        Per-particle viscosity in m^2/s.  Its absence omits the viscous-rate
         diagnostic.
     spacing : float, optional
         Fourier/M4 grid spacing ``h`` in metres.  If omitted, the median

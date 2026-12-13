@@ -81,7 +81,7 @@ class VPMSolver:
     The solver holds the mutable particle fields, accepted clock, induction
     backend, Runge--Kutta workspace, viscous/turbulence models, optional VLM
     coupling, diagnostics, samplers, and restart I/O. A particle's
-    ``vortex_strength`` is ``Gamma = omega * V`` in m³/s; it is distinct from
+    ``vortex_strength`` is ``Gamma = omega * V`` in m^3/s; it is distinct from
     vorticity ``omega`` in 1/s and from core radius ``sigma`` in m.
 
     Parameters
@@ -260,7 +260,7 @@ class VPMSolver:
                 )
 
         # DVH's compact heat support is a resolved transfer only when
-        # beta*R_d²/(4*nu) has elapsed.  Accumulate smaller accepted steps and
+        # beta*R_d^2/(4*nu) has elapsed.  Accumulate smaller accepted steps and
         # apply the full physical interval once the lattice can represent it;
         # direct diffusion calls validate the same conditions.
         self._n_steps_per_dvh_diffusion: int = 1
@@ -1124,7 +1124,7 @@ class VPMSolver:
 
     @property
     def particle_vortex_strength(self) -> np.ndarray:
-        """Return particle vortex strengths ``Gamma = omega * V``, shape ``(N, 3)`` in m³/s."""
+        """Return particle vortex strengths ``Gamma = omega * V``, shape ``(N, 3)`` in m^3/s."""
         return self.particles.vortex_strength_cpu()
 
     # Flow diagnostics
@@ -1200,27 +1200,27 @@ class VPMSolver:
 
     @property
     def total_kinetic_energy(self) -> float:
-        """Return total kinetic energy per unit density in m⁵/s²."""
+        """Return total kinetic energy per unit density in m^5/s^2."""
         return self._flow_integrals.get("total_kinetic_energy", 0.0)
 
     @property
     def total_helicity(self) -> float:
-        """Return ``integral(u · omega) dV`` per unit density, in m⁴/s²."""
+        """Return ``integral(u * omega) dV`` per unit density, in m^4/s^2."""
         return self._flow_integrals.get("total_helicity", 0.0)
 
     @property
     def total_enstrophy(self) -> float:
-        """Return ``integral(|omega|²) dV``, in m³/s² (no one-half factor)."""
+        """Return ``integral(|omega|^2) dV``, in m^3/s^2 (no one-half factor)."""
         return self._flow_integrals.get("total_enstrophy", 0.0)
 
     @property
     def viscous_kinetic_energy_rate(self) -> float:
-        """Return the modeled viscous rate of energy per density, in m⁵/s³."""
+        """Return the modeled viscous rate of energy per density, in m^5/s^3."""
         return self._flow_integrals.get("viscous_kinetic_energy_rate", 0.0)
 
     @property
     def kinetic_energy_rate(self) -> float:
-        """Return the signed energy-per-density rate, in m⁵/s³.
+        """Return the signed energy-per-density rate, in m^5/s^3.
 
         Usually this is a backward difference. Transitions without compatible
         energy history use a viscous estimate; see ``kinetic_energy_rate_source``.
@@ -1229,17 +1229,17 @@ class VPMSolver:
 
     @property
     def net_vortex_strength(self) -> np.ndarray:
-        """Return the total vortex strength, shape ``(3,)`` in m³/s."""
+        """Return the total vortex strength, shape ``(3,)`` in m^3/s."""
         return self._flow_integrals.get("net_vortex_strength", np.array([0.0, 0.0, 0.0]))
 
     @property
     def vortex_strength_magnitude_sum(self) -> float:
-        """Return the sum of particle-strength vector magnitudes in m³/s."""
+        """Return the sum of particle-strength vector magnitudes in m^3/s."""
         return self._flow_integrals.get("vortex_strength_magnitude_sum", 0.0)
 
     @property
     def total_linear_impulse(self) -> np.ndarray:
-        """Return ``0.5 * sum(x × Gamma)``, shape ``(3,)`` in m⁴/s."""
+        """Return ``0.5 * sum(x x Gamma)``, shape ``(3,)`` in m^4/s."""
         # This linear moment needs neither a quadratic field integral nor an
         # energy-history derivative (which may be undefined at a grid switch).
         return 0.5 * np.cross(
@@ -1294,14 +1294,14 @@ class VPMSolver:
         Parameters
         ----------
         position, velocity, vortex_strength : numpy.ndarray
-            Arrays with shape ``(N, 3)`` in m, m/s, and m³/s.
+            Arrays with shape ``(N, 3)`` in m, m/s, and m^3/s.
         core_radius, particle_volume : numpy.ndarray
-            Arrays with shape ``(N,)`` in m and m³.
+            Arrays with shape ``(N,)`` in m and m^3.
         kinematic_viscosity : numpy.ndarray or None, default=None
-            Molecular viscosity with shape ``(N,)`` in m²/s. If omitted, a
+            Molecular viscosity with shape ``(N,)`` in m^2/s. If omitted, a
             configured scalar viscosity is broadcast to the batch.
         eddy_viscosity : numpy.ndarray or None, default=None
-            Optional turbulent viscosity, shape ``(N,)``, in m²/s.
+            Optional turbulent viscosity, shape ``(N,)``, in m^2/s.
         group_id, zone_id : numpy.ndarray or None, default=None
             Optional integer labels, shape ``(N,)``.
         velocity_gradient : numpy.ndarray or None, default=None
@@ -1367,11 +1367,11 @@ class VPMSolver:
         Parameters
         ----------
         position, velocity, vortex_strength : numpy.ndarray
-            Replacement arrays with shape ``(N, 3)`` in m, m/s, and m³/s.
+            Replacement arrays with shape ``(N, 3)`` in m, m/s, and m^3/s.
         core_radius, particle_volume : numpy.ndarray
-            Replacement arrays with shape ``(N,)`` in m and m³.
+            Replacement arrays with shape ``(N,)`` in m and m^3.
         kinematic_viscosity, eddy_viscosity : numpy.ndarray or None
-            Viscosity fields with shape ``(N,)`` in m²/s; molecular viscosity
+            Viscosity fields with shape ``(N,)`` in m^2/s; molecular viscosity
             may be broadcast from the configured scalar.
         group_id, zone_id : numpy.ndarray or None
             Integer labels with shape ``(N,)``.
@@ -1516,7 +1516,7 @@ class VPMSolver:
         ----------
         **properties : object
             Named active fields such as ``position`` ``(N, 3)`` m,
-            ``vortex_strength`` ``(N, 3)`` m³/s, scalar fields ``(N,)``, or
+            ``vortex_strength`` ``(N, 3)`` m^3/s, scalar fields ``(N,)``, or
             tensors ``(N, 3, 3)`` in 1/s. Unknown names are rejected.
 
         Raises

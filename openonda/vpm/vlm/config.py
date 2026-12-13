@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 class ForceConfig:
     """Select aerodynamic load evaluation for an attached vortex-lattice model.
 
-    Loads are the Kutta–Joukowski forces on the bound legs, optionally with the
+    Loads are the Kutta-Joukowski forces on the bound legs, optionally with the
     unsteady pressure term.
 
     Parameters
@@ -139,9 +139,9 @@ class VLMConfig:
     mesh : VLMMeshConfig
         Shared panel-distribution settings.
     kinematic_viscosity : float, default=1
-        Non-negative viscosity in m²/s assigned to shed wake particles.
+        Non-negative viscosity in m^2/s assigned to shed wake particles.
     density : float, default=1
-        Positive fluid density in kg/m³ used to dimensionalize forces.
+        Positive fluid density in kg/m^3 used to dimensionalize forces.
     wake_core_overlap : float, default=2.5
         Core radius divided by the larger local span spacing and convected
         row length, for both trailing and transverse wake elements.

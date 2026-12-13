@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coupled FVM–VPM flow past two cylinders in tandem at Re = 500, in three dimensions.
+"""Coupled FVM-VPM flow past two cylinders in tandem at Re = 500, in three dimensions.
 
 Two cylinders of diameter D have their centres 5 D apart along the stream, the spacing and
 Reynolds number of the three-dimensional simulations of Papaioannou et al. (2006), J. Fluid
@@ -96,7 +96,7 @@ CORE_RADIUS_RATIO = 1.05
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
 
-# FVM–VPM transfer of each cylinder: the baseline of case 01
+# FVM-VPM transfer of each cylinder: the baseline of case 01
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 BLEND_START = 2  # cells below the transfer surface
 BLEND_END = 6  # cells below the transfer surface

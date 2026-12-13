@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coupled LES FVM–VPM flow past a cube at Re = 1000.
+"""Coupled LES FVM-VPM flow past a cube at Re = 1000.
 
 The FVM resolves the no-slip cube and its near wake on a body-fitted Cartesian
 mesh; vortex particles carry the outer wake. The FVM uses the equilibrium
@@ -47,7 +47,7 @@ VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles (cylinder study: 1
 CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_000_000
 
-# FVM–VPM transfer and run duration
+# FVM-VPM transfer and run duration
 FVM_SUBSTEPS = 5  # FVM steps per particle step at the maximum interval
 END_TIME = 98.0  # s, 68 convective times of statistics after the transient of 30
 

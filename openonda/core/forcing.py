@@ -15,7 +15,7 @@ class VelocityRamp:
     Velocities use m/s and transition endpoints use seconds. The quintic
     transition has zero first and second derivatives at both endpoints. It
     serves boundary velocity, where the acceleration should also leave and
-    reach its end values smoothly. Body motion uses the sin² ramp of
+    reach its end values smoothly. Body motion uses the sin^2 ramp of
     :class:`~openonda.core.kinematics.SmoothRampMotion`, which keeps velocity
     and acceleration continuous and has a closed-form displacement.
     """

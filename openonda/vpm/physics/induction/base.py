@@ -58,7 +58,7 @@ class StageState:
     position : object
         Taichi vector field with logical shape ``(count, 3)`` in metres.
     vortex_strength : object
-        Taichi vector field with logical shape ``(count, 3)`` in m³/s. This
+        Taichi vector field with logical shape ``(count, 3)`` in m^3/s. This
         is the particle-strength vector ``Gamma = omega * V``.
     core_radius : object
         Taichi scalar field with logical shape ``(count,)`` in metres.
@@ -105,7 +105,7 @@ class StageRates:
     velocity : object
         Output field with logical shape ``(count, 3)`` in m/s.
     vortex_strength_rate : object
-        Output field with logical shape ``(count, 3)`` in m³/s². It is the
+        Output field with logical shape ``(count, 3)`` in m^3/s^2. It is the
         selected stretching formulation's rate for particle strength.
     velocity_gradient : object or None, default=None
         Optional output tensor field with logical shape ``(count, 3, 3)`` in
@@ -183,14 +183,14 @@ class InductionMethod(Protocol):
         position, vortex_strength, core_radius : object
             Caller-owned Taichi fields containing the stage sources with
             logical shapes ``(count, 3)``, ``(count, 3)``, and ``(count,)``;
-            units are m, m³/s, and m.
+            units are m, m^3/s, and m.
         count : int
             Active source count. Capacity entries after this prefix are
             ignored and must not affect the result.
         velocity_out : object
             ``(count, 3)`` output field in m/s.
         vortex_strength_rate_out : object
-            ``(count, 3)`` output field in m³/s².
+            ``(count, 3)`` output field in m^3/s^2.
         velocity_gradient_out : object or None, default=None
             Optional ``(count, 3, 3)`` output in 1/s. Backends that do not
             support gradients must reject a non-``None`` request during case
@@ -236,7 +236,7 @@ class InductionMethod(Protocol):
             Target coordinates with logical shape ``(target_count, 3)`` in m.
         source_position, source_vortex_strength, source_core_radius : object
             Source fields with logical shapes ``(source_count, 3)``,
-            ``(source_count, 3)``, and ``(source_count,)`` in m, m³/s, and m.
+            ``(source_count, 3)``, and ``(source_count,)`` in m, m^3/s, and m.
         target_velocity : object or None
             Optional ``(target_count, 3)`` output in m/s.
         target_velocity_gradient : object or None

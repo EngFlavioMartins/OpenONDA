@@ -201,7 +201,7 @@ class GaussianParticleGridOperator:
         vortex_strength_weight : ndarray, shape (N,)
             Non-negative scalar weights used to choose the reconstruction
             width; in the stabilization path these are typically
-            ``|Gamma|`` with units m³/s.
+            ``|Gamma|`` with units m^3/s.
         spacing : float
             Uniform Cartesian grid spacing in metres.
         slip_slab : tuple of float, optional

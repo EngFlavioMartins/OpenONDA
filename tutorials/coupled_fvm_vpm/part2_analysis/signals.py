@@ -200,7 +200,7 @@ def phase_average(time, signal, window: Window, bins: int = PHASE_BINS) -> dict[
 
 
 def work_per_cycle(time, force, velocity, window: Window) -> np.ndarray:
-    """Work in J of ``force`` on a body moving with ``velocity`` over each cycle, ∫ F·V dt.
+    """Work in J of ``force`` on a body moving with ``velocity`` over each cycle, int F*V dt.
 
     ``force`` and ``velocity`` have shape ``(n,)`` or ``(n, k)``; components are summed.
     """

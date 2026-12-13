@@ -164,7 +164,7 @@ def boundary_flux_tolerance(particle_spacing: float, fvm_domain_bounds: np.ndarr
     """Return a bounded, second-order tolerance for discrete boundary flux.
 
     The face-centre boundary data form a second-order surface quadrature, so the
-    normalized net flux through the outer FVM boundary scales as ``(h/L_FVM)²``.
+    normalized net flux through the outer FVM boundary scales as ``(h/L_FVM)^2``.
     Its leading coefficient depends on the boundary velocity field; a factor of
     two allows that coefficient to exceed one while the one-percent ceiling
     still stops the run when the particle field has a substantial net flux.
@@ -192,7 +192,7 @@ def tangential_velocity_normal_gradient(
     r"""Return the normal gradient of the tangential velocity, ``g_t = P_t G n``, on each face.
 
     The VPM velocity gradient uses ``G[i,j] = d(u_i)/d(x_j)``, hence ``du/dn = G n``,
-    and ``P_t = J - n nᵀ`` removes its normal component.
+    and ``P_t = J - n n^T`` removes its normal component.
     """
     normal = np.asarray(face_normal, dtype=np.float64).reshape(-1, 3)
     jacobian = np.asarray(target_velocity_gradient, dtype=np.float64)
@@ -226,10 +226,10 @@ def evaluate_vpm_velocity(
 
     Only a net volume flux within the tolerance of :func:`boundary_flux_tolerance`
     is corrected, by a uniform normal velocity. Face coordinates are in metres,
-    velocities in m/s, normals are unit vectors and areas are in m². The returned
+    velocities in m/s, normals are unit vectors and areas are in m^2. The returned
     face velocity has shape ``(N, 3)``. ``bounds_face_centre`` locates the faces
     on ``fvm_domain_bounds`` in their body coordinates; it defaults to
-    ``face_centre``. ``target_flux``, in m³/s, is the net outflow the boundary
+    ``face_centre``. ``target_flux``, in m^3/s, is the net outflow the boundary
     must carry, the rate of change of the volume of deforming bodies; the
     particles see no such source, so only their own net flux is tested;
     ``source_velocity``, shape ``(N, 3)``, adds the source flow that carries it,

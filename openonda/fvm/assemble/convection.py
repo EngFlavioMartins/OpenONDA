@@ -38,11 +38,11 @@ def assemble_convection_term_upwind(
     """
     Assemble convection term using upwind scheme.
 
-    Upwind: φ_f = φ_upwind (first-order, stable)
+    Upwind: phi_f = phi_upwind (first-order, stable)
 
     Args:
         scalar_field: Field values (n_cells + n_boundary,)
-        advective_face_flux: Volumetric face flux [m³/s], shape (n_faces,)
+        advective_face_flux: Volumetric face flux [m^3/s], shape (n_faces,)
         mesh_data: Mesh connectivity
 
     Returns:
@@ -83,11 +83,11 @@ def assemble_convection_term_central(
     """
     Assemble convection term using central differencing.
 
-    Central: φ_f = w*φ_neighbour + (1-w)*φ_owner (second-order)
+    Central: phi_f = w*phi_neighbour + (1-w)*phi_owner (second-order)
 
     Args:
         scalar_field: Field values
-        advective_face_flux: Volumetric face flux [m³/s]
+        advective_face_flux: Volumetric face flux [m^3/s]
         mesh_data: Mesh connectivity
         geo_data: Geometric data (for weights)
 
@@ -125,10 +125,10 @@ def _tvd_face_psi(
     cf_vector: np.ndarray,
     limiter: str,
 ) -> np.ndarray:
-    """Per-face standard TVD limiter ψ ∈ [0, 2].
+    """Per-face standard TVD limiter psi in [0, 2].
 
-    r = 2 (d · ∇φ_upwind) / (φ_N − φ_P) − 1,  d = c_N − c_C (owner→neighbour).
-    Extrema (φ_N ≈ φ_P) are handled by saturating r so the limiter → upwind.
+    r = 2 (d * grad phi_upwind) / (phi_N - phi_P) - 1,  d = c_N - c_C (owner->neighbour).
+    Extrema (phi_N ~ phi_P) are handled by saturating r so the limiter -> upwind.
     """
     if scalar_field_gradient is None:
         raise ValueError(
@@ -148,8 +148,8 @@ def _tvd_face_psi(
     r = np.full_like(gradf, -1.0, dtype=np.float64)
     np.divide(2.0 * grad_cf, gradf, out=r, where=~small)
     r[~small] -= 1.0
-    # At an extremum (gradf→0) force upwind (r large negative → ψ=0) unless the
-    # upwind gradient agrees in sign (smooth plateau → keep some blend).
+    # At an extremum (gradf->0) force upwind (r large negative -> psi=0) unless the
+    # upwind gradient agrees in sign (smooth plateau -> keep some blend).
     r = np.where(small, np.where(np.sign(grad_cf) == np.sign(gradf), 1000.0, -1.0), r)
     return apply_limiter(limiter, r)
 
@@ -167,8 +167,8 @@ def assemble_convection_term_limited(
     """High-resolution TVD convection in deferred-correction form.
 
     Implicit part = upwind (bounded, diagonally dominant); explicit correction =
-    ``ψ · advective_face_flux · (φ_linear − φ_upwind)`` where ψ comes from the TVD limiter.
-    ψ = 1 ⇒ pure central, ψ = 0 ⇒ upwind.
+    ``psi * advective_face_flux * (phi_linear - phi_upwind)`` where psi comes from the TVD limiter.
+    psi = 1 => pure central, psi = 0 => upwind.
     """
     n_interior_faces = mesh_data["n_interior_faces"]
     owners = mesh_data["owners"][:n_interior_faces]
@@ -191,7 +191,7 @@ def assemble_convection_term_limited(
     flux_cf = np.maximum(interior_advective_face_flux, 0.0)
     flux_ff = np.minimum(interior_advective_face_flux, 0.0)
 
-    # Deferred high-resolution correction: ψ·advective_face_flux·(φ_linear − φ_upwind).
+    # Deferred high-resolution correction: psi*advective_face_flux*(phi_linear - phi_upwind).
     scalar_field_upwind = np.where(
         interior_advective_face_flux >= 0.0, scalar_field[owners], scalar_field[neighbours]
     )
@@ -228,7 +228,7 @@ def assemble_convection_term_boundary(
 
     Args:
         scalar_field: Field values including boundary elements
-        advective_face_flux: Volumetric face flux [m³/s]
+        advective_face_flux: Volumetric face flux [m^3/s]
         boundary_patch: Boundary patch info
         mesh_data: Mesh connectivity
         component: Velocity component index for a directional mixed boundary.
@@ -417,16 +417,16 @@ def assemble_convection_term_gradient_upwind(
 ) -> dict[str, object]:
     """Linear-upwind/LUST interpolation in deferred-correction form.
 
-    The face target is ``linear_blend * φ_linear + (1 - linear_blend) *
-    φ_linearUpwind`` with ``φ_linearUpwind = φ_up + (∇φ)_up · (x_f - x_up)``
-    — a second-order upwind-biased value; ``linear_blend = 0.75`` gives the
+    The face target is ``linear_blend * phi_linear + (1 - linear_blend) *
+    phi_linearUpwind`` with ``phi_linearUpwind = phi_up + (grad phi)_up * (x_f - x_up)``
+    - a second-order upwind-biased value; ``linear_blend = 0.75`` gives the
     standard LUST blend.
 
     The implicit part stays first-order upwind (bounded, diagonally
     dominant); the explicit correction carries the difference to the target.
-    Blending toward first-order upwind instead (a constant ψ on the
-    central-vs-upwind correction) adds ``(1-blend)·|velocity|h/2`` of numerical
-    viscosity, which in a bluff-body wake is several times the physical ν
+    Blending toward first-order upwind instead (a constant psi on the
+    central-vs-upwind correction) adds ``(1-blend)*|velocity|h/2`` of numerical
+    viscosity, which in a bluff-body wake is several times the physical nu
     and suppresses vortex shedding entirely.
     """
     if scalar_field_gradient is None:
@@ -546,7 +546,7 @@ def assemble_convection_term_interior_vector(
 
     Args:
         field: Vector field ``(n, n_components)``
-        advective_face_flux: Volumetric face flux [m³/s], ``(n_faces,)``
+        advective_face_flux: Volumetric face flux [m^3/s], ``(n_faces,)``
         mesh_data: Mesh connectivity
         geo_data: Geometric data
         gradient: Field gradient ``(n, 3, n_components)``, used by the
@@ -604,7 +604,7 @@ def assemble_convection_term(
 
     Args:
         scalar_field: Field values
-        advective_face_flux: Volumetric face flux [m³/s]
+        advective_face_flux: Volumetric face flux [m^3/s]
         mesh_data: Mesh connectivity
         geo_data: Geometric data
         boundaries: Boundary patch list
@@ -659,7 +659,7 @@ def assemble_convection_term(
         )
     elif s == "lust":
         # LUST: 0.75 linear + 0.25 linearUpwind.
-        # (second-order, gradient-corrected — NOT first-order upwind).
+        # (second-order, gradient-corrected - NOT first-order upwind).
         interior_fluxes = assemble_convection_term_gradient_upwind(
             scalar_field,
             advective_face_flux,
@@ -741,7 +741,7 @@ def assemble_convection_term(
 def compute_volumetric_face_flux(
     velocity: np.ndarray, mesh_data: dict[str, object], geo_data: dict[str, object]
 ) -> np.ndarray:
-    """Compute volumetric face flux through faces: ``volumetric_face_flux = velocity · Sf``.
+    """Compute volumetric face flux through faces: ``volumetric_face_flux = velocity * Sf``.
 
     Density is absent; callers that need mass flux must multiply
     ``volumetric_face_flux`` by face-interpolated density.
@@ -753,7 +753,7 @@ def compute_volumetric_face_flux(
         geo_data: Geometric data
 
     Returns:
-        numpy.ndarray: Volumetric face flux [m³/s], shape ``(n_faces,)``;
+        numpy.ndarray: Volumetric face flux [m^3/s], shape ``(n_faces,)``;
         positive from owner to neighbour on interior faces.
     """
 

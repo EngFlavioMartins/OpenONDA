@@ -86,15 +86,15 @@ class VLMLattice:
         # [0] = left trailing direction, [1] = right trailing direction
         self.trailing_direction = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 2))
 
-        # Solution: circulation strength Γ (N,) - matching VPM convention
+        # Solution: circulation strength Gamma (N,) - matching VPM convention
         # This is the horseshoe increment, not the cumulative potential jump.
         self.circulation = ti.field(dtype=dtype, shape=(max_n_panels,))
 
-        # Previous circulation strength Γ_old (N,) - for wake shedding (dcirculation/dt)
+        # Previous circulation strength Gamma_old (N,) - for wake shedding (dcirculation/dt)
         self.circulation_old = ti.field(dtype=dtype, shape=(max_n_panels,))
 
         # Cumulative circulation at each panel (sum of all upstream panels)
-        # For TE panels: Γ_cumulative = Σ γ_i along chordwise direction
+        # For TE panels: Gamma_cumulative = Sigma gamma_i along chordwise direction
         # This is what should be used for trailing vortex shedding
         self.cumulative_circulation = ti.field(dtype=dtype, shape=(max_n_panels,))
 
@@ -172,13 +172,13 @@ class VLMLattice:
         self.is_trailing_edge = ti.field(dtype=ti.i32, shape=(max_n_panels,))
 
         # 1 if panel is at Leading Edge (no upstream neighbor), 0 otherwise
-        # Static topology — set once after mesh generation via mark_le_panels()
+        # Static topology - set once after mesh generation via mark_le_panels()
         self.is_leading_edge = ti.field(dtype=ti.i32, shape=(max_n_panels,))
 
         # WAKE PARTICLE BUFFER (for direct Taichi-to-VPM transfer)
         # Pre-allocated buffer for wake particles shed per time step.
         # Avoids numpy intermediate for GPU-to-GPU transfer.
-        # Factor 3×: longitudinal (left+right) + transverse per TE panel,
+        # Factor 3x: longitudinal (left+right) + transverse per TE panel,
         # plus headroom for LEV particles when enabled.
         max_n_wake_particles_per_step = 3 * self.max_n_panels
         # Particle properties (for wake shedding)
@@ -231,7 +231,7 @@ class VLMLattice:
         return self.collocation_point.to_numpy()[: self.n_panels]
 
     def get_circulation(self) -> np.ndarray:
-        """Return active per-panel circulation, shape ``(N,)`` in m²/s."""
+        """Return active per-panel circulation, shape ``(N,)`` in m^2/s."""
         return self.circulation.to_numpy()[: self.n_panels]
 
     def get_velocity(self) -> np.ndarray:

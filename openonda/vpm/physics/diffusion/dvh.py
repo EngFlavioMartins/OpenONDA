@@ -71,9 +71,9 @@ def _dvh_scatter_numba(
     """DVH heat-kernel scatter (Durante et al. 2024, Eqs. 17-19), JIT-compiled.
 
     For each particle ``p`` at ``pos[p]`` with vortex strength ``vortex_strength[p]`` and
-    Gaussian width ``widths[p]`` (= 4·nu_eff·Δt), spread its vortex strength to the
+    Gaussian width ``widths[p]`` (= 4*nu_eff*dt), spread its vortex strength to the
     grid nodes within the diffusive radius R_d using the exact heat-kernel
-    weight ``exp(-r²/width_p)``.  Shepard normalisation (the per-particle
+    weight ``exp(-r^2/width_p)``.  Shepard normalisation (the per-particle
     ``/w_sum``) conserves each particle's total vortex strength exactly; the node
     contributions accumulate in ``grid_out`` (shape ``(nx, ny, nz, 3)``, f64).
 
@@ -110,7 +110,7 @@ def _dvh_scatter_numba(
         if i_lo > i_hi or j_lo > j_hi or k_lo > k_hi:
             continue
 
-        # Pass 1 — Shepard denominator over support nodes within R_d.
+        # Pass 1 - Shepard denominator over support nodes within R_d.
         w_sum = 0.0
         for ii in range(i_lo, i_hi + 1):
             dx = (gmin[0] + ii * particle_spacing) - px
@@ -127,7 +127,7 @@ def _dvh_scatter_numba(
         if w_sum < 1e-300:
             continue
 
-        # Pass 2 — deposit Shepard-normalised vortex strength (exact Γ per particle).
+        # Pass 2 - deposit Shepard-normalised vortex strength (exact Gamma per particle).
         cx = vortex_strength[p, 0] / w_sum
         cy = vortex_strength[p, 1] / w_sum
         cz = vortex_strength[p, 2] / w_sum
@@ -162,31 +162,31 @@ def dvh_scatter_vortex_strength(
 ) -> None:
     """DVH heat-kernel scatter (Durante et al. 2024, Section 2.3, Eqs. 17-19).
 
-    For each particle j at y_j with vortex strength α_j, spread its vortex strength
+    For each particle j at y_j with vortex strength alpha_j, spread its vortex strength
     to grid nodes x_i within the diffusive radius R_d = rd_ratio * particle_spacing using
     the exact Green's function of the heat equation:
 
-        w_ij = exp(-|x_i - y_j|² / (4 kinematic_viscosity Δt))
+        w_ij = exp(-|x_i - y_j|^2 / (4 kinematic_viscosity dt))
 
-    Shepard normalization (Eq. 18) enforces exact per-particle Γ conservation:
+    Shepard normalization (Eq. 18) enforces exact per-particle Gamma conservation:
 
-        α'_ij = α_j · w_ij / Σ_{i∈P_j} w_ij
+        alpha'_ij = alpha_j * w_ij / Sigma_{i in P_j} w_ij
 
     The vortex strength at each node is the sum over all contributing particles
     (Eq. 19):
 
-        α_i = Σ_{j∈B_i} α'_ij
+        alpha_i = Sigma_{j in B_i} alpha'_ij
 
     Parameters
     ----------
     pos_np : (N, 3) float array   Particle position.
-    vortex_strength : (N, 3) float array  Particle vortex strength [m³/s].
+    vortex_strength : (N, 3) float array  Particle vortex strength [m^3/s].
     grid_min_np : (3,) float      Grid origin (minimum corner position).
     particle_spacing : float                     Grid spacing [m].
-    viscosity_per_particle : (N,) float64 array  Uniform effective viscosity [m²/s], as
+    viscosity_per_particle : (N,) float64 array  Uniform effective viscosity [m^2/s], as
                                   returned by :func:`uniform_dvh_viscosity`.
     time_step_size : float                    Matched physical diffusion interval [s].
-    nx, ny, nz : int              Active grid extents.
+    nx, ny, nz : int Active grid extents.
     rd_ratio : float              R_d / particle_spacing compact-support radius ratio.
                                   Default 4.0 (optimal, Durante 2024 Sec. 4.2).
     """
@@ -227,7 +227,7 @@ def dvh_scatter_vortex_strength(
     # Keep the configured support radius as a floor, but enlarge it when
     # the requested physical interval would otherwise truncate the heat
     # kernel.  R_d is a support and cost choice, not the variance; the
-    # factor 3.6 keeps the truncated tail near beta ≈ 0.077.
+    # factor 3.6 keeps the truncated tail near beta ~ 0.077.
     base_radius = float(rd_ratio * particle_spacing)
     max_heat_radius = 3.6 * float(np.sqrt(np.max(widths))) if N else 0.0
     R_d = max(base_radius, max_heat_radius)
@@ -289,12 +289,12 @@ def dvh_diffusion(
     ---------
     1. DVH scatter: each particle's vortex strength is spread to grid nodes
        within R_d = rd_ratio * particle_spacing using the exact heat-kernel Gaussian.
-       Shepard normalization ensures exact per-particle Γ conservation.
-    2. Weak-strength removal: discard nodes whose |Γ| is below the threshold.
+       Shepard normalization ensures exact per-particle Gamma conservation.
+    2. Weak-strength removal: discard nodes whose |Gamma| is below the threshold.
     3. Spawn new particles at surviving grid nodes.
 
-    No finite-difference solve is involved — diffusion is encoded directly
-    in the Gaussian scatter weights. The finite-lattice scatter, support
+    No finite-difference solve is involved - diffusion is encoded directly
+ in the Gaussian scatter weights. The finite-lattice scatter, support
     truncation, and optional weak-strength removal are a remap approximation, not an
     exact continuum heat solve. The remap requires a
     uniform effective viscosity and an accepted interval resolved by the

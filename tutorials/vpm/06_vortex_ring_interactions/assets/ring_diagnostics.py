@@ -78,7 +78,7 @@ def sample_group(position, vortex_strength):
         else np.nan
     )
 
-    # Linear impulse I = 1/2 sum(x × Gamma) and its equivalent ring radius
+    # Linear impulse I = 1/2 sum(x x Gamma) and its equivalent ring radius
     impulse = 0.5 * np.sum(np.cross(position, vortex_strength), axis=0)
     impulse_norm = float(np.linalg.norm(impulse))
     return (

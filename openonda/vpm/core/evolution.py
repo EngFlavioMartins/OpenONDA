@@ -449,7 +449,7 @@ class EvolutionStepper:
         self, vc: ViscousConfig, time_step_size: float
     ) -> dict[str, np.ndarray] | None:
         """Run DVH or GBD grid-based diffusion; return new particle dict."""
-        # Fall back to particle viscosity when the scheme has no scalar ν.
+        # Fall back to particle viscosity when the scheme has no scalar nu.
         kinematic_viscosity = vc.kinematic_viscosity
         if kinematic_viscosity is None or kinematic_viscosity <= 0.0:
             n_part = self.particles.n_particles_total

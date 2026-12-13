@@ -64,13 +64,13 @@ def _first_estimate(coupler, predictor: BoundaryData, face_normal: np.ndarray) -
     """Add the expected boundary-data correction of this interval to the VPM predictor data.
 
     The vorticity transfer and the FVM response change the boundary data at a
-    rate ``r = c / Δt`` that varies slowly from interval to interval, while the
+    rate ``r = c / dt`` that varies slowly from interval to interval, while the
     intervals themselves differ (output times shorten some). The estimate for the
-    next interval ``Δt`` is ``Δt r_k`` with ``boundary_data_extrapolation="constant"``,
+    next interval ``dt`` is ``dt r_k`` with ``boundary_data_extrapolation="constant"``,
     and with ``"linear"`` and two accepted corrections the rate extrapolated
     linearly in time to the middle of the next interval,
-    ``Δt [r_k + (r_k − r_(k−1)) (Δt + Δt_k) / (Δt_k + Δt_(k−1))]``, which is
-    ``2 c_k − c_(k−1)`` for equal intervals. The normal velocity is recomputed from
+    ``dt [r_k + (r_k - r_(k-1)) (dt + dt_k) / (dt_k + dt_(k-1))]``, which is
+    ``2 c_k - c_(k-1)`` for equal intervals. The normal velocity is recomputed from
     the corrected face velocity.
     """
     correction = coupler.boundary_data_correction

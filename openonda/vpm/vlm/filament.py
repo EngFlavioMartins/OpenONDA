@@ -77,12 +77,12 @@ def horseshoe_velocity(target, v1, v2, v3, v4, circulation: float, epsilon: floa
     Compute velocity induced by a horseshoe vortex at target point.
 
     Horseshoe consists of three segments:
-    1. Left trailing leg: v1 (far downstream) → v2 (bound left)
-    2. Bound leg: v2 → v3 (bound right)
-    3. Right trailing leg: v3 → v4 (far downstream)
+    1. Left trailing leg: v1 (far downstream) -> v2 (bound left)
+    2. Bound leg: v2 -> v3 (bound right)
+    3. Right trailing leg: v3 -> v4 (far downstream)
 
     The far points v1/v4 lie downstream along the prescribed trailing
-    directions, so the trailing legs run v1→v2 and v3→v4.
+    directions, so the trailing legs run v1->v2 and v3->v4.
     """
     # Sum contributions from all three legs
     vel_left = bound_vortex_velocity(target, v1, v2, circulation, epsilon)  # Left trailing
@@ -110,8 +110,8 @@ def compute_aerodynamic_influence_coefficient_matrix(
     """
     Compute aerodynamic influence coefficient matrix.
 
-    aerodynamic_influence_coefficient[i,j] = normal_i · velocity_at_i_from_horseshoe_j (if not coupled_mode)
-    aerodynamic_influence_coefficient[i,j] = normal_i · velocity_at_i_from_bound_only_j  (if coupled_mode)
+    aerodynamic_influence_coefficient[i,j] = normal_i * velocity_at_i_from_horseshoe_j (if not coupled_mode)
+    aerodynamic_influence_coefficient[i,j] = normal_i * velocity_at_i_from_bound_only_j  (if coupled_mode)
 
     This is the core VLM computation. Each entry represents the normal
     component of velocity induced at collocation_point point i by a unit
@@ -187,10 +187,10 @@ def compute_coupled_right_hand_side(
     """
     Compute RHS with generic external velocity field and surface motion.
 
-    RHS[i] = -normal[i] · (external_velocity[i] - V_kinematic[i])
+    RHS[i] = -normal[i] * (external_velocity[i] - V_kinematic[i])
 
-    Boundary condition: (external_velocity + V_induced - V_kinematic) · n = 0
-    Therefore: V_induced · n = - (external_velocity - V_kinematic) · n
+    Boundary condition: (external_velocity + V_induced - V_kinematic) * n = 0
+    Therefore: V_induced * n = - (external_velocity - V_kinematic) * n
 
     Args:
         collocation_point: Collocation points (N x 3)
@@ -526,10 +526,10 @@ def compute_panel_force_coupled(
     F = density * circulation * (V_rel x l)
 
     Sign convention (confirmed by sign-check instrumentation):
-      - Bound leg l = V3 - V2 points in +Y (root→tip)
-      - RHS = -n·(V_ext - V_kin): for a plate at positive AoA, RHS < 0
-      - aerodynamic_influence_coefficient diagonal < 0  →  γ = RHS/aerodynamic_influence_coefficient > 0  (positive for positive AoA)
-      - Joukowski: F = ρ Γ (V × l); with γ > 0, V≈+X, l≈+Y: (+X)×(+Y)=+Z ✓
+      - Bound leg l = V3 - V2 points in +Y (root->tip)
+      - RHS = -n*(V_ext - V_kin): for a plate at positive AoA, RHS < 0
+      - aerodynamic_influence_coefficient diagonal < 0  ->  gamma = RHS/aerodynamic_influence_coefficient > 0  (positive for positive AoA)
+      - Joukowski: F = rho Gamma (V x l); with gamma > 0, V~+X, l~+Y: (+X)x(+Y)=+Z ok
 
     'velocity' input must be the fluid velocity evaluated at the
     BOUND VORTEX MIDPOINT (not collocation_point point), excluding self-induction.
@@ -561,7 +561,7 @@ def compute_panel_force_coupled(
 class CirculationSolver:
     """Solve ``influence @ circulation = right_hand_side`` with SciPy LU factors.
 
-    Factorization costs O(N³); right-hand sides of an identical matrix reuse
+    Factorization costs O(N^3); right-hand sides of an identical matrix reuse
     the factors. A singular or non-finite system raises before either the
     cache or the output circulation is changed.
     """

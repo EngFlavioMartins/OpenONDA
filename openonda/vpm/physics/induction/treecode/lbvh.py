@@ -8,13 +8,13 @@ The tree is built on-device via:
   1. AABB computation (parallel min/max reduction)
   2. Morton-code encoding (30-bit, 10 bits/axis)
   3. Stable on-device radix sort of the active Morton keys
-  4. GPU Karras radix tree (O(N), fully parallel — one thread per internal node)
+  4. GPU Karras radix tree (O(N), fully parallel - one thread per internal node)
   5. Level-synchronous bottom-up multipole moments (one kernel per tree level)
 
 The tree construction (step 4) uses the Karras 2012 algorithm with each internal
 node solved independently (no serial stack, no shared scratch, Vulkan-portable):
-  - δ(i, j) = common-prefix length of sorted Morton keys (index tie-break on ties)
-  - each internal node determines its [first, last] range and split via δ +
+  - delta(i, j) = common-prefix length of sorted Morton keys (index tie-break on ties)
+  - each internal node determines its [first, last] range and split via delta +
     exponential/binary search
   - internal node 0 is the root (covers [0, N-1])
 
@@ -202,7 +202,7 @@ class TaichiTreecode:
         self.max_evaluation_points = evaluation_capacity
 
         fields = _DeviceFields()
-        # PARTICLE DATA (copied from input via GPU kernel — no to_numpy)
+        # PARTICLE DATA (copied from input via GPU kernel - no to_numpy)
         self.position = fields.vector(3, dtype=ti.f32, shape=max_n_particles)
         self.vortex_strength = fields.vector(3, dtype=ti.f32, shape=max_n_particles)
         self.core_radius = fields.scalar(dtype=ti.f32, shape=max_n_particles)
@@ -394,7 +394,7 @@ class TaichiTreecode:
         """Evaluate particle targets in Morton order for better GPU coherence."""
         self.sort_particle_targets[None] = 1 if enabled else 0
 
-    # BUILD — On-GPU LBVH construction
+    # BUILD - On-GPU LBVH construction
 
     def build(
         self,
@@ -411,7 +411,7 @@ class TaichiTreecode:
         1. Field-based (preferred)::
             tree.build(pos_field, strg_field, rad_field, N)
 
-           Copies from Taichi fields directly — **no CPU round-trip**.
+           Copies from Taichi fields directly - **no CPU round-trip**.
 
         2. NumPy arrays::
             tree.build(pos_np, strg_np, rad_np)
@@ -423,7 +423,7 @@ class TaichiTreecode:
         position
             Taichi vec3 field *or* NumPy array [N,3] of position.
         vortex_strength
-            Taichi vec3 field or NumPy array [N, 3] [m³/s].
+            Taichi vec3 field or NumPy array [N, 3] [m^3/s].
         core_radius
             Taichi scalar field or NumPy array [N] [m].
         N
@@ -596,7 +596,7 @@ class TaichiTreecode:
 
     @ti.func
     def _clz32(self, x: ti.u32) -> ti.i32:
-        """Count leading zeros of a 32-bit word (x may be 0 → 32)."""
+        """Count leading zeros of a 32-bit word (x may be 0 -> 32)."""
         n = 0
         if x == ti.u32(0):
             n = 32
@@ -609,9 +609,9 @@ class TaichiTreecode:
 
     @ti.func
     def _delta(self, i: ti.i32, j: ti.i32, N: ti.i32) -> ti.i32:
-        """Karras δ: common-prefix length of sorted Morton keys i and j.
+        """Karras delta: common-prefix length of sorted Morton keys i and j.
 
-        Out-of-range j → -1.  Equal keys fall back to the index tie-break
+        Out-of-range j -> -1.  Equal keys fall back to the index tie-break
         (32 + clz(i^j)), which makes the effective keys distinct and bounds the
         tree depth (so duplicate Morton cells cannot create an unbounded chain).
         """
@@ -783,7 +783,7 @@ class TaichiTreecode:
                     np.linalg.norm(self.vortex_strength[0].to_numpy())
                 )
                 self.node_com[0] = self.position[0]
-                # NB: Python scope — ti.Matrix.zero is Taichi-scope only here.
+                # NB: Python scope - ti.Matrix.zero is Taichi-scope only here.
                 zero33 = np.zeros((3, 3), dtype=np.float32)
                 self.node_vortex_strength_dipole[0] = zero33
                 for k in range(3):
@@ -802,14 +802,14 @@ class TaichiTreecode:
         # Step 1: AABB (parallel min/max reduction)
         self._compute_aabb_kernel(N)
 
-        # Step 2: Morton codes (30-bit) — reads the AABB written above
+        # Step 2: Morton codes (30-bit) - reads the AABB written above
         self._compute_morton_codes_kernel(N, self._aabb_min, self._aabb_max)
 
         # Step 3: stable on-device radix sort of particle indices by Morton key.
         self._sort_morton(N)
 
-        # Step 4: GPU Karras tree — fully parallel, one thread per internal node
-        # (no serialize, no shared scratch → Vulkan-correct).
+        # Step 4: GPU Karras tree - fully parallel, one thread per internal node
+        # (no serialize, no shared scratch -> Vulkan-correct).
         self._build_karras_parallel_kernel(N)
 
         # Step 5: parents + depths, then the level-synchronous bottom-up.
@@ -845,7 +845,7 @@ class TaichiTreecode:
                 f"LBVH depth {max_depth} exceeds the traversal stack capacity "
                 f"of {self.max_stack_depth} entries"
             )
-        # One combine kernel per level, deepest → root.  Each level reads only the
+        # One combine kernel per level, deepest -> root.  Each level reads only the
         # already-finalised level below it.
         for level in range(max_depth, -1, -1):
             self._combine_level_kernel(N, level)
@@ -983,7 +983,7 @@ class TaichiTreecode:
 
         Called once per level, deepest first.  A node at ``level`` has children at
         ``level + 1`` that the previous launch already finalised, so this is a
-        pure read of the level below — no cross-thread hazard, correct on every
+        pure read of the level below - no cross-thread hazard, correct on every
         backend without a fence.  Leaves (idx < N) are seeded separately.
         """
         for idx in range(N, 2 * N - 1):
@@ -1113,7 +1113,7 @@ class TaichiTreecode:
             result = self._gaussian_q(r_sigma)
         else:
             r2 = r_sigma * r_sigma
-            base = r2 + 1.0  # > 0: x**2.5 = x²·√x (no transcendental pow)
+            base = r2 + 1.0  # > 0: x**2.5 = x^2*sqrtx (no transcendental pow)
             result = r_sigma * r2 * (r2 + 2.5) / (base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI
         return result
 
@@ -1131,7 +1131,7 @@ class TaichiTreecode:
         float
             Dimensionless ``zeta(r/sigma)``.  Callers divide by
             ``sigma**3`` when converting it to a dimensional gradient
-            factor with units m⁻³.
+            factor with units m^-3.
         """
         ONE_OVER_FOUR_PI = ti.cast(0.07957747154594767, ti.f32)
         result = ti.cast(0.0, ti.f32)
@@ -1139,7 +1139,7 @@ class TaichiTreecode:
             result = self._gaussian_zeta(r_sigma)
         else:
             r2 = r_sigma * r_sigma
-            base = r2 + 1.0  # > 0: x**3.5 = x³·√x (no transcendental pow)
+            base = r2 + 1.0  # > 0: x**3.5 = x^3*sqrtx (no transcendental pow)
             result = 7.5 / (base * base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI
         return result
 
@@ -1406,7 +1406,7 @@ class TaichiTreecode:
         sigma: ti.f32,
         with_gradient: ti.template(),
     ) -> ti.math.vec2:
-        """Evaluate selected blob factors for a leaf pair in m⁻³ and m⁻⁵.
+        """Evaluate selected blob factors for a leaf pair in m^-3 and m^-5.
 
         ``r_mag`` and ``sigma`` are in m. The kernel owns the finite centre
         limit; leaf traversal selects Gaussian or Winckelmans at runtime.
@@ -1522,7 +1522,7 @@ class TaichiTreecode:
     # derivatives can overflow even for a one-particle leaf with zero moments.
     # Opening nodes inside their mean core radius also handles sampler points
     # that nearly coincide with remeshed particles without moving those points.
-    # TRAVERSAL — Binary-tree stack-based
+    # TRAVERSAL - Binary-tree stack-based
 
     @ti.func
     def _push_children_particle(self, i: int, node: int, stack_ptr: int) -> int:
@@ -1712,14 +1712,14 @@ class TaichiTreecode:
     def compute_velocity_and_gradient_kernel(
         self, theta_sq: ti.f32, start_slot: ti.i32, count: ti.i32
     ):
-        """Fused single-traversal evaluation of u, ∇u and S.
+        """Fused single-traversal evaluation of u, grad u and S.
 
-        The solver needs **both** u (advection) and ∇u (stretching) at the same
+        The solver needs **both** u (advection) and grad u (stretching) at the same
         configuration every RK stage.  Walking the tree once and sharing the
         MAC/open decision, node geometry, and the leaf direct sums is strictly
         cheaper than two traversals.  Every per-branch term here is identical to
-        ``_traverse_particle_vel`` + ``_traverse_particle_grad`` — velocity and
-        the near-core gradient both use the regularized kernel directly — so
+        ``_traverse_particle_vel`` + ``_traverse_particle_grad`` - velocity and
+        the near-core gradient both use the regularized kernel directly - so
         the output is bit-identical to the two separate kernels.
         """
         n_nodes = self.n_nodes[None]
@@ -1775,9 +1775,9 @@ class TaichiTreecode:
 
     def compute_velocities_gpu(self, background_field: TaichiField) -> None:
         """Run the velocity traversal on-device; the result stays in
-        ``self.velocity`` (a Taichi field).  No ``to_numpy`` download — callers
+        ``self.velocity`` (a Taichi field).  No ``to_numpy`` download - callers
         that keep the data on the GPU use a field-to-field copy to avoid a
-        per-step N×3 round-trip.
+        per-step Nx3 round-trip.
 
         ``background_field`` is a 0-d vec3 field, so the freestream also stays
         on device; reading it back as a numpy array would sync every RK stage.
@@ -1854,7 +1854,7 @@ class TaichiTreecode:
         Notes
         -----
         ``self.target_velocity_gradient`` is overwritten with shape
-        ``(n_targets, 3, 3)`` and units s⁻¹.  No target velocity field is
+        ``(n_targets, 3, 3)`` and units s^-1.  No target velocity field is
         produced by this kernel.
         """
         n_nodes = self.n_nodes[None]

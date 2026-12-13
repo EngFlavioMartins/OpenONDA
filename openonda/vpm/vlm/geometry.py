@@ -14,7 +14,7 @@ VLM_SMALL_VELOCITY = 1e-10
 class ReferenceValues(TypedDict, total=False):
     """Reference values for force and moment coefficients."""
 
-    area: float  # reference area [m²]
+    area: float  # reference area [m^2]
     chord: float  # reference chord [m]
     span: float  # reference span [m]
     geometry_centre: np.ndarray  # area-weighted geometry centre [m]
@@ -164,7 +164,7 @@ class Aircraft:
         uid: Unique identifier
         wings: Dict of Wing objects
         refs: Reference values for coefficient calculations
-            - 'area': Reference area (m²)
+            - 'area': Reference area (m^2)
             - 'chord': Reference chord (m)
             - 'span': Reference span (m)
             - 'geometry_centre': Geometry centre [x, y, z] (m)
@@ -233,7 +233,7 @@ class Aircraft:
 
         if not total_area > 0.0 or not max_span > 0.0:
             raise ValueError(
-                f"Aircraft {self.uid} has reference area {total_area} m² and span "
+                f"Aircraft {self.uid} has reference area {total_area} m^2 and span "
                 f"{max_span} m; both must be positive"
             )
         self.refs = {

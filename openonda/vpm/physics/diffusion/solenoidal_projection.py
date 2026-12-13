@@ -157,7 +157,7 @@ class SolenoidalLatticeProjection:
         slab_bounds: tuple[float, float] | None = None,
         support: np.ndarray | None = None,
     ) -> SolenoidalProjectionStatistics:
-        """Project ``grid``, the vortex strength per node in m³/s, shape (nx, ny, nz, 3), in place.
+        """Project ``grid``, the vortex strength per node in m^3/s, shape (nx, ny, nz, 3), in place.
 
         With ``slab_bounds``, the slip planes, ``origin_z`` is the z of node 0 in m; the
         projection then transforms one image period in z and refreshes every node of the

@@ -4,7 +4,7 @@ Particle resolution and consistency diagnostics for the VPM particle field.
 
 Conservation and stability are different properties.  A structure-preserving
 scheme conserves vortex strength, impulse and energy *by construction*, whether or
-not the particle field still resolves the flow — so invariant drift alone
+not the particle field still resolves the flow - so invariant drift alone
 cannot tell you that a run is trustworthy.  These metrics measure the other
 half: whether the particle cloud is still a faithful discretization of a
 divergence-free vorticity field.
@@ -109,7 +109,7 @@ def particle_resolution_metrics(
     position
         (N, 3) particle position.
     vortex_strength
-        (N, 3) particle vortex strength [m³/s].
+        (N, 3) particle vortex strength [m^3/s].
     core_radius
         (N,) particle core radius [m].
     vorticity

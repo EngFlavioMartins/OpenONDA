@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coupled FVM–VPM flow past an elastically mounted circular cylinder with two degrees of freedom.
+"""Coupled FVM-VPM flow past an elastically mounted circular cylinder with two degrees of freedom.
 
 The cylinder of the three-dimensional simulations of Verma and De (2022) rides on equal
 springs in the streamwise and cross-flow directions, without damping, at Re = 1000: a
@@ -95,7 +95,7 @@ VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
 
-# FVM–VPM transfer
+# FVM-VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
 END_PERIODS = 20  # natural periods; the response grows over the first eight

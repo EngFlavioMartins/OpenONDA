@@ -18,10 +18,10 @@ class FieldState:
         ``(n_cells_with_ghosts, 3)``. The first ``n_cells`` rows are fluid
         cells; remaining rows are solver-owned boundary ghosts.
     kinematic_pressure : numpy.ndarray
-        Pressure divided by constant density, in m²/s², with one value per
+        Pressure divided by constant density, in m^2/s^2, with one value per
         velocity row and shape ``(n_cells_with_ghosts,)``.
     volumetric_face_flux : numpy.ndarray
-        Face flux ``phi = U_f · Sf`` in m³/s with shape ``(n_faces,)``. On an
+        Face flux ``phi = U_f * Sf`` in m^3/s with shape ``(n_faces,)``. On an
         interior face it is positive from the owner cell to the neighbour.
 
     Notes

@@ -55,7 +55,7 @@ class BoxPatches:
         Non-empty, case-sensitive patch names for the corresponding outward
         domain face. Names need not encode a boundary-condition type.
     coupling : tuple[str, ...], default=()
-        Patch names that form an FVM–VPM coupling interface. Every box face
+        Patch names that form an FVM-VPM coupling interface. Every box face
         carrying one of these names is meshed as an exact Cartesian plane with
         undistorted, axis-aligned cells at its faces, edges and corners (see
         :class:`~openonda.fvm.mesh.cartesian.mesher.CartesianMesher`). With any

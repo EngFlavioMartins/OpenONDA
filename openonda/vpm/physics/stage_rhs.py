@@ -76,7 +76,7 @@ class VLMStageContribution:
         """Retain only accepted RK contributions, excluding diagnostic probes.
 
         Exchange weights are indexed by the explicit RK stage identity supplied
-        in :class:`StageState`.  A repeated field query at the same stage can
+ in :class:`StageState`.  A repeated field query at the same stage can
         still evaluate the VLM field, but it cannot publish a second exchange
         contribution. Published exchange requires an explicit stage index.
         """
@@ -313,7 +313,7 @@ class StageRHS:
             Physical stage time in seconds.
         stage_rates : StageRates
             Writable output fields.  Velocity is m/s, velocity gradient is
-            1/s, and vortex-strength rate is m³/s².
+            1/s, and vortex-strength rate is m^3/s^2.
 
         Notes
         -----

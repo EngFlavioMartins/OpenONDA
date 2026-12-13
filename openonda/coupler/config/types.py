@@ -78,7 +78,7 @@ class CouplerConfig:
 
     The FVM and VPM cases set viscosity, density, geometry, mesh and particle
     resolution and the time steps; the coupled solver checks that they agree.
-    Particle strengths are integrated vorticity, in m³/s. The vorticity transfer
+    Particle strengths are integrated vorticity, in m^3/s. The vorticity transfer
     requires GBD diffusion with an absolute vorticity threshold.
     """
 
@@ -101,13 +101,13 @@ class CouplerConfig:
     sensitivity study of the cylinder case.
     """
     blend_start_depth: float | None = None
-    """Depth ``δ_0`` below the transfer surface where the blending weight starts to rise, in m.
+    """Depth ``delta_0`` below the transfer surface where the blending weight starts to rise, in m.
 
-    The zero-weight layer ``0 < d ≤ δ_0`` keeps its particle vorticity. ``None`` uses
+    The zero-weight layer ``0 < d <= delta_0`` keeps its particle vorticity. ``None`` uses
     ``BLEND_START_SPACINGS`` particle spacings, and zero when ``blend_end_depth`` is zero.
     """
     blend_end_depth: float | None = None
-    """Depth ``δ_1`` below the transfer surface where the blending weight reaches one, in m.
+    """Depth ``delta_1`` below the transfer surface where the blending weight reaches one, in m.
 
     Deeper lies the replacement region, where FVM vorticity replaces the particle vorticity.
     ``None`` uses ``BLEND_END_SPACINGS`` particle spacings; zero disables blending, so the FVM
@@ -124,11 +124,11 @@ class CouplerConfig:
     spacings: the zero-weight layer next to the outer FVM boundary, at least three spacings, so the
     boundary data never return the FVM's own boundary cells."""
     transfer_removal_threshold: float = 0.05
-    """Removal threshold ``τ_transfer`` of the replacement region, in 1/s. The strength threshold
-    ``τ_transfer h³`` must be at least the absolute GBD threshold of the VPM, in m³/s.
+    """Removal threshold ``tau_transfer`` of the replacement region, in 1/s. The strength threshold
+    ``tau_transfer h^3`` must be at least the absolute GBD threshold of the VPM, in m^3/s.
 
     The smooth threshold removes the same fraction of a node's strength at every transfer, so the
-    threshold of an interval Δt is ``τ_transfer h³ √(U Δt / h)``: the same removal per
+    threshold of an interval dt is ``tau_transfer h^3 sqrt(U dt / h)``: the same removal per
     convective time ``h / U`` at any interval, never below the GBD threshold."""
     transfer_diagnostic_interval_steps: int = 10
     """Accepted transfers between two entries of the transfer log; positive."""
@@ -175,15 +175,15 @@ class CouplerConfig:
     """First estimate of the end-of-interval boundary data: ``"linear"`` extrapolates the
     corrections of the last two intervals, ``"constant"`` reuses the last one."""
     boundary_mismatch_rms_warning: float | None = 0.03
-    """RMS tangential FVM–particle velocity mismatch over one side of the outer FVM boundary, in
+    """RMS tangential FVM-particle velocity mismatch over one side of the outer FVM boundary, in
     units of the reference speed, above which the coupler logs a warning. ``None`` disables it."""
     boundary_mismatch_rms_limit: float | None = 0.1
     """The same RMS above which the run stops with an error naming the side. Coupled runs keep
-    0.001–0.01 through their shedding, reach about 0.016 while an impulsively started wake leaves
+    0.001-0.01 through their shedding, reach about 0.016 while an impulsively started wake leaves
     the box, and up to 0.03 on a downstream side that a lifting wake crosses; the limit leaves a
     factor of three above that. ``None`` disables the check."""
     boundary_mismatch_warning: float | None = 0.2
-    """Tangential FVM–particle velocity mismatch on the outer FVM boundary, in units of the
+    """Tangential FVM-particle velocity mismatch on the outer FVM boundary, in units of the
     reference speed, above which the coupler logs a warning with the face location; ``None``
     disables it. The mixed condition prescribes the normal velocity on every face, so the mismatch
     is the tangential velocity that the condition leaves to the FVM."""
@@ -326,7 +326,7 @@ class CouplerConfig:
         return np.asarray(fvm_domain_bounds, dtype=np.float64) + offsets
 
     def blend_depths(self, particle_spacing: float) -> tuple[float, float]:
-        """Blending depths ``(δ_0, δ_1)`` in m, from the particle spacing when unset."""
+        """Blending depths ``(delta_0, delta_1)`` in m, from the particle spacing when unset."""
         spacing = float(particle_spacing)
         end = BLEND_END_SPACINGS * spacing if self.blend_end_depth is None else self.blend_end_depth
         if self.blend_start_depth is not None:
@@ -356,7 +356,7 @@ class CouplerConfig:
     ) -> None:
         """Require the transfer region to lie inside the FVM domain and to hold a replacement region.
 
-        The replacement region, where the blending weight is one, lies deeper than ``δ_1`` below
+        The replacement region, where the blending weight is one, lies deeper than ``delta_1`` below
         the transfer surface (deeper than the band and its ramp with ``band_blending_weight``).
         Without it no transfer replaces particle vorticity by FVM vorticity, and the circulation
         budget of the replacement region checks nothing. Slip planes do not bound it.

@@ -20,7 +20,7 @@ class FilamentRefinementConfig:
         Symmetric child offset divided by estimated material-line length, in
         ``[0, 0.5]``.
     max_absolute_vortex_strength : float or None, optional
-        Additional positive ``|Gamma|`` trigger in m³/s.
+        Additional positive ``|Gamma|`` trigger in m^3/s.
 
     Notes
     -----

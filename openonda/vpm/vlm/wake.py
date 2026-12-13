@@ -34,7 +34,7 @@ def _append_wake_particle(
     """Reserve one wake slot atomically; retain the count on capacity overflow.
 
     The caller checks that count before transferring any truncated wake.
-    Strength is the integrated vorticity vector (m³/s), not circulation alone.
+    Strength is the integrated vorticity vector (m^3/s), not circulation alone.
     """
     index = ti.atomic_add(n_wake[None], 1)
     if index < wake_position.shape[0]:
@@ -269,7 +269,7 @@ def _near_wake_row(
     """Return affine native-row sources in cumulative strip circulation.
 
     Each source is (position, radius, strip-vector coefficients, constant
-    strength). Strength units are m³/s; circulation coefficients have
+    strength). Strength units are m^3/s; circulation coefficients have
     length units. A strip's old closing vector is kept in the inertial
     frame, including transported reaction.
     """

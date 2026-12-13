@@ -17,11 +17,11 @@ from assets.initial_conditions import ToroidalDistribution, VortexRing, WidnallD
 from assets.ring_diagnostics import AzimuthalModeSampler, RingDiagnosticsSampler
 
 
-# Rings: R_0 = 1 m and Gamma_0 = 1 m²/s, so t Gamma_0 / R_0^2 is the time in s
+# Rings: R_0 = 1 m and Gamma_0 = 1 m^2/s, so t Gamma_0 / R_0^2 is the time in s
 RING_RADIUS = 1.0  # [m]
-RING_CIRCULATION = 1.0  # [m²/s]
+RING_CIRCULATION = 1.0  # [m^2/s]
 REYNOLDS_NUMBER = 2.0e4  # Gamma_0 / nu
-KINEMATIC_VISCOSITY = RING_CIRCULATION / REYNOLDS_NUMBER  # [m²/s]
+KINEMATIC_VISCOSITY = RING_CIRCULATION / REYNOLDS_NUMBER  # [m^2/s]
 CORE_RADIUS = 0.1  # [m], Gaussian e-folding radius a_0 of every ring
 
 # Widnall disturbance of each ring centreline, radial and axial, with its own phases. Above

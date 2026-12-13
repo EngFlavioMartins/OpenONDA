@@ -3,9 +3,9 @@
 Reads the sampled fields, defines the physical features, rebuilds the RWM
 ensemble and its uncertainty, and transforms the theory and references.
 
-  * vortex centres   — geometric centres of the connected areas enclosed by
+  * vortex centres   - geometric centres of the connected areas enclosed by
     the 80%-of-peak vorticity contours, following Cerretelli--Williamson;
-  * core radius a_c  — radius where the azimuthally-averaged tangential
+  * core radius a_c  - radius where the azimuthally-averaged tangential
     velocity |u_theta(r)| peaks, measured on the outward semicircle before
     merger and over the full circle after merger;
   * vortex_separation and orbital angle (dipole/merging pair).

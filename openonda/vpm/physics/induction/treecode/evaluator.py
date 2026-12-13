@@ -269,7 +269,7 @@ class TreecodeInduction:
         position : object
             Stage positions, logical shape ``(count, 3)``, in m.
         vortex_strength : object
-            Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m³/s.
+            Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m^3/s.
         core_radius : object
             Stage core radii, shape ``(count,)``, in m.
         count : int
@@ -279,7 +279,7 @@ class TreecodeInduction:
         velocity_out : object
             Output velocity field, shape ``(count, 3)``, in m/s.
         vortex_strength_rate_out : object
-            Output stretching rate, shape ``(count, 3)``, in m³/s².
+            Output stretching rate, shape ``(count, 3)``, in m^3/s^2.
         velocity_gradient_out : object or None, default=None
             Optional gradient output, shape ``(count, 3, 3)``, in 1/s.
         strength_rate_enabled : bool, default=True
@@ -362,7 +362,7 @@ class TreecodeInduction:
             Target coordinates, shape ``(target_count, 3)``, in m.
         source_position, source_vortex_strength, source_core_radius : object
             Source fields with shapes ``(source_count, 3)``, ``(source_count,
-            3)``, and ``(source_count,)`` in m, m³/s, and m.
+            3)``, and ``(source_count,)`` in m, m^3/s, and m.
         target_velocity : object or None
             Optional output, shape ``(target_count, 3)``, in m/s.
         target_velocity_gradient : object or None

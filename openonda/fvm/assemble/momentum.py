@@ -1,4 +1,4 @@
-"""Assemble ``∂velocity/∂t + ∇·(UU) = -∇(kinematic_pressure/ρ) + ∇·(ν∇velocity) + ∇·(ν dev2(∇velocityᵀ)) + f``."""
+"""Assemble ``dvelocity/dt + div (UU) = -grad (kinematic_pressure/rho) + div (nugrad velocity) + div (nu dev2(grad velocity^T)) + f``."""
 
 from typing import TYPE_CHECKING, Any
 
@@ -93,7 +93,7 @@ def compute_dev2_stress_source(
             = \nu_f \left[ (G_f \cdot S_f)_j
                           - \tfrac{2}{3} S_{f,j} \,\mathrm{tr}(G_f) \right].
 
-    Returns an acceleration ``(n_cells, 3)`` in m/s², i.e. already divided by
+    Returns an acceleration ``(n_cells, 3)`` in m/s^2, i.e. already divided by
     the cell volume, added to the momentum right-hand side.  The term is
     assembled for every mesh and viscosity, so momentum assembly and reported
     wall traction use the same discrete stress.  Cyclic faces are interior
@@ -205,9 +205,9 @@ def assemble_momentum_equation(
 
     Args:
         velocity: Velocity field (n_cells + n_boundary, 3)
-        kinematic_pressure: Kinematic pressure ``kinematic_pressure/ρ`` [m²/s²], shape
+        kinematic_pressure: Kinematic pressure ``kinematic_pressure/rho`` [m^2/s^2], shape
             ``(n_cells + n_boundary,)``.
-        density: Positive constant reference density [kg/m³]. It cancels from
+        density: Positive constant reference density [kg/m^3]. It cancels from
             this kinematic-pressure formulation and is validated only.
         kinematic_viscosity: Kinematic viscosity (scalar or array)
         mesh_data: Mesh connectivity
@@ -329,7 +329,7 @@ def assemble_momentum_equation(
             velocity_gradient[:, :, i_comp] if velocity_gradient.ndim == 3 else velocity_gradient
         )  # (n_cells, 3) or full
 
-        # 1. Diffusion term: ∇·(ν∇velocity)
+        # 1. Diffusion term: div (nugrad velocity)
         diff_flux = diffusion.assemble_diffusion_term(
             velocity_component,
             velocity_gradient_component,
@@ -351,7 +351,7 @@ def assemble_momentum_equation(
         diff_flux.pop("flux_tf", None)
         slip_diagonal = diff_flux.pop("slip_diagonal")
 
-        # 2. Convection term: ∇·(UU). velocity_gradient_component feeds the gradient-based
+        # 2. Convection term: div (UU). velocity_gradient_component feeds the gradient-based
         #    TVD limiter for high-resolution schemes (ignored by the others).
         conv_flux = convection.assemble_convection_term(
             velocity_component,
@@ -420,7 +420,7 @@ def assemble_momentum_equation(
             equation_diagonal = A.diagonal()
         b = matrix_assembly.assemble_rhs(combined_flux, mesh_data)
 
-        # 5. Add pressure gradient to RHS: -∇kinematic_pressure * V
+        # 5. Add pressure gradient to RHS: -grad kinematic_pressure * V
         grad_p_comp = kinematic_pressure_gradient[:n_cells, i_comp]
         b -= grad_p_comp * vol
 

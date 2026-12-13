@@ -60,8 +60,8 @@ class SmagorinskyModel:
     """Classical Smagorinsky LES eddy-viscosity model.
 
     Computes the subgrid-scale turbulent viscosity as
-    ``ν_t = (C_s Δ)² |S|`` where ``Δ`` is the filter width (``V^{1/3}``),
-    ``|S| = √(2 S_ij S_ij)`` is the strain-rate magnitude, and *C_s* is the
+    ``nu_t = (C_s Delta)^2 |S|`` where ``Delta`` is the filter width (``V^{1/3}``),
+    ``|S| = sqrt(2 S_ij S_ij)`` is the strain-rate magnitude, and *C_s* is the
     Smagorinsky coefficient (typical value 0.17).
 
     The filter width is fixed at construction (:func:`_filter_width`).

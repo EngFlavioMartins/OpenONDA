@@ -15,9 +15,9 @@ if TYPE_CHECKING:
     from ..vlm.solver import VLMSolver
 
 FLOW_MODEL_DESCRIPTIONS = {
-    "dns": "DNS ::: (ω·∇)u + ν∇²ω",
-    "les": "LES ::: (ω·∇)u + (ν+νt)∇²ω",
-    "inviscid": "INV ::: (ω·∇)u",
+    "dns": "DNS ::: (omega . grad) u + nu lap omega",
+    "les": "LES ::: (omega . grad) u + (nu + nu_t) lap omega",
+    "inviscid": "INV ::: (omega . grad) u",
 }
 """Vorticity equation of each flow model, as the run section of the log shows it."""
 

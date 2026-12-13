@@ -36,7 +36,7 @@ _BACKEND_SOLVER_LOCK = threading.RLock()
 # -- Integrated-GPU detection -------------------------------------------
 # On integrated GPUs the Vulkan heap "size" is total system RAM, but the
 # actual usable "budget" is much smaller.  Taichi 1.7.x computes its
-# memory pool as  heap_size × device_memory_fraction,  which can vastly
+# memory pool as  heap_size x device_memory_fraction,  which can vastly
 # exceed the budget, leaving nothing for ext-arr staging buffers.
 #
 # Size the Vulkan pool from its reported usable budget.
@@ -83,7 +83,7 @@ def _query_vulkan_budget() -> tuple[int, int] | None:
 
 def _is_likely_integrated_gpu() -> bool:
     """Heuristic: ``True`` when the primary GPU uses shared system memory."""
-    # Intel i915 / Xe drivers on Linux → always integrated
+    # Intel i915 / Xe drivers on Linux -> always integrated
     for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
         driver = os.path.join(card, "device", "driver")
         if os.path.islink(driver):
@@ -191,9 +191,9 @@ def _resolve_gpu_backend() -> tuple:
     """Return the GPU ``(ti_arch, name)`` that ``auto`` selects on this platform.
 
     Resolution order:
-    * **macOS**             → Metal  (only GPU API available on Apple hardware)
-    * **Linux / Windows**   → CUDA   (when ``nvidia-smi`` reports a working device)
-    * **Linux / Windows**   → Vulkan (AMD, Intel, and NVIDIA cards without the
+    * **macOS**             -> Metal  (only GPU API available on Apple hardware)
+    * **Linux / Windows**   -> CUDA   (when ``nvidia-smi`` reports a working device)
+    * **Linux / Windows**   -> Vulkan (AMD, Intel, and NVIDIA cards without the
                                       CUDA toolkit)
     """
     if platform.system() == "Darwin":

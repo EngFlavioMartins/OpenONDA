@@ -156,7 +156,7 @@ def compute_velocity_and_tangential_normal_gradient_at_points(
     -------
     tuple[numpy.ndarray, numpy.ndarray]
         Complete velocity ``(N, 3)`` in m/s and tangential part of
-        ``J @ n`` with shape ``(N, 3)`` in m/s².
+        ``J @ n`` with shape ``(N, 3)`` in m/s^2.
 
     Raises
     ------

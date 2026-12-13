@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coupled FVM–VPM flow through the NTNU "Blind Test" model wind turbine at its design point.
+"""Coupled FVM-VPM flow through the NTNU "Blind Test" model wind turbine at its design point.
 
 Three blades of the NREL S826 airfoil, D = 0.894 m, in a uniform stream of 10 m/s at the
 tip-speed ratio 6, the operating point of Blind Test 1 (Krogstad and Sætran, NTNU 2011): the

@@ -119,12 +119,12 @@ class CoupledStageRHS(Protocol):
         ----------
         stage_state : StageState
             Temporary particle source state; positions are in m, strengths in
-            m³/s, and core radii in m.
+            m^3/s, and core radii in m.
         stage_time : float
             Physical stage time in seconds.
         stage_rates : StageRates
             Caller-owned output fields for velocity (m/s), strength rate
-            (m³/s²), and optionally velocity gradient (1/s).
+            (m^3/s^2), and optionally velocity gradient (1/s).
         """
 
 
@@ -222,7 +222,7 @@ class RungeKutta:
             Persistent particle positions, logical shape ``(count, 3)``, in m.
             Updated in place only after every stage succeeds.
         vortex_strength : object
-            Persistent vortex strengths, shape ``(count, 3)``, in m³/s.
+            Persistent vortex strengths, shape ``(count, 3)``, in m^3/s.
             Updated in place with the same tableau.
         core_radius : object
             Source core radii, shape ``(count,)``, in m. This implementation

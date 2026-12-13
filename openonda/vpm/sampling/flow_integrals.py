@@ -30,9 +30,9 @@ _RESOLUTION_COLUMNS = (
 def flow_integral_row(solver: VPMSolver) -> dict[str, Any]:
     """Return the flow integrals and particle statistics of the current state.
 
-    Vortex strength is in m³/s, impulses per density in m⁴/s and m⁵/s, energy
-    per density in m⁵/s², helicity in m⁴/s², enstrophy in m³/s² and
-    viscosities in m²/s.
+    Vortex strength is in m^3/s, impulses per density in m^4/s and m^5/s, energy
+    per density in m^5/s^2, helicity in m^4/s^2, enstrophy in m^3/s^2 and
+    viscosities in m^2/s.
     """
     integrals = solver._flow_integrals
     linear_impulse = integrals.get("linear_impulse", np.zeros(3))
@@ -83,7 +83,7 @@ def flow_integral_row(solver: VPMSolver) -> dict[str, Any]:
     row.update({name: resolution.get(name, float("nan")) for name in _RESOLUTION_COLUMNS})
     row.update(solver.stabilization.diagnostics)
     if solver.spectral_closure is not None:
-        # The model's energy rate over the last step (negative, m⁵/s³) and its cut-off state
+        # The model's energy rate over the last step (negative, m^5/s^3) and its cut-off state
         row.update(solver.spectral_closure.statistics.as_row())
     if getattr(solver, "solenoidal_projection", None) is not None:
         # Share of the lattice |w_hat|^2 the projection removed in the last step

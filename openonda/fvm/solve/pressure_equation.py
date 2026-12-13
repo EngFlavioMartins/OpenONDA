@@ -47,7 +47,7 @@ class PressureBoundaryLayout:
 
 @dataclass(frozen=True)
 class PressureCorrectionWorkspace:
-    """Dynamic Rhie–Chow data shared by pressure assembly and velocity correction.
+    """Dynamic Rhie-Chow data shared by pressure assembly and velocity correction.
 
     ``pressure_velocity_coefficient`` (the inverse diagonal of the momentum matrix at each cell) and
     ``face_conductance`` (the interpolated face flux coefficient) are
@@ -119,7 +119,7 @@ def _compute_rhie_chow_coefficients(
     """Compute the pressure_velocity_coefficient coefficients for Rhie-Chow interpolation.
 
     ``pressure_velocity_coefficient = V / momentum_diagonal`` converts pressure-gradient cell values to velocity
-    corrections: ``Δvelocity = −pressure_velocity_coefficient · ∇kinematic_pressure'``.
+    corrections: ``dvelocity = -pressure_velocity_coefficient * grad kinematic_pressure'``.
 
     Args:
         volumes: Cell volumes ``(n_cells,)``.
@@ -283,7 +283,7 @@ def _process_boundary_faces_jit(
         boundary_face_indices: Global face index for each boundary face.
 
     Returns:
-        Tuple ``(flux_cf_out, flux_ff_out, flux_vf_out)`` — coefficient
+        Tuple ``(flux_cf_out, flux_ff_out, flux_vf_out)`` - coefficient
         arrays for all boundary faces.
     """
     n_total_boundary = len(boundary_face_indices)
@@ -386,7 +386,7 @@ def _process_boundary_faces_jit(
             flux_vf_out[i] = flux_vf
             continue
 
-        # bc_code == 2 (empty): nothing to do — already zero-initialized
+        # bc_code == 2 (empty): nothing to do - already zero-initialized
     return flux_cf_out, flux_ff_out, flux_vf_out
 
 
@@ -500,7 +500,7 @@ def adjust_boundary_flux_for_continuity(
 ) -> np.ndarray:
     """Rescale adjustable outflow boundary fluxes so the net is zero.
 
-    An incompressible domain requires ``∮ volumetric_face_flux·dS = 0``; otherwise the pressure
+    An incompressible domain requires ``oint volumetric_face_flux*dS = 0``; otherwise the pressure
     Poisson problem is incompatible
     and the solver leaves a residual divergence (a checkerboard, typically at
     the outflow).  Faces whose velocity is *fixed* (``fixed_value`` inlet
@@ -522,7 +522,7 @@ def adjust_boundary_flux_for_continuity(
 
     A deforming mesh does sweep a net volume, the rate of change of the body
     volume, so with ``deforming`` the balance is that of the absolute flux,
-    ``∮ volumetric_face_flux·dS = 0``. Without enough floating outflow, the
+    ``oint volumetric_face_flux*dS = 0``. Without enough floating outflow, the
     remaining imbalance then goes to the mixed-velocity faces of a coupling
     patch as one uniform normal velocity: the particle data of the patch are
     balanced against the body volume rate only at the ends of a coupling
@@ -750,9 +750,9 @@ def assemble_pressure_correction_equation_rhie_chow(
         Relaxed diagonal of the momentum equations in the solver's assembled
         coefficient units. It must be positive wherever a cell is active.
     kinematic_pressure : ndarray, shape (n_cells,)
-        Current cell-centred ``p/rho`` field in m²/s².
+        Current cell-centred ``p/rho`` field in m^2/s^2.
     density : float
-        Positive reference density in kg/m³. It is validated for API
+        Positive reference density in kg/m^3. It is validated for API
         compatibility; the kinematic pressure equation itself is density-free.
     mesh_data : Mapping[str, object]
         Face-based topology with owner/neighbour indexing and boundary ranges.
@@ -763,7 +763,7 @@ def assemble_pressure_correction_equation_rhie_chow(
         Resolved FVM patch conditions used for boundary flux coefficients.
     velocity_relaxation : float, default=1.0
         Momentum relaxation factor used to recover the physical H-by-A drive.
-    pressure_constraint : str, default='reference'
+    pressure_constraint: str, default='reference'
         Pressure null-space treatment, such as a reference cell or mean-zero
         constraint.
     matrix_workspace : MatrixAssemblyWorkspace or None, optional
@@ -784,7 +784,7 @@ def assemble_pressure_correction_equation_rhie_chow(
         first pressure assembly of an outer iteration. It is used only if the
         boundary update at the start of this call leaves the field unchanged;
         ``None`` computes the gradient here.
-    pressure_requires_constraint : bool or None, optional
+    pressure_requires_constraint: bool or None, optional
         Result of :func:`_pressure_requires_constraint` for the current
         boundaries, evaluated once per step by the caller. ``None`` evaluates it
         here. In a partitioned run every rank must pass the same value, as the
@@ -795,7 +795,7 @@ def assemble_pressure_correction_equation_rhie_chow(
     tuple
         ``(A_p, b_p, phi_star, workspace)``. ``A_p`` is the sparse
         pressure-correction matrix, ``b_p`` its RHS, and ``phi_star`` has shape
-        ``(n_faces,)`` in m³/s with positive owner-to-neighbour orientation.
+        ``(n_faces,)`` in m^3/s with positive owner-to-neighbour orientation.
         ``workspace`` is the :class:`PressureCorrectionWorkspace` that a
         subsequent corrector reuses.
 
@@ -1187,7 +1187,7 @@ def _correct_interior_fluxes(
 ) -> None:
     """Correct interior face fluxes with the Rhie-Chow pressure correction.
 
-    Applies the volumetric-flux correction ``Δφ = g⋅(kinematic_pressure'_P − kinematic_pressure'_N)`` where *g* is
+    Applies the volumetric-flux correction ``Deltaphi = g*(kinematic_pressure'_P - kinematic_pressure'_N)`` where *g* is
     the geometric diffusion coefficient based on the interpolated pressure_velocity_coefficient and
     face-normal projection.
 

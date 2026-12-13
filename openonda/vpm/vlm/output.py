@@ -42,7 +42,7 @@ class VLMDiagnostics:
         particles:
             Current ``Particles`` container (for particle count).
         particle_vortex_strength:
-            Vortex-strength array (N, 3) for the current particles [m³/s].
+            Vortex-strength array (N, 3) for the current particles [m^3/s].
         time:
             Current simulation time [s].
         samples_dir:
@@ -93,7 +93,7 @@ class VLMDiagnostics:
         forces:
             Force dict returned by ``vlm_solver.compute_forces()``.
         bound_vortex_strength, wake_vortex_strength:
-            Pre-computed bound and wake y-components of vector strength [m³/s].
+            Pre-computed bound and wake y-components of vector strength [m^3/s].
         n_p:
             Number of VPM particles at this step.
         time:
@@ -323,7 +323,7 @@ class VLMLoadingDistribution:
         lift_axis = lift_direction(reference_direction)
         drag_direction = reference_direction.copy()
 
-        # ΔCp denominator: panel chord from panel_corner_position (TE_mid − LE_mid)
+        # dCp denominator: panel chord from panel_corner_position (TE_mid - LE_mid)
         trailing_edge_midpoint = 0.5 * (
             panel_corner_position[:, 3] + panel_corner_position[:, 2]
         )  # S+R / 2
@@ -350,16 +350,16 @@ class VLMLoadingDistribution:
                 if panel_index_grid is None:
                     continue
 
-                # Span axis ŝ for this block — do NOT assume the global y-axis.
+                # Span axis s_hat for this block - do NOT assume the global y-axis.
                 # A vertical fin or a rotated rotor blade has bound legs with
-                # ~zero y-component, which would drive spanwise_station_width → 0 and blow up
+                # ~zero y-component, which would drive spanwise_station_width -> 0 and blow up
                 # L_prime/section_lift_coefficient.  The span direction is what the bound legs
-                # (V3−V2) actually point along; for a y-aligned wing this
-                # reduces exactly to the previous |Δy| behaviour.
+                # (V3-V2) actually point along; for a y-aligned wing this
+                # reduces exactly to the previous |dy| behaviour.
                 block_bound_vortex_leg = (
                     vortex_point_position[panel_index_grid.ravel(), 2]
                     - vortex_point_position[panel_index_grid.ravel(), 1]
-                )  # (n_spanwise_panels·n_chordwise_panels, 3)
+                )  # (n_spanwise_panels*n_chordwise_panels, 3)
                 span_direction = block_bound_vortex_leg.mean(axis=0)
                 span_direction_magnitude = np.linalg.norm(span_direction)
                 span_direction = (
@@ -395,14 +395,14 @@ class VLMLoadingDistribution:
                         - kinematic_velocity[station_panel_indices]
                     )  # (n_chordwise_panels, 3)
 
-                    # spanwise station coordinate: bound midpoints projected on ŝ
+                    # spanwise station coordinate: bound midpoints projected on s_hat
                     span_coordinate = float(np.mean(station_bound_vortex_midpoint @ span_direction))
                     absolute_span_coordinate = abs(span_coordinate)
 
                     # Physical strip edges projected on the same span axis.  The
                     # loading lives at panel centres, but the surface span is set
                     # by its corner coordinates.  Inferring the span from the
-                    # first/last panel centres maps those centres to ±1 and makes
+                    # first/last panel centres maps those centres to +/-1 and makes
                     # a finite, cell-centred circulation look non-zero at the
                     # physical wing tip in exported plots.
                     station_corner_coordinates = (
@@ -411,7 +411,7 @@ class VLMLoadingDistribution:
                     min_span_edge = float(station_corner_coordinates.min())
                     max_span_edge = float(station_corner_coordinates.max())
 
-                    # station width: bound-leg length (V3−V2) projected on ŝ
+                    # station width: bound-leg length (V3-V2) projected on s_hat
                     bound_vortex_leg = (
                         vortex_point_position[station_panel_indices, 2]
                         - vortex_point_position[station_panel_indices, 1]
@@ -564,7 +564,7 @@ class VLMLoadingDistribution:
         # Full physical span for the normalized span coordinate.  Use strip
         # edges, not the outermost
         # cell centres: panel-centred output should remain strictly inside
-        # [-1, 1], leaving the actual tip locations available for the Γ=0
+        # [-1, 1], leaving the actual tip locations available for the Gamma=0
         # closure used by visualisation and higher-order reconstruction.
         if not df_span.empty:
             span_min = float(df_span["min_span_edge"].min())

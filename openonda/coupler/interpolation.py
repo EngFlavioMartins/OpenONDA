@@ -37,7 +37,7 @@ def _sample_velocity(position, cell_centre, velocity, gradient, indices, weights
 
 @dataclass(frozen=True)
 class InterpolationStencil:
-    """Fixed interpolation stencil ``𝒮(x)`` of a fixed set of target points.
+    """Fixed interpolation stencil ``S(x)`` of a fixed set of target points.
 
     The stencil geometry is computed once; each evaluation uses the current FVM
     fields, including those of every coupling iteration. Build it with
@@ -91,7 +91,7 @@ class FVMVelocityInterpolator:
 
     Exact cell gradients reproduce affine fields exactly. Smooth fields are
     second-order accurate when the supplied FVM gradients are consistent. The
-    vorticity transfer uses it for the reconstructed FVM velocity ``ũ^FVM`` on the
+    vorticity transfer uses it for the reconstructed FVM velocity ``u_tilde^FVM`` on the
     faces of the lattice cubes.
 
     Parameters

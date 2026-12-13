@@ -12,7 +12,7 @@ from ..mesh.data import BoundaryPatchData, GeometryData, MeshData
 
 
 class SurfaceForces(TypedDict):
-    """Integrated loads on one surface patch: forces in N, moment in N·m."""
+    """Integrated loads on one surface patch: forces in N, moment in N*m."""
 
     pressure_force: np.ndarray
     viscous_force: np.ndarray
@@ -33,13 +33,13 @@ def compute_courant_number(
     Parameters
     ----------
     volumetric_face_flux : numpy.ndarray
-        Face flux ``U · Sf``, shape ``(n_faces,)``, in m³/s. Interior entries
+        Face flux ``U * Sf``, shape ``(n_faces,)``, in m^3/s. Interior entries
         are owner-to-neighbour oriented; boundary entries point outward.
     time_step_size : float
         Physical time step in seconds.
     mesh_data, geo_data : dict
         Native connectivity and geometry, including owner/neighbour indices and
-        cell volumes in m³.
+        cell volumes in m^3.
 
     Returns
     -------
@@ -94,13 +94,13 @@ def compute_continuity_error(
 
     For a discretely divergence-free (incompressible) solution this net face
     flux is ~0 in every cell.  Returned unnormalised so callers can form both
-    the global mass imbalance Σ|residual| and the local divergence
+    the global mass imbalance Sigma|residual| and the local divergence
     max|residual / V|.
 
     Parameters
     ----------
     volumetric_face_flux : numpy.ndarray, shape (n_faces,)
-        Oriented face flux ``velocity · Sf`` in m³/s. Interior-face orientation
+        Oriented face flux ``velocity * Sf`` in m^3/s. Interior-face orientation
         is owner-to-neighbour; boundary normals point out of their owner cell.
     mesh_data : dict
         Mesh mapping containing ``n_cells``, ``n_interior_faces``, ``owners``,
@@ -109,7 +109,7 @@ def compute_continuity_error(
     Returns
     -------
     numpy.ndarray, shape (n_cells,)
-        Newly allocated signed net outward flux per cell in m³/s.
+        Newly allocated signed net outward flux per cell in m^3/s.
     """
     n_cells = mesh_data["n_cells"]
     n_interior = mesh_data["n_interior_faces"]
@@ -149,7 +149,7 @@ def vorticity_from_gradient(
     Raises
     ------
     ValueError
-        If the input does not have a 3×3 trailing shape.
+        If the input does not have a 3x3 trailing shape.
     """
     gradient = np.asarray(velocity_gradient, dtype=np.float64)
     if gradient.ndim != 3 or gradient.shape[1:] != (3, 3):
@@ -187,14 +187,14 @@ def enstrophy_from_gradient(
     velocity_gradient : numpy.ndarray
         Jacobians, shape ``(n, 3, 3)``, in 1/s.
     cell_volume : numpy.ndarray
-        Cell volumes, shape ``(n_cells,)``, in m³.
+        Cell volumes, shape ``(n_cells,)``, in m^3.
     n_cells : int or None, default=None
         Leading integration range; ``None`` uses every gradient row.
 
     Returns
     -------
     float
-        ``0.5 * sum(V * |curl(U)|²)`` in m³/s².
+        ``0.5 * sum(V * |curl(U)|^2)`` in m^3/s^2.
 
     Raises
     ------
@@ -275,7 +275,7 @@ def _compute_face_viscous_forces(
         n_vec: Unit face normal vectors ``(nf, 3)``.
         mag_Sf: Face area magnitudes ``(nf,)``.
         wall_distance: Owner-cell-centre to face distance normal to the face.
-        dynamic_viscosity: Dynamic viscosity — scalar ``float`` or per-element array
+        dynamic_viscosity: Dynamic viscosity - scalar ``float`` or per-element array
             ``(n_cells,)``.
         nf: Number of boundary faces (``int``).
 
@@ -366,7 +366,7 @@ def compute_y_plus(
     velocity : numpy.ndarray
         Cell-centred velocities, shape ``(n_cells_with_ghosts, 3)``, in m/s.
     kinematic_viscosity : float or numpy.ndarray
-        Positive viscosity in m²/s, scalar or at least ``(n_cells,)`` values.
+        Positive viscosity in m^2/s, scalar or at least ``(n_cells,)`` values.
     mesh_data, geo_data : dict
         Connectivity and geometry including owner indices, face areas, and wall
         distances in m.
@@ -439,7 +439,7 @@ def compute_y_plus(
             raise ValueError(f"face areas must be finite and positive on patch {name!r}")
         n_vec = sf / mag_sf[:, np.newaxis]
 
-        # Normal velocity: normal_velocity = (cell_velocity · normal) * normal
+        # Normal velocity: normal_velocity = (cell_velocity * normal) * normal
         normal_velocity_magnitude = np.sum(cell_velocity * n_vec, axis=1)
         normal_velocity = normal_velocity_magnitude[:, np.newaxis] * n_vec
 
@@ -495,11 +495,11 @@ def compute_surface_face_loads(
     velocity : numpy.ndarray
         Cell/ghost velocities, shape ``(n_total, 3)``, in m/s.
     kinematic_pressure : numpy.ndarray
-        Cell/ghost ``p/rho`` values, shape ``(n_total,)``, in m²/s².
+        Cell/ghost ``p/rho`` values, shape ``(n_total,)``, in m^2/s^2.
     dynamic_viscosity : float or numpy.ndarray
-        Dynamic viscosity in Pa·s, scalar or one value per cell.
+        Dynamic viscosity in Pa*s, scalar or one value per cell.
     density : float
-        Fluid density in kg/m³.
+        Fluid density in kg/m^3.
     mesh_data, geo_data : dict
         Mesh topology/geometry used for owners, normals, areas, and wall
         distances.
@@ -603,11 +603,11 @@ def compute_surface_forces(
     velocity : numpy.ndarray
         Cell/ghost velocities, shape ``(n_total, 3)``, in m/s.
     kinematic_pressure : numpy.ndarray
-        Cell/ghost kinematic pressure, shape ``(n_total,)``, in m²/s².
+        Cell/ghost kinematic pressure, shape ``(n_total,)``, in m^2/s^2.
     dynamic_viscosity : float or numpy.ndarray
-        Dynamic viscosity in Pa·s, scalar or one value per cell.
+        Dynamic viscosity in Pa*s, scalar or one value per cell.
     density : float
-        Fluid density in kg/m³.
+        Fluid density in kg/m^3.
     mesh_data, geo_data : dict
         Topology/geometry consumed by :func:`compute_surface_face_loads`.
     boundaries : sequence[dict]
@@ -627,7 +627,7 @@ def compute_surface_forces(
     -------
     dict[str, SurfaceForces]
         Per-patch integrated pressure/viscous/total force vectors in N,
-        moment vectors in N·m, face counts, and optional coefficients.
+        moment vectors in N*m, face counts, and optional coefficients.
     """
     face_loads = compute_surface_face_loads(
         velocity,

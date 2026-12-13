@@ -166,12 +166,12 @@ class Particles:
     Attributes
     ----------
     position, velocity, vortex_strength, vorticity : ti.Vector.field
-        Active-prefix vector fields of shape ``(N, 3)`` in m, m/s, m³/s, and
+        Active-prefix vector fields of shape ``(N, 3)`` in m, m/s, m^3/s, and
         1/s respectively.
     core_radius, particle_volume : ti.field
-        Scalar fields of shape ``(N,)`` in m and m³.
+        Scalar fields of shape ``(N,)`` in m and m^3.
     kinematic_viscosity, eddy_viscosity, effective_viscosity : ti.field
-        Scalar viscosity fields of shape ``(N,)`` in m²/s.
+        Scalar viscosity fields of shape ``(N,)`` in m^2/s.
     velocity_gradient, strain_rate : ti.Matrix.field
         Tensor fields of shape ``(N, 3, 3)`` in 1/s.
     group_id, zone_id : ti.field
@@ -262,7 +262,7 @@ class Particles:
         # Removal tag field for GPU-based particle filtering (1 = remove, 0 = keep)
 
         # Device-side accumulators for subset moment reductions (e.g. vortex strength
-        # and linear impulse of removed particles) — kept on device to avoid a
+        # and linear impulse of removed particles) - kept on device to avoid a
         # full position/vortex strength download just to sum a handful of indices.
         self._subset_vortex_strength = ti.Vector.field(3, dtype=dtype, shape=())
 
@@ -296,7 +296,7 @@ class Particles:
                 f"configured capacity={self._max_particles}, threshold=80%"
             )
 
-    # Prefix-extraction helpers (GPU → CPU, only active prefix)
+    # Prefix-extraction helpers (GPU -> CPU, only active prefix)
 
     def _host_transfer_buffer(self, family: str, field: ti.Field, direction: str) -> np.ndarray:
         """Return a fixed-shape staging array unique to a field and direction.
@@ -481,7 +481,7 @@ class Particles:
             self._subset_vortex_strength[None] += self.vortex_strength[i]
 
     def net_vortex_strength(self) -> np.ndarray:
-        """Return the sum of active vortex strengths, shape ``(3,)`` in m³/s."""
+        """Return the sum of active vortex strengths, shape ``(3,)`` in m^3/s."""
         n = self.n_particles_total
         if n == 0:
             return np.zeros(3, dtype=self._np_float_dtype)
@@ -745,7 +745,7 @@ class Particles:
 
     @cached_particle_property
     def vortex_strength_cpu(self) -> np.ndarray:
-        """Return active vortex strengths as a CPU copy, shape ``(N, 3)`` in m³/s."""
+        """Return active vortex strengths as a CPU copy, shape ``(N, 3)`` in m^3/s."""
         return self._extract_vector(self.vortex_strength, self.n_particles_total)
 
     @cached_particle_property
@@ -754,19 +754,19 @@ class Particles:
         return self._extract_scalar(self.core_radius, self.n_particles_total)
 
     def particle_volume_cpu(self) -> np.ndarray:
-        """Return active quadrature volumes as a CPU copy, shape ``(N,)`` in m³."""
+        """Return active quadrature volumes as a CPU copy, shape ``(N,)`` in m^3."""
         return self._extract_scalar(self.particle_volume, self.n_particles_total)
 
     def kinematic_viscosity_cpu(self) -> np.ndarray:
-        """Return molecular viscosity as a CPU copy, shape ``(N,)`` in m²/s."""
+        """Return molecular viscosity as a CPU copy, shape ``(N,)`` in m^2/s."""
         return self._extract_scalar(self.kinematic_viscosity, self.n_particles_total)
 
     def eddy_viscosity_cpu(self) -> np.ndarray:
-        """Return modeled turbulent viscosity as a CPU copy, shape ``(N,)`` in m²/s."""
+        """Return modeled turbulent viscosity as a CPU copy, shape ``(N,)`` in m^2/s."""
         return self._extract_scalar(self.eddy_viscosity, self.n_particles_total)
 
     def effective_viscosity_cpu(self) -> np.ndarray:
-        """Return molecular plus eddy viscosity as a CPU copy, shape ``(N,)`` in m²/s."""
+        """Return molecular plus eddy viscosity as a CPU copy, shape ``(N,)`` in m^2/s."""
         return self._extract_scalar(self.effective_viscosity, self.n_particles_total)
 
     def group_id_cpu(self) -> np.ndarray:
@@ -974,11 +974,11 @@ class Particles:
         Parameters
         ----------
         position, velocity, vortex_strength : numpy.ndarray
-            Fields with shape ``(N, 3)`` in m, m/s, and m³/s.
+            Fields with shape ``(N, 3)`` in m, m/s, and m^3/s.
         core_radius, particle_volume, kinematic_viscosity : numpy.ndarray
-            Fields with shape ``(N,)`` in m, m³, and m²/s.
+            Fields with shape ``(N,)`` in m, m^3, and m^2/s.
         eddy_viscosity : numpy.ndarray or None
-            Optional turbulent-viscosity field of shape ``(N,)`` in m²/s.
+            Optional turbulent-viscosity field of shape ``(N,)`` in m^2/s.
         group_id, zone_id : numpy.ndarray or None
             Optional int-like labels of shape ``(N,)``.
         velocity_gradient : numpy.ndarray or None
@@ -1012,7 +1012,7 @@ class Particles:
 
         # Honor the configured float precision: the Taichi fields are created
         # with self._taichi_dtype, so feeding them self._np_float_dtype arrays
-        # keeps the transfer exact (no f32←f64 / f64←f32 precision warnings)
+        # keeps the transfer exact (no f32<-f64 / f64<-f32 precision warnings)
         # and makes a precision='f64' VPM run end-to-end double-precision.
         float_dtype = self._np_float_dtype
         position = np.ascontiguousarray(position, dtype=float_dtype)
@@ -1094,11 +1094,11 @@ class Particles:
         Parameters
         ----------
         position, velocity, vortex_strength : numpy.ndarray
-            Arrays with shape ``(N, 3)`` in m, m/s, and m³/s.
+            Arrays with shape ``(N, 3)`` in m, m/s, and m^3/s.
         core_radius, particle_volume, kinematic_viscosity : numpy.ndarray
-            Arrays with shape ``(N,)`` in m, m³, and m²/s.
+            Arrays with shape ``(N,)`` in m, m^3, and m^2/s.
         eddy_viscosity : numpy.ndarray or None, default=None
-            Optional turbulent viscosity, shape ``(N,)`` in m²/s; defaults to
+            Optional turbulent viscosity, shape ``(N,)`` in m^2/s; defaults to
             zero.
         group_id, zone_id : numpy.ndarray or None, default=None
             Optional int32 labels, shape ``(N,)``; defaults to zero.
@@ -1309,13 +1309,13 @@ class Particles:
         count : int
             Number of source entries to append.
         position, velocity, vortex_strength : ti.Vector.field
-            Source vectors with shape ``(count, 3)`` in m, m/s, and m³/s.
+            Source vectors with shape ``(count, 3)`` in m, m/s, and m^3/s.
         core_radius, particle_volume : ti.field
-            Source scalars with shape ``(count,)`` in m and m³.
+            Source scalars with shape ``(count,)`` in m and m^3.
         group_id : ti.field
             Per-particle int32 labels with shape ``(count,)``.
         kinematic_viscosity : float, default=1.5e-5
-            Molecular viscosity assigned to the batch in m²/s.
+            Molecular viscosity assigned to the batch in m^2/s.
 
         Returns
         -------

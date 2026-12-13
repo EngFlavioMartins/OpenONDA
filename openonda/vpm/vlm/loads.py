@@ -362,13 +362,13 @@ def compute_forces(
     Compute integrated aerodynamic forces and moments.
 
     lift_coefficient, drag_coefficient, side_force_coefficient are normalized by the dynamic pressure and reference area:
-    lift_coefficient = L / (0.5 * rho * reference_area * reference_velocity²)
+    lift_coefficient = L / (0.5 * rho * reference_area * reference_velocity^2)
 
     Args:
-       density: Fluid density (kg/m³)
+       density: Fluid density (kg/m^3)
        reference_velocity: Reference velocity vector [ux, uy, uz] (for coefficients and L/D axes).
               If None, auto-computed from freestream_velocity or kinematics.
-       reference_area: Reference area (m²). If None, uses aircraft defaults.
+       reference_area: Reference area (m^2). If None, uses aircraft defaults.
        reference_chord: Reference chord (m). If None, uses aircraft defaults.
        reference_span: Reference span (m). If None, uses aircraft defaults.
 
@@ -461,7 +461,7 @@ def compute_total_bound_vortex_strength(vlm: "VLMSolver") -> np.ndarray:
     standalone diagnostic retains the quarter-chord bound-leg convention.
 
     Returns:
-        np.ndarray: Integrated bound vortex-strength vector [m³/s].
+        np.ndarray: Integrated bound vortex-strength vector [m^3/s].
 
     """
     if not vlm._solved:
@@ -483,7 +483,7 @@ def compute_total_bound_vortex_strength(vlm: "VLMSolver") -> np.ndarray:
 
 
 def compute_bound_linear_impulse(vlm: "VLMSolver") -> np.ndarray:
-    """Integrate half of ``x cross omega`` over the finite bound field [m⁴/s].
+    """Integrate half of ``x cross omega`` over the finite bound field [m^4/s].
 
     Coupled mode includes the three on-wing legs, ending at the actual
     trailing edge. Standalone mode uses the same quarter-chord-only
@@ -563,10 +563,10 @@ def compute_per_surface_forces(
     Compute forces for each individual surface.
 
     All coefficients are normalized by dynamic pressure and the aircraft
-    reference area: lift_coefficient = L / (0.5 * rho * S_ref * reference_velocity²)
+    reference area: lift_coefficient = L / (0.5 * rho * S_ref * reference_velocity^2)
 
     Args:
-        density: Fluid density (kg/m³)
+        density: Fluid density (kg/m^3)
         reference_velocity: Reference velocity vector [ux, uy, uz]
 
     Returns:

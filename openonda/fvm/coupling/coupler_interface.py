@@ -274,7 +274,7 @@ class CouplerInterfaceMixin:
 
         Returns:
             Tuple of ``(boundary_dict, slice)`` where *slice* covers
-            ``startFace`` … ``startFace + nFaces - 1``.
+            ``startFace`` ... ``startFace + nFaces - 1``.
         """
         b = self._patch(patch_name)
         start, nf = b["start_face"], b["n_faces"]
@@ -419,7 +419,7 @@ class CouplerInterfaceMixin:
             patch_name: Name of the boundary patch.
 
         Returns:
-            Scalar face areas (‖S_f‖).
+            Scalar face areas (||S_f||).
         """
         if self.parallel.is_partitioned:
             _, _, face_slice = self._local_patch_face_ids(patch_name)
@@ -439,7 +439,7 @@ class CouplerInterfaceMixin:
             patch_name: Name of the boundary patch.
 
         Returns:
-            Unit-normal vectors (‖n̂‖ = 1).
+            Unit-normal vectors (||n_hat|| = 1).
         """
         if self.parallel.is_partitioned:
             _, _, face_slice = self._local_patch_face_ids(patch_name)

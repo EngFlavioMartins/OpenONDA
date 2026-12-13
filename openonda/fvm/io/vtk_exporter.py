@@ -154,7 +154,7 @@ def mesh_cell_fields(
     """Cell geometry and meshing source information shared by mesh and time-step output.
 
     ``cell_size`` is the nominal octree edge before surface projection and
-    wrapper insertion. ``cell_volume`` is the solver's physical volume (m³),
+    wrapper insertion. ``cell_volume`` is the solver's physical volume (m^3),
     and ``cell_equivalent_size`` is its cube root (m), not a maximum edge.
     Geometry is supplied by the caller so diagnostic export of a rejected
     mesh does not depend on successful geometric validation.
@@ -394,7 +394,7 @@ class VTKExporter:
 
         Args:
             filename:              Output ``.vtu`` file path.
-            fields:                Dict mapping field name → array.
+            fields:                Dict mapping field name -> array.
             point_fields:          Optional dict of per-point arrays.
             vertex_position:       Vertex coordinates of this snapshot; the
                                    mesh's current coordinates when omitted.

@@ -18,9 +18,9 @@ ArrayFunction = Callable[[np.ndarray], np.ndarray]
 class RadialVortexKernel:
     """Numerical definition of an isotropic regularized Biot--Savart kernel.
 
-    ``q`` includes the ``1/(4π)`` Biot--Savart constant and ``zeta`` is the
+    ``q`` includes the ``1/(4_pi)`` Biot--Savart constant and ``zeta`` is the
     normalized radial vorticity profile.  Particle-to-particle operators use
-    the symmetric pair radius ``(σ_target + σ_source)/2``.  Arbitrary target
+    the symmetric pair radius ``(sigma_target + sigma_source)/2``.  Arbitrary target
     field evaluation is a source-field operator and uses the source radius
     only; this distinction is intentional and is shared by direct, treecode,
     and FMM target paths.  All induction backends consume this object for
@@ -61,12 +61,12 @@ class RadialVortexKernel:
         Returns
         -------
         numpy.ndarray
-            Profile with the normalization used by ``q_prime = rho²*zeta``.
+            Profile with the normalization used by ``q_prime = rho^2*zeta``.
         """
         return self.zeta_function(np.asarray(rho, dtype=np.float64))
 
     def q_prime(self, rho: np.ndarray | float) -> np.ndarray:
-        """Return the derivative ``dq/dρ = ρ² zeta(rho)``.
+        """Return the derivative ``dq/d_rho = rho^2 zeta(rho)``.
 
         Parameters
         ----------
@@ -113,7 +113,7 @@ class RadialVortexKernel:
         displacement : numpy.ndarray
             Target-minus-source displacement with shape ``(..., 3)`` in m.
         source_strength : numpy.ndarray
-            Source vortex strength(s), shape ``(..., 3)`` in m³/s.
+            Source vortex strength(s), shape ``(..., 3)`` in m^3/s.
         target_core, source_core : float or numpy.ndarray
             Pair core radii in m, broadcastable to the displacement batch.
 
@@ -125,7 +125,7 @@ class RadialVortexKernel:
 
         Notes
         -----
-        The result is ``q(r/sigma) * (Gamma_source × r) / r³`` using the
+        The result is ``q(r/sigma) * (Gamma_source x r) / r^3`` using the
         symmetric pair radius. This vector convention is shared by direct,
         treecode, FMM near-field, and host reference calculations.
         """
@@ -154,7 +154,7 @@ class RadialVortexKernel:
         displacement : numpy.ndarray
             Target-minus-source displacement, shape ``(..., 3)``, in m.
         source_strength : numpy.ndarray
-            Source vortex strength(s), shape ``(..., 3)``, in m³/s.
+            Source vortex strength(s), shape ``(..., 3)``, in m^3/s.
         target_core, source_core : float or numpy.ndarray
             Pair core radii in m.
 
@@ -173,7 +173,7 @@ class RadialVortexKernel:
         q_value = self.q(rho)
         q_prime = self.q_prime(rho)
         scale = np.divide(q_value, safe_radius**3, out=np.zeros_like(radius), where=radius > 0.0)
-        # q(rho) = zeta(0) rho³/3 + O(rho⁵). The velocity vanishes at
+        # q(rho) = zeta(0) rho^3/3 + O(rho^5). The velocity vanishes at
         # a source centre, but its Jacobian retains this finite skew part.
         origin_scale = np.divide(
             self.zeta(0.0),
@@ -220,7 +220,7 @@ class RadialVortexKernel:
         displacement : numpy.ndarray
             Target-minus-source displacement, shape ``(..., 3)``, in m.
         target_strength, source_strength : numpy.ndarray
-            Target/source vortex strengths, shape ``(..., 3)``, in m³/s.
+            Target/source vortex strengths, shape ``(..., 3)``, in m^3/s.
         target_core, source_core : float or numpy.ndarray
             Pair core radii in m.
 
@@ -228,14 +228,14 @@ class RadialVortexKernel:
         -------
         numpy.ndarray
             Contribution to ``dGamma_target/dt`` with shape ``(..., 3)`` in
-            m³/s². Coincident points return zero.
+            m^3/s^2. Coincident points return zero.
 
         Notes
         -----
         Pair contributions are antisymmetric under target/source exchange in
         the discrete structure used by the solver, which is why the
         transposed formulation preserves total particle strength to round-off
-        in the qualification tests.
+ in the qualification tests.
         """
         displacement = np.asarray(displacement, dtype=np.float64)
         target_strength = np.asarray(target_strength, dtype=np.float64)
@@ -288,7 +288,7 @@ class RadialVortexKernel:
         Returns
         -------
         numpy.ndarray
-            Error in ``3 q(rho) - rho³ zeta(rho)`` relative to its singular
+            Error in ``3 q(rho) - rho^3 zeta(rho)`` relative to its singular
             coefficient ``3*q_infinity``.
         """
         rho = np.asarray(rho, dtype=np.float64)

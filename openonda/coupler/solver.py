@@ -81,7 +81,7 @@ def _abort_unless_all_ranks_failed(comm, error: BaseException) -> None:
 
 
 PARTICLE_STRAIN_CFL = 0.9
-"""Largest particle strain over one coupling interval, ``|∇u|_max Δt``."""
+"""Largest particle strain over one coupling interval, ``|grad u|_max dt``."""
 GBD_MOMENT_RESIDUAL_LIMIT = 1.0e-5
 """Largest normalized moment residual of the GBD weak-strength removal, single precision."""
 
@@ -291,9 +291,9 @@ def _validate_cases(
         transfer_threshold = domain_config.transfer_removal_threshold * spacing**3
         if float(viscous.gbd_threshold) > transfer_threshold:
             raise ValueError(
-                f"The strength threshold h³ transfer_removal_threshold ({transfer_threshold:.6g} "
-                f"m³/s) must be at least the GBD removal threshold of the VPM "
-                f"({viscous.gbd_threshold:.6g} m³/s)"
+                f"The strength threshold h^3 transfer_removal_threshold ({transfer_threshold:.6g} "
+                f"m^3/s) must be at least the GBD removal threshold of the VPM "
+                f"({viscous.gbd_threshold:.6g} m^3/s)"
             )
     has_walls = any(
         boundary.mesh_type == "wall" for fvm_case in fvm_cases for boundary in fvm_case.boundaries

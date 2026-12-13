@@ -1,10 +1,10 @@
 """Gaussian core reset by convolution, without advancing physical diffusion.
 
-For the kernel exp(-r²/sigma²), zeta_sigma = zeta_s *
-zeta_sqrt(sigma²-s²). Deposit strengths with M4', convolve with the missing
+For the kernel exp(-r^2/sigma^2), zeta_sigma = zeta_s *
+zeta_sqrt(sigma^2-s^2). Deposit strengths with M4', convolve with the missing
 Gaussian variance, and retain cores s. This is a particle representation
 change, not an additional viscous time step. Width interpolation is linear
-in sigma² between ``core_bins`` convolution grids. The sampled Gaussian
+in sigma^2 between ``core_bins`` convolution grids. The sampled Gaussian
 convolution adds grid error, especially for sub-grid transfer widths; the
 field audit must qualify the resulting representation change. Global moment
 restoration belongs to the caller.

@@ -1,4 +1,4 @@
-"""Arbitrary Lagrangian–Eulerian (ALE) motion of a deforming finite-volume mesh.
+"""Arbitrary Lagrangian-Eulerian (ALE) motion of a deforming finite-volume mesh.
 
 The mesh takes the rigid motion of :class:`~.rigid.RigidMeshMotion` and, on
 top of it, the deformation of :class:`~.mesh_motion.MeshDeformation`: every
@@ -86,7 +86,7 @@ CELL_VOLUME_OLDER = "_cell_volume_older"
 
 @njit(cache=True, fastmath=False)
 def _swept_volumes(faces, counts, old_points, new_points, swept):
-    """Volume swept by each face as its points move on straight lines, in m³.
+    """Volume swept by each face as its points move on straight lines, in m^3.
 
     Positive along the face area vector, out of the owner cell.
     """
@@ -155,7 +155,7 @@ def exact_cell_volumes(
     n_cells: int,
     n_interior: int,
 ) -> np.ndarray:
-    """Volume of each cell bounded by the fan triangles of its faces, in m³.
+    """Volume of each cell bounded by the fan triangles of its faces, in m^3.
 
     Each fan triangle ``(m, p_i, p_i+1)`` of a face has its area vector normal
     to ``p_i - m`` and ``p_i+1 - m``, so ``S_t . (c_t - m) = 0`` and the
@@ -258,7 +258,7 @@ class DeformingMeshMotion(RigidMeshMotion):
     Attributes
     ----------
     swept_volume : ndarray, shape (n_faces,)
-        Volume in m³ each face swept from the accepted placement to the
+        Volume in m^3 each face swept from the accepted placement to the
         current one.
     carries_absolute_flux : bool
         Tells the solver to carry the absolute face flux onto the moved faces
@@ -384,9 +384,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         geo_data[CELL_VOLUME_OLDER] = self._volume_older
         self._update_mesh_flux()
 
-    # ------------------------------------------------------------------
     # Geometry
-    # ------------------------------------------------------------------
     def deformed_reference(self, time: float) -> np.ndarray:
         """Return the placed mesh points deformed to ``time``, before the rigid pose."""
         points = np.array(self._reference["vertex_position"])
@@ -402,7 +400,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         return pose.apply(self.deformed_reference(time))
 
     def wall_volume_rate(self, time: float) -> float:
-        """Velocity flux through the deforming walls at ``time``, in m³/s.
+        """Velocity flux through the deforming walls at ``time``, in m^3/s.
 
         The wall normals point out of the fluid, so this is minus the rate of
         change of the body volume; the closed outer boundary of an
@@ -420,7 +418,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         return float(np.einsum("ij,ij->", velocity.mean(axis=1), area))
 
     def solid_vorticity(self, time: float) -> np.ndarray:
-        """Integral of the curl of the deformation velocity over the solid, body axes, m³/s.
+        """Integral of the curl of the deformation velocity over the solid, body axes, m^3/s.
 
         It is the surface integral of ``n x v`` over the deforming walls, with
         ``n`` out of the solid; the walls of a body that spans cyclic or slip
@@ -740,9 +738,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         self._geo_data[CELL_VOLUME_OLDER] = self._volume_older
         self._check_empty_patches()
 
-    # ------------------------------------------------------------------
     # Boundaries
-    # ------------------------------------------------------------------
     def update_boundaries(self, solver: FVMSolver) -> None:
         """Impose the mesh motion on walls and slip planes, walls with the swept flux.
 

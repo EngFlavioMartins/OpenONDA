@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exact Cartesian box sides for FVM–VPM coupling interfaces.
+"""Exact Cartesian box sides for FVM-VPM coupling interfaces.
 
 The cfMesh-style workflow treats the outer box like any other surface: it
 removes the octree leaves touching it, projects, adds a wrapper layer and

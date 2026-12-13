@@ -1,4 +1,4 @@
-"""ParaView state of the Taylor–Green vortex: the vorticity on the mid-plane beside the kinetic energy and enstrophy against the exact decay.
+"""ParaView state of the Taylor-Green vortex: the vorticity on the mid-plane beside the kinetic energy and enstrophy against the exact decay.
 
 Open it from the case folder with ``paraview --state=assets/paraview_state.py``. Set ``RUN`` below (or the environment variable OPENONDA_RUN) to pick a run; left at None it opens the most recent one.
 The layout comes from ``tutorials/paraview_case.py``.

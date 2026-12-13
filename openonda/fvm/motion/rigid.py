@@ -1,4 +1,4 @@
-"""Arbitrary Lagrangian–Eulerian (ALE) rigid motion of a finite-volume mesh.
+"""Arbitrary Lagrangian-Eulerian (ALE) rigid motion of a finite-volume mesh.
 
 The whole mesh moves as one rigid body, so every cell keeps its volume and
 the mesh velocity ``u_mesh = V + Omega x (x - c)`` is divergence free. The
@@ -71,7 +71,7 @@ class RigidMeshMotion:
     accepted_pose : RigidPose
         Pose at the last accepted solver time.
     mesh_face_flux : ndarray, shape (n_faces,)
-        ``u_mesh . S_f`` in m³/s on the current geometry.
+        ``u_mesh . S_f`` in m^3/s on the current geometry.
     """
 
     def __init__(self, motion: MeshMotion, solver: FVMSolver) -> None:
@@ -141,9 +141,7 @@ class RigidMeshMotion:
         self._write_geometry(self.pose)
         self._update_mesh_flux()
 
-    # ------------------------------------------------------------------
     # Geometry
-    # ------------------------------------------------------------------
     def _place_reference(self, placement: RigidPose) -> None:
         """Move the stored reference arrays to the initial placement."""
         if placement.is_identity():
@@ -344,9 +342,7 @@ class RigidMeshMotion:
         speed = np.linalg.norm(self.mesh_velocity(self._geo_data["face_centre"][faces]), axis=1)
         return float(np.max(speed, initial=0.0))
 
-    # ------------------------------------------------------------------
     # Fields and boundaries
-    # ------------------------------------------------------------------
     def face_velocity(self, velocity: np.ndarray) -> np.ndarray:
         """Linear face interpolation of a cell field, boundary faces from ghosts."""
         mesh_data = self._mesh_data
@@ -367,7 +363,7 @@ class RigidMeshMotion:
         """Carry a stored face flux onto the rotated faces.
 
         The interpolated part ``U_f . S_f`` follows the new face orientation;
-        the Rhie–Chow part ``phi - U_f . S_f`` is a scalar of the face and is
+        the Rhie-Chow part ``phi - U_f . S_f`` is a scalar of the face and is
         kept. A pure translation leaves every flux unchanged.
         """
         change = self._geo_data["face_area_vector"] - previous_surface

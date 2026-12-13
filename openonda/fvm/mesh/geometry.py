@@ -77,7 +77,7 @@ class MeshGeometry:
         -------
         MeshGeometry
             Typed read-only views. Coordinate/length fields are in m, area
-            fields in m², and volume fields in m³.
+            fields in m^2, and volume fields in m^3.
 
         Notes
         -----
@@ -134,7 +134,7 @@ def compute_geometry(
     -------
     dict[str, numpy.ndarray]
         ``face_centre``/``cell_centre`` in m, ``face_area_vector``/``face_area``
-        in m², ``cell_volume`` in m³, interpolation weights (dimensionless),
+ in m^2, ``cell_volume`` in m^3, interpolation weights (dimensionless),
         cell-connection vectors in m, and signed boundary wall distances in m.
 
     Notes
@@ -381,7 +381,7 @@ def compute_mesh_geometry(
         (cell_face_indices, cell_face_offset),
     )
 
-    # Pre‑compute LSQ gradient geometry if requested
+    # Pre-compute LSQ gradient geometry if requested
     if gradient_scheme == "lsq" and compute_lsq:
         from ..fields.gradients import add_lsq_geometry
 

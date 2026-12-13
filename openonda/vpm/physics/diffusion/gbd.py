@@ -210,25 +210,25 @@ def gbd_diffusion(
     Both work between slip planes and next to walls; the closure leaves the solid and the
     boxes of ``spectral_excluded_bounds`` out of its E(k_c).
 
-    Moment-preserving scatter → explicit 7-point Laplacian → weak-strength
-    removal → spawn. Per-particle ``effective_viscosity`` (ν+ν_t) enables the
+    Moment-preserving scatter -> explicit 7-point Laplacian -> weak-strength
+    removal -> spawn. Per-particle ``effective_viscosity`` (nu+nu_t) enables the
     conservative componentwise operator ``div(nu_eff grad(omega))``; otherwise
     the scalar molecular Laplacian is used. Regenerated particles inherit the
-    pre-regeneration ν_t. ``wall_fallback_limit`` is the fraction of the total
+    pre-regeneration nu_t. ``wall_fallback_limit`` is the fraction of the total
     strength that may sit on wall-adjacent particles without bounded moment
     support (see :meth:`compute_m4_wall_corrections`).
 
     Algorithm
     ---------
-    1. M4' or six-point Lagrange scatter: vortex strength → grid.
+    1. M4' or six-point Lagrange scatter: vortex strength -> grid.
     2. Explicit diffusion: stable forward-Euler substeps of the constant
        molecular Laplacian, or ``div(nu_eff grad(omega))`` with arithmetic
-       face viscosities when per-particle ν+ν_t is supplied (GPU kernel).
+       face viscosities when per-particle nu+nu_t is supplied (GPU kernel).
        The latter is componentwise vorticity diffusion. For variable
        viscosity it is not ``curl(div(2 nu_eff S))``, the complete
        incompressible viscous-stress source used by the FVM solver.
        Matching Smagorinsky constants does not make those models equivalent.
-    3. Weak-strength removal: discard weak grid nodes  (CPU NumPy — small).
+    3. Weak-strength removal: discard weak grid nodes  (CPU NumPy - small).
     4. Spawn new particles at surviving nodes       (CPU NumPy).
 
     Vortex-strength scatter and diffusion run on the device. Variable
@@ -390,8 +390,8 @@ def gbd_diffusion(
     lattice.apply_body_mask(nx, ny, nz)
 
     # -- Explicit Laplacian diffusion (GPU) --------------------------------
-    # Variable ν_eff is stored at nodes and averaged to conservative face
-    # fluxes. This advances div(ν_eff grad(ω)), not curl(div(2 ν_eff S)).
+    # Variable nu_eff is stored at nodes and averaged to conservative face
+    # fluxes. This advances div(nu_eff grad(omega)), not curl(div(2 nu_eff S)).
     # With no LES coefficient, use the scalar molecular Laplacian.
     effective_viscosity_grid_np = None
     fill_radius = None
@@ -446,7 +446,7 @@ def gbd_diffusion(
     # -- Body mask (GPU, optional) -----------------------------------------
     lattice.apply_body_mask(nx, ny, nz)
 
-    # -- Weak-strength removal (CPU — read diffused grid back once) --------
+    # -- Weak-strength removal (CPU - read diffused grid back once) --------
     with lattice.profiler.section("GBD grid download"):
         grid_np = lattice.download_active_vec_grid(lattice.current_grid, nx, ny, nz)
 
@@ -751,7 +751,7 @@ def m4_scatter_gpu_kernel(
     start_particle: ti.i32,
     count: ti.i32,
 ):
-    """Device M4' remeshing scatter: each particle deposits to 4³=64 grid nodes.
+    """Device M4' remeshing scatter: each particle deposits to 4^3=64 grid nodes.
 
     The scatter needs no host-device data transfer. Atomic adds ensure correctness
     when multiple particles contribute to the same grid node.
@@ -773,7 +773,7 @@ def m4_scatter_gpu_kernel(
         iy0 = int(ti.floor(fy))
         iz0 = int(ti.floor(fz))
 
-        # M4' 4³ stencil: offsets -1, 0, 1, 2 relative to base index
+        # M4' 4^3 stencil: offsets -1, 0, 1, 2 relative to base index
         for di in ti.static(range(-1, 3)):
             rx = ti.abs(fx - ti.cast(ix0 + di, ti.f32))
             wx = m4_prime_ti(rx)

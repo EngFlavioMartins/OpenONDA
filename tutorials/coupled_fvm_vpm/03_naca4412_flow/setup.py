@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coupled LES FVM–VPM flow past a finite NACA 4412 wing at 10 degrees and Re = 1000.
+"""Coupled LES FVM-VPM flow past a finite NACA 4412 wing at 10 degrees and Re = 1000.
 
 The FVM resolves the no-slip wing, its tips and its near wake on a body-fitted
 Cartesian mesh; vortex particles carry the trailing vortices and the outer

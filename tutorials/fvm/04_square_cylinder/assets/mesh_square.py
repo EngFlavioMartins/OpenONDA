@@ -2,7 +2,7 @@
 """Rectilinear quasi-2D mesh with a square hole for the cube_flow tutorial.
 
 Builds a single-cell-thick hexahedral mesh (``empty`` front/back) directly in
-the face-based ``mesh_data`` dict the FVM solver consumes — no Gmsh
+the face-based ``mesh_data`` dict the FVM solver consumes - no Gmsh
 required.  The square-section cylinder (side ``D``, centred at the origin) is
 carved out of the grid and its four sides form the body-fitted ``cube`` wall
 patch.  The grid is uniform (spacing ``grid_spacing``) in a core box around the body and
@@ -193,7 +193,7 @@ def square_cylinder_mesh(
 ):
     """Standard cube_flow mesh: uniform ``grid_spacing`` around the square cylinder at the
     origin and along the near wake, stretched to the far field.  All bounds are
-    in units of ``side_length``. Returns ``(mesh_data, depth)``."""
+ in units of ``side_length``. Returns ``(mesh_data, depth)``."""
     x = graded_coords(
         x_bounds[0] * side_length,
         core_x[0] * side_length,

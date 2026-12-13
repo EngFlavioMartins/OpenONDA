@@ -1,4 +1,4 @@
-"""FVM↔VPM coupling support."""
+"""FVM<->VPM coupling support."""
 
 from .coupler_interface import CouplerInterfaceMixin
 

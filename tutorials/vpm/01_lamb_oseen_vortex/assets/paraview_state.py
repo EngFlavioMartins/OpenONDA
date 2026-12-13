@@ -1,4 +1,4 @@
-"""ParaView state of the Lamb–Oseen vortices: the particles coloured by vorticity beside the kinetic energy and enstrophy.
+"""ParaView state of the Lamb-Oseen vortices: the particles coloured by vorticity beside the kinetic energy and enstrophy.
 
 Open it from the case folder with ``paraview --state=assets/paraview_state.py``. Set ``RUN`` below (or the environment variable OPENONDA_RUN) to pick a run; left at None it opens the most recent one.
 The layout comes from ``tutorials/paraview_case.py``.

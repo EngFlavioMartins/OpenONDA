@@ -223,7 +223,7 @@ class PulsatingDeformation(DeformationMotion):
         Phase in rad; the initial offset ``a sin(phase)`` is removed so the mesh
         starts undeformed.
     ramp_time : float, default=0
-        Duration in s of a sin² start-up ramp.
+        Duration in s of a sin^2 start-up ramp.
     """
 
     amplitude: float

@@ -46,7 +46,7 @@ class BoundaryConfig:
         ``fixed_flux_pressure`` (the gradient that keeps the boundary flux of
         a prescribed velocity), ``freestream``, ``empty`` or ``cyclic``.
     kinematic_pressure_value : float, default=0.0
-        Fixed kinematic pressure ``p/rho`` in m²/s².
+        Fixed kinematic pressure ``p/rho`` in m^2/s^2.
     neighbour_patch : str or None
         Paired patch of a cyclic boundary.
     mesh_type : {'patch', 'wall', 'empty', 'cyclic'} or None
@@ -94,7 +94,7 @@ class BoundaryConfig:
 
     @staticmethod
     def outlet(name: str, kinematic_pressure: float = 0.0) -> BoundaryConfig:
-        """Return an inlet-outlet velocity boundary at fixed kinematic pressure in m²/s²."""
+        """Return an inlet-outlet velocity boundary at fixed kinematic pressure in m^2/s^2."""
         return BoundaryConfig(
             name=name,
             velocity_type="inlet_outlet",

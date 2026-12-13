@@ -34,7 +34,7 @@ class ViscousConfig:
     dvh_threshold, gbd_threshold : float, default=1e-5
         Weak-strength removal thresholds interpreted by the corresponding threshold mode.
         ``budget`` is the allowed discarded L1 fraction, ``relative_max`` is a
-        fraction of peak node strength, and ``absolute`` is a threshold in m³/s.
+        fraction of peak node strength, and ``absolute`` is a threshold in m^3/s.
         The :meth:`dvh` and :meth:`gbd` factories default to 1e-5.
     dvh_threshold_mode, gbd_threshold_mode : {'budget', 'relative_max', 'absolute'}
         Interpretation of the associated threshold.
@@ -53,7 +53,7 @@ class ViscousConfig:
     dvh_support_radius_ratio : {3, 4, 5}, default=4
         Compact DVH heat-kernel support radius divided by grid spacing.
     kinematic_viscosity : float or None
-        Non-negative molecular viscosity ``nu`` in m²/s. A positive value is
+        Non-negative molecular viscosity ``nu`` in m^2/s. A positive value is
         required by active diffusion schemes.
     particle_spacing : float or None
         Positive representative particle spacing in m, used for accuracy and
@@ -128,7 +128,7 @@ class ViscousConfig:
     """DVH compact-support radius ``R_d / h``; allowed values are 3, 4, and 5."""
 
     kinematic_viscosity: float | None = None
-    """Molecular kinematic viscosity ``kinematic_viscosity`` [m²/s]."""
+    """Molecular kinematic viscosity ``kinematic_viscosity`` [m^2/s]."""
 
     particle_spacing: float | None = None
     """Representative inter-particle spacing ``h`` [m]."""
@@ -195,7 +195,7 @@ class ViscousConfig:
             )
 
     def rwm_accuracy_time_step_size(self) -> float:
-        """Return the RWM accuracy bound ``h²/(4*nu)`` in s.
+        """Return the RWM accuracy bound ``h^2/(4*nu)`` in s.
 
         Raises
         ------
@@ -209,7 +209,7 @@ class ViscousConfig:
         return self.particle_spacing**2 / (4.0 * self.kinematic_viscosity)
 
     def dvh_required_time_step_size(self) -> float:
-        """Return required DVH increment ``beta*R_d²/(4*nu)`` in s.
+        """Return required DVH increment ``beta*R_d^2/(4*nu)`` in s.
 
         ``R_d = dvh_support_radius_ratio * dvh_grid_spacing``. Raises
         :class:`ValueError` when spacing or positive viscosity is unavailable.
@@ -223,7 +223,7 @@ class ViscousConfig:
         return DVH_BETA * support_radius * support_radius / (4.0 * self.kinematic_viscosity)
 
     def gbd_max_time_step_size(self) -> float:
-        """Return the explicit GBD stability bound ``h²/(6*nu)`` in s.
+        """Return the explicit GBD stability bound ``h^2/(6*nu)`` in s.
 
         Raises :class:`ValueError` when GBD spacing or positive viscosity is
         unavailable.
@@ -242,7 +242,7 @@ class ViscousConfig:
     ) -> ViscousConfig:
         """Configure deterministic Gaussian core spreading.
 
-        ``kinematic_viscosity`` is in m²/s, ``particle_spacing`` in m, and
+        ``kinematic_viscosity`` is in m^2/s, ``particle_spacing`` in m, and
         ``core_radius_ratio`` is the dimensionless regenerated ``sigma/h``.
         """
         return ViscousConfig(
@@ -260,7 +260,7 @@ class ViscousConfig:
     ) -> ViscousConfig:
         """Configure stochastic random-walk molecular diffusion.
 
-        ``kinematic_viscosity`` is in m²/s, ``particle_spacing`` in m, and
+        ``kinematic_viscosity`` is in m^2/s, ``particle_spacing`` in m, and
         ``core_radius_ratio`` is dimensionless. RWM is incompatible with LES
         variable effective viscosity.
         """
@@ -296,7 +296,7 @@ class ViscousConfig:
         """Configure heat-kernel DVH regeneration.
 
         ``particle_spacing`` sets both nominal particle and DVH grid spacing in
-        m; ``kinematic_viscosity`` is m²/s; ``padding`` and ``threshold`` follow
+        m; ``kinematic_viscosity`` is m^2/s; ``padding`` and ``threshold`` follow
         the constructor conventions. DVH may accumulate macro-steps until its
         required diffusion interval is reached.
         """

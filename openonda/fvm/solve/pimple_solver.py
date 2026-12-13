@@ -188,7 +188,7 @@ def compute_ddt_flux_correction(
 
 
 class PIMPLESolver:
-    """Transient PIMPLE algorithm for incompressible Navier–Stokes.
+    """Transient PIMPLE algorithm for incompressible Navier-Stokes.
 
     Combines the PISO inner corrector loop (momentum predictor + multiple
     pressure correctors per time step) with outer correctors that re-solve
@@ -202,7 +202,7 @@ class PIMPLESolver:
     References
     ----------
     - Issa, R. I. "Solution of the implicitly discretised fluid flow
-      equations by operator-splitting." *J. Comput. Phys.*, 62(1):40–65, 1986.
+      equations by operator-splitting." *J. Comput. Phys.*, 62(1):40-65, 1986.
 
     Examples
     --------
@@ -292,19 +292,19 @@ class PIMPLESolver:
 
         Args:
             velocity: Cell and boundary-ghost velocity [m/s].
-            kinematic_pressure: Kinematic pressure ``kinematic_pressure/ρ`` [m²/s²].
-            volumetric_face_flux: Volumetric face flux ``velocity·Sf`` [m³/s].
+            kinematic_pressure: Kinematic pressure ``kinematic_pressure/rho`` [m^2/s^2].
+            volumetric_face_flux: Volumetric face flux ``velocity*Sf`` [m^3/s].
             velocity_old: Velocity at the previous committed time [m/s].
             time_step_size: Positive time-step size [s].
-            density: Positive constant reference density [kg/m³]. It cancels
+            density: Positive constant reference density [kg/m^3]. It cancels
                 from the kinematic-pressure flow equations.
-            kinematic_viscosity: Positive kinematic viscosity [m²/s].
+            kinematic_viscosity: Positive kinematic viscosity [m^2/s].
             velocity_older: Velocity two committed time levels ago [m/s], required
                 after BDF2 startup.
             previous_time_step_size: Preceding accepted step size [s], required
                 with ``velocity_older`` for variable-step BDF2.
             mesh_face_flux: Face flux swept by a moving mesh, ``u_mesh . Sf``
-                [m³/s], on the end-of-step geometry. Momentum is convected and
+                [m^3/s], on the end-of-step geometry. Momentum is convected and
                 inflow/outflow faces are selected with ``phi - mesh_face_flux``;
                 continuity keeps the absolute flux ``phi``.
             velocity_gradient: Gradient of ``velocity`` as passed in, which the
@@ -427,10 +427,10 @@ class PIMPLESolver:
         # ``pFinal``. The relaxationFactors section does not define those
         # final-field entries, so the final
         # corrector runs unrelaxed.  That is what keeps the completed time step
-        # time-consistent — relaxation only damps the *outer-iteration*
+        # time-consistent - relaxation only damps the *outer-iteration*
         # increment while the loop is still converging.  Relaxing the final
         # corrector too (as a plain SIMPLE sweep would) leaves a permanent
-        # ``(1-α)/α · diag(A) · Δvelocity`` damping term in the committed solution,
+        # ``(1-alpha)/alpha * diag(A) * dvelocity`` damping term in the committed solution,
         # which suppresses physically growing modes such as shear-layer rollup
         # and bluff-body vortex shedding.
 

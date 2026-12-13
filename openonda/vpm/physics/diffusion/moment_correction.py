@@ -243,7 +243,7 @@ def _add_moment_correction(  # pragma: no cover - compiled
 def _moment_state_kernel(position, strength):  # pragma: no cover - compiled
     """Compensated sums of the strength, impulse and angular impulse, and of their magnitudes.
 
-    Entries 0-2 hold the sum of ``G``, 3-5 of ``x × G``, 6-8 of ``x × (x × G) / 3`` and
+    Entries 0-2 hold the sum of ``G``, 3-5 of ``x x G``, 6-8 of ``x x (x x G) / 3`` and
     9-11 of the magnitudes of the three. The sums use Neumaier's compensation, so their
     rounding error does not grow with the number of nodes.
     """

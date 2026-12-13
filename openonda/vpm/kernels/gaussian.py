@@ -131,7 +131,7 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
 
     @ti.func
     def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return Gaussian ``q/r³`` [m⁻³] and ``3q/r⁵-ζ/(σ³r²)`` [m⁻⁵].
+        """Return Gaussian ``q/r^3`` [m^-3] and ``3q/r^5-zeta/(sigma^3r^2)`` [m^-5].
 
         ``density=r/sigma`` is dimensionless. The integrated-density series
         evaluates both finite core limits without an f32 inverse fifth power.
@@ -162,7 +162,7 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
 
     @ti.func
     def g_(density: ti.template()) -> ti.template():
-        # Energy kernel g = ∫_density^∞ q(s)/s² ds
+        # Energy kernel g = int _density^inf q(s)/s^2 ds
         #                 = erf(density)/(4*pi*density).
         # The explicit origin limit is the finite vortex-blob self energy.
         res = ti.cast(0.0, dtype)
@@ -180,10 +180,10 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
 
     @ti.func
     def angular_impulse_correction_constant_():
-        """Second moment m2 = ∫|q|² ζ(|q|) d³q of the regularization kernel.
+        """Second moment m2 = int |q|^2 zeta(|q|) d^3q of the regularization kernel.
 
-        Used in: A = (1/3) Σ x × (x × Γ) - (2/9) m2 σ² Γ, which follows from
-        ∫ x × (x × ω) dV = d × (d × Γ) - (2/3) m2 σ² Γ for a blob at d.
+        Used in: A = (1/3) Sigma x x (x x Gamma) - (2/9) m2 sigma^2 Gamma, which follows from
+        int x x (x x omega) dV = d x (d x Gamma) - (2/3) m2 sigma^2 Gamma for a blob at d.
         """
         return ti.cast(SECOND_MOMENT, dtype)
 

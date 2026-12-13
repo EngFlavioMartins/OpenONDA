@@ -1,4 +1,4 @@
-"""Direct O(N²) induction adapter."""
+"""Direct O(N^2) induction adapter."""
 
 from __future__ import annotations
 
@@ -145,15 +145,15 @@ class DirectInduction:
             Stage source positions, logical shape ``(count, 3)``, in m.
         vortex_strength : object
             Stage particle-strength vectors ``Gamma = omega V``, shape ``(count, 3)``,
-            in m³/s.
+ in m^3/s.
         core_radius : object
             Stage core radii, shape ``(count,)``, in m.
         count : int
-            Active prefix length. The direct walk costs O(count²).
+            Active prefix length. The direct walk costs O(count^2).
         velocity_out : object
             Caller-owned output field, shape ``(count, 3)``, in m/s.
         vortex_strength_rate_out : object
-            Caller-owned output field, shape ``(count, 3)``, in m³/s².
+            Caller-owned output field, shape ``(count, 3)``, in m^3/s^2.
         velocity_gradient_out : object or None, default=None
             Optional caller-owned output tensor, shape ``(count, 3, 3)``, in
             1/s. Supplying it triggers a separate direct gradient pass.
@@ -238,13 +238,13 @@ class DirectInduction:
             Target coordinates, logical shape ``(target_count, 3)``, in m.
         source_position, source_vortex_strength, source_core_radius : object
             Source fields with shapes ``(source_count, 3)``, ``(source_count,
-            3)``, and ``(source_count,)`` in m, m³/s, and m.
+            3)``, and ``(source_count,)`` in m, m^3/s, and m.
         target_velocity : object or None
             Optional output field of shape ``(target_count, 3)`` in m/s.
         target_velocity_gradient : object or None
             Optional output field of shape ``(target_count, 3, 3)`` in 1/s.
         target_count, source_count : int
-            Active target/source prefix lengths. Cost is O(target_count ×
+            Active target/source prefix lengths. Cost is O(target_count x
             source_count).
         include_freestream : bool
             Whether to add ``background_velocity`` to each velocity result.

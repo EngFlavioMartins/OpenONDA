@@ -250,7 +250,7 @@ class VLMSolver:
             "VLM mesh generated",
             ("panels", self.lattice.n_panels),
             ("wings", len(self.aircraft.wings)),
-            ("area", total_area, "m²"),
+            ("area", total_area, "m^2"),
             ("elapsed", mesh_clock.seconds, "s"),
         )
 
@@ -394,7 +394,7 @@ class VLMSolver:
 
         For translating surfaces, returns the translational velocity.
         For rotating surfaces, returns a velocity vector whose magnitude
-        equals the maximum tip speed (omega × R_max) across all rotors,
+        equals the maximum tip speed (omega x R_max) across all rotors,
         directed along the rotation axis (for reference scaling only).
 
         Returns:
@@ -868,11 +868,11 @@ class VLMSolver:
         return compute_per_surface_forces(self, density, reference_velocity)
 
     def compute_total_bound_vortex_strength(self) -> np.ndarray:
-        """Return the integrated bound vector strength [m³/s]."""
+        """Return the integrated bound vector strength [m^3/s]."""
         return compute_total_bound_vortex_strength(self)
 
     def compute_bound_linear_impulse(self) -> np.ndarray:
-        """Return the bound linear impulse per unit density [m⁴/s]."""
+        """Return the bound linear impulse per unit density [m^4/s]."""
         return compute_bound_linear_impulse(self)
 
     def advance_coupled(

@@ -44,7 +44,7 @@ def create_super_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]
 
     @ti.func
     def zeta_(density: ti.template()) -> ti.template():
-        """Corrected Gaussian density rescaled to exp(-rho²/2)."""
+        """Corrected Gaussian density rescaled to exp(-rho^2/2)."""
         return ti.cast(corrected_zeta(density * inverse_sqrt_two) * 0.5 * inverse_sqrt_two, dtype)
 
     @ti.func
@@ -73,9 +73,9 @@ def create_super_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]
 
     @ti.func
     def angular_impulse_correction_constant_():
-        """Second moment m2 = ∫|q|² ζ(|q|) d³q of the regularization kernel.
+        """Second moment m2 = int |q|^2 zeta(|q|) d^3q of the regularization kernel.
 
-        The (2.5 - ρ²/2) polynomial makes this kernel second-order accurate, so
+        The (2.5 - rho^2/2) polynomial makes this kernel second-order accurate, so
         its second moment vanishes identically, as it does for the
         high-order Gaussian: a moment-cancelling polynomial gives 0, not a value
         between the Gaussian and Winckelmans moments.

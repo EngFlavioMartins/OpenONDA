@@ -36,8 +36,8 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         for velocity and its Jacobian.
     """
 
-    # Half-integer powers of (ρ²+1) are written as muls + one sqrt instead of the
-    # generic ``pow`` (≈ exp+log): (ρ²+1) > 0 always, so x**2.5 = x²·√x etc.  This
+    # Half-integer powers of (rho^2+1) are written as muls + one sqrt instead of the
+    # generic ``pow`` (~ exp+log): (rho^2+1) > 0 always, so x**2.5 = x^2*sqrtx etc.  This
     # is algebraically exact (and slightly *more* accurate than pow) and drops two
     # transcendentals to one sqrt on the velocity/gradient hot path.
     @ti.func
@@ -56,9 +56,9 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
 
     @ti.func
     def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return exact algebraic blob factors ``q/r³`` and its radial derivative.
+        """Return exact algebraic blob factors ``q/r^3`` and its radial derivative.
 
-        The outputs have units m⁻³ and m⁻⁵; both are finite at ``density=0``.
+        The outputs have units m^-3 and m^-5; both are finite at ``density=0``.
         """
         d2 = density * density
         base = d2 + 1.0
@@ -93,7 +93,7 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         """Angular impulse correction constant for second moment correction.
 
         For Winckelmans kernel: C = 1.5 (Winckelmans 1993)
-        Used in: A = (1/3) Σ x × (x × Γ) - (2/9) C σ² Γ_total
+        Used in: A = (1/3) Sigma x x (x x Gamma) - (2/9) C sigma^2 Gamma_total
         """
         return ti.cast(SECOND_MOMENT, dtype)
 

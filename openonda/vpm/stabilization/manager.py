@@ -19,8 +19,8 @@ cloud taken from arrays the solver already holds:
 ``strength growth``     ``(sum |vortex_strength|_after - sum |vortex_strength|_before) / sum |vortex_strength|_before``
 ``vorticity growth``    ``(max |omega|_after - max |omega|_before) / max |omega|_before``
     Both are one-sided.  A stabilization event may remove strength or peak
-    vorticity — that is what most of these schemes are for, and each worker
-    bounds its own dissipation — but no event may amplify the field.  Growth of
+    vorticity - that is what most of these schemes are for, and each worker
+    bounds its own dissipation - but no event may amplify the field.  Growth of
     the peak vorticity is the signature of the instability these mechanisms
     exist to suppress, so a scheme that produces it has failed.
 
@@ -160,8 +160,8 @@ class StabilizationManager:
 
     The solver owns one instance and the step loop calls :meth:`run_phase` at
     each run phase declared in :data:`PHASES`; no stabilization state or
-    bookkeeping lives on the solver itself.  The schedule — which worker runs
-    in which phase — is owned here, so adding a stabilization mechanism means
+    bookkeeping lives on the solver itself.  The schedule - which worker runs
+ in which phase - is owned here, so adding a stabilization mechanism means
     registering its worker in ``PHASES`` rather than growing the step loop.
     """
 
@@ -387,7 +387,7 @@ class StabilizationManager:
         """Run every stabilization worker scheduled in ``phase``.
 
         The phase schedule is the package-level :data:`PHASES` table, so the
-        solver's step loop only ever calls this method — it never grows its own
+        solver's step loop only ever calls this method - it never grows its own
         ``apply_*()`` sequence.  Each worker keeps its own admissibility rules
         and gating; this method only dispatches them in the declared order.
 
@@ -707,7 +707,7 @@ class StabilizationManager:
         if bounds is not None:
             if self.ctx.state.domain_bounds_enforced:
                 return
-            # Removal compacts the stored vorticity field; no O(N²) rebuild is needed.
+            # Removal compacts the stored vorticity field; no O(N^2) rebuild is needed.
             self.ctx.mutations.remove_by_bounds(bounds, invert_selection=True)
 
     # -- refinement reference bookkeeping ---------------------------------------------------

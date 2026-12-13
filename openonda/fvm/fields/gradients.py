@@ -36,8 +36,8 @@ def _correct_boundary_gradient(
 ) -> np.ndarray:
     """Replace the wall-normal part of a boundary gradient with the exact snGrad.
 
-    The boundary-gradient correction — which *both* the
-    Gauss and least-squares schemes call at the end of ``calcGrad`` — overwrites
+    The boundary-gradient correction - which *both* the
+    Gauss and least-squares schemes call at the end of ``calcGrad`` - overwrites
     the normal component of the patch gradient with the boundary condition's own
     surface-normal derivative::
 
@@ -215,8 +215,8 @@ def compute_gauss_gradient(
         Native mesh topology with cell/face counts, owner/neighbour indices,
         boundary patches, and optional coupled-face metadata.
     geo_data : dict
-        Geometry arrays including face area vectors (m²), interpolation
-        weights, and cell volumes (m³).
+        Geometry arrays including face area vectors (m^2), interpolation
+        weights, and cell volumes (m^3).
 
     Returns
     -------
@@ -320,12 +320,12 @@ def _correct_gauss_skewness(
     Linear interpolation gives the value where the line between the two cell
     centres crosses the face plane.  On a skewed face that point is offset by
     ``delta = x_f - x_P - w d`` from the face centroid, and the Gauss sum is not
-    exact even for a linear field.  Each pass adds ``(∇φ)_f · delta`` to the face
-    value, with ``(∇φ)_f`` interpolated from the current cell gradients, and
+    exact even for a linear field.  Each pass adds ``(grad phi)_f * delta`` to the face
+    value, with ``(grad phi)_f`` interpolated from the current cell gradients, and
     recomputes the cell gradients from the uncorrected sum plus this
     increment.  Interior and cyclic faces are corrected; a plain boundary face
     already uses its face-centre value.  ``field_gradient[:n_cells]`` is updated
-    in place.
+ in place.
     """
     n_cells = mesh_data["n_cells"]
     n_interior = mesh_data["n_interior_faces"]
@@ -392,11 +392,11 @@ def _finish_gauss_gradient(
 
 
 def compute_lsq_geometry(mesh_data: MeshData, geo_data: GeometryData) -> LeastSquaresGeometry:
-    """Precompute inverse-distance LSQ stencils and 3×3 inverses.
+    """Precompute inverse-distance LSQ stencils and 3x3 inverses.
 
     Distances are in metres. ``least_squares_neighbour_weighted_displacement``
     therefore has units 1/m and ``least_squares_normal_matrix_inverse`` has
-    units m². Rank-deficient stencils use a pseudoinverse.
+    units m^2. Rank-deficient stencils use a pseudoinverse.
 
     Parameters
     ----------
@@ -527,7 +527,7 @@ def compute_lsq_gradient(
 ) -> np.ndarray:
     """Compute the inverse-distance-weighted least-squares gradient.
 
-    For each cell minimises  Σ w²(φ_n − φ_c − ∇φ·dr)².
+    For each cell minimises  Sigma w^2(phi_n - phi_c - grad phi*dr)^2.
 
     Parameters
     ----------

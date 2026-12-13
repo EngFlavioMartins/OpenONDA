@@ -4,10 +4,10 @@ High-Order Gaussian kernel module for VPM solver.
 Second-order corrected Gaussian regularization kernel for Biot-Savart
 velocity induction.  The vorticity density function is
 
-    ζ(ρ) = (1/π^{3/2}) × (2.5 − ρ²) × exp(−ρ²)
+    zeta(rho) = (1/pi^{3/2}) x (2.5 - rho^2) x exp(-rho^2)
 
 which is a standard Gaussian multiplied by the polynomial correction
-(2.5 − ρ²) that cancels its second moment: the fourth-order Gaussian
+(2.5 - rho^2) that cancels its second moment: the fourth-order Gaussian
 kernel of Beale & Majda (1985).
 
 The moment-cancelling correction changes near-core induction and can take
@@ -47,7 +47,7 @@ def create_high_order_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Call
 
     @ti.func
     def zeta_(density: ti.template()) -> ti.template():
-        """Normalized corrected density: (2.5-rho²) exp(-rho²)/pi^(3/2)."""
+        """Normalized corrected density: (2.5-rho^2) exp(-rho^2)/pi^(3/2)."""
         return ti.cast((2.5 - density * density) * gaussian_zeta(density), dtype)
 
     @ti.func
@@ -60,7 +60,7 @@ def create_high_order_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Call
 
     @ti.func
     def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return corrected Gaussian radial factors in m⁻³ and m⁻⁵."""
+        """Return corrected Gaussian radial factors in m^-3 and m^-5."""
         factors = gaussian_radial_factors(density, sigma, with_gradient)
         correction = coefficient * ti.exp(-density * density)
         first = factors[0] + correction / sigma**3
@@ -71,7 +71,7 @@ def create_high_order_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Call
 
     @ti.func
     def g_(density: ti.template()) -> ti.template():
-        """Potential satisfying -g'(rho)=q(rho)/rho² and g(infinity)=0."""
+        """Potential satisfying -g'(rho)=q(rho)/rho^2 and g(infinity)=0."""
         return ti.cast(gaussian_g(density) + 0.5 * coefficient * ti.exp(-density * density), dtype)
 
     @ti.func

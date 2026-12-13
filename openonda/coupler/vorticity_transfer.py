@@ -81,7 +81,7 @@ def remeshing_extension_length(
 class TransferResult:
     """Particle counts, weak-strength removal and conservation of one vorticity transfer.
 
-    Strengths are in m³/s, linear impulse in m⁴/s, angular impulse in m⁵/s and
+    Strengths are in m^3/s, linear impulse in m^4/s, angular impulse in m^5/s and
     relative errors are dimensionless. The ``transfer_*`` fields describe the
     transfer-lattice particles: the raw mismatch before the moment correction,
     the applied correction and the remaining error of the total strength and
@@ -184,7 +184,7 @@ def _validate_particle_sources(
     position : ndarray, shape (M, 3)
         FVM cell centres in metres.
     cell_volume : ndarray, shape (M,)
-        Positive cell volumes in m³.
+        Positive cell volumes in m^3.
     vorticity : ndarray, shape (M, 3)
         Cell-centred vorticity in 1/s.
 
@@ -303,7 +303,7 @@ def _reduce_transfer_particles(
 
 
 def _particle_set_strength(vortex_strength: np.ndarray) -> tuple[np.ndarray, float, float]:
-    """Net strength, strength L1 norm and largest particle strength of a particle set, in m³/s.
+    """Net strength, strength L1 norm and largest particle strength of a particle set, in m^3/s.
 
     The reduction runs chunk by chunk in float64 over the storage-precision strengths.
     """
@@ -867,7 +867,7 @@ class VorticityTransfer:
     :class:`CoupledSolver` constructs one for each FVM domain once both
     discretizations are known.
     The FVM target strength of each lattice node is the Stokes integral of the
-    reconstructed FVM velocity over the faces of its lattice cube, ``Γ^FVM_j``.
+    reconstructed FVM velocity over the faces of its lattice cube, ``Gamma^FVM_j``.
     Inside the transfer region the FVM vorticity replaces the particle vorticity
     according to the blending weight; the outer wake is kept.
 
@@ -875,7 +875,7 @@ class VorticityTransfer:
     ----------
     coupler : CoupledDomain
         Initialized FVM domain of the coupled solver, providing the transfer
-        settings, the FVM domain bounds, the kinematic viscosity in m²/s, the
+        settings, the FVM domain bounds, the kinematic viscosity in m^2/s, the
         particle spacing, the core radius ratio and the coupling time step in s.
 
     Attributes
@@ -885,7 +885,7 @@ class VorticityTransfer:
     core_radius_ratio : float
         Dimensionless ``sigma/h`` of the transfer-lattice particles.
     coupling_time_step_size : float
-        Coupling interval ``Δt_VPM``, in s.
+        Coupling interval ``dt_VPM``, in s.
     step : int
         Number of transfer calls attempted. Incremented at call entry.
     last_transfer_surface_flow : dict[str, float]
@@ -1567,9 +1567,9 @@ class VorticityTransfer:
         )
 
     def interval_strength_threshold(self) -> float:
-        """Return the strength threshold of the replacement region for the current interval, m³/s.
+        """Return the strength threshold of the replacement region for the current interval, m^3/s.
 
-        It is ``τ_transfer h³ √(U Δt / h)``, at least the GBD threshold at the transfer
+        It is ``tau_transfer h^3 sqrt(U dt / h)``, at least the GBD threshold at the transfer
         surface, so the removal per convective time ``h / U`` does not depend on the interval. ``U`` is the coupler's
         reference speed of the outer boundary (:func:`boundary.reference_speed`), the
         free-stream speed or the RMS particle speed there, whichever is larger.

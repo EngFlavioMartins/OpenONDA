@@ -51,7 +51,7 @@ Y_PLUS_SAMPLE_COLUMNS = ("time", "patch", "min", "max", "avg")
 
 
 def _effective_viscosity(context: FVMSolver) -> tuple[float, float | np.ndarray]:
-    """Return the density in kg/m³ and the effective kinematic viscosity in m²/s."""
+    """Return the density in kg/m^3 and the effective kinematic viscosity in m^2/s."""
     density = context.case.numerics.transport.density
     viscosity = context._kinematic_viscosity
     if context.eddy_viscosity is not None:
@@ -118,7 +118,7 @@ class ForceSampler(Sampler):
     """Compute per-patch surface forces/coefficients and append them to CSV.
 
     Wraps :func:`openonda.fvm.diagnostics.fields.compute_surface_forces`,
-    which it calls directly — no force mathematics lives in the sampler.
+    which it calls directly - no force mathematics lives in the sampler.
     ``sample()`` is MPI-collective in partitioned runs (it merges patch-force
     fragments across ranks); ``write_csv()`` is the root-only file step.
 
@@ -157,7 +157,7 @@ class ForceSampler(Sampler):
         reference_velocity : float, default=1.0
             Reference speed in m/s for force coefficients.
         reference_area : float, default=1.0
-            Reference area in m².
+            Reference area in m^2.
         reference_length : float, default=1.0
             Reference length in m for the pitching-moment coefficient.
         moment_centre : sequence[float], default=(0, 0, 0)
@@ -196,12 +196,12 @@ class ForceSampler(Sampler):
 
         Uses the LES-aware effective viscosity (molecular plus ``eddy_viscosity``) that the
         momentum equation relies on, and merges patch fragments across ranks
-        when partitioned — call on every rank, not just root.
+        when partitioned - call on every rank, not just root.
 
         Returns
         -------
         dict[str, dict[str, object]]
-            Patch force vectors in N, moments in N·m, face counts, and
+            Patch force vectors in N, moments in N*m, face counts, and
             coefficient scalars.
         """
         return wall_forces(

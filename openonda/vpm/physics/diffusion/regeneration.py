@@ -130,9 +130,9 @@ def scatter_id_field(
     propagate_to: tuple[np.ndarray, ...] | None = None,
     mapping: NearestNodeMapping | None = None,
 ) -> np.ndarray:
-    """Scatter an integer ID field to grid nodes (|Γ|-weighted nearest-node).
+    """Scatter an integer ID field to grid nodes (|Gamma|-weighted nearest-node).
 
-    Each grid node receives the ID of the dominant (by |Γ|-weight) particle
+    Each grid node receives the ID of the dominant (by |Gamma|-weight) particle
     whose nearest node it is.  Nodes listed in ``propagate_to`` that received
     no particle inherit the ID of their nearest populated node; all other
     empty nodes retain ``default_id``.
@@ -192,10 +192,10 @@ def scatter_scalar_weighted(
     fill_radius: int | None = None,
     fill_where: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Scatter a per-particle scalar to grid nodes (|Γ|-weighted average).
+    """Scatter a per-particle scalar to grid nodes (|Gamma|-weighted average).
 
     Each grid node receives the vortex strength-magnitude-weighted average of
-    the scalar over particles whose nearest node it is — mirroring
+    the scalar over particles whose nearest node it is - mirroring
     ``_scatter_id_field``'s nearest-node winner scheme, but averaging a
     scalar instead of taking the dominant ID.  Nodes with no contributing
     particle get 0.0 unless ``fill_empty`` is true, in which case the
@@ -208,7 +208,7 @@ def scatter_scalar_weighted(
     is read: no vorticity reaches it during the step, so it never enters a flux
     or a regenerated particle, and the grid maximum is unchanged.
 
-    Used to carry ν_t and ν_eff from the pre-regen
+    Used to carry nu_t and nu_eff from the pre-regen
     particle cloud onto the diffusion grid so that regenerated particles
     and the variable-coefficient Laplacian inherit a per-node value.
     """
@@ -346,7 +346,7 @@ def select_regenerated_nodes(
         ]
     vortex_strength_magnitude = np.linalg.norm(grid_np, axis=-1)
     max_vortex_strength_magnitude = float(vortex_strength_magnitude.max())
-    # The |Γ|-weighted ν_t average is inherited by the regenerated particles.
+    # The |Gamma|-weighted nu_t average is inherited by the regenerated particles.
     # Empty nodes take the nearest populated value so variable diffusion does not
     # create zero-viscosity islands.
     eddy_viscosity_grid = scatter_scalar_weighted(
@@ -492,7 +492,7 @@ def build_particle_arrays(
 ) -> dict:
     """Assemble the new-particle dict from the diffused grid (3-D)."""
     M = len(ix)
-    # 3-D cell particle_volume: particle_spacing³
+    # 3-D cell particle_volume: particle_spacing^3
     vol = float(particle_spacing) ** 3
     r = float(core_radius)
     new_pos = np.stack(
@@ -503,7 +503,7 @@ def build_particle_arrays(
         ],
         axis=1,
     ).astype(np.float32)
-    # Carry the pre-regen turbulent viscosity forward: reconstructs ν_eff = ν + ν_t.
+    # Carry the pre-regen turbulent viscosity forward: reconstructs nu_eff = nu + nu_t.
     if eddy_viscosity_grid is not None:
         eddy_viscosity = eddy_viscosity_grid[ix, iy, iz].astype(np.float32)
     else:

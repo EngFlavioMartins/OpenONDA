@@ -25,9 +25,9 @@ from assets.initial_conditions import TriangularPrismDistribution, VortexFilamen
 
 # Physics (Lamb--Oseen benchmark)
 
-CIRCULATION_REYNOLDS_NUMBER = 530.0  # Re_Γ = |Γ|/ν — sets the vortex Reynolds number
-BETA_RMAX = 1.12  # r(u_θ,max)/a — velocity-peak radius / Gaussian core radius
-CORE_RADIUS = 0.125  # a_c,0 — initial velocity-peak radius [m] (defines the analytic profile)
+CIRCULATION_REYNOLDS_NUMBER = 530.0  # Re_Gamma = |Gamma|/nu - sets the vortex Reynolds number
+BETA_RMAX = 1.12  # r(u_theta,max)/a - velocity-peak radius / Gaussian core radius
+CORE_RADIUS = 0.125  # a_c,0 - initial velocity-peak radius [m] (defines the analytic profile)
 GAUSSIAN_CORE_RADIUS = CORE_RADIUS / BETA_RMAX  # Gaussian 1/e vorticity radius [m]
 SEPARATION = 1.0  # distance between the two vortex centres [m]
 COLUMN_LENGTH = 40.0 * CORE_RADIUS  # finite vortex column length along z [m]
@@ -35,9 +35,9 @@ COLUMN_LENGTH = 40.0 * CORE_RADIUS  # finite vortex column length along z [m]
 # Numerical setup shared by every viscous scheme
 SPACING = 0.60 * CORE_RADIUS  # 2k--4k initial particles
 CORE_RADIUS_RATIO = 1.2  # DVH/GBD core radius ratio for regeneration
-PARTICLE_RADIUS = CORE_RADIUS_RATIO * SPACING  # vortex particle core radius (1.2× spacing)
+PARTICLE_RADIUS = CORE_RADIUS_RATIO * SPACING  # vortex particle core radius (1.2x spacing)
 FIELD_SPACING = 0.15 * CORE_RADIUS  # sampling field resolution for surface output
-TIME_STEP_SIZE = 0.291 / 9.0  # Δt [s]
+TIME_STEP_SIZE = 0.291 / 9.0  # dt [s]
 TOTAL_TIME = 103.0 * 0.291  # total simulation time [s]
 SAMPLE_INTERVAL_TIME = 2.0 * 0.291  # time between field samples [s]
 MERGING_SAMPLE_INTERVAL_STEPS = 6  # resolve the rapid final collapse of the two vorticity peaks
@@ -168,7 +168,7 @@ def run_case(
     field_spacing = FIELD_SPACING
     circulations = PHYSICS_CIRCULATIONS[physics]
     circulation = abs(circulations[0])
-    kinematic_viscosity = circulation / CIRCULATION_REYNOLDS_NUMBER  # ν = |Γ|/Re_Γ
+    kinematic_viscosity = circulation / CIRCULATION_REYNOLDS_NUMBER  # nu = |Gamma|/Re_Gamma
     viscous = viscous_config(scheme, kinematic_viscosity, spacing)
 
     # Time stepping

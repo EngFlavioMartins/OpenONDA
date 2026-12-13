@@ -48,7 +48,7 @@ class InitialFields:
         Uniform ``(3,)`` or per-cell ``(n_cells, 3)`` velocity in m/s. The
         cell count is checked once the mesh is constructed.
     kinematic_pressure : float, default=0.0
-        Uniform initial ``p/rho`` in m²/s².
+        Uniform initial ``p/rho`` in m^2/s^2.
 
     Notes
     -----

@@ -172,11 +172,11 @@ def assemble_diffusion_term_interior(
     """
     Assemble diffusion term for interior faces.
 
-    Discretization: ∇·(γ∇φ) ≈ Σ_faces γ_f (∇φ)_f · S_f
+    Discretization: div (gammagrad phi) ~ Sigma_faces gamma_f (grad phi)_f * S_f
 
     Uses the over-relaxed orthogonal/non-orthogonal decomposition:
     - Sf = Ef + Tf
-    - Ef = (|Sf|² / (Sf · e)) e (implicit, along the cell connection e)
+    - Ef = (|Sf|^2 / (Sf * e)) e (implicit, along the cell connection e)
     - Tf = Sf - Ef (explicit non-orthogonal correction)
 
     Args:
@@ -234,11 +234,11 @@ def assemble_diffusion_term_boundary_fixed_value(
     """
     Assemble diffusion term for boundary faces with fixed value BC.
 
-    For Dirichlet BC: φ_boundary = φ_prescribed.  The face-normal derivative
-    is ``(φ_b - φ_P - ∇φ_P·r_t) / d_n``: ``d_n`` is the normal distance from
+    For Dirichlet BC: phi_boundary = phi_prescribed.  The face-normal derivative
+    is ``(phi_b - phi_P - grad phi_P*r_t) / d_n``: ``d_n`` is the normal distance from
     the owner centre to the face and ``r_t`` the tangential offset of the
     owner centre from the face normal through the face centre.  The explicit
-    term removes the tangential variation that ``φ_b - φ_P`` carries on a
+    term removes the tangential variation that ``phi_b - phi_P`` carries on a
     skewed boundary cell, as the mixed velocity boundary and the boundary
     gradient do.
 
@@ -569,7 +569,7 @@ def assemble_diffusion_term(
                 boundary["tangential_velocity_normal_gradient_field"], dtype=np.float64
             )[:, component]
 
-            # F_i = D n_i (n·velocity_owner + n·J_owner r_t - velocity_normal)
+            # F_i = D n_i (n*velocity_owner + n*J_owner r_t - velocity_normal)
             #       - kinematic_viscosity A g_t,i. The owner-component
             # part is implicit; cross-components remain explicit and converge
             # through the existing PIMPLE outer iterations on non-axis-aligned

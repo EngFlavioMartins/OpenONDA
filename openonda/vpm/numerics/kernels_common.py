@@ -157,7 +157,7 @@ def _stretching_contribution(
     radial_factors,
     mode,
 ):
-    """Contract the finite pair Jacobian with a target strength [m³/s]."""
+    """Contract the finite pair Jacobian with a target strength [m^3/s]."""
     dstr = str_i * 0.0
     coeff1 = radial_factors[0]
     coeff2 = radial_factors[1]

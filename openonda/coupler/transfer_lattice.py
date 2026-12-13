@@ -68,19 +68,19 @@ def blending_weight(
     band_weight: float = 0.0,
     band_depth: float = 0.0,
 ) -> np.ndarray:
-    """Return the blending weight ``η`` at each world-frame point.
+    """Return the blending weight ``eta`` at each world-frame point.
 
     Positions have shape (N,3), and transfer_region_bounds contains
     (xmin,xmax,ymin,ymax,zmin,zmax), all in m. With ``d`` the depth below the
     transfer surface, the blending weight is zero in the zero-weight layer
-    ``d ≤ δ_0`` (``blend_start_depth``) and rises with a cosine to one at
-    ``d = δ_1`` (``blend_end_depth``). A zero ``δ_1`` gives a sharp mask, one
+    ``d <= delta_0`` (``blend_start_depth``) and rises with a cosine to one at
+    ``d = delta_1`` (``blend_end_depth``). A zero ``delta_1`` gives a sharp mask, one
     everywhere inside the transfer surface.
 
     A positive ``band_weight`` ``w`` ties the particles of an outer band to the FVM
-    vorticity: ``η`` rises with a cosine from zero at ``d = δ_0`` to ``w`` at
-    ``d = δ_1``, holds ``w`` down to ``d = band_depth`` and rises with a cosine
-    from ``w`` to one over the next ``δ_1 − δ_0``.
+    vorticity: ``eta`` rises with a cosine from zero at ``d = delta_0`` to ``w`` at
+    ``d = delta_1``, holds ``w`` down to ``d = band_depth`` and rises with a cosine
+    from ``w`` to one over the next ``delta_1 - delta_0``.
 
     With slip_slab=True, z faces keep the full blending weight through the closed
     physical span but points outside it have zero blending weight. The returned
@@ -144,7 +144,7 @@ def vortex_moments(
     positions: np.ndarray,
     vortex_strength: np.ndarray,
 ) -> VortexMoments:
-    """Return the total vortex strength (m³/s), linear impulse (m⁴/s) and angular impulse (m⁵/s)."""
+    """Return the total vortex strength (m^3/s), linear impulse (m^4/s) and angular impulse (m^5/s)."""
     position = _vectors("positions", positions)
     strength = _vectors("vortex_strength", vortex_strength)
     if len(position) != len(strength):
@@ -250,7 +250,7 @@ class TransferLattice:
 
     Lengths, bounds and positions are in m. ``shape`` is (nx,ny,nz), with
     positions flattened in C order. mesh_weight, fluid_weight, blending_weight
-    and solid_interior each have one entry per node. Each particle has volume h³.
+    and solid_interior each have one entry per node. Each particle has volume h^3.
     With a solid boundary, ``wall_distance`` holds the signed node distance from the
     wall (m, positive in the fluid) and ``shell_destination`` the moves of the
     strength of the shell nodes ``-h < d < 0`` onto fluid nodes, as source rows,
@@ -286,9 +286,9 @@ class TransferLattice:
 
     @property
     def particle_volume(self) -> float:
-        """Return the volume of each transfer-lattice particle in m³.
+        """Return the volume of each transfer-lattice particle in m^3.
 
-        The uniform volume is h³, where h is particle_spacing in m.
+        The uniform volume is h^3, where h is particle_spacing in m.
         """
         return self.particle_spacing**3
 
@@ -320,7 +320,7 @@ def build_transfer_lattice(
         Positive uniform node spacing h in m.
     remeshing_extension_length, blend_start_depth, blend_end_depth : float
         Non-negative lengths in m: the outward extension ``L_remesh`` of the
-        remeshing region and the blending depths ``δ_0 < δ_1`` (``δ_1 = 0``
+        remeshing region and the blending depths ``delta_0 < delta_1`` (``delta_1 = 0``
         disables blending).
     lattice_anchor : array_like, shape (3,), optional
         Fixed lattice phase in m. Nodes align to this phase when provided.
@@ -660,13 +660,13 @@ def blend_lattice_strength(
     output_weight: np.ndarray | None = None,
     physical: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return the lattice strengths ``w (Γ^VPM + η (Γ^FVM − Γ^VPM))`` in m³/s.
+    """Return the lattice strengths ``w (Gamma^VPM + eta (Gamma^FVM - Gamma^VPM))`` in m^3/s.
 
-    ``Γ^FVM`` is the FVM circulation of each lattice cube and ``Γ^VPM`` the
-    M4'-remeshed particle strength of the node. Where the blending weight ``η``
+    ``Gamma^FVM`` is the FVM circulation of each lattice cube and ``Gamma^VPM`` the
+    M4'-remeshed particle strength of the node. Where the blending weight ``eta``
     is one a node holds the FVM circulation of its cube, so the transfer keeps
     the FVM circulation of every part of the replacement region, next to a wall
-    as well; where ``η`` is zero it keeps its particle strength. ``output_weight``
+    as well; where ``eta`` is zero it keeps its particle strength. ``output_weight``
     ``w`` scales the strengths, and nodes outside ``physical`` (slip-slab images)
     hold none.
     """
@@ -675,7 +675,7 @@ def blend_lattice_strength(
     blend_weight = np.asarray(blending_weight, dtype=np.float64).reshape(-1)
     if vpm_strength.shape != fvm_strength.shape or blend_weight.shape != (len(vpm_strength),):
         raise ValueError("the remeshed, target and blending arrays must share one lattice shape")
-    # v + η (F − v) leaves a node whose strength already equals F unchanged; where η = 1
+    # v + eta (F - v) leaves a node whose strength already equals F unchanged; where eta = 1
     # the node takes F itself, so it holds the FVM circulation exactly.
     strength = vpm_strength + blend_weight[:, None] * (fvm_strength - vpm_strength)
     replaced = blend_weight >= 1.0
@@ -707,9 +707,9 @@ def remove_weak_strengths(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Remove weak strengths by smooth thresholding.
 
-    A strength of magnitude ``|Γ|`` above the strength threshold ``Γ_τ`` is scaled
-    by ``1 − (Γ_τ/|Γ|)²``; weaker strengths are removed. Returns the retained
-    strengths and the removed part, both in m³/s.
+    A strength of magnitude ``|Gamma|`` above the strength threshold ``Gamma_tau`` is scaled
+    by ``1 - (Gamma_tau/|Gamma|)^2``; weaker strengths are removed. Returns the retained
+    strengths and the removed part, both in m^3/s.
     """
     strength = _vectors("vortex_strength", vortex_strength)
     threshold_array = np.broadcast_to(np.asarray(threshold, dtype=np.float64), (len(strength),))
@@ -970,8 +970,8 @@ def transfer_on_lattice(
     kept. The function does not modify its inputs; the caller supplies the FVM
     target strengths through ``fvm_target_strength_at_node`` and may then
     replace the particle arrays with the returned state in one step.
-    ``strength_threshold`` is the strength threshold ``h³ τ_transfer`` of the
-    replacement region. ``surface_strength_threshold`` (``h³ τ_VPM``) applies at
+    ``strength_threshold`` is the strength threshold ``h^3 tau_transfer`` of the
+    replacement region. ``surface_strength_threshold`` (``h^3 tau_VPM``) applies at
     the transfer surface, and the threshold varies linearly with the blending
     weight between the two; ``None`` uses one threshold everywhere.
     """
@@ -1321,7 +1321,7 @@ class FVMBudget:
     """Circulation budget of one transfer against the raw FVM target.
 
     The replacement region holds the lattice nodes with blending weight one. Its
-    FVM total strength (m³/s) and linear impulse (m⁴/s) come from the raw Stokes
+    FVM total strength (m^3/s) and linear impulse (m^4/s) come from the raw Stokes
     target before the strength limit and the removal threshold, with the shell
     strengths moved like the particle strengths; the emitted sums are those of the
     transfer-lattice particles on the same nodes. ``relative_error`` is the norm of
@@ -1505,8 +1505,8 @@ def vortex_moment_residual(
 ) -> dict[str, float]:
     """Return the Euclidean norms of the differences of the three vortex moments.
 
-    Keys are ``total_vortex_strength`` (m³/s), ``linear_impulse`` (m⁴/s) and
-    ``angular_impulse`` (m⁵/s).
+    Keys are ``total_vortex_strength`` (m^3/s), ``linear_impulse`` (m^4/s) and
+    ``angular_impulse`` (m^5/s).
     """
     return {
         "total_vortex_strength": float(

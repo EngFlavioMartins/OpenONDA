@@ -76,7 +76,7 @@ class ParticleDistribution:
     core_radius : array-like, shape (N,)
         Positive regularization radii ``sigma`` in m.
     particle_volume : array-like, shape (N,)
-        Positive quadrature volumes in m³.
+        Positive quadrature volumes in m^3.
     spacing : float
         Positive nominal particle spacing ``h`` in m.
 
@@ -87,7 +87,7 @@ class ParticleDistribution:
     core_radius : numpy.ndarray
         Immutable ``(N,)`` regularization radii in m.
     particle_volume : numpy.ndarray
-        Immutable ``(N,)`` quadrature weights in m³.
+        Immutable ``(N,)`` quadrature weights in m^3.
     spacing : float
         Nominal spacing ``h`` in m; :attr:`core_radius_ratio` is ``mean(sigma)/h``.
 
@@ -140,10 +140,10 @@ class VortexParticleSet:
     ----------
     position, velocity, vortex_strength : array-like, shape (N, 3)
         Cartesian position in m, velocity in m/s, and vortex strength
-        ``Gamma=omega*particle_volume`` in m³/s.
+        ``Gamma=omega*particle_volume`` in m^3/s.
     core_radius, particle_volume, kinematic_viscosity : array-like, shape (N,)
-        Positive core radius in m, positive quadrature volume in m³, and
-        non-negative molecular viscosity in m²/s.
+        Positive core radius in m, positive quadrature volume in m^3, and
+        non-negative molecular viscosity in m^2/s.
     spacing : float
         Positive nominal particle spacing ``h`` in m.
     group_id, zone_id : array-like of int or None, shape (N,)
@@ -152,10 +152,10 @@ class VortexParticleSet:
     Attributes
     ----------
     position, velocity, vortex_strength : numpy.ndarray
-        ``(N, 3)`` fields in m, m/s, and m³/s. `vortex_strength` is the vector
+        ``(N, 3)`` fields in m, m/s, and m^3/s. `vortex_strength` is the vector
         vortex strength ``Gamma = omega * particle_volume``.
     core_radius, particle_volume, kinematic_viscosity : numpy.ndarray
-        ``(N,)`` fields in m, m³, and m²/s.
+        ``(N,)`` fields in m, m^3, and m^2/s.
     spacing : float
         Nominal particle spacing in m.
     group_id, zone_id : numpy.ndarray or None

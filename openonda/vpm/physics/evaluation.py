@@ -96,7 +96,7 @@ class ParticleFieldEvaluation:
 
     def _initialize_result_fields(self) -> None:
         """Initialize Taichi fields for storing diagnostic results on GPU."""
-        # Results struct for flow integrals kernel — named fields eliminate
+        # Results struct for flow integrals kernel - named fields eliminate
         # the 'Field index not int32' warning from integer literal indexing.
         _F = self.accumulator_dtype
         FlowIntegralsStruct = ti.types.struct(
@@ -177,11 +177,11 @@ class ParticleFieldEvaluation:
 
             Angular impulse includes the per-particle kernel correction:
 
-                A = (1/3) Σ r_i × (r_i × Γ_i)
-                    - (2/9) C Σ σ_i² Γ_i
+                A = (1/3) Sigma r_i x (r_i x Gamma_i)
+                    - (2/9) C Sigma sigma_i^2 Gamma_i
 
             The correction must remain inside the sum when core radii vary.
-            Replacing it by a mean core radius times ``ΣGamma`` is only equivalent for
+            Replacing it by a mean core radius times ``Sigma_Gamma`` is only equivalent for
             uniform cores and gives a false angular-impulse drift as soon as
             core spreading changes individual core_radius.
             """
@@ -209,22 +209,22 @@ class ParticleFieldEvaluation:
                 str_i = vortex_strength[i]
                 pos_i = position[i]
 
-                # Total strength magnitude: Σ|Gamma| (sum of magnitudes, not |ΣGamma|)
+                # Total strength magnitude: Sigma|Gamma| (sum of magnitudes, not |Sigma_Gamma|)
                 str_mag = str_i.norm()
                 ti.atomic_add(results[None].vortex_strength_magnitude_sum, str_mag)
 
-                # Total vortex-strength vector: ΣGamma (atomic for thread safety)
+                # Total vortex-strength vector: Sigma_Gamma (atomic for thread safety)
                 ti.atomic_add(results[None].vortex_strength_x, str_i[ti.static(0)])
                 ti.atomic_add(results[None].vortex_strength_y, str_i[ti.static(1)])
                 ti.atomic_add(results[None].vortex_strength_z, str_i[ti.static(2)])
 
-                # Linear impulse: I = 0.5 * Σ (r × Γ)
+                # Linear impulse: I = 0.5 * Sigma (r x Gamma)
                 cross_product = pos_i.cross(str_i)
                 ti.atomic_add(results[None].imp_x, cross_product[ti.static(0)] * 0.5)
                 ti.atomic_add(results[None].imp_y, cross_product[ti.static(1)] * 0.5)
                 ti.atomic_add(results[None].imp_z, cross_product[ti.static(2)] * 0.5)
 
-                # Angular impulse (raw, without correction): (1/3) Σ (r × (r × Γ))
+                # Angular impulse (raw, without correction): (1/3) Sigma (r x (r x Gamma))
                 r_cross_vortex_strength = pos_i.cross(str_i)
                 angular_contrib = pos_i.cross(r_cross_vortex_strength)
                 correction_factor = ti.cast(
@@ -261,18 +261,18 @@ class ParticleFieldEvaluation:
                     # *convolution* of two blobs, so its regularised kernel is
                     # evaluated at the convolved width
                     #
-                    #     σ_e = sqrt(σ_i² + σ_j²)
+                    #     sigma_e = sqrt(sigma_i^2 + sigma_j^2)
                     #
-                    # not at the pair mean σ = (σ_i+σ_j)/2.  This applies to
-                    # E = ½∫ω·ψ, to H = ∫ω·u and to ∫|ω|² alike: each is
-                    # ΣΣ Γ_i·Γ_j (k_σi * k_σj)(r_ij).  Using σ inflates the
+                    # not at the pair mean sigma = (sigma_i+sigma_j)/2.  This applies to
+                    # E = 1/2int omega*psi, to H = int omega*u and to int |omega|^2 alike: each is
+                    # SigmaSigma Gamma_i*Gamma_j (k_sigma_i * k_sigma_j)(r_ij).  Using sigma inflates the
                     # near field (+41 % on the single-blob self energy) and
-                    # breaks the exact dE/dt = −ν∫|ω|² balance under core
-                    # spreading.  With σ_e that identity closes to machine
+                    # breaks the exact dE/dt = -nuint |omega|^2 balance under core
+                    # spreading.  With sigma_e that identity closes to machine
                     # precision, including for unequal cores and per-particle
-                    # ν_eff, so the LES energy budget can be checked.
+                    # nu_eff, so the LES energy budget can be checked.
                     #
-                    # ζ_σ * ζ_σ = ζ_{σ√2} is a *Gaussian* identity, so σ_e is
+                    # zeta_sigma * zeta_sigma = zeta_{sigmasqrt2} is a *Gaussian* identity, so sigma_e is
                     # exact for the Gaussian and an approximation for the
                     # algebraic kernels, whose double-mollified Green's
                     # function is not in their own family.  The enstrophy,
@@ -286,12 +286,12 @@ class ParticleFieldEvaluation:
                     q_val = q_(r_sigma_e)
 
                     # Accumulate pairwise contributions (explicit cast avoids
-                    # implicit f32↔f64 promotion warnings from Taichi JIT)
+                    # implicit f32<->f64 promotion warnings from Taichi JIT)
                     _acc = self.accumulator_dtype
                     if ti.static(use_physical_gaussian_energy):
                         # For Gaussian blobs, kinetic energy is the norm of
                         # the induced velocity, not the scalar inverse-
-                        # Laplacian form 1/2*omega·psi. The latter also
+                        # Laplacian form 1/2*omega*psi. The latter also
                         # counts the longitudinal part of an individual
                         # nonsolenoidal blob and is 50% too large for one
                         # isolated particle. This is the exact Gaussian
@@ -405,9 +405,9 @@ class ParticleFieldEvaluation:
                     local_enstrophy += pair_enstrophy
                     if ti.static(use_physical_gaussian_energy):
                         # Viscous kinetic-energy loss uses the projected
-                        # vorticity norm |P omega|², not the norm of the
+                        # vorticity norm |P omega|^2, not the norm of the
                         # nonsolenoidal blob field itself. This is the
-                        # Gaussian pair convolution of P = I - kk/k² and
+                        # Gaussian pair convolution of P = I - kk/k^2 and
                         # remains consistent with the transverse energy
                         # tensor above.
                         rho_sq = r_sigma_e * r_sigma_e
@@ -509,7 +509,7 @@ class ParticleFieldEvaluation:
         position
             Particle position array of shape (N, 3).
         vortex_strength
-            Particle vortex-strength array of shape (N, 3) [m³/s].
+            Particle vortex-strength array of shape (N, 3) [m^3/s].
         """
         if "vortex_centroid" not in diagnostics_history:
             return
@@ -533,7 +533,7 @@ class ParticleFieldEvaluation:
         ----------
         particles : Particles
             Active particle fields. Position is m, vortex strength ``Gamma``
-            is m³/s, core radius is m, and effective viscosity is m²/s.
+            is m^3/s, core radius is m, and effective viscosity is m^2/s.
         time : float
             Physical time of this accepted or explicitly requested state in s.
 
@@ -542,17 +542,17 @@ class ParticleFieldEvaluation:
         dict[str, object]
             Detached scalar/vector diagnostics with these conditions:
 
-            * ``total_kinetic_energy``: ``0.5 * integral(|u|²) dV`` in m⁵/s²
+            * ``total_kinetic_energy``: ``0.5 * integral(|u|^2) dV`` in m^5/s^2
               (energy per unit density);
-            * ``total_helicity``: ``integral(u · omega) dV`` in m⁴/s²;
-            * ``total_enstrophy``: ``integral(|omega|²) dV`` in m³/s² (the
+            * ``total_helicity``: ``integral(u * omega) dV`` in m^4/s^2;
+            * ``total_enstrophy``: ``integral(|omega|^2) dV`` in m^3/s^2 (the
               VPM convention has no one-half factor);
             * ``viscous_kinetic_energy_rate`` and ``kinetic_energy_rate`` in
-              m⁵/s³;
+              m^5/s^3;
             * ``vortex_strength_magnitude_sum`` and ``net_vortex_strength``
-              (shape ``(3,)``) in m³/s;
-            * ``linear_impulse`` (shape ``(3,)``) in m⁴/s;
-            * ``angular_impulse`` (shape ``(3,)``) in m⁵/s.
+              (shape ``(3,)``) in m^3/s;
+            * ``linear_impulse`` (shape ``(3,)``) in m^4/s;
+            * ``angular_impulse`` (shape ``(3,)``) in m^5/s.
 
         Notes
         -----

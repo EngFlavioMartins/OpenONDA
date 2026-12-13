@@ -18,7 +18,7 @@ class TurbulenceConfig:
     ----------
     model : {'dns', 'smagorinsky', 'equilibrium_smagorinsky', 'wale'}, default='dns'
         ``dns`` applies no subgrid closure. The Smagorinsky and WALE models add
-        a cell-centred eddy viscosity ``nu_t`` in m²/s, and the momentum
+        a cell-centred eddy viscosity ``nu_t`` in m^2/s, and the momentum
         equation uses ``nu + nu_t``.
     smagorinsky_coefficient : float, default=0.17
         Non-negative Smagorinsky coefficient ``C_s``.
@@ -77,7 +77,7 @@ class TurbulenceConfig:
 
         ``nu_t = (C_w Delta)^2 (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4))``, with
         ``Sd`` the traceless symmetric part of the squared velocity gradient: zero
-        in pure shear, so the eddy viscosity falls as the cube of the distance to
+ in pure shear, so the eddy viscosity falls as the cube of the distance to
         a no-slip wall.
         """
         return TurbulenceConfig(model="wale", wale_coefficient=wale_coefficient)

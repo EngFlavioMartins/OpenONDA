@@ -5,7 +5,7 @@ Single-cell-thick hexahedral mesh (``empty`` front/back) built directly in the
 face-based ``mesh_data`` dict the FVM solver consumes. The bottom
 boundary is split at the leading edge x = 0 into a frictionless run-in
 (``floor``, slip) and the no-slip ``plate``, so the boundary layer starts
-growing exactly at x = 0 — the configuration the Blasius similarity solution
+growing exactly at x = 0 - the configuration the Blasius similarity solution
 assumes.  The wall-normal grid is geometrically stretched from the wall.
 
 Patches: ``inlet`` (xmin), ``outlet`` (xmax), ``floor`` (ymin, x < 0),

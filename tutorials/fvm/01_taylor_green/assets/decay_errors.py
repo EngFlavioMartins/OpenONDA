@@ -1,4 +1,4 @@
-"""Volume-weighted errors against exact Taylor–Green viscous decay."""
+"""Volume-weighted errors against exact Taylor-Green viscous decay."""
 
 import numpy as np
 
