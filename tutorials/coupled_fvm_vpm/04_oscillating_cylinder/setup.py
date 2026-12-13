@@ -410,6 +410,10 @@ def build_case(
             initial=START_VELOCITY, final=FREESTREAM_VELOCITY, start_time=0.0, end_time=RAMP_TIME
         ),
         transfer_region_bounds=(*transfer_region, -half_span, half_span),
+        # A wake vortex crossing the uncorrected outer strip raises the mismatch for about half a
+        # second and leaves; the default limits (1 U and 0.1 U rms) would stop the run there
+        boundary_mismatch_limit=2.5,
+        boundary_mismatch_rms_limit=0.2,
         transfer_diagnostic_interval_steps=round(
             TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
         ),
