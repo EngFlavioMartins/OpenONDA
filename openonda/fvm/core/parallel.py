@@ -207,7 +207,7 @@ class ParallelContext:
 
         Parameters
         ----------
-        value : object
+        value : Any
             Pickle-compatible value supplied by ``root``.
         root : int, default=0
             Source rank.
@@ -231,7 +231,7 @@ class ParallelContext:
 
         Parameters
         ----------
-        value : object
+        value : Any
             Scalar or array-compatible local contribution.
 
         Returns
@@ -250,7 +250,7 @@ class ParallelContext:
 
         Parameters
         ----------
-        value : object
+        value : Any
             Local scalar contribution.
 
         Returns
@@ -269,7 +269,7 @@ class ParallelContext:
 
         Parameters
         ----------
-        value : object
+        value : Any
             Local scalar contribution.
 
         Returns

@@ -218,13 +218,13 @@ class RungeKutta:
 
         Parameters
         ----------
-        position : object
+        position : ti.Field
             Persistent particle positions, logical shape ``(count, 3)``, in m.
             Updated in place only after every stage succeeds.
-        vortex_strength : object
+        vortex_strength : ti.Field
             Persistent vortex strengths, shape ``(count, 3)``, in m^3/s.
             Updated in place with the same tableau.
-        core_radius : object
+        core_radius : ti.Field
             Source core radii, shape ``(count,)``, in m. This implementation
             treats them as unchanged over the step and passes the same field to
             each stage.
@@ -238,7 +238,7 @@ class RungeKutta:
             Callback evaluated once per tableau stage. It must fill the stage
             velocity and strength-rate outputs and may use the optional
             gradient field.
-        velocity_gradient_out : object or None, default=None
+        velocity_gradient_out : ti.Field or None, default=None
             Optional persistent ``(count, 3, 3)`` gradient output in 1/s. When
             supplied, each stage writes into this field and the final stage's
             gradient remains after return.

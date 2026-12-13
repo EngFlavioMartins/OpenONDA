@@ -367,7 +367,7 @@ def start_taichi(
 
     Parameters
     ----------
-    solver : object or None
+    solver : VPMSolver or None
         Solver that holds the runtime until :func:`reset_taichi_backend` is
         called with it; ``None`` for callers that do not hold it.
     device : {"auto", "cpu", "vulkan", "cuda", "metal"}

@@ -266,21 +266,21 @@ class TreecodeInduction:
 
         Parameters
         ----------
-        position : object
+        position : ti.Field
             Stage positions, logical shape ``(count, 3)``, in m.
-        vortex_strength : object
+        vortex_strength : ti.Field
             Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m^3/s.
-        core_radius : object
+        core_radius : ti.Field
             Stage core radii, shape ``(count,)``, in m.
         count : int
             Active source/target prefix. Work is approximately O(count log N)
             for well-distributed particles, with accuracy controlled by
             ``theta``.
-        velocity_out : object
+        velocity_out : ti.Field
             Output velocity field, shape ``(count, 3)``, in m/s.
-        vortex_strength_rate_out : object
+        vortex_strength_rate_out : ti.Field
             Output stretching rate, shape ``(count, 3)``, in m^3/s^2.
-        velocity_gradient_out : object or None, default=None
+        velocity_gradient_out : ti.Field or None, default=None
             Optional gradient output, shape ``(count, 3, 3)``, in 1/s.
         strength_rate_enabled : bool, default=True
             If true, contract the same hierarchical gradient used by the
@@ -358,21 +358,21 @@ class TreecodeInduction:
 
         Parameters
         ----------
-        target_position : object
+        target_position : ti.Field
             Target coordinates, shape ``(target_count, 3)``, in m.
         source_position, source_vortex_strength, source_core_radius : object
             Source fields with shapes ``(source_count, 3)``, ``(source_count,
             3)``, and ``(source_count,)`` in m, m^3/s, and m.
-        target_velocity : object or None
+        target_velocity : ti.Field or None
             Optional output, shape ``(target_count, 3)``, in m/s.
-        target_velocity_gradient : object or None
+        target_velocity_gradient : ti.Field or None
             Optional output, shape ``(target_count, 3, 3)``, in 1/s.
         target_count, source_count : int
             Active target and source counts; inactive capacity entries are
             ignored.
         include_freestream : bool
             Add ``background_velocity`` to velocity output when true.
-        background_velocity : object
+        background_velocity : array_like
             Three-vector freestream in m/s.
 
         Raises

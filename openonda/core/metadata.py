@@ -55,7 +55,7 @@ def metadata_value(value: object) -> Any:
 
     Parameters
     ----------
-    value : object
+    value : Any
         Configuration value: a dataclass, schedule, sampler, mapping,
         sequence, set, NumPy array or scalar, enumeration, path, or a plain
         object such as a user-defined initial-condition builder.
@@ -148,7 +148,7 @@ def write_run_metadata(
         Name of the case.
     status : RunStatus or str
         Current run status; a string must be a :class:`RunStatus` value.
-    configuration : object
+    configuration : Any
         Case configuration, converted with :func:`metadata_value`.
     sections : mapping of str to object or None, default=None
         Solver-specific top-level sections, for example ``{"state": {"step":

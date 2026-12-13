@@ -58,7 +58,7 @@ class WallSurfaceWriter:
         The solver's (local) mesh; its vertex positions are read at every write.
     solution_directory : str or pathlib.Path
         Case-local solution root.
-    comm : object, optional
+    comm : mpi4py.MPI.Comm, optional
         An ``mpi4py`` communicator of a partitioned mesh; construction is then collective too.
     """
 

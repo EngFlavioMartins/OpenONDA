@@ -201,7 +201,7 @@ def write_json_atomic(path: str | Path, data: object, *, indent: int | None = 2)
     ----------
     path : str or pathlib.Path
         Destination file. Missing parent directories are created.
-    data : object
+    data : dict or list
         JSON-compatible content. NumPy scalars must be converted by the
         caller; NaN and infinite floats are rejected.
     indent : int or None, default=2

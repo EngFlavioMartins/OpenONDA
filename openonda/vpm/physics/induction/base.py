@@ -55,12 +55,12 @@ class StageState:
 
     Attributes
     ----------
-    position : object
+    position : ti.Field
         Taichi vector field with logical shape ``(count, 3)`` in metres.
-    vortex_strength : object
+    vortex_strength : ti.Field
         Taichi vector field with logical shape ``(count, 3)`` in m^3/s. This
         is the particle-strength vector ``Gamma = omega * V``.
-    core_radius : object
+    core_radius : ti.Field
         Taichi scalar field with logical shape ``(count,)`` in metres.
     count : int
         Number of active entries in the fixed-capacity fields. Only the prefix
@@ -102,12 +102,12 @@ class StageRates:
 
     Attributes
     ----------
-    velocity : object
+    velocity : ti.Field
         Output field with logical shape ``(count, 3)`` in m/s.
-    vortex_strength_rate : object
+    vortex_strength_rate : ti.Field
         Output field with logical shape ``(count, 3)`` in m^3/s^2. It is the
         selected stretching formulation's rate for particle strength.
-    velocity_gradient : object or None, default=None
+    velocity_gradient : ti.Field or None, default=None
         Optional output tensor field with logical shape ``(count, 3, 3)`` in
         1/s. ``None`` means no gradient is requested.
     strength_rate_enabled : bool, default=True
@@ -187,11 +187,11 @@ class InductionMethod(Protocol):
         count : int
             Active source count. Capacity entries after this prefix are
             ignored and must not affect the result.
-        velocity_out : object
+        velocity_out : ti.Field
             ``(count, 3)`` output field in m/s.
-        vortex_strength_rate_out : object
+        vortex_strength_rate_out : ti.Field
             ``(count, 3)`` output field in m^3/s^2.
-        velocity_gradient_out : object or None, default=None
+        velocity_gradient_out : ti.Field or None, default=None
             Optional ``(count, 3, 3)`` output in 1/s. Backends that do not
             support gradients must reject a non-``None`` request during case
             validation rather than silently returning unrelated data.
@@ -232,20 +232,20 @@ class InductionMethod(Protocol):
 
         Parameters
         ----------
-        target_position : object
+        target_position : ti.Field
             Target coordinates with logical shape ``(target_count, 3)`` in m.
         source_position, source_vortex_strength, source_core_radius : object
             Source fields with logical shapes ``(source_count, 3)``,
             ``(source_count, 3)``, and ``(source_count,)`` in m, m^3/s, and m.
-        target_velocity : object or None
+        target_velocity : ti.Field or None
             Optional ``(target_count, 3)`` output in m/s.
-        target_velocity_gradient : object or None
+        target_velocity_gradient : ti.Field or None
             Optional ``(target_count, 3, 3)`` output in 1/s.
         target_count, source_count : int
             Active target and source counts. Fixed-capacity tails are ignored.
         include_freestream : bool
             Add ``background_velocity`` to velocity output when true.
-        background_velocity : object
+        background_velocity : array_like
             Three-vector freestream in m/s; ignored when
             ``include_freestream`` is false.
 
