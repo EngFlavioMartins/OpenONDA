@@ -110,6 +110,123 @@ def _regularization_triggered(
     return divergence_exceeded or misalignment_exceeded or radius_exceeded
 
 
+def _restore_enstrophy(
+    cfg: StabilizationConfig,
+    nullspace,
+    moment_corrected: np.ndarray,
+    candidate: np.ndarray,
+    candidate_integrals: dict,
+    candidate_energy_change: float,
+    candidate_enstrophy_change: float,
+    before_integrals: dict,
+    upload_and_integrate,
+) -> tuple[float, np.ndarray, dict]:
+    """Add the moment-preserving direction that restores the enstrophy with the least energy loss.
+
+    Returns the relative energy change, the uploaded strength and its integrals.
+    """
+    direction = nullspace.to_correction(moment_corrected / nullspace.sqrt_volume[:, None])
+    direction_norm = float(np.linalg.norm(direction))
+    vortex_strength_norm = float(np.linalg.norm(moment_corrected))
+    # The direction is the strength's own moment-preserving part; at
+    # round-off size relative to the strength no such direction exists.
+    if direction_norm <= np.sqrt(np.finfo(float).eps) * vortex_strength_norm:
+        raise RuntimeError("regularization has no enstrophy-restoration direction")
+    direction *= vortex_strength_norm / direction_norm
+    _, plus_integrals = upload_and_integrate(moment_corrected + direction)
+    _, minus_integrals = upload_and_integrate(moment_corrected - direction)
+    candidate_enstrophy = float(candidate_integrals["total_enstrophy"])
+    target_enstrophy = float(before_integrals["total_enstrophy"])
+    linear = 0.5 * (
+        float(plus_integrals["total_enstrophy"]) - float(minus_integrals["total_enstrophy"])
+    )
+    quadratic = (
+        0.5 * (float(plus_integrals["total_enstrophy"]) + float(minus_integrals["total_enstrophy"]))
+        - candidate_enstrophy
+    )
+    roots = np.roots((quadratic, linear, candidate_enstrophy - target_enstrophy))
+    real_roots = sorted(
+        (float(value.real) for value in roots if np.isfinite(value) and abs(value.imag) <= 1.0e-9),
+        key=abs,
+    )
+    if not real_roots:
+        raise RuntimeError("regularization could not restore enstrophy")
+
+    admissible: list[tuple[float, np.ndarray, dict]] = []
+    rejected: list[str] = []
+    energy_before = float(before_integrals["total_kinetic_energy"])
+    energy_scale = max(abs(energy_before), np.finfo(float).tiny)
+    enstrophy_scale = max(abs(target_enstrophy), np.finfo(float).tiny)
+    for multiplier in real_roots:
+        uploaded, trial_integrals = upload_and_integrate(
+            candidate.astype(np.float64) + multiplier * direction
+        )
+        trial_energy_change = (
+            float(trial_integrals["total_kinetic_energy"]) - energy_before
+        ) / energy_scale
+        trial_enstrophy_change = (
+            float(trial_integrals["total_enstrophy"]) - target_enstrophy
+        ) / enstrophy_scale
+        if (
+            -cfg.regularization_total_kinetic_energy_dissipation_limit
+            <= trial_energy_change
+            <= 1.0e-7
+            and abs(trial_enstrophy_change) <= ENSTROPHY_RESTORATION_TOLERANCE
+        ):
+            admissible.append((trial_energy_change, uploaded.copy(), trial_integrals))
+        else:
+            rejected.append(
+                f"lambda={multiplier:.3e}: dE/E={trial_energy_change:.3e}, "
+                f"dZ/Z={trial_enstrophy_change:.3e}"
+            )
+    if not admissible:
+        raise RuntimeError(
+            "regularization candidate changed "
+            f"dE/E={candidate_energy_change:.3e}, "
+            f"dZ/Z={candidate_enstrophy_change:.3e}; "
+            "no dissipative enstrophy-preserving root (" + "; ".join(rejected) + ")"
+        )
+
+    # Choose the admissible root with the least energy loss.
+    total_kinetic_energy_change_relative, uploaded, after_integrals = max(
+        admissible, key=lambda item: item[0]
+    )
+    uploaded, after_integrals = upload_and_integrate(uploaded)
+    return total_kinetic_energy_change_relative, uploaded, after_integrals
+
+
+def _moment_errors(
+    position: np.ndarray,
+    vortex_strength: np.ndarray,
+    core_radius: np.ndarray,
+    before_moments: tuple,
+    after_moments: tuple,
+) -> dict[str, float]:
+    """Return the relative change of total strength, linear and angular impulse."""
+    impulse_scale = max(
+        0.5
+        * float(np.linalg.norm(np.cross(position, vortex_strength), axis=1).sum(dtype=np.float64)),
+        np.finfo(float).tiny,
+    )
+    angular_terms = (
+        np.cross(position, np.cross(position, vortex_strength)) / 3.0
+        - core_radius[:, None] ** 2 * vortex_strength / 3.0
+    )
+    angular_scale = max(
+        float(np.linalg.norm(angular_terms, axis=1).sum(dtype=np.float64)),
+        np.finfo(float).tiny,
+    )
+    errors = {
+        "vortex_strength": float(np.linalg.norm(after_moments[0] - before_moments[0]))
+        / max(before_moments[1], np.finfo(float).tiny),
+        "linear_impulse": float(np.linalg.norm(after_moments[2] - before_moments[2]))
+        / impulse_scale,
+        "angular_impulse": float(np.linalg.norm(after_moments[3] - before_moments[3]))
+        / angular_scale,
+    }
+    return errors
+
+
 def regularize(ctx: StabilizationContext, cfg: StabilizationConfig) -> RegularizationOutcome | None:
     """Redistribute the cloud if its resolution_metrics has fallen below the triggers.
 
@@ -365,81 +482,17 @@ def regularize(ctx: StabilizationContext, cfg: StabilizationConfig) -> Regulariz
             after_integrals = candidate_integrals
             total_kinetic_energy_change_relative = candidate_energy_change
         else:
-            direction = nullspace.to_correction(moment_corrected / nullspace.sqrt_volume[:, None])
-            direction_norm = float(np.linalg.norm(direction))
-            vortex_strength_norm = float(np.linalg.norm(moment_corrected))
-            # The direction is the strength's own moment-preserving part; at
-            # round-off size relative to the strength no such direction exists.
-            if direction_norm <= np.sqrt(np.finfo(float).eps) * vortex_strength_norm:
-                raise RuntimeError("regularization has no enstrophy-restoration direction")
-            direction *= vortex_strength_norm / direction_norm
-            _, plus_integrals = upload_and_integrate(moment_corrected + direction)
-            _, minus_integrals = upload_and_integrate(moment_corrected - direction)
-            candidate_enstrophy = float(candidate_integrals["total_enstrophy"])
-            target_enstrophy = float(before_integrals["total_enstrophy"])
-            linear = 0.5 * (
-                float(plus_integrals["total_enstrophy"]) - float(minus_integrals["total_enstrophy"])
+            total_kinetic_energy_change_relative, uploaded, after_integrals = _restore_enstrophy(
+                cfg,
+                nullspace,
+                moment_corrected,
+                candidate,
+                candidate_integrals,
+                candidate_energy_change,
+                candidate_enstrophy_change,
+                before_integrals,
+                upload_and_integrate,
             )
-            quadratic = (
-                0.5
-                * (
-                    float(plus_integrals["total_enstrophy"])
-                    + float(minus_integrals["total_enstrophy"])
-                )
-                - candidate_enstrophy
-            )
-            roots = np.roots((quadratic, linear, candidate_enstrophy - target_enstrophy))
-            real_roots = sorted(
-                (
-                    float(value.real)
-                    for value in roots
-                    if np.isfinite(value) and abs(value.imag) <= 1.0e-9
-                ),
-                key=abs,
-            )
-            if not real_roots:
-                raise RuntimeError("regularization could not restore enstrophy")
-
-            admissible: list[tuple[float, np.ndarray, dict]] = []
-            rejected: list[str] = []
-            energy_before = float(before_integrals["total_kinetic_energy"])
-            energy_scale = max(abs(energy_before), np.finfo(float).tiny)
-            enstrophy_scale = max(abs(target_enstrophy), np.finfo(float).tiny)
-            for multiplier in real_roots:
-                uploaded, trial_integrals = upload_and_integrate(
-                    candidate.astype(np.float64) + multiplier * direction
-                )
-                trial_energy_change = (
-                    float(trial_integrals["total_kinetic_energy"]) - energy_before
-                ) / energy_scale
-                trial_enstrophy_change = (
-                    float(trial_integrals["total_enstrophy"]) - target_enstrophy
-                ) / enstrophy_scale
-                if (
-                    -cfg.regularization_total_kinetic_energy_dissipation_limit
-                    <= trial_energy_change
-                    <= 1.0e-7
-                    and abs(trial_enstrophy_change) <= ENSTROPHY_RESTORATION_TOLERANCE
-                ):
-                    admissible.append((trial_energy_change, uploaded.copy(), trial_integrals))
-                else:
-                    rejected.append(
-                        f"lambda={multiplier:.3e}: dE/E={trial_energy_change:.3e}, "
-                        f"dZ/Z={trial_enstrophy_change:.3e}"
-                    )
-            if not admissible:
-                raise RuntimeError(
-                    "regularization candidate changed "
-                    f"dE/E={candidate_energy_change:.3e}, "
-                    f"dZ/Z={candidate_enstrophy_change:.3e}; "
-                    "no dissipative enstrophy-preserving root (" + "; ".join(rejected) + ")"
-                )
-
-            # Choose the admissible root with the least energy loss.
-            total_kinetic_energy_change_relative, uploaded, after_integrals = max(
-                admissible, key=lambda item: item[0]
-            )
-            uploaded, after_integrals = upload_and_integrate(uploaded)
 
         preliminary_metrics = particle_resolution_metrics(
             new_position,
@@ -521,27 +574,7 @@ def regularize(ctx: StabilizationContext, cfg: StabilizationConfig) -> Regulariz
             "its declared transfer interval"
         )
 
-    impulse_scale = max(
-        0.5
-        * float(np.linalg.norm(np.cross(position, vortex_strength), axis=1).sum(dtype=np.float64)),
-        np.finfo(float).tiny,
-    )
-    angular_terms = (
-        np.cross(position, np.cross(position, vortex_strength)) / 3.0
-        - core_radius[:, None] ** 2 * vortex_strength / 3.0
-    )
-    angular_scale = max(
-        float(np.linalg.norm(angular_terms, axis=1).sum(dtype=np.float64)),
-        np.finfo(float).tiny,
-    )
-    errors = {
-        "vortex_strength": float(np.linalg.norm(after_moments[0] - before_moments[0]))
-        / max(before_moments[1], np.finfo(float).tiny),
-        "linear_impulse": float(np.linalg.norm(after_moments[2] - before_moments[2]))
-        / impulse_scale,
-        "angular_impulse": float(np.linalg.norm(after_moments[3] - before_moments[3]))
-        / angular_scale,
-    }
+    errors = _moment_errors(position, vortex_strength, core_radius, before_moments, after_moments)
     roundoff_limit = 1024.0 * np.finfo(ctx.np_dtype).eps
     if max(errors.values()) > roundoff_limit:
         restore_old_field()
