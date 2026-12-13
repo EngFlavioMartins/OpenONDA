@@ -233,6 +233,10 @@ class ForceSampler(Sampler):
             moment = fdata["moment"]
             C = fdata["coeffs"]
             rotational_power, translational_power = motion_power(context, total_force, moment)
+            power = rotational_power + translational_power
+            if context.mesh_motion is not None and context.mesh_motion.deformation is not None:
+                # A deforming wall: the face loads times the wall velocity, deformation included
+                power = fdata["wall_power"]
             rows.append(
                 [
                     context.time,
@@ -256,7 +260,7 @@ class ForceSampler(Sampler):
                     C.get("pitching_moment_coefficient"),
                     rotational_power,
                     translational_power,
-                    rotational_power + translational_power,
+                    power,
                 ]
             )
         append_csv_rows(Path(samples_dir) / f"{self.name}.csv", FORCE_SAMPLE_COLUMNS, rows)

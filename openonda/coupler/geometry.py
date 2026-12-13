@@ -376,6 +376,10 @@ class SolidBoundary:
     first segment intersections from its triangulated surface.
     """
 
+    # Distance in m that a wall projection may move a particle beyond its usual reach; a wall
+    # placed ahead in time widens it by the travel of the wall
+    correction_allowance = 0.0
+
     def __init__(self, bodies):
         self.bodies = tuple(bodies)
         values = np.asarray([body.surface_bounds for body in self.bodies], dtype=np.float64)

@@ -5,6 +5,18 @@ listed at the top.
 
 ## Unreleased
 
+### Added
+
+- Deforming walls in the FVM solver: `fvm.MeshMotion(..., deformation=fvm.MeshDeformation(...))`
+  with travelling-wave, pulsating and user-function deformations, on serial, partitioned and
+  cyclic meshes, with restarts.
+- Deforming walls in the FVM-VPM coupler: the particles see the deformed body, and the outer
+  boundary data carry the flow of the moving wall.
+- On a deforming mesh the `power` column of `ForceSampler` is the power the fluid does on the
+  wall, deformation included.
+- Coupled tutorial `07_swimming_fish`: a tethered fish-like body with carangiform kinematics at
+  Re 300.
+
 ### Removed
 
 - The particle eddy-viscosity LES models (Smagorinsky and sigma) of the vortex

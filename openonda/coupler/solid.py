@@ -83,7 +83,7 @@ class SolidBoundaryUnion:
         self.boundaries = tuple(boundaries)
         self.revision = tuple(boundary.revision for boundary in self.boundaries)
         self.correction_allowance = max(
-            (getattr(boundary, "correction_allowance", 0.0) for boundary in self.boundaries),
+            (boundary.correction_allowance for boundary in self.boundaries),
             default=0.0,
         )
         values = np.asarray([boundary.bounds for boundary in self.boundaries], dtype=np.float64)
@@ -162,7 +162,7 @@ class WallProjection:
             return positions, False
         # Only particles within reach of a wall can be inside it or cross it: a
         # correction is at most a quarter spacing, a path at most its own length.
-        reach = 0.25 * self.spacing + getattr(self.boundary, "correction_allowance", 0.0)
+        reach = 0.25 * self.spacing + self.boundary.correction_allowance
         if starts is not None:
             reach += float(np.max(np.linalg.norm(positions - starts, axis=1), initial=0.0))
         near = self.boundary.near_surface(positions, reach)

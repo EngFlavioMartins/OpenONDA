@@ -18,6 +18,7 @@ class SurfaceForces(TypedDict):
     viscous_force: np.ndarray
     total_force: np.ndarray
     moment: np.ndarray
+    wall_power: float
     coeffs: dict[str, float]
     n_faces: int
 
@@ -514,7 +515,7 @@ def compute_surface_face_loads(
     -------
     dict[str, dict[str, numpy.ndarray]]
         Per-face centers, areas, normals, pressure values, pressure/viscous
-        forces, and wall-shear vectors.
+        forces, wall-shear vectors and the face velocity of the wall.
     """
     from ..fields.gradients import gradient as _cell_gradient
 
@@ -577,6 +578,7 @@ def compute_surface_face_loads(
             "pressure_force": pressure_force,
             "viscous_force": viscous_force,
             "wall_shear": wall_shear,
+            "wall_velocity": np.asarray(velocity, dtype=np.float64)[boundary_idx].copy(),
         }
     return results
 
@@ -652,6 +654,8 @@ def compute_surface_forces(
             raise ValueError("moment_centre must contain exactly three coordinates")
         arm = loads["face_centre"] - centre
         moment = np.sum(np.cross(arm, Fp_faces + Fv_faces), axis=0)
+        # Power in W the fluid does on the wall: face loads times the wall velocity
+        wall_power = float(np.einsum("fi,fi->", Fp_faces + Fv_faces, loads["wall_velocity"]))
         coeffs = (
             _compute_force_coefficients(
                 total_force, moment, reference_velocity, reference_area, density, reference_length
@@ -664,6 +668,7 @@ def compute_surface_forces(
             "viscous_force": Fv,
             "total_force": total_force,
             "moment": moment,
+            "wall_power": wall_power,
             "coeffs": coeffs,
             "n_faces": len(loads["face_area"]),
         }
@@ -696,6 +701,7 @@ def merge_partition_forces(
                     "viscous_force": np.zeros(3),
                     "total_force": np.zeros(3),
                     "moment": np.zeros(3),
+                    "wall_power": 0.0,
                     "coeffs": {},
                     "n_faces": 0,
                 },
@@ -704,6 +710,7 @@ def merge_partition_forces(
             target["viscous_force"] += np.asarray(values["viscous_force"], dtype=np.float64)
             target["total_force"] += np.asarray(values["total_force"], dtype=np.float64)
             target["moment"] += np.asarray(values["moment"], dtype=np.float64)
+            target["wall_power"] += float(values["wall_power"])
             for key, value in values["coeffs"].items():
                 target["coeffs"][key] = target["coeffs"].get(key, 0.0) + float(value)
             target["n_faces"] += int(values["n_faces"])

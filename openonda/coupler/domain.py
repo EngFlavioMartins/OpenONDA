@@ -16,8 +16,10 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from numba import prange
 import numpy as np
 
+from openonda.core._numba import cacheable_njit as njit
 from openonda.core.parallel import collective_phase
 
 from .boundary import (
@@ -57,6 +59,35 @@ def _rotate_tensors_to_body(tensors: np.ndarray, rotation: np.ndarray) -> np.nda
     left = (tensors.transpose(0, 2, 1).reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
     left = np.ascontiguousarray(left.transpose(0, 2, 1))
     return (left.reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
+
+
+@njit(cache=True, parallel=True)
+def _sheet_velocity(targets, centre, source, vortex, planar):
+    """Velocity in m/s at ``targets`` of source and vortex elements at ``centre``.
+
+    Point elements, kernel 1/(4 pi r^3), or with ``planar`` line elements along z,
+    kernel 1/(2 pi r^2) with the z offset dropped.
+    """
+    induced = np.zeros_like(targets)
+    for i in prange(targets.shape[0]):
+        u = 0.0
+        v = 0.0
+        w = 0.0
+        for j in range(centre.shape[0]):
+            dx = targets[i, 0] - centre[j, 0]
+            dy = targets[i, 1] - centre[j, 1]
+            dz = 0.0 if planar else targets[i, 2] - centre[j, 2]
+            r2 = dx * dx + dy * dy + dz * dz
+            kernel = 1.0 / (2.0 * np.pi * r2) if planar else 1.0 / (4.0 * np.pi * r2 * np.sqrt(r2))
+            q = kernel * source[j]
+            ox, oy, oz = vortex[j, 0], vortex[j, 1], vortex[j, 2]
+            u += q * dx + kernel * (oy * dz - oz * dy)
+            v += q * dy + kernel * (oz * dx - ox * dz)
+            w += q * dz + kernel * (ox * dy - oy * dx)
+        induced[i, 0] = u
+        induced[i, 1] = v
+        induced[i, 2] = w
+    return induced
 
 
 class CoupledDomain:
@@ -225,7 +256,10 @@ class CoupledDomain:
     @property
     def deforming(self) -> bool:
         """Whether the walls of this domain's mesh deform."""
-        return getattr(self.fvm_solver.mesh_motion, "deformation", None) is not None
+        return (
+            self.fvm_solver.mesh_motion is not None
+            and self.fvm_solver.mesh_motion.deformation is not None
+        )
 
     def outer_flux_target(self, time: float) -> float:
         """Net outflow in m^3/s that the outer boundary carries at ``time``.
@@ -240,33 +274,37 @@ class CoupledDomain:
     def outer_source_velocity(self, face_centre: np.ndarray, time: float) -> np.ndarray | None:
         """Velocity in m/s that the deforming solid induces at frame points; ``None`` without.
 
-        The particles carry the vorticity of the fluid only. A deforming body
-        adds the source flow of its volume change and the flow of the
-        vorticity of its own motion, the curl of the deformation velocity,
-        which the particles inside the walls cannot hold. Far from the body
-        they are those of a source of strength ``dV/dt`` and a vortex element
-        of the solid vorticity at the body centre: line elements between the
-        slip planes of a particle slab, point elements otherwise.
+        The particles carry the vorticity of the fluid only. The motion of a
+        deforming solid adds the flow of its divergence and curl, which the
+        particles inside the walls cannot hold. Outside the solid that flow
+        equals the one of a source sheet ``n.v`` and a vortex sheet ``n x v``
+        on its walls (``n`` out of the solid, ``v`` the wall velocity), summed
+        here over the wall triangles: line elements between the slip planes of
+        a particle slab, point elements otherwise.
         """
         if not self.deforming:
             return None
         motion = self.fvm_solver.mesh_motion
-        rate = -motion.wall_volume_rate(time)
-        vorticity = motion.solid_vorticity(time)[np.newaxis]
-        centre = motion.wall_centroid(time)[np.newaxis]
+        centre, area, velocity = motion.wall_elements(time)
+        source = -np.einsum("ij,ij->i", area, velocity)
+        vortex = -np.cross(area, velocity)
         if self.frame.moves:
             centre = self.frame.from_body(centre, self._interval_pose)
-            vorticity = self.frame.vectors_from_body(vorticity, self._interval_pose)
-        offset = np.asarray(face_centre, dtype=np.float64).reshape(-1, 3) - centre
-        if self.vorticity_transfer._slip_z is not None:
-            # Line elements per unit span of the walls.
+            vortex = self.frame.vectors_from_body(vortex, self._interval_pose)
+        targets = np.asarray(face_centre, dtype=np.float64).reshape(-1, 3)
+        planar = self.vorticity_transfer._slip_z is not None
+        if planar:
+            # Line elements per unit span of the walls, about the z axis only.
             span = motion.wall_span()
-            offset[:, 2] = 0.0
-            squared = np.einsum("ij,ij->i", offset, offset)[:, np.newaxis]
-            circulation = np.array([0.0, 0.0, vorticity[0, 2]])
-            return (rate * offset + np.cross(circulation, offset)) / (2.0 * np.pi * span * squared)
-        distance = np.linalg.norm(offset, axis=1)[:, np.newaxis]
-        return (rate * offset + np.cross(vorticity, offset)) / (4.0 * np.pi * distance**3)
+            source = source / span
+            vortex = np.column_stack((np.zeros((len(vortex), 2)), vortex[:, 2] / span))
+        return _sheet_velocity(
+            targets,
+            np.ascontiguousarray(centre, dtype=np.float64),
+            np.ascontiguousarray(source, dtype=np.float64),
+            np.ascontiguousarray(vortex, dtype=np.float64),
+            planar,
+        )
 
     def check_rigid_outer_boundary(self) -> None:
         """Stop a run whose deformation reaches the outer boundary (collective)."""

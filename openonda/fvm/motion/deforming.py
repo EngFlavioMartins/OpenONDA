@@ -399,58 +399,36 @@ class DeformingMeshMotion(RigidMeshMotion):
         """Return the mesh points at ``time`` for the rigid ``pose`` in m."""
         return pose.apply(self.deformed_reference(time))
 
+    def wall_elements(self, time: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Centres, area vectors and velocities of the deforming-wall triangles at ``time``.
+
+        Body coordinates and axes, before the rigid pose: centres in m, area
+        vectors in m^2 pointing out of the fluid into the solid, velocities in
+        m/s at the centres. Every rank holds all wall triangles; the call is
+        local.
+        """
+        corners = self._wall_triangles.reshape(-1, 3)
+        kinematics = self.deformation.kinematics
+        points = (corners + kinematics.displacement(corners, time)).reshape(-1, 3, 3)
+        velocity = kinematics.velocity(corners, time).reshape(-1, 3, 3).mean(axis=1)
+        area = 0.5 * np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+        return points.mean(axis=1), area, velocity
+
     def wall_volume_rate(self, time: float) -> float:
         """Velocity flux through the deforming walls at ``time``, in m^3/s.
 
         The wall normals point out of the fluid, so this is minus the rate of
         change of the body volume; the closed outer boundary of an
         incompressible flow carries the same net outflow with the opposite
-        sign. The rigid motion sweeps no net volume. Every rank holds all
-        wall triangles; the call is local.
+        sign. The rigid motion sweeps no net volume.
         """
-        corners = self._wall_triangles.reshape(-1, 3)
-        if not len(corners):
-            return 0.0
-        kinematics = self.deformation.kinematics
-        points = (corners + kinematics.displacement(corners, time)).reshape(-1, 3, 3)
-        velocity = kinematics.velocity(corners, time).reshape(-1, 3, 3)
-        area = 0.5 * np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
-        return float(np.einsum("ij,ij->", velocity.mean(axis=1), area))
-
-    def solid_vorticity(self, time: float) -> np.ndarray:
-        """Integral of the curl of the deformation velocity over the solid, body axes, m^3/s.
-
-        It is the surface integral of ``n x v`` over the deforming walls, with
-        ``n`` out of the solid; the walls of a body that spans cyclic or slip
-        planes give the vorticity of that span.
-        """
-        corners = self._wall_triangles.reshape(-1, 3)
-        if not len(corners):
-            return np.zeros(3)
-        kinematics = self.deformation.kinematics
-        points = (corners + kinematics.displacement(corners, time)).reshape(-1, 3, 3)
-        velocity = kinematics.velocity(corners, time).reshape(-1, 3, 3)
-        area = 0.5 * np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
-        # The face area vectors point out of the fluid, into the solid.
-        return -np.cross(area, velocity.mean(axis=1)).sum(axis=0)
+        _, area, velocity = self.wall_elements(time)
+        return float(np.einsum("ij,ij->", velocity, area))
 
     def wall_span(self) -> float:
         """Extent of the deforming walls along z in m."""
         corners = self._wall_triangles.reshape(-1, 3)
         return float(np.ptp(corners[:, 2])) if len(corners) else 0.0
-
-    def wall_centroid(self, time: float) -> np.ndarray:
-        """Area-weighted centre of the deformed deforming walls in body coordinates, m."""
-        corners = self._wall_triangles.reshape(-1, 3)
-        points = (corners + self.deformation.kinematics.displacement(corners, time)).reshape(
-            -1, 3, 3
-        )
-        area = 0.5 * np.linalg.norm(
-            np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]), axis=1
-        )
-        return (points.mean(axis=1) * area[:, np.newaxis]).sum(axis=0) / max(
-            float(area.sum()), np.finfo(float).tiny
-        )
 
     def _undeformed(self, points: np.ndarray, time: float) -> np.ndarray:
         """Undeformed body coordinates of solid or wall points deformed to ``time``."""

@@ -1244,7 +1244,10 @@ class VorticityTransfer:
             if (
                 self.solid_boundary is not None
                 and self._frame is not None
-                and (self._frame.moves or getattr(fvm.mesh_motion, "deformation", None) is not None)
+                and (
+                    self._frame.moves
+                    or (fvm.mesh_motion is not None and fvm.mesh_motion.deformation is not None)
+                )
                 and self._vpm_lattice is not None
             ):
                 # Deforming walls: the particle solver holds the walls of the

@@ -1,0 +1,12 @@
+quantity,reynolds_number,value,unit,source,how_read
+amplitude_coefficient_a0,all,0.02,-,"Borazjani and Sotiropoulos (2008), J. Exp. Biol. 211, 1541-1558, doi:10.1242/jeb.015644: eqn 10","read directly; a(xi) = a0 + a1 xi + a2 xi^2 of the lateral excursion over L"
+amplitude_coefficient_a1,all,-0.08,-,"Borazjani and Sotiropoulos (2008): eqn 10",read directly
+amplitude_coefficient_a2,all,0.16,-,"Borazjani and Sotiropoulos (2008): eqn 10",read directly
+wavelength_over_length,all,0.95,-,"Borazjani and Sotiropoulos (2008): kinematics section",read directly
+strouhal_zero_net_force,300,1.08,-,"Borazjani and Sotiropoulos (2008): results text","read directly; St = 2 f h_max / U at which the mean net streamwise force vanishes"
+strouhal_zero_net_force,4000,0.6,-,"Borazjani and Sotiropoulos (2008): results text",read directly
+strouhal_zero_net_force,inf,0.26,-,"Borazjani and Sotiropoulos (2008): results text",read directly
+power_rigid_body,300,2.6165e-2,rho U^3 L^2,"Borazjani and Sotiropoulos (2008): table 2","read directly; power to tow the rigid body, on rho U^3 L^2"
+power_at_zero_net_force,300,1.4157e-1,rho U^3 L^2,"Borazjani and Sotiropoulos (2008): table 2","read directly; power the undulating body puts into the fluid at St*"
+power_rigid_body,4000,4.8921e-3,rho U^3 L^2,"Borazjani and Sotiropoulos (2008): table 2",read directly
+power_at_zero_net_force,4000,1.3671e-2,rho U^3 L^2,"Borazjani and Sotiropoulos (2008): table 2",read directly

@@ -72,7 +72,11 @@ class RigidMeshMotion:
         Pose at the last accepted solver time.
     mesh_face_flux : ndarray, shape (n_faces,)
         ``u_mesh . S_f`` in m^3/s on the current geometry.
+    deformation : MeshDeformation or None
+        Deformation of the walls; ``None`` for a rigid mesh.
     """
+
+    deformation = None
 
     def __init__(self, motion: MeshMotion, solver: FVMSolver) -> None:
         self.motion = motion
