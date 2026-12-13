@@ -15,3 +15,5 @@ scripts/check_style.py:r"#.*\b(previously|no longer|used to|before the fix|super
 tutorials/vpm/06_vortex_ring_interactions/setup.py:# A run stops when the step no longer resolves the velocity gradient or the
 openonda/vpm/config/filament_refinement.py:Winckelmans (1989), thesis p. 89
 openonda/vpm/stabilization/filament_refinement.py:Winckelmans (1989), Caltech thesis
+docs/installation.md:~/miniforge3
+docs/tutorials.md:~/plate

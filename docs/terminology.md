@@ -67,7 +67,7 @@ Defaults: `L_inset = 8.75h`, `δ_0 = 2h`, `δ_1 = 6h`, so the ramp width
 | Coupling time; coupling step | `t^n`; `n` | `coupling_time(step)` |
 | Elapsed fraction of the interval at substep `k` | `θ_k = k/N` | none |
 | Coupling intervals per convective time | `D/(U∞ Δt_VPM)` | none |
-| Lagrangian CFL number (strain), the `LS_str` of thesis Ch. 3 | `Λ = Δt_VPM ‖S‖∞` | `lagrangian_cfl` |
+| Lagrangian CFL number (strain) | `Λ = Δt_VPM ‖S‖∞` | `lagrangian_cfl` |
 | VPM predictor | `𝒫*` | `predictor` |
 | FVM and VPM states at `t^n` | `ℱ^n`, `𝒫^n` | none |
 | Coupling iteration; its index; maximum number | `m`, `M` | `max_coupling_iterations` |
@@ -146,7 +146,7 @@ In the order of the operation:
 | Lateral clearance: body surface to the side faces of the replacement region | `ℓ_side` |
 | Wake reach: formation point to the downstream transfer surface | `ℓ_wake` |
 
-`η(x)` is the blending weight; `η_σ` (thesis Ch. 3) is a diffusion kernel and
+`η(x)` is the blending weight; `η_σ` is a diffusion kernel and
 `η_K` the Kolmogorov length.
 
 ## Code configuration (`CouplerConfig`)
