@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import fields
 import json
 from pathlib import Path
@@ -145,6 +145,208 @@ def rewind_vpm_frames(directory: str | Path, step: int, time: float) -> None:
             match = re.fullmatch(rf"{component}_(\d+)\.(h5|vtu|vtp)(\.tmp)?", path.name)
             if match and int(match[1]) > step and path.is_file():
                 path.unlink()
+
+
+def _check_solver_layout(solver_group: h5py.Group, invalid: Callable[[str], NoReturn]) -> None:
+    """Check the solver group's attributes, format version and datasets."""
+    required_solver_attributes = {
+        "format_version",
+        "configuration",
+        "configuration_sha256",
+        "freestream_velocity",
+        "time",
+        "step",
+        "time_step_size",
+        "n_steps_since_dvh_diffusion",
+        "n_particles_total",
+    }
+    required_solver_attributes.update(_STABILIZATION_DIAGNOSTIC_NAMES)
+    solver_attribute_names = set(solver_group.attrs.keys())
+    if not required_solver_attributes <= solver_attribute_names:
+        missing = sorted(required_solver_attributes - solver_attribute_names)
+        invalid(f"missing solver attributes: {', '.join(missing)}")
+    if not solver_attribute_names <= (
+        required_solver_attributes | set(_STABILIZATION_DIAGNOSTIC_NAMES)
+    ):
+        unknown = sorted(
+            solver_attribute_names
+            - required_solver_attributes
+            - set(_STABILIZATION_DIAGNOSTIC_NAMES)
+        )
+        invalid(f"unknown solver attributes: {', '.join(unknown)}")
+    format_version = _attribute_text(solver_group.attrs.get("format_version", ""))
+    if format_version != _BACKUP_FORMAT_VERSION:
+        invalid(
+            "unsupported backup format version "
+            f"{format_version!r}; expected {_BACKUP_FORMAT_VERSION!r}"
+        )
+    if "flow_integrals" not in solver_group:
+        invalid("missing the flow-integral restart state")
+    if set(solver_group.keys()) - {"accepted_state_metrics", "flow_integrals", "vlm"}:
+        invalid("contains unknown solver datasets")
+    if "accepted_state_metrics" in solver_group and set(
+        solver_group["accepted_state_metrics"].attrs.keys()
+    ) != {field.name for field in fields(ParticleStateMetrics)}:
+        invalid("accepted-state metrics must hold every ParticleStateMetrics field")
+
+
+def _stored_configuration(
+    solver_group: h5py.Group, invalid: Callable[[str], NoReturn]
+) -> dict[str, Any]:
+    """Return the stored numerical configuration after checking its hash."""
+    configuration_text = _attribute_text(_read_attribute(solver_group, "configuration"))
+    configuration_hash = _attribute_text(_read_attribute(solver_group, "configuration_sha256"))
+    try:
+        stored_configuration = json.loads(configuration_text)
+    except json.JSONDecodeError as exc:
+        invalid(f"numerical configuration is not valid JSON ({exc.msg})")
+    if not isinstance(stored_configuration, dict):
+        invalid("numerical configuration must be a JSON object")
+    if configuration_hash != configuration_digest(stored_configuration):
+        invalid("numerical configuration hash does not match its stored configuration")
+    return stored_configuration
+
+
+def _check_solver_values(
+    solver_group: h5py.Group,
+    expected_float_dtype: np.dtype | None,
+    invalid: Callable[[str], NoReturn],
+) -> None:
+    """Check the freestream velocity, clock and counter attributes."""
+    freestream_velocity = np.asarray(_read_attribute(solver_group, "freestream_velocity"))
+    if (
+        freestream_velocity.shape != (3,)
+        or not np.issubdtype(freestream_velocity.dtype, np.floating)
+        or not np.isfinite(freestream_velocity).all()
+    ):
+        invalid("freestream_velocity must be a finite floating-point vector of shape (3,)")
+    if (
+        expected_float_dtype is not None
+        and np.dtype(freestream_velocity.dtype) != expected_float_dtype
+    ):
+        invalid(
+            "freestream_velocity has dtype "
+            f"{freestream_velocity.dtype}; expected solver compute dtype "
+            f"{expected_float_dtype}"
+        )
+
+    for name in ("time", "time_step_size"):
+        value = _read_attribute(solver_group, name)
+        if not np.isscalar(value) or not np.isfinite(value):
+            invalid(f"solver attribute {name!r} must be finite")
+    if float(_read_attribute(solver_group, "time_step_size")) <= 0.0:
+        invalid("solver attribute 'time_step_size' must be positive")
+    for name in (
+        "step",
+        "n_steps_since_dvh_diffusion",
+        "n_particles_total",
+    ):
+        value = _read_attribute(solver_group, name)
+        if not isinstance(value, int | np.integer) or int(value) < 0:
+            invalid(f"solver attribute {name!r} must be a non-negative integer")
+
+
+def _check_particle_fields(
+    particles_group: h5py.Group,
+    n_particles_total: int,
+    stored_configuration: dict[str, Any],
+    expected_float_dtype: np.dtype | None,
+    invalid: Callable[[str], NoReturn],
+) -> None:
+    """Check particle field names, shapes, dtypes, finiteness and positivity."""
+
+    required = {
+        "position",
+        "velocity",
+        "vortex_strength",
+        "core_radius",
+        "particle_volume",
+        "kinematic_viscosity",
+        "eddy_viscosity",
+        "group_id",
+        "vorticity",
+        "effective_viscosity",
+        "zone_id",
+    }
+    optional = {
+        "filament_reference_vortex_strength",
+        "filament_reference_length",
+    }
+    particle_field_names = set(particles_group.keys())
+    if not required <= particle_field_names:
+        missing = sorted(required - particle_field_names)
+        invalid(f"missing particle fields: {', '.join(missing)}")
+    if not particle_field_names <= required | optional:
+        unknown = sorted(particle_field_names - required - optional)
+        invalid(f"unknown particle fields: {', '.join(unknown)}")
+    filament_fields = {
+        "filament_reference_vortex_strength",
+        "filament_reference_length",
+    }
+    if len(particle_field_names & filament_fields) == 1:
+        invalid("filament refinement reference fields must be stored together")
+    refinement = stored_configuration.get("stabilization", {}).get("filament_refinement", {})
+    if (
+        n_particles_total > 0
+        and refinement.get("interval_steps", 0) > 0
+        and not filament_fields <= particle_field_names
+    ):
+        invalid("enabled filament refinement requires its refinement reference fields")
+    vector_fields = (
+        "position",
+        "velocity",
+        "vortex_strength",
+        "vorticity",
+    )
+    scalar_fields = (
+        "core_radius",
+        "particle_volume",
+        "kinematic_viscosity",
+        "eddy_viscosity",
+        "group_id",
+        "zone_id",
+        "effective_viscosity",
+    )
+    if any(particles_group[name].shape != (n_particles_total, 3) for name in vector_fields):
+        invalid("vector particle fields must have shape (n_particles_total, 3)")
+    if any(particles_group[name].shape != (n_particles_total,) for name in scalar_fields):
+        invalid("scalar particle fields must have shape (n_particles_total,)")
+
+    if filament_fields <= particle_field_names:
+        if particles_group["filament_reference_vortex_strength"].shape != (n_particles_total,):
+            invalid("filament_reference_vortex_strength must have shape (n_particles_total,)")
+        if particles_group["filament_reference_length"].shape != (n_particles_total,):
+            invalid("filament_reference_length must have shape (n_particles_total,)")
+
+    floating_fields = vector_fields + (
+        "core_radius",
+        "particle_volume",
+        "kinematic_viscosity",
+        "eddy_viscosity",
+        "effective_viscosity",
+    )
+    if filament_fields <= particle_field_names:
+        floating_fields += tuple(sorted(filament_fields))
+    for name in floating_fields:
+        dataset = particles_group[name]
+        if not np.issubdtype(dataset.dtype, np.floating):
+            invalid(f"particle field {name!r} must use a floating-point dtype")
+        if expected_float_dtype is not None and np.dtype(dataset.dtype) != expected_float_dtype:
+            invalid(
+                f"particle field {name!r} has dtype {dataset.dtype}; "
+                f"expected solver compute dtype {expected_float_dtype}"
+            )
+        if not np.isfinite(dataset[:]).all():
+            invalid(f"particle field {name!r} contains non-finite values")
+
+    for name in ("group_id", "zone_id"):
+        if not np.issubdtype(particles_group[name].dtype, np.integer):
+            invalid(f"particle field {name!r} must use an integral dtype")
+
+    if np.any(particles_group["core_radius"][:] <= 0.0):
+        invalid("particle field 'core_radius' must be strictly positive")
+    if np.any(particles_group["particle_volume"][:] <= 0.0):
+        invalid("particle field 'particle_volume' must be strictly positive")
 
 
 class _BackupIO:
@@ -621,58 +823,9 @@ class _BackupIO:
                     invalid("top-level groups must be exactly {'solver', 'particles'}")
 
                 solver_group = file["solver"]
-                required_solver_attributes = {
-                    "format_version",
-                    "configuration",
-                    "configuration_sha256",
-                    "freestream_velocity",
-                    "time",
-                    "step",
-                    "time_step_size",
-                    "n_steps_since_dvh_diffusion",
-                    "n_particles_total",
-                }
-                required_solver_attributes.update(_STABILIZATION_DIAGNOSTIC_NAMES)
-                solver_attribute_names = set(solver_group.attrs.keys())
-                if not required_solver_attributes <= solver_attribute_names:
-                    missing = sorted(required_solver_attributes - solver_attribute_names)
-                    invalid(f"missing solver attributes: {', '.join(missing)}")
-                if not solver_attribute_names <= (
-                    required_solver_attributes | set(_STABILIZATION_DIAGNOSTIC_NAMES)
-                ):
-                    unknown = sorted(
-                        solver_attribute_names
-                        - required_solver_attributes
-                        - set(_STABILIZATION_DIAGNOSTIC_NAMES)
-                    )
-                    invalid(f"unknown solver attributes: {', '.join(unknown)}")
-                format_version = _attribute_text(solver_group.attrs.get("format_version", ""))
-                if format_version != _BACKUP_FORMAT_VERSION:
-                    invalid(
-                        "unsupported backup format version "
-                        f"{format_version!r}; expected {_BACKUP_FORMAT_VERSION!r}"
-                    )
-                if "flow_integrals" not in solver_group:
-                    invalid("missing the flow-integral restart state")
-                if set(solver_group.keys()) - {"accepted_state_metrics", "flow_integrals", "vlm"}:
-                    invalid("contains unknown solver datasets")
-                if "accepted_state_metrics" in solver_group and set(
-                    solver_group["accepted_state_metrics"].attrs.keys()
-                ) != {field.name for field in fields(ParticleStateMetrics)}:
-                    invalid("accepted-state metrics must hold every ParticleStateMetrics field")
+                _check_solver_layout(solver_group, invalid)
 
-                configuration_text = _attribute_text(_read_attribute(solver_group, "configuration"))
-                configuration_hash = _attribute_text(
-                    _read_attribute(solver_group, "configuration_sha256")
-                )
-                try:
-                    stored_configuration = json.loads(configuration_text)
-                except json.JSONDecodeError as exc:
-                    invalid(f"numerical configuration is not valid JSON ({exc.msg})")
-                if not isinstance(stored_configuration, dict):
-                    invalid("numerical configuration must be a JSON object")
-                if configuration_hash != configuration_digest(stored_configuration):
-                    invalid("numerical configuration hash does not match its stored configuration")
+                stored_configuration = _stored_configuration(solver_group, invalid)
                 if expected_configuration is not None:
                     try:
                         configuration_changes = validate_configuration_changes(
@@ -685,150 +838,17 @@ class _BackupIO:
                     except (TypeError, ValueError) as exc:
                         invalid(str(exc))
 
-                freestream_velocity = np.asarray(
-                    _read_attribute(solver_group, "freestream_velocity")
-                )
-                if (
-                    freestream_velocity.shape != (3,)
-                    or not np.issubdtype(freestream_velocity.dtype, np.floating)
-                    or not np.isfinite(freestream_velocity).all()
-                ):
-                    invalid(
-                        "freestream_velocity must be a finite floating-point vector of shape (3,)"
-                    )
-                if (
-                    expected_float_dtype is not None
-                    and np.dtype(freestream_velocity.dtype) != expected_float_dtype
-                ):
-                    invalid(
-                        "freestream_velocity has dtype "
-                        f"{freestream_velocity.dtype}; expected solver compute dtype "
-                        f"{expected_float_dtype}"
-                    )
-
-                for name in ("time", "time_step_size"):
-                    value = _read_attribute(solver_group, name)
-                    if not np.isscalar(value) or not np.isfinite(value):
-                        invalid(f"solver attribute {name!r} must be finite")
-                if float(_read_attribute(solver_group, "time_step_size")) <= 0.0:
-                    invalid("solver attribute 'time_step_size' must be positive")
-                for name in (
-                    "step",
-                    "n_steps_since_dvh_diffusion",
-                    "n_particles_total",
-                ):
-                    value = _read_attribute(solver_group, name)
-                    if not isinstance(value, int | np.integer) or int(value) < 0:
-                        invalid(f"solver attribute {name!r} must be a non-negative integer")
+                _check_solver_values(solver_group, expected_float_dtype, invalid)
 
                 n_particles_total = _read_particle_count(solver_group)
                 particles_group = file["particles"]
-
-                required = {
-                    "position",
-                    "velocity",
-                    "vortex_strength",
-                    "core_radius",
-                    "particle_volume",
-                    "kinematic_viscosity",
-                    "eddy_viscosity",
-                    "group_id",
-                    "vorticity",
-                    "effective_viscosity",
-                    "zone_id",
-                }
-                optional = {
-                    "filament_reference_vortex_strength",
-                    "filament_reference_length",
-                }
-                particle_field_names = set(particles_group.keys())
-                if not required <= particle_field_names:
-                    missing = sorted(required - particle_field_names)
-                    invalid(f"missing particle fields: {', '.join(missing)}")
-                if not particle_field_names <= required | optional:
-                    unknown = sorted(particle_field_names - required - optional)
-                    invalid(f"unknown particle fields: {', '.join(unknown)}")
-                filament_fields = {
-                    "filament_reference_vortex_strength",
-                    "filament_reference_length",
-                }
-                if len(particle_field_names & filament_fields) == 1:
-                    invalid("filament refinement reference fields must be stored together")
-                refinement = stored_configuration.get("stabilization", {}).get(
-                    "filament_refinement", {}
+                _check_particle_fields(
+                    particles_group,
+                    n_particles_total,
+                    stored_configuration,
+                    expected_float_dtype,
+                    invalid,
                 )
-                if (
-                    n_particles_total > 0
-                    and refinement.get("interval_steps", 0) > 0
-                    and not filament_fields <= particle_field_names
-                ):
-                    invalid("enabled filament refinement requires its refinement reference fields")
-                vector_fields = (
-                    "position",
-                    "velocity",
-                    "vortex_strength",
-                    "vorticity",
-                )
-                scalar_fields = (
-                    "core_radius",
-                    "particle_volume",
-                    "kinematic_viscosity",
-                    "eddy_viscosity",
-                    "group_id",
-                    "zone_id",
-                    "effective_viscosity",
-                )
-                if any(
-                    particles_group[name].shape != (n_particles_total, 3) for name in vector_fields
-                ):
-                    invalid("vector particle fields must have shape (n_particles_total, 3)")
-                if any(
-                    particles_group[name].shape != (n_particles_total,) for name in scalar_fields
-                ):
-                    invalid("scalar particle fields must have shape (n_particles_total,)")
-
-                if filament_fields <= particle_field_names:
-                    if particles_group["filament_reference_vortex_strength"].shape != (
-                        n_particles_total,
-                    ):
-                        invalid(
-                            "filament_reference_vortex_strength must have shape (n_particles_total,)"
-                        )
-                    if particles_group["filament_reference_length"].shape != (n_particles_total,):
-                        invalid("filament_reference_length must have shape (n_particles_total,)")
-
-                floating_fields = vector_fields + (
-                    "core_radius",
-                    "particle_volume",
-                    "kinematic_viscosity",
-                    "eddy_viscosity",
-                    "effective_viscosity",
-                )
-                if filament_fields <= particle_field_names:
-                    floating_fields += tuple(sorted(filament_fields))
-                for name in floating_fields:
-                    dataset = particles_group[name]
-                    if not np.issubdtype(dataset.dtype, np.floating):
-                        invalid(f"particle field {name!r} must use a floating-point dtype")
-                    if (
-                        expected_float_dtype is not None
-                        and np.dtype(dataset.dtype) != expected_float_dtype
-                    ):
-                        invalid(
-                            f"particle field {name!r} has dtype {dataset.dtype}; "
-                            f"expected solver compute dtype {expected_float_dtype}"
-                        )
-                    if not np.isfinite(dataset[:]).all():
-                        invalid(f"particle field {name!r} contains non-finite values")
-
-                for name in ("group_id", "zone_id"):
-                    if not np.issubdtype(particles_group[name].dtype, np.integer):
-                        invalid(f"particle field {name!r} must use an integral dtype")
-
-                if np.any(particles_group["core_radius"][:] <= 0.0):
-                    invalid("particle field 'core_radius' must be strictly positive")
-                if np.any(particles_group["particle_volume"][:] <= 0.0):
-                    invalid("particle field 'particle_volume' must be strictly positive")
         except OSError as exc:
             invalid(f"cannot read HDF5 file ({exc})")
         return configuration_changes
