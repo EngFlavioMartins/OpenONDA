@@ -83,8 +83,6 @@ _M2L_TERMS = tuple(
     )
     for beta in _MULTI_INDICES
 )
-_MAX_DERIVATIVE_TERMS = 8
-_M2L_BATCH_SIZE = 32768
 # Image locals are optional execution scratch, unlike the physical-source
 # operator. Dense source/target overlap must use the established target walk,
 # not grow eight pair arrays until a small accelerator runs out of memory.
@@ -184,33 +182,19 @@ def _double_factorial(value: int) -> int:
     return result
 
 
-def _translation_tables() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build fixed analytic ``1/(4*pi*r)`` derivative metadata through order six.
+def _derivative_formulas() -> tuple[tuple[tuple[float, int, int, int], ...], ...]:
+    """Return the fixed formulas of the ``1/(4*pi*r)`` derivatives up to ``_DERIVATIVE_ORDER``.
 
     The derivative of multi-index ``alpha``, of order ``k = |alpha|``, is
-    ``r**-(k + 1) * sum(coefficient * u**exponent)`` with ``u = x / r`` the unit
-    displacement. Only the power ``r**-(k + 1)`` carries the length unit.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, ...]
-        Lookup indices, term counts, coefficients, Cartesian exponents of
-        ``u``, and derivative orders consumed by the Taichi M2L kernels.
+    ``r**-(k + 1) * sum(coefficient * ux**i * uy**j * uz**l)`` with ``u = x / r``
+    the unit displacement. Each entry lists the ``(coefficient, i, j, l)`` terms
+    of one derivative, in the order of ``_DERIVATIVE_INDICES``; the M2L kernel
+    unrolls them at compile time.
     """
-    lookup = np.full(
-        (_DERIVATIVE_ORDER + 1,) * 3,
-        -1,
-        dtype=np.int32,
-    )
-    term_count = np.zeros(_DERIVATIVE_COUNT, dtype=np.int32)
-    coefficient = np.zeros((_DERIVATIVE_COUNT, _MAX_DERIVATIVE_TERMS), dtype=np.float32)
-    exponent = np.zeros((_DERIVATIVE_COUNT, _MAX_DERIVATIVE_TERMS, 3), dtype=np.int32)
-    derivative_order = np.zeros(_DERIVATIVE_COUNT, dtype=np.int32)
-    for derivative_index, alpha in enumerate(_DERIVATIVE_INDICES):
-        lookup[alpha] = derivative_index
+    formulas = []
+    for alpha in _DERIVATIVE_INDICES:
         order = sum(alpha)
-        derivative_order[derivative_index] = order
-        slot = 0
+        terms = []
         for px in range(alpha[0] // 2 + 1):
             for py in range(alpha[1] // 2 + 1):
                 for pz in range(alpha[2] // 2 + 1):
@@ -223,17 +207,19 @@ def _translation_tables() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarra
                         for axis in range(3)
                     )
                     sign = -1.0 if (order - contraction_count) % 2 else 1.0
-                    coefficient[derivative_index, slot] = (
+                    coefficient = (
                         sign
                         * _double_factorial(2 * (order - contraction_count) - 1)
                         * numerator
                         / (2**contraction_count * denominator)
                         * _ONE_OVER_FOUR_PI
                     )
-                    exponent[derivative_index, slot] = remainder
-                    slot += 1
-        term_count[derivative_index] = slot
-    return lookup, term_count, coefficient, exponent, derivative_order
+                    terms.append((coefficient, *remainder))
+        formulas.append(tuple(terms))
+    return tuple(formulas)
+
+
+_DERIVATIVE_FORMULAS = _derivative_formulas()
 
 
 @ti.data_oriented
@@ -284,30 +270,30 @@ class FMMDeviceWorkspace:
     ) -> None:
         """Allocate fixed-capacity f32 storage for one device FMM evaluator.
 
-        Parameters
-        ----------
-        max_n_particles : int
-            Maximum active source/target count. Device fields are allocated
-            for this capacity, so increasing it changes memory use.
-        radial_factors : callable
-            Taichi function of ``(r/sigma, sigma, with_gradient)`` returning
-            the finite induced velocity and Jacobian factors in m^-3 and m^-5.
-        kernel_name : str
-            Radial-kernel name used by the shared LBVH target traversal.
-        velocity_tail_cutoff, gradient_tail_cutoff : float
-            Dimensionless tail thresholds used when deciding whether a cell
-            interaction is admissible for velocity and gradient evaluation.
-        max_evaluation_points : int
-            Maximum arbitrary-target batch size. Larger queries are processed
- in consecutive batches without changing their results.
-        leaf_size, separation_factor : int, float
-            See :class:`FMMInduction`. Both are compiled into the kernels.
+               Parameters
+               ----------
+               max_n_particles : int
+                   Maximum active source/target count. Device fields are allocated
+                   for this capacity, so increasing it changes memory use.
+               radial_factors : callable
+                   Taichi function of ``(r/sigma, sigma, with_gradient)`` returning
+                   the finite induced velocity and Jacobian factors in m^-3 and m^-5.
+               kernel_name : str
+                   Radial-kernel name used by the shared LBVH target traversal.
+               velocity_tail_cutoff, gradient_tail_cutoff : float
+                   Dimensionless tail thresholds used when deciding whether a cell
+                   interaction is admissible for velocity and gradient evaluation.
+               max_evaluation_points : int
+                   Maximum arbitrary-target batch size. Larger queries are processed
+        in consecutive batches without changing their results.
+               leaf_size, separation_factor : int, float
+                   See :class:`FMMInduction`. Both are compiled into the kernels.
 
-        Notes
-        -----
-        Allocation has a device-side memory cost and is not thread-safe. All
-        numerical fields use ``ti.f32``; the caller must reuse this workspace
-        only with a compatible fixed-capacity evaluator.
+               Notes
+               -----
+               Allocation has a device-side memory cost and is not thread-safe. All
+               numerical fields use ``ti.f32``; the caller must reuse this workspace
+               only with a compatible fixed-capacity evaluator.
         """
         self.max_n_particles = int(max_n_particles)
         self.max_nodes = 2 * self.max_n_particles
@@ -324,7 +310,6 @@ class FMMDeviceWorkspace:
             if _active_cell_capacity is None
             else int(_active_cell_capacity)
         )
-        self.m2l_batch_size = min(_M2L_BATCH_SIZE, self.max_m2l_pairs)
         self.radial_factors = radial_factors
         self.velocity_tail_cutoff = float(velocity_tail_cutoff)
         self.gradient_tail_cutoff = float(gradient_tail_cutoff)
@@ -364,21 +349,6 @@ class FMMDeviceWorkspace:
         self._coefficient_a = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
         self._coefficient_b = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
         self._coefficient_c = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
-        self._derivative_term_count = fields.scalar(dtype=ti.i32, shape=_DERIVATIVE_COUNT)
-        self._derivative_coefficient = fields.scalar(
-            dtype=ti.f32,
-            shape=(_DERIVATIVE_COUNT, _MAX_DERIVATIVE_TERMS),
-        )
-        self._derivative_exponent = fields.vector(
-            3,
-            dtype=ti.i32,
-            shape=(_DERIVATIVE_COUNT, _MAX_DERIVATIVE_TERMS),
-        )
-        self._derivative_order = fields.scalar(dtype=ti.i32, shape=_DERIVATIVE_COUNT)
-        self._m2l_derivative = fields.scalar(
-            dtype=ti.f32,
-            shape=(self.m2l_batch_size, _DERIVATIVE_COUNT),
-        )
         self.m2l_target = fields.scalar(dtype=ti.i32, shape=self.max_m2l_pairs)
         self.m2l_source = fields.scalar(
             dtype=ti.i32, shape=max(self.max_m2l_pairs, self.max_near_pairs)
@@ -411,11 +381,6 @@ class FMMDeviceWorkspace:
         self._coefficient_a.from_numpy(coefficient_array[:, 0])
         self._coefficient_b.from_numpy(coefficient_array[:, 1])
         self._coefficient_c.from_numpy(coefficient_array[:, 2])
-        _, term_count, coefficient, exponent, derivative_order = _translation_tables()
-        self._derivative_term_count.from_numpy(term_count)
-        self._derivative_coefficient.from_numpy(coefficient)
-        self._derivative_exponent.from_numpy(exponent)
-        self._derivative_order.from_numpy(derivative_order)
 
     def destroy(self) -> None:
         """Release the disposable FMM and hierarchy scratch fields."""
@@ -437,37 +402,6 @@ class FMMDeviceWorkspace:
             if power < exponent:
                 result *= value
         return result
-
-    # Keep this description outside the Taichi function body. Taichi 1.7.4
-    # misidentifies this bound helper as nested when its first statement is a
-    # docstring, which prevents the enclosing kernels from compiling.
-    # The polynomial is evaluated in the unit displacement and multiplied by
-    # r**-(k + 1) once: the largest power is r**-5, not r**-9, so f32 does not
-    # overflow for cell pairs closer than a millimetre. M2L pairs are well
-    # separated, so the displacement is never zero.
-    @ti.func
-    def _inverse_r_derivative(
-        self,
-        displacement: ti.template(),
-        derivative_index: ti.i32,
-    ) -> ti.f32:
-        inverse_radius = ti.rsqrt(displacement.dot(displacement))
-        direction = displacement * inverse_radius
-        value = ti.cast(0.0, ti.f32)
-        for term in ti.static(range(_MAX_DERIVATIVE_TERMS)):
-            if term < self._derivative_term_count[derivative_index]:
-                exponent = self._derivative_exponent[derivative_index, term]
-                monomial = (
-                    self._small_power(direction[0], exponent[0])
-                    * self._small_power(direction[1], exponent[1])
-                    * self._small_power(direction[2], exponent[2])
-                )
-                value += self._derivative_coefficient[derivative_index, term] * monomial
-        radial = inverse_radius
-        for step in ti.static(range(_DERIVATIVE_ORDER)):
-            if step < self._derivative_order[derivative_index]:
-                radial *= inverse_radius
-        return value * radial
 
     @ti.func
     def _well_separated(self, target: ti.i32, source: ti.i32) -> ti.i32:
@@ -768,38 +702,43 @@ class FMMDeviceWorkspace:
         self._finalize_interaction_lists()
 
     @ti.kernel
-    def _m2l_derivative_pass(
-        self,
-        pair_start: ti.i32,
-        batch_count: ti.i32,
-    ):
-        """Cache all analytic derivatives needed by one bounded M2L batch."""
-        for local_pair in range(batch_count):
-            pair = pair_start + local_pair
+    def _m2l_pass(self, m2l_count: ti.i32):
+        """Contract p=3 source moments into p=3 target locals, to total order 4.
+
+        The 35 derivatives of ``1/(4*pi*r)`` and the 180 moment-local terms are
+        fixed formulas unrolled at compile time and kept in registers. The
+        polynomial is evaluated in the unit displacement and multiplied by
+        ``r**-(k + 1)`` once, so f32 does not overflow for close cells; M2L
+        pairs are well separated, so the displacement is never zero.
+        """
+        for pair in range(m2l_count):
             target = self.m2l_target[pair]
             source = self.m2l_source[pair]
             displacement = self.tree.node_centre[target] - self.tree.node_centre[source]
-            for derivative_index in range(_DERIVATIVE_COUNT):
-                self._m2l_derivative[local_pair, derivative_index] = self._inverse_r_derivative(
-                    displacement, derivative_index
-                )
-
-    @ti.kernel
-    def _m2l_accumulate_pass(self, pair_start: ti.i32, batch_count: ti.i32):
-        """Contract p=3 source moments into p=3 target locals, to total order 4."""
-        for local_pair in range(batch_count):
-            pair = pair_start + local_pair
-            target = self.m2l_target[pair]
-            source = self.m2l_source[pair]
+            inverse_radius = ti.rsqrt(displacement.dot(displacement))
+            direction = displacement * inverse_radius
+            power = ti.Matrix.zero(ti.f32, 3, _DERIVATIVE_ORDER + 1)
+            for axis in ti.static(range(3)):
+                power[axis, 0] = 1.0
+                for exponent in ti.static(range(1, _DERIVATIVE_ORDER + 1)):
+                    power[axis, exponent] = power[axis, exponent - 1] * direction[axis]
+            radial = ti.Vector.zero(ti.f32, _DERIVATIVE_ORDER + 1)
+            radial[0] = inverse_radius
+            for order in ti.static(range(1, _DERIVATIVE_ORDER + 1)):
+                radial[order] = radial[order - 1] * inverse_radius
+            derivative = ti.Vector.zero(ti.f32, _DERIVATIVE_COUNT)
+            for index in ti.static(range(_DERIVATIVE_COUNT)):
+                value = ti.cast(0.0, ti.f32)
+                for term in ti.static(_DERIVATIVE_FORMULAS[index]):
+                    value += term[0] * power[0, term[1]] * power[1, term[2]] * power[2, term[3]]
+                derivative[index] = value * radial[ti.static(sum(_DERIVATIVE_INDICES[index]))]
             source_base = self._expansion_slot[source] * _MOMENT_COUNT
             target_base = self._expansion_slot[target] * _LOCAL_COUNT
             for beta_index in ti.static(range(_LOCAL_COUNT)):
                 translated = ti.Vector([0.0, 0.0, 0.0])
                 for term in ti.static(_M2L_TERMS[beta_index]):
                     translated += (
-                        term[2]
-                        * self._m2l_derivative[local_pair, term[1]]
-                        * self.multipole[source_base + term[0]]
+                        term[2] * derivative[term[1]] * self.multipole[source_base + term[0]]
                     )
                 for component in ti.static(range(3)):
                     ti.atomic_add(
@@ -1138,10 +1077,8 @@ class FMMDeviceWorkspace:
         if list_error:
             raise RuntimeError("FMM dual-tree traversal did not finish within its pass limit")
         m2l_count = int(self._m2l_count[None])
-        for pair_start in range(0, m2l_count, self.m2l_batch_size):
-            batch_count = min(self.m2l_batch_size, m2l_count - pair_start)
-            self._m2l_derivative_pass(pair_start, batch_count)
-            self._m2l_accumulate_pass(pair_start, batch_count)
+        if m2l_count > 0:
+            self._m2l_pass(m2l_count)
         for level in range(level_count):
             self._l2l_level(level)
         self._l2p_pass(count)
@@ -1618,7 +1555,6 @@ class FMMInduction:
             self.workspace.tree.max_stack_depth if self.workspace is not None else 48
         )
         target_stack_bytes = evaluation_capacity * target_stack_depth * 4
-        derivative_cache_bytes = min(_M2L_BATCH_SIZE, pairs.m2l) * _DERIVATIVE_COUNT * 4
         return int(
             coefficient_bytes
             + interaction_bytes
@@ -1630,7 +1566,6 @@ class FMMInduction:
             + target_moment_bytes
             + sort_and_leaf_bytes
             + target_stack_bytes
-            + derivative_cache_bytes
         )
 
     def evaluate_stage(
