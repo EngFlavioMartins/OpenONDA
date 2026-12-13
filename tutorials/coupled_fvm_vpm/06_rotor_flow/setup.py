@@ -400,9 +400,8 @@ def build_case(
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * h**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
-                # On: without it the 3-revolution spin-up test of 10 Dec ran away at the lattice
-                # scale behind the FVM box from t = 0.06 s (README, solenoidal projection);
-                # --no-solenoidal-projection turns it off
+                # Removes the divergent part of the lattice vorticity, which otherwise grows at
+                # the lattice scale behind the FVM box
                 solenoidal_projection=projection,
             ),
             # Eddy viscosity of the Kraichnan cusp on the diffusion lattice

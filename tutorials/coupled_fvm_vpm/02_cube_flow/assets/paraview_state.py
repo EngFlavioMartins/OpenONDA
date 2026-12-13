@@ -8,7 +8,7 @@ from pathlib import Path
 
 from paraview.simple import *
 
-# The case folder; solution/ links to the run data in ~/openonda_runs
+# The case folder
 CASE_DIR = Path(__file__).resolve().parents[1]
 #### disable automatic camera reset on 'Show'
 paraview.simple._DisableFirstRenderCameraReset()

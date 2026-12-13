@@ -112,6 +112,5 @@
   "rotor_position_from_inlet_m": "1.788 (2.0 D) for LARS1 in BT5 and in Zenodo 1193656; BT1 position (3.66 m in the task statement) could not be checked against the BT1 report",
   "air_density_kg_m3": 1.2,
   "tip_chord_reynolds_number": "about 1.0e5 (BT5 invitation Sect. 1.4.3: lambda u_ref c_tip / nu); 1.1e5 in Zenodo documentation Table 3 (effective velocity)"
- },
- "extracted": "8 Dec 2026"
+ }
 }

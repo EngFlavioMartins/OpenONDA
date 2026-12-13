@@ -253,7 +253,7 @@ def build_case(
                 threshold_mode="absolute",
                 threshold=vorticity_floor * particle_spacing**3,
                 core_radius_ratio=1.0,
-                # The Paper 1 runs were made without the solenoidal projection, now on by default
+                # Off, as in the published results of this case; the default is on
                 solenoidal_projection=False,
             ),
             turbulence=vpm.TurbulenceConfig.spectral_cusp(),

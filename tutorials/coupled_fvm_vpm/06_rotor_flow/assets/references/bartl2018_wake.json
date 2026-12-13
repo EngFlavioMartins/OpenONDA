@@ -13,6 +13,5 @@
    "uncertainty": "mean u within +-1 %, TKE within +-2 % (95 % confidence, Muehle et al. 2018 WES 3:883 Sect. 2 for the same LDA set-up); positions +-1 mm"
   }
  },
- "what_is_not_here": "BT1 profiles at x/D = 1, 3, 5 (Krogstad and Eriksen 2013, paywalled; see ../rotor_performance/data/literature_status.json). For inflow A the open dataset has x/D = 6 only (documentation Table 1: 'none / 3D: none').",
- "extracted": "8 Dec 2026"
+ "what_is_not_here": "BT1 profiles at x/D = 1, 3, 5 (Krogstad and Eriksen 2013, paywalled; see ../rotor_performance/data/literature_status.json). For inflow A the open dataset has x/D = 6 only (documentation Table 1: 'none / 3D: none')."
 }

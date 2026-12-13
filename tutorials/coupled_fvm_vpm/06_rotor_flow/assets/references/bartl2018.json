@@ -29,7 +29,6 @@
    }
   }
  },
- "extracted": "8 Dec 2026",
  "other_printed_values": {
   "Zenodo 1193656 data_documentation.pdf, Table 3": "c_T = 0.87 for the NTNU turbine (D = 0.894 m, TSR 6, blockage 13 %), 'measured at gamma = 0 and corrected for the thrust on tower and support structures'; inflow not stated in that table. This matches the digitised Fig. 3b curve at lambda = 6 (about 0.87) and Table 2 inflow B (0.870), and is 0.023 below Table 2 inflow A (0.893). Whether Table 2 of WES 3:329 includes or excludes the tower/nacelle drag is not stated in the paper."
  }

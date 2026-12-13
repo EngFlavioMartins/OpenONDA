@@ -17,8 +17,7 @@ Both give C_P,F = C_P,T (U_T/U_F)^3 and C_T,F = C_T,T (U_T/U_F)^2.
 A third estimate scales the measurement with the blockage effect that Sarlak, Mikkelsen, Sarmast
 and Sørensen (2016, Renew. Energy 93, 340-352, doi:10.1016/j.renene.2016.01.101) found for this
 rotor with an actuator-line LES between symmetry walls: at lambda = 6, C_P 0.54 and C_T 0.83 at
-B = 0.2, and C_P 0.50 and C_T 0.80 at B = 0.02 (their Figs 13 and 14, digitised to +-0.01; the
-digitised values and the PDF are in Paper 2, figures/rotor_performance/data/source/). Interpolated
+B = 0.2, and C_P 0.50 and C_T 0.80 at B = 0.02 (their Figs 13 and 14, digitised to +-0.01). Interpolated
 linearly in B to 0.128, their effect is 4.6 % on C_P and 2.2 % on C_T, far below the two disc
 corrections (14-22 % and 10-15 %). Their B = 0.2 case misses the measurement by +0.07 in C_P and
 -0.05 in C_T, so only the ratio is used, and it carries the +-0.01 of the digitisation.

@@ -1,4 +1,4 @@
-# Data folders: real folders or symlinks into ~/openonda_runs (same relative path)
+# Run output: real folders or symlinks to a data folder
 **/solution
 **/samples
 **/__pycache__/
