@@ -42,15 +42,12 @@ HEAVE_AMPLITUDE = 0.2  # D, of the downstream cylinder with --heave-frequency
 
 # Span between the free-slip planes
 SPAN = 2.08  # m, 26 cells
-# The span of Papaioannou et al. is 3 pi D, periodic. The slip-slab induction needs its planes on
-# lattice nodes, so the full span is 157 cells of 0.06 m: 9.42 D, 3 pi D to 0.05 %. It holds every
-# spanwise wavelength 3 pi D / n of their box, but mirror-symmetric at the planes
+# The full span matches the periodic 3 pi D of Papaioannou et al. to 0.05 %, with the slip planes on
+# lattice nodes; it holds their spanwise wavelengths, mirror-symmetric at the planes.
 FULL_SPAN = 9.42  # m, 157 cells
 
-# Startup vortex behind each cylinder: breaks the wake symmetry and starts shedding; its
-# spanwise modulation starts the three-dimensional instability, which a planar start between
-# slip planes would never reach. A short span takes the modes of one and two wavelengths across
-# it; a span that holds mode A takes the slip-plane modes nearest mode A and mode B
+# Start-up vortex behind each cylinder: it breaks the wake symmetry, and its spanwise modulation
+# seeds the three-dimensional instability (modes A and B where the span holds them).
 DISTURBANCE_AMPLITUDE = 5.0e-2  # m^2/s, streamfunction peak
 DISTURBANCE_RADIUS = 0.5  # m
 DISTURBANCE_CENTRE = 0.65  # m, downstream of the cylinder axis
@@ -61,23 +58,14 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 CELL_SIZE = 0.08  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.02  # m, two octree levels finer, about six cells across the separating layer
 SLAB_HALF_DEPTH_CELLS = 6  # half depth of the meshing slab [cells]
-# FVM box of each cylinder, ahead of and behind its centre in D, the same for both. On the full
-# span (0.06 m spacing) both come out 4.2 D long, [-1.62, 2.58] and [-1.64, 2.56] D about their
-# centres: the mesher moves each face out to one lattice shared by both domains, of 0.03 m, on
-# which the 5 D between the centres is not a whole number of nodes. The boxes leave a gap of 0.78 D
-# that the particles alone cross. Each holds the recirculation behind its cylinder (1.68 D behind
-# the upstream one, measured on a 9.44 D span over t = 6-15 s); its replacement region, 14.75
-# spacings (0.885 D) inside the box, ends at about 1.68 D = 1.0 L_r (the placement study's X2:
-# lift amplitude -0.6 percentage points against its converged box). The full placement rule,
-# x_fr >= 1.14 L_r, would end the upstream box at 2.8 D and leave 0.6 D. The boxes start 1.6 D
-# ahead of their cylinders, the shortest inflow of the study.
+# FVM box of each cylinder, ahead of and behind its centre, the same for both. Each replacement
+# region ends about one recirculation length behind its cylinder (docs/coupling.md); the gap of
+# about 0.8 D between the boxes is crossed by the particles alone.
 BOX_REACH = {"upstream": (1.6, 2.56), "downstream": (1.6, 2.56)}  # D
 BOX_SIDE = 2.4  # D, to each side: the wake fluctuation on the side faces stays below 0.2 U
 FVM_TIME_STEP = 0.008  # s, wall Courant number about 0.6
 FVM_SUBSTEPS = 6  # per particle step: coupling interval 0.048 s
-# The full span on a GPU of 32 GB or more (DelftBlue): particles and interface cells of 0.06 m, a
-# 0.015 m wall cell (about eight cells across the separating layer) and the FVM step of the short
-# span, six per coupling interval of 0.048 s: a wall Courant number of about 0.8, as case 04's
+# Full span: about eight wall cells across the separating layer, wall Courant number about 0.8
 FULL_SPAN_CELL_SIZE = 0.06  # m
 FULL_SPAN_WALL_CELL_SIZE = 0.015  # m
 FULL_SPAN_FVM_TIME_STEP = 0.008  # s
@@ -88,15 +76,13 @@ FULL_SPAN_FVM_CORES = 48  # per domain; the domains are solved one after the oth
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
 VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
-# Smooth vorticity removal near the downstream boundary over two wake wavelengths, 0.85 U times the
-# shedding period of 5.2 s: a shorter fringe leaves the tail of the street missing and biases the
-# lift (case 01)
+# Vorticity removal over two wake wavelengths (0.85 U times the shedding period of 5.2 s)
 OUTFLOW_FRINGE = 10.0  # m
 CORE_RADIUS_RATIO = 1.05
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
 
-# FVM-VPM transfer of each cylinder: the baseline of case 01
+# FVM-VPM transfer of each cylinder
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 BLEND_START = 2  # cells below the transfer surface
 BLEND_END = 6  # cells below the transfer surface
@@ -112,17 +98,11 @@ END_TIME = 110.4  # s, 21 shedding periods of 5.2 s; statistics over the last 12
 FORCE_INTERVAL = 0.048  # s
 PROFILE_INTERVAL = 0.144  # s, transverse lines 2 and 4 D behind each cylinder
 SLICE_INTERVAL = 0.48  # s, mid-span FVM slices for the contour plots
-# FVM and particle fields every four coupling intervals from the start, 575 frames over 110.4 s:
-# a video of 19 s at 30 frames per second
-FIELD_INTERVAL = 0.192  # s
-# The full span, for the presentation videos: fields every second coupling interval, 1,150 frames over 110.4 s,
-# 54 per shedding period: the cadence of the cube-flow video, 0.1 D/U per frame
-FULL_SPAN_FIELD_INTERVAL = 0.096  # s
+FIELD_INTERVAL = 0.192  # s, FVM and particle fields, 575 frames over 110.4 s
+FULL_SPAN_FIELD_INTERVAL = 0.096  # s, 0.1 D/U, 54 frames per shedding period
 BACKUP_INTERVAL = 1.92  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
-# Particle integrals of the full span every ten coupling intervals: their Fourier box spans the
-# whole wake, and evaluating it every interval took a fifth of the run
-FULL_SPAN_INTEGRALS_INTERVAL = 0.48  # s
+FULL_SPAN_INTEGRALS_INTERVAL = 0.48  # s, particle integrals every ten coupling intervals
 # Spanwise lines 2 and 4 D behind each cylinder, in a span that holds mode A: its wavelength and
 # that of mode B, and the spanwise correlation
 
@@ -399,9 +379,8 @@ def build_particles(
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * cell_size**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
-                # Remeshing leaves a divergent part in the lattice vorticity, which stretching
-                # amplifies in the three-dimensional wake: without the projection the
-                # divergence error rose from 0.003 to 0.1 and the run stopped near t = 10 T
+                # Removes the divergent part that remeshing leaves in the lattice vorticity,
+                # which stretching amplifies in the three-dimensional wake
                 solenoidal_projection=True,
             ),
             # Eddy viscosity of the Kraichnan cusp on the diffusion lattice

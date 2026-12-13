@@ -230,7 +230,7 @@ VPM_CASE = vpm.VPMCase(
 )
 
 COUPLER_CONFIG = coupler.CouplerConfig(
-    band_blending_weight=0.3,  # the value of the run in samples/ (decision run F.2, 16 Nov 2026)
+    band_blending_weight=0.3,  # particles of the outer band follow the FVM wake with weight 0.3
     freestream_velocity=FREESTREAM_VELOCITY,
     transfer_diagnostic_interval_steps=round(
         TRANSFER_DIAGNOSTIC_INTERVAL / VPM_MAX_COUPLING_INTERVAL
