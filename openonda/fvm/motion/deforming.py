@@ -563,6 +563,8 @@ class DeformingMeshMotion(RigidMeshMotion):
         self.swept_volume = np.zeros(self._n_faces)
         self._swept_volume_previous = np.zeros(self._n_faces)
         self._ready = True
+        # No volume to compare with before the first placement.
+        self._reference_volume = None
         # A run that starts later than the deformation's zero time starts deformed.
         self._accepted_points = self._recompute_geometry(self.pose)
         self._volume_old = np.array(geo_data["cell_volume"])
