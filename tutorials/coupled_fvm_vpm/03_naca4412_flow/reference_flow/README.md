@@ -5,7 +5,7 @@ This FVM-only case provides the reference for the [coupled wing](../README.md). 
 | Quantity | Value |
 | --- | --- |
 | Domain | $[-10.24,30.72]\times[-12.8,12.8]^2$ m |
-| Mesh | 0.04 m around the wing, 0.02 m around the trailing edge and 0.01 m at its corners with the tips, coarsening through the wake |
+| Mesh | $h$ = 0.03 m around the wing (`--cell-size 0.04` for the coarser grid), $h/2$ around the trailing edge and $h/4$ at its corners with the tips, coarsening through the wake; `--cores` sets the MPI ranks |
 | Boundaries | Velocity inlet, zero-pressure outlet, freestream faces and slip spanwise faces |
 | Time step; end time | adaptive, Courant number 0.9 (0.008 s initial, 0.04 s ceiling), as the coupled FVM; 48 s |
 

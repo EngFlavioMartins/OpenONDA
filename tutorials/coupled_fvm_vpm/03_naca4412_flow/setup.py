@@ -22,6 +22,23 @@ import openonda.vpm as vpm
 from geometry.naca_surface import write_wing_stl
 
 CASE_DIR = Path(__file__).resolve().parent
+
+
+def _cell_size_option(default):
+    """Read --cell-size before the case is built; the mesh and the lattice depend on it."""
+    early = argparse.ArgumentParser(add_help=False)
+    early.add_argument("--cell-size", type=float, default=default)
+    return early.parse_known_args()[0].cell_size
+
+
+def _on_lattice(bounds, spacing):
+    """Move each bound outward onto the lattice of the given spacing (lower down, upper up)."""
+    return tuple(
+        round((math.floor if i % 2 == 0 else math.ceil)(round(b / spacing, 6)) * spacing, 10)
+        for i, b in enumerate(bounds)
+    )
+
+
 CASE_NAME = "coupled_naca4412_flow"
 
 # Wing geometry
@@ -41,29 +58,29 @@ ALPHA = math.radians(ANGLE_OF_ATTACK)
 FREESTREAM_VELOCITY = (FREESTREAM_SPEED, 0.0, 0.0)
 
 # FVM mesh and particle spacing
-CELL_SIZE = 0.04  # m, 25 cells per chord
-# Wing, tips and near wake; the box is centred on a plane of the 0.04 m lattice, so its cells
-# lie on those of the reference mesh
-FVM_DOMAIN_BOUNDS = (-1.6, 2.56, -1.32, 1.24, -3.6, 3.6)  # m
+CELL_SIZE = _cell_size_option(0.03)  # m, 33 cells per chord; --cell-size 0.04 is the 25-cell grid
+# Wing, tips and near wake; the box faces lie on the lattice of the cell size, so its cells
+# lie on those of the reference mesh of the same cell size
+FVM_DOMAIN_BOUNDS = _on_lattice((-1.6, 2.56, -1.32, 1.24, -3.6, 3.6), CELL_SIZE)  # m
 # The round trailing edge in cells of half the wing cell size, so its 20 mm base spans a cell
 TRAILING_EDGE_BOX = (0.32, 0.52, -0.16, 0.04, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
 # Its corners with the flat tip caps in cells of a quarter of the wing cell size: in half-size
 # cells one wall face there spans the trailing edge and leaves its cell centre inside the wing
 TIP_CORNER = (0.38, 0.47, -0.11, -0.02)  # m, x and y bounds around the round trailing edge
 TIP_CORNER_SPAN = (0.5 * SPAN - 2 * CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, |z| bounds
-FVM_INITIAL_TIME_STEP = 0.0035  # s, just below the CFL step of the 0.01 m trailing-edge cells
+FVM_INITIAL_TIME_STEP = 0.0035 * CELL_SIZE / 0.04  # s, just below the CFL step of the trailing-edge corner cells
 FVM_MAX_TIME_STEP = 0.04  # s, the FVM step adapts to a Courant number of 0.9
 VPM_MAX_COUPLING_INTERVAL = 0.08  # s; at most 23 FVM substeps per particle step (0.08/0.0035),
 # so the output times or the particle strain (CFL 0.9) set the interval, not the FVM CFL step
 FVM_CORES = 8
 
 # VPM: particles in the outer wake
-VPM_DOMAIN = (-3.2, 24.0, -4.0, 3.2, -4.8, 4.8)  # m
+VPM_DOMAIN = _on_lattice((-3.2, 24.0, -4.0, 3.2, -4.8, 4.8), CELL_SIZE)  # m
 OUTFLOW_FRINGE = 12.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles (cylinder study: 1e-3 moved the forces, 1e-2 did not)
 CORE_RADIUS_RATIO = 1.05
 WALL_FALLBACK_LIMIT = 0.01  # largest strength fraction per step deposited without first moments
-PARTICLE_LIMIT = 3_000_000
+PARTICLE_LIMIT = round(3_000_000 * (0.04 / CELL_SIZE) ** 3)  # 3 M at 0.04 m, 7.1 M at 0.03 m
 
 # Time window
 STATISTICS_START = 12.0  # s, first slice output
@@ -331,6 +348,12 @@ COUPLER_CONFIG = coupler.CouplerConfig(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser.add_argument(
+        "--cell-size",
+        type=float,
+        default=CELL_SIZE,
+        help="FVM cell size at the wing and particle spacing [m]; 0.03 (default) or 0.04",
+    )
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
         "--compute-device",

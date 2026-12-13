@@ -16,7 +16,7 @@ A finite NACA 4412 wing is pitched nose-up in a uniform stream. The FVM resolves
 | Angle of attack; freestream | $10^\circ$; 1 m/s in $+x$ |
 | Density; kinematic viscosity | 1 kg/m³; 0.001 m²/s |
 | Reynolds number $U_\infty c/\nu$ | 1000 |
-| Cell and particle spacing $h$ | 0.04 m ($c/25$) |
+| Cell and particle spacing $h$ | 0.03 m ($c/33$); `--cell-size 0.04` gives the $c/25$ grid for the grid comparison. Each $h$ runs in its own copy of the case |
 | End time; statistics | 48 s; $36\le t\le48$ s, eight load periods |
 
 ## Geometry and mesh

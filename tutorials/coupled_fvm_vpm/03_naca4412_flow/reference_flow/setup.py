@@ -5,7 +5,9 @@ The same pitched wing as in the coupled case sits in a large box. The inlet and
 the freestream faces carry the stream along x; distant slip faces bound the span.
 """
 
+import argparse
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import openonda.fvm as fvm
@@ -14,6 +16,21 @@ import openonda.fvm.mesher as msh
 from geometry.naca_surface import write_wing_stl
 
 CASE_DIR = Path(__file__).resolve().parent
+
+
+def _cell_size_option(default):
+    """Read --cell-size before the case is built; the mesh depends on it."""
+    early = argparse.ArgumentParser(add_help=False)
+    early.add_argument("--cell-size", type=float, default=default)
+    return early.parse_known_args()[0].cell_size
+
+
+def _on_lattice(bounds, spacing):
+    """Move each bound outward onto the lattice of the given spacing (lower down, upper up)."""
+    return tuple(
+        round((math.floor if i % 2 == 0 else math.ceil)(round(b / spacing, 6)) * spacing, 10)
+        for i, b in enumerate(bounds)
+    )
 
 # Wing geometry
 NACA_CODE = "4412"
@@ -32,20 +49,21 @@ ALPHA = math.radians(ANGLE_OF_ATTACK)
 FREESTREAM_VELOCITY = (FREESTREAM_SPEED, 0.0, 0.0)
 
 # Outer FVM domain
-DOMAIN = (-10.24, 30.72, -12.8, 12.8, -12.8, 12.8)  # m
+DOMAIN_REQUESTED = (-10.24, 30.72, -12.8, 12.8, -12.8, 12.8)  # m, moved onto the background lattice
 
 # Mesh refinement from the wing into the wake
-CELL_SIZE = 0.04  # m
+CELL_SIZE = _cell_size_option(0.03)  # m, as the coupled case; --cell-size 0.04 is the 25-cell grid
 # The round trailing edge in cells of half the wing cell size, so its 20 mm base spans a cell
 TRAILING_EDGE_BOX = (0.32, 0.52, -0.16, 0.04, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
 # Its corners with the flat tip caps in cells of a quarter of the wing cell size: in half-size
 # cells one wall face there spans the trailing edge and leaves its cell centre inside the wing
 TIP_CORNER = (0.38, 0.47, -0.11, -0.02)  # m, x and y bounds around the round trailing edge
 TIP_CORNER_SPAN = (0.5 * SPAN - 2 * CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, |z| bounds
-NEAR_BODY = (-1.6, 2.72, -1.28, 1.24, -3.6, 3.6)  # m, wing cells
-NEAR_WAKE = (-2.0, 6.0, -1.84, 1.84, -4.0, 4.0)  # m, cells of 2 CELL_SIZE
-WAKE = (-2.4, 14.0, -3.2, 3.2, -4.8, 4.8)  # m, cells of 4 CELL_SIZE
+NEAR_BODY = _on_lattice((-1.6, 2.72, -1.28, 1.24, -3.6, 3.6), CELL_SIZE)  # m, wing cells
+NEAR_WAKE = _on_lattice((-2.0, 6.0, -1.84, 1.84, -4.0, 4.0), CELL_SIZE)  # m, cells of 2 CELL_SIZE
+WAKE = _on_lattice((-2.4, 14.0, -3.2, 3.2, -4.8, 4.8), CELL_SIZE)  # m, cells of 4 CELL_SIZE
 BACKGROUND = 16  # background cells in units of CELL_SIZE
+DOMAIN = _on_lattice(DOMAIN_REQUESTED, BACKGROUND * CELL_SIZE)  # m
 
 # Time integration, as the FVM of the coupled case (setup.py one level up): the step adapts to a
 # Courant number of 0.9
@@ -220,5 +238,14 @@ CASE = fvm.FVMCase(
 
 
 if __name__ == "__main__":
-    with fvm.FVMSolver(CASE) as solver:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cell-size",
+        type=float,
+        default=CELL_SIZE,
+        help="cell size at the wing [m]; 0.03 (default) or 0.04",
+    )
+    parser.add_argument("--cores", type=int, default=CORES, help="MPI ranks")
+    arguments = parser.parse_args()
+    with fvm.FVMSolver(replace(CASE, cores=arguments.cores)) as solver:
         solver.run(start_from="latest")
