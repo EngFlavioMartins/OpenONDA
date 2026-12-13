@@ -738,6 +738,8 @@ class TaichiTreecode:
                     self._radix_offsets[entry] = partial_sum
                     partial_sum += count
                 self._radix_chunk_offsets[chunk] = partial_sum
+            # A one-pass outer loop keeps this prefix sum over chunks serial; Taichi
+            # parallelizes only the outermost loop of a kernel.
             for _ in range(1):
                 chunk_sum = 0
                 for chunk in range(n_chunks):

@@ -110,8 +110,8 @@ def restart_configuration(coupler) -> dict:
 def _without_coupling_tolerances(configuration: dict) -> dict:
     """The coupling settings without the iteration tolerances, which a continued run may change.
 
-    The tolerances only decide when the coupling iterations stop (10 Dec: the rotor
-    went from 1e-5 to 2e-4 U); the backup still records them.
+    The tolerances only decide when the coupling iterations stop; the backup still
+    records them.
     """
     result = {**configuration, "domains": {}}
     for name, settings in configuration.get("domains", {}).items():

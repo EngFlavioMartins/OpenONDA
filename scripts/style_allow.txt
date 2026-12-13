@@ -1,2 +1,17 @@
 # Lines that match a pattern of check_style.py but are correct.
 # Format: path:substring of the matching line
+openonda/fvm/core/solver.py:# Diagnostics from the previously completed step cache full-mesh
+openonda/fvm/mesh/cartesian/cfmesh_boundary_layer.py:# The cells are no longer all hexahedra, and the vertex table is gone
+openonda/fvm/mesh/cartesian/cfmesh_edge_extraction.py:# The cells are no longer all hexahedra, and the vertex table is gone
+openonda/fvm/mesh/cartesian/mesher.py:# per incident box patch.  A merged patch name no longer retains an
+openonda/fvm/solve/pimple_solver.py:# The predictor is no longer needed as an immutable field: later
+openonda/plotting.py:# equal distances from a close camera, and the frames would no longer match.
+openonda/vpm/diagnostics/particle_state.py:# further rotations no longer change any diagonal entry in float64.
+openonda/vpm/physics/diffusion/body_geometry.py:# The previous owned record is no longer needed. Release it before
+openonda/vpm/physics/diffusion/moment_correction.py:# field is no longer small.  Stop before mutating the production grid instead of
+openonda/vpm/physics/induction/gaussian_mesh/fields.py:# A late, previously absent family may be prepared after
+openonda/vpm/physics/stage_rhs.py:# The projected positions are no longer the accepted sources.
+scripts/check_style.py:r"#.*\b(previously|no longer|used to|before the fix|superseded)\b",
+tutorials/vpm/06_vortex_ring_interactions/setup.py:# A run stops when the step no longer resolves the velocity gradient or the
+openonda/vpm/config/filament_refinement.py:Winckelmans (1989), thesis p. 89
+openonda/vpm/stabilization/filament_refinement.py:Winckelmans (1989), Caltech thesis

@@ -8,7 +8,7 @@ from typing import Literal
 
 _REMOVED_PARTICLE_LES = (
     "The particle eddy-viscosity LES (smagorinsky, equilibrium_smagorinsky, sigma) was "
-    "removed on 13 Dec 2026; use TurbulenceConfig.spectral_cusp() with ViscousConfig.gbd(), "
+    "removed; use TurbulenceConfig.spectral_cusp() with ViscousConfig.gbd(), "
     "or TurbulenceConfig.dns() with an explicit StabilizationConfig.selective_eddy_viscosity()"
 )
 

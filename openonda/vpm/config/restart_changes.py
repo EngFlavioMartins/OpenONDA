@@ -19,9 +19,8 @@ class _MissingConfigurationValue(Enum):
 
 MISSING_CONFIGURATION_VALUE = _MissingConfigurationValue.MISSING
 
-# Settings of the removed particle eddy-viscosity LES (Smagorinsky, sigma). Backups
-# written before 13 Dec 2026 hold them for every turbulence model; they had no effect
-# unless the model was a particle LES.
+# Settings of the removed particle eddy-viscosity LES (Smagorinsky, sigma). Older
+# backups hold them for every turbulence model; they act only with a particle LES.
 _PARTICLE_LES_KEYS = (
     "smagorinsky_coefficient",
     "filter_width",
@@ -71,8 +70,8 @@ def restart_configuration_values(configuration: dict[str, Any]) -> dict[str, Any
     if isinstance(turbulence, dict):
         if turbulence.get("model") in _PARTICLE_LES_MODELS:
             raise ValueError(
-                f"This backup ran the particle LES {turbulence['model']!r}, removed on "
-                "13 Dec 2026; resume it with OpenONDA commit 8cfe47e or start a new run"
+                f"This backup ran the particle LES {turbulence['model']!r}, which OpenONDA "
+                "no longer provides; resume it with OpenONDA commit 8cfe47e or start a new run"
             )
         # Without a particle LES these settings never acted on the particles.
         for name in _PARTICLE_LES_KEYS:
@@ -88,8 +87,7 @@ def restart_configuration_values(configuration: dict[str, Any]) -> dict[str, Any
         if isinstance(settings, dict):
             # Size caps only bound how many particles and evaluation points a field
             # accepts, and the memory budgets only how a field is split into blocks;
-            # a restart may raise them (10 Dec: 1 M -> 50 M stopped the cylinder
-            # resumes, and the budgets are now sized from the particle capacity).
+            # a restart may change them.
             for name in (
                 "max_sources",
                 "max_query_points",

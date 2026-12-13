@@ -564,7 +564,7 @@ PRESENTATION_DIR = Path(__file__).resolve().parents[1] / "docs" / "assets" / "pr
 # PRESENTATION_SECONDS saved states plays at PRESENTATION_FPS; one with fewer plays at the rate its
 # script gives. RIFE (rife-ncnn-vulkan, https://github.com/nihui/rife-ncnn-vulkan, MIT licence) can
 # interpolate frames between sparse states on request (interpolate=True); its executable is
-# $OPENONDA_RIFE, else the release unpacked in ~/opt.
+# $OPENONDA_RIFE, else the release unpacked in $HOME/opt.
 PRESENTATION_FPS = 60
 PRESENTATION_SECONDS = 10.0
 RIFE = Path(

@@ -144,7 +144,7 @@ class PortableGaussianImageFields:
             if self._images is not None:
                 self.prepare(self._images)
         diagnostics["execution_backend"] = self.execution_backend
-        # No host fallback exists; the key stays for the readers in case 01's study assets.
+        # No host fallback exists; the key is always None.
         diagnostics["memory_fallback"] = None
         diagnostics["memory_subdivision"] = self.subdivision_reason
         return velocity, gradient, diagnostics
