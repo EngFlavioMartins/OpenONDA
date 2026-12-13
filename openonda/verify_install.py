@@ -368,12 +368,12 @@ def _verify_distribution_resources() -> dict[str, object]:
 
             from openonda import plotting as theme
 
-            theme.set_thesis_style(use_tex=False)
+            theme.set_publication_style(use_tex=False)
             figure, axes = plt.subplots(figsize=theme.figure_size("single_short"))
             axes.plot([0.0, 1.0], [0.0, 1.0])
             axes.set_xlabel(r"$x$")
             theme.centered_subplots_adjust(figure, outer=0.18, bottom=0.28, top=0.94)
-            theme.fit_thesis_y_label_margins(figure, (axes,))
+            theme.fit_y_label_margins(figure, (axes,))
             figure_path = workspace / "plot-check.png"
             theme.save_fig(figure, figure_path, dpi=72)
             if not figure_path.is_file() or figure_path.stat().st_size == 0:
@@ -412,14 +412,14 @@ def _verify_environment() -> dict[str, object]:
         )
     with tempfile.TemporaryDirectory(prefix="openonda-environment-") as directory:
         workspace = Path(directory)
-        theme.set_thesis_style()
+        theme.set_publication_style()
         figure, axes = plt.subplots(figsize=theme.figure_size("single_short"))
         axes.plot([0, 1], [0, 1])
         axes.set_xlabel(r"$x/R$")
         axes.set_ylabel(r"$u/U_\infty$")
         theme.centered_subplots_adjust(figure, outer=0.18, bottom=0.28, top=0.94)
-        theme.fit_thesis_y_label_margins(figure, (axes,))
-        theme.save_fig(figure, workspace / "thesis", dpi=72)
+        theme.fit_y_label_margins(figure, (axes,))
+        theme.save_fig(figure, workspace / "figure", dpi=72)
         (workspace / "overlay.tex").write_text(
             r"\documentclass{standalone}\usepackage{tikz}\usepackage{newpxtext}"
             r"\usepackage{newpxmath}\begin{document}\begin{tikzpicture}"
@@ -474,10 +474,10 @@ def _verify_environment() -> dict[str, object]:
             stdin=subprocess.DEVNULL,
             env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
         )
-        for name in ("thesis.png", "thesis.pdf", "overlay.pdf", "overlay.png", "scene.png"):
+        for name in ("figure.png", "figure.pdf", "overlay.pdf", "overlay.png", "scene.png"):
             if not (workspace / name).is_file() or (workspace / name).stat().st_size == 0:
                 raise RuntimeError(f"Environment verification did not create {name}")
-    return {"thesis_png_pdf": True, "paraview_render": True, "mpi_ranks": 2, "petsc_solve": True}
+    return {"figure_png_pdf": True, "paraview_render": True, "mpi_ranks": 2, "petsc_solve": True}
 
 
 def main() -> int:
@@ -520,7 +520,7 @@ def main() -> int:
     parser.add_argument(
         "--with-environment",
         action="store_true",
-        help="also render thesis/ParaView figures and exercise MPI/PETSc",
+        help="also render matplotlib and ParaView figures and exercise MPI/PETSc",
     )
     args = parser.parse_args()
 

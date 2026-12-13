@@ -108,7 +108,7 @@ def render(path, flow, reference, *, label=None):
     picture = Image.fromarray(image).resize(IMAGE_SIZE, Image.LANCZOS)
     draw = ImageDraw.Draw(picture)
     font = ImageFont.truetype(plt.matplotlib.get_data_path() + "/fonts/ttf/DejaVuSerif.ttf", 26)
-    text = f"tΓ₀/R₀² = {time:g}"
+    text = f"t\u0393\u2080/R\u2080\u00b2 = {time:g}"  # t Gamma_0 / R_0^2
     draw.text((18, 14), text if label is None else f"{label}   {text}", fill="white", font=font)
     return np.asarray(picture)
 

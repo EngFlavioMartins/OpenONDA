@@ -167,7 +167,7 @@ def analyse(case, *, invariant_times=()):
     timed = backups(case)
     for time, path in timed:
         wanted = any(abs(time - target) < 1e-6 for target in invariant_times)
-        # The last backup is the state where the run stopped
+        # The last backup is the final state of the run
         last = path == timed[-1][1]
         # An invariant time between two spectrum times does not shift the 2 s grid
         on_grid = time >= next_time - 1e-6

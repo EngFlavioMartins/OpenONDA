@@ -13,9 +13,7 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 #### disable automatic camera reset on 'Show'
 paraview.simple._DisableFirstRenderCameraReset()
 
-# ----------------------------------------------------------------
 # setup views used in the visualization
-# ----------------------------------------------------------------
 
 # Create a new 'Render View'
 renderView1 = CreateView('RenderView')
@@ -57,23 +55,17 @@ renderView1.PolarGrid.Set(
 
 SetActiveView(None)
 
-# ----------------------------------------------------------------
 # setup view layouts
-# ----------------------------------------------------------------
 
 # create new layout object 'Layout #1'
 layout1 = CreateLayout(name='Layout #1')
 layout1.AssignView(0, renderView1)
 layout1.SetSize(1200, 500)
 
-# ----------------------------------------------------------------
 # restore active view
 SetActiveView(renderView1)
-# ----------------------------------------------------------------
 
-# ----------------------------------------------------------------
 # setup the selections
-# ----------------------------------------------------------------
 
 # create a new 'ID Selection Source'
 selectionSource0 = CreateSelection(proxyname='IDSelectionSource', registrationname='SelectionSource0', groupname='selections', IDs=[0, 2655])
@@ -83,9 +75,7 @@ appendSelections = CreateSelection(proxyname='AppendSelections', registrationnam
     Expression='s0',
     SelectionNames=['s0'])
 
-# ----------------------------------------------------------------
 # setup the data processing pipelines
-# ----------------------------------------------------------------
 
 # create a new 'PVD Reader'
 fvmpvd = PVDReader(registrationName='fvm.pvd', FileName=str(CASE_DIR / 'solution/fvm.pvd'))
@@ -141,9 +131,7 @@ glyph1.Set(
 appendSelections.SetSelectionId(slice1.GetGlobalID())
 appendSelections.SetSelectionPort(0)
 
-# ----------------------------------------------------------------
 # setup the visualization in view 'renderView1'
-# ----------------------------------------------------------------
 
 # show data from fvmpvd
 fvmpvdDisplay = Show(fvmpvd, renderView1, 'UnstructuredGridRepresentation')
@@ -635,10 +623,8 @@ slice1Display.SetScalarBarVisibility(renderView1, True)
 # show color legend
 clip1Display.SetScalarBarVisibility(renderView1, True)
 
-# ----------------------------------------------------------------
 # setup color maps and opacity maps used in the visualization
 # note: the Get..() functions create a new object, if needed
-# ----------------------------------------------------------------
 
 # get opacity transfer function/opacity map for 'STLSolidLabeling'
 sTLSolidLabelingPWF = GetOpacityTransferFunction('STLSolidLabeling')
@@ -654,10 +640,8 @@ vorticityPWF.Set(
     ScalarRangeInitialized=1,
 )
 
-# ----------------------------------------------------------------
 # setup animation scene, tracks and keyframes
 # note: the Get..() functions create a new object, if needed
-# ----------------------------------------------------------------
 
 # get time animation track
 timeAnimationCue1 = GetTimeTrack()
@@ -684,17 +668,12 @@ animationScene1.Set(
     PlayMode='Snap To TimeSteps',
 )
 
-# ----------------------------------------------------------------
 # restore active source
 SetActiveSource(fvmpvd)
-# ----------------------------------------------------------------
 
-# ----------------------------------------------------------------
 # setup camera links
-# ----------------------------------------------------------------
 
 
-##--------------------------------------------
 ## You may need to add some code at the end of this python script depending on your usage, eg:
 #
 ## Render all views to see them appears
@@ -717,12 +696,9 @@ SetActiveSource(fvmpvd)
 #
 ## Please refer to the documentation of paraview.simple
 ## https://www.paraview.org/paraview-docs/nightly/python/
-##--------------------------------------------
 
 
-# ----------------------------------------------------------------
 # Force history beside the flow (tutorials/paraview_case.py)
-# ----------------------------------------------------------------
 import sys  # noqa: E402
 
 sys.path.insert(0, str(CASE_DIR.parents[1]))

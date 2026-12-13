@@ -24,8 +24,8 @@ plt.switch_backend("Agg")
 # All plot presentation lives here: palette, font sizes, figure sizes,
 # markers, line widths, reference styles, and export defaults.
 CM = 1 / 2.54
-THESIS_FONT_SIZE_PT = 10.95  # \normalsize in the thesis's 11pt class
-FONT_SIZE_PT = THESIS_FONT_SIZE_PT
+BODY_FONT_SIZE_PT = 10.95  # \normalsize of an 11 pt LaTeX document class [pt]
+FONT_SIZE_PT = BODY_FONT_SIZE_PT
 DEFAULT_DPI = 400
 EXPORT_FORMATS = ("png", "pdf")
 FORMAT_CHOICES = (*EXPORT_FORMATS, "both")
@@ -50,7 +50,7 @@ LINE_WIDTH = 1.0
 MARKER_SIZE = 3.0
 MARKER_EDGE_WIDTH = MIN_LINE_WIDTH_PT
 
-# Colour palette of the thesis figures.
+# Colour palette of the OpenONDA figures.
 PALETTE = {
     "dark": "#0D3D45",
     "teal": "#156074",
@@ -87,12 +87,16 @@ COLORS = {
 
 # Sequential maps for magnitudes; a zero-centred diverging map for signed fields.
 for _name, _stops in {
-    "thesis_blue": ["#0D3D45", "#156074", "#41A6C4", "#C8EDF5"],
-    "thesis_amber": ["#6B3019", "#B45D1E", "#EF9C1F", "#FFF0CA"],
-    "thesis_signed": ["#156074", "#F5F6F5", "#BF2326"],
+    "openonda_blue": ["#0D3D45", "#156074", "#41A6C4", "#C8EDF5"],
+    "openonda_amber": ["#6B3019", "#B45D1E", "#EF9C1F", "#FFF0CA"],
+    "openonda_signed": ["#156074", "#F5F6F5", "#BF2326"],
 }.items():
     if _name not in colormaps:
         colormaps.register(LinearSegmentedColormap.from_list(_name, _stops, N=256))
+    # The same maps under the names that figure scripts outside the package use
+    _alias = _name.replace("openonda_", "thesis_")
+    if _alias not in colormaps:
+        colormaps.register(LinearSegmentedColormap.from_list(_alias, _stops, N=256))
 
 COLORMAPS = dict.fromkeys(
     (
@@ -104,10 +108,10 @@ COLORMAPS = dict.fromkeys(
         "vortex_speed",
         "vortex_vorticity",
     ),
-    "thesis_blue",
+    "openonda_blue",
 )
 COLORMAPS.update(
-    vorticity="thesis_signed", error_diverging="thesis_signed", streamlines="thesis_amber"
+    vorticity="openonda_signed", error_diverging="openonda_signed", streamlines="openonda_amber"
 )
 
 REFERENCE_STYLE = {
@@ -179,7 +183,7 @@ def _y_label_margin(fig, axes: Iterable[Axes] | Axes) -> float:
     return left + (fig.bbox.x0 + padding - text_left) / fig.bbox.width
 
 
-def fit_thesis_y_label_margins(fig, axes: Iterable[Axes] | Axes) -> None:
+def fit_y_label_margins(fig, axes: Iterable[Axes] | Axes) -> None:
     """Place y labels near the edge, retaining an x-centred subplot grid."""
     axes = (axes,) if isinstance(axes, Axes) else tuple(axes)
     for _ in range(3):
@@ -311,7 +315,7 @@ def prepare_figure(fig):
             artist.set_markeredgewidth(max(MIN_LINE_WIDTH_PT, artist.get_markeredgewidth()))
 
 
-def validate_thesis_figure(fig, axes: Iterable[Axes] | Axes) -> None:
+def validate_figure(fig, axes: Iterable[Axes] | Axes) -> None:
     """Prepare the figure, then check its size, centring, fonts and text clearance."""
     prepare_figure(fig)
     axes = (axes,) if isinstance(axes, Axes) else tuple(axes)
@@ -362,10 +366,10 @@ def validate_thesis_figure(fig, axes: Iterable[Axes] | Axes) -> None:
             continue
         if item in in_range_tick_label and not in_range_tick_label[item]:
             continue
-        if abs(float(item.get_fontsize()) - THESIS_FONT_SIZE_PT) > 1e-6:
+        if abs(float(item.get_fontsize()) - BODY_FONT_SIZE_PT) > 1e-6:
             raise RuntimeError(
                 f"text {item.get_text()!r} uses {item.get_fontsize():g} pt; "
-                f"expected {THESIS_FONT_SIZE_PT:g} pt"
+                f"expected {BODY_FONT_SIZE_PT:g} pt"
             )
         bounds = item.get_window_extent(renderer=renderer)
         if (
@@ -413,7 +417,7 @@ def export_figure(fig, path, *, figure_format=None, dpi=None, close=True):
     The canvas is not cropped. PDF is saved first so both formats use identical
     physical geometry.
     """
-    validate_thesis_figure(fig, fig.axes)
+    validate_figure(fig, fig.axes)
     path = Path(path)
     suffix_format = path.suffix.lstrip(".")
     formats = _requested_formats(
@@ -436,7 +440,7 @@ def export_figure(fig, path, *, figure_format=None, dpi=None, close=True):
 
 
 def save_fig(fig, path, figure_format="png", dpi=None):
-    """Prepare, validate and export a thesis figure (PNG unless asked otherwise)."""
+    """Prepare, validate and export a figure (PNG unless asked otherwise)."""
     return export_figure(fig, path, figure_format=figure_format, dpi=dpi)
 
 
@@ -446,8 +450,8 @@ _THESIS_LATEX_PREAMBLE = r"\usepackage[T1]{fontenc}\usepackage{newpxtext}\usepac
 _PALATINO_LIKE_FONTS = ["TeX Gyre Pagella", "Palatino Linotype", "URW Palladio L", "DejaVu Serif"]
 
 
-def set_thesis_style(*, use_tex: bool | None = None):
-    """Use the thesis body fonts at final physical size.
+def set_publication_style(*, use_tex: bool | None = None):
+    """Use the body fonts of an 11 pt document at final physical size.
 
     With LaTeX and dvipng on PATH, LaTeX typesets the text in Palatino
     (newpx). Without them, Matplotlib's math text renders the same labels in a
@@ -471,15 +475,15 @@ def set_thesis_style(*, use_tex: bool | None = None):
             "mathtext.bf": "serif:bold",
             "font.family": "serif",
             "font.serif": ["Palatino"] if use_tex else _PALATINO_LIKE_FONTS,
-            "font.size": THESIS_FONT_SIZE_PT,
-            "axes.labelsize": THESIS_FONT_SIZE_PT,
-            "axes.titlesize": THESIS_FONT_SIZE_PT,
-            "figure.titlesize": THESIS_FONT_SIZE_PT,
-            "figure.labelsize": THESIS_FONT_SIZE_PT,
-            "legend.fontsize": THESIS_FONT_SIZE_PT,
-            "legend.title_fontsize": THESIS_FONT_SIZE_PT,
-            "xtick.labelsize": THESIS_FONT_SIZE_PT,
-            "ytick.labelsize": THESIS_FONT_SIZE_PT,
+            "font.size": BODY_FONT_SIZE_PT,
+            "axes.labelsize": BODY_FONT_SIZE_PT,
+            "axes.titlesize": BODY_FONT_SIZE_PT,
+            "figure.titlesize": BODY_FONT_SIZE_PT,
+            "figure.labelsize": BODY_FONT_SIZE_PT,
+            "legend.fontsize": BODY_FONT_SIZE_PT,
+            "legend.title_fontsize": BODY_FONT_SIZE_PT,
+            "xtick.labelsize": BODY_FONT_SIZE_PT,
+            "ytick.labelsize": BODY_FONT_SIZE_PT,
             "figure.dpi": DEFAULT_DPI,
             "savefig.dpi": DEFAULT_DPI,
             "xtick.major.size": 6,
@@ -515,8 +519,8 @@ def set_thesis_style(*, use_tex: bool | None = None):
 def validation_subplots(
     nrows, *, height_cm=None, sharex=False, outer=0.17, top_padding_cm=0.65, bottom_padding_cm=1.35
 ):
-    """Compact boxed panels at the thesis width, with no caption gutters."""
-    set_thesis_style()
+    """Compact boxed panels at the text width, with no caption gutters."""
+    set_publication_style()
     height = min(height_cm or (2 + 3.6 * nrows), 2 + 3.6 * nrows)
     fig, axes = plt.subplots(
         nrows, 1, squeeze=False, sharex=sharex, figsize=(MAX_FIGURE_WIDTH_CM * CM, height * CM)
@@ -816,3 +820,10 @@ def read_vorticity_points(path):
     return np.asarray(mesh.points, dtype=float), np.asarray(
         mesh["vorticity_magnitude"], dtype=float
     )
+
+
+# Aliases for figure scripts outside the package
+set_thesis_style = set_publication_style
+fit_thesis_y_label_margins = fit_y_label_margins
+validate_thesis_figure = validate_figure
+THESIS_FONT_SIZE_PT = BODY_FONT_SIZE_PT

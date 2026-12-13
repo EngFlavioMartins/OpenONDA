@@ -1,4 +1,4 @@
-"""The long cylinder of case 01, moved along the stream to the centre of one tandem cylinder."""
+"""The long cylinder of the cylinder-shedding tutorial, moved to the centre of one tandem cylinder."""
 
 from pathlib import Path
 
@@ -9,7 +9,7 @@ CYLINDER_HALF_LENGTH = 1.5  # m, of CYLINDER_STL
 
 
 def write_cylinder_stl(path, centre, half_length=CYLINDER_HALF_LENGTH):
-    """Write the case 01 cylinder with its axis at ``centre`` (x, y), from -half_length to half_length.
+    """Write the cylinder-shedding cylinder with its axis at ``centre`` (x, y), from -half_length to half_length.
 
     The stored cylinder (axis along z through the origin, 3 m long) is stretched along its axis
     only, so its section stays the same polygon at every z.

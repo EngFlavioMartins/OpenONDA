@@ -2,7 +2,7 @@
 """Coupled FVM-VPM flow through the NTNU "Blind Test" model wind turbine at its design point.
 
 Three blades of the NREL S826 airfoil, D = 0.894 m, in a uniform stream of 10 m/s at the
-tip-speed ratio 6, the operating point of Blind Test 1 (Krogstad and Sætran, NTNU 2011): the
+tip-speed ratio 6, the operating point of Blind Test 1 (Krogstad and Saetran, NTNU 2011): the
 power and thrust coefficients measured on this rotor in that inflow (Bartl et al. 2018, Table 2)
 are the reference, and the wake is sampled on the Blind Test 1 traverses 1, 3 and 5 diameters
 downstream. The

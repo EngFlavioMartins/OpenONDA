@@ -52,7 +52,7 @@ IMAGE_SIZE = (800, 500)  # [px]
 RENDER_SCALE = 2  # GIF: render at twice the size, then downsample smoothly
 FRAMES_PER_SECOND = 20  # GIF: saved states per second
 VIDEO_FRAMES_PER_SECOND = 30  # video: saved states per second, 400 states in 13 s
-OMEGA_MAX = 1.5  # [1/s], as the single cylinder of case 01
+OMEGA_MAX = 1.5  # [1/s], as the single cylinder of the cylinder-shedding tutorial
 
 # Oblique view from above and downstream, toward_camera pointing to the camera. Each frame is a
 # figure 5 in tall at height / 5 dpi; `text` scales the gallery font sizes for a 1080p slide, whose
@@ -88,7 +88,7 @@ FORMATS = {
 # Video: the FVM cells and the particles outside the FVM box as vorticity discs
 # (openonda.plotting), transparent below DISC_CUT and opaque from DISC_OPAQUE.
 DISC_RADIUS = 0.8 * 0.08  # [m], 0.8 of the interface cell and particle spacing
-DISC_CUT, DISC_OPAQUE = 0.3, 1.2  # [1/s], as case 01
+DISC_CUT, DISC_OPAQUE = 0.3, 1.2  # [1/s], as the cylinder-shedding tutorial
 
 # Dark gallery style and blue vorticity scale, as the other coupled cases.
 GALLERY_STYLE = {

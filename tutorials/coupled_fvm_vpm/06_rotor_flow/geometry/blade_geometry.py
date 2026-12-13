@@ -1,6 +1,6 @@
 """Closed STL surfaces of the three blades of the NTNU "Blind Test" model wind turbine.
 
-The planform is Table C.1 of the Blind Test 5 invitation (Sætran et al. 2017, Zenodo 1218555;
+The planform is Table C.1 of the Blind Test 5 invitation (Saetran et al. 2017, Zenodo 1218555;
 the same blade as Table 3 of the Blind Test 1 report, ``reference_data/ntnu_bt_blade_geometry.csv``):
 chord and twist at 30 radial stations; the section is the NREL S826 airfoil
 (``reference_data/s826_coordinates.csv``), joined to the root cylinder of

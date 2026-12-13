@@ -22,9 +22,7 @@ missing = [name for name in ("geometry/cylinder_long.stl", "solution/fvm.pvd", "
 if missing:
     raise FileNotFoundError(f"Run ./allrun.sh first, {CASE_DIR} has no {', '.join(missing)}")
 
-# ----------------------------------------------------------------
 # setup views used in the visualization
-# ----------------------------------------------------------------
 
 # Create a new 'Render View'
 renderView1 = CreateView("RenderView")
@@ -38,23 +36,17 @@ renderView1.Set(
 
 SetActiveView(None)
 
-# ----------------------------------------------------------------
 # setup view layouts
-# ----------------------------------------------------------------
 
 # create new layout object 'Layout #1'
 layout1 = CreateLayout(name="Layout #1")
 layout1.AssignView(0, renderView1)
 layout1.SetSize(2184, 700)
 
-# ----------------------------------------------------------------
 # restore active view
 SetActiveView(renderView1)
-# ----------------------------------------------------------------
 
-# ----------------------------------------------------------------
 # setup the data processing pipelines
-# ----------------------------------------------------------------
 
 # create a new 'STL Reader'
 cylinder_longstl = STLReader(
@@ -91,9 +83,7 @@ slice1.SliceType.Set(
 # init the 'Plane' selected for 'HyperTreeGridSlicer'
 slice1.HyperTreeGridSlicer.Origin = [0.3999999999999999, 0.0, 0.0]
 
-# ----------------------------------------------------------------
 # setup the visualization in view 'renderView1'
-# ----------------------------------------------------------------
 
 # show data from fvmpvd
 fvmpvdDisplay = Show(fvmpvd, renderView1, "UnstructuredGridRepresentation")
@@ -252,10 +242,8 @@ Hide(cylinder_longstl, renderView1)
 # show color legend
 slice1Display.SetScalarBarVisibility(renderView1, True)
 
-# ----------------------------------------------------------------
 # setup color maps and opacity maps used in the visualization
 # note: the Get..() functions create a new object, if needed
-# ----------------------------------------------------------------
 
 # get opacity transfer function/opacity map for 'velocity'
 velocityPWF = GetOpacityTransferFunction("velocity")
@@ -278,10 +266,8 @@ sTLSolidLabelingPWF.Set(
     ScalarRangeInitialized=1,
 )
 
-# ----------------------------------------------------------------
 # setup animation scene, tracks and keyframes
 # note: the Get..() functions create a new object, if needed
-# ----------------------------------------------------------------
 
 # get the time-keeper
 timeKeeper1 = GetTimeKeeper()
@@ -308,13 +294,10 @@ animationScene1.Set(
 
 # initialize the animation scene
 
-# ----------------------------------------------------------------
 # restore active source
 SetActiveSource(vpmpvd)
-# ----------------------------------------------------------------
 
 
-##--------------------------------------------
 ## You may need to add some code at the end of this python script depending on your usage, eg:
 #
 ## Render all views to see them appears
@@ -337,12 +320,9 @@ SetActiveSource(vpmpvd)
 #
 ## Please refer to the documentation of paraview.simple
 ## https://www.paraview.org/paraview-docs/nightly/python/
-##--------------------------------------------
 
 
-# ----------------------------------------------------------------
 # Force history beside the flow (tutorials/paraview_case.py)
-# ----------------------------------------------------------------
 import sys  # noqa: E402
 
 sys.path.insert(0, str(CASE_DIR.parents[1]))

@@ -20,9 +20,7 @@ missing = [name for name in ("solution/vpm.pvd", "geometry/naca4412_wing.stl", "
 if missing:
     raise FileNotFoundError(f"Run ./allrun.sh first, {CASE_DIR} has no {', '.join(missing)}")
 
-# ----------------------------------------------------------------
 # setup views used in the visualization
-# ----------------------------------------------------------------
 
 # Create a new 'Render View'
 renderView1 = CreateView('RenderView')
@@ -36,23 +34,17 @@ renderView1.Set(
 
 SetActiveView(None)
 
-# ----------------------------------------------------------------
 # setup view layouts
-# ----------------------------------------------------------------
 
 # create new layout object 'Layout #1'
 layout1 = CreateLayout(name='Layout #1')
 layout1.AssignView(0, renderView1)
 layout1.SetSize(2172, 700)
 
-# ----------------------------------------------------------------
 # restore active view
 SetActiveView(renderView1)
-# ----------------------------------------------------------------
 
-# ----------------------------------------------------------------
 # setup the data processing pipelines
-# ----------------------------------------------------------------
 
 # create a new 'PVD Reader'
 vpmpvd = PVDReader(registrationName='vpm.pvd', FileName=str(CASE_DIR / "solution" / "vpm.pvd"))
@@ -78,9 +70,7 @@ slice1.SliceType.Set(
 # init the 'Plane' selected for 'HyperTreeGridSlicer'
 slice1.HyperTreeGridSlicer.Origin = [0.5593341351301969, -0.020000000000000018, 3.932313052956715e-08]
 
-# ----------------------------------------------------------------
 # setup the visualization in view 'renderView1'
-# ----------------------------------------------------------------
 
 # show data from fvmpvd
 fvmpvdDisplay = Show(fvmpvd, renderView1, 'UnstructuredGridRepresentation')
@@ -209,10 +199,8 @@ vpmpvdDisplay.SetScalarBarVisibility(renderView1, True)
 # show color legend
 slice1Display.SetScalarBarVisibility(renderView1, True)
 
-# ----------------------------------------------------------------
 # setup color maps and opacity maps used in the visualization
 # note: the Get..() functions create a new object, if needed
-# ----------------------------------------------------------------
 
 # get opacity transfer function/opacity map for 'STLSolidLabeling'
 sTLSolidLabelingPWF = GetOpacityTransferFunction('STLSolidLabeling')
@@ -228,10 +216,8 @@ vorticityPWF.Set(
     ScalarRangeInitialized=1,
 )
 
-# ----------------------------------------------------------------
 # setup animation scene, tracks and keyframes
 # note: the Get..() functions create a new object, if needed
-# ----------------------------------------------------------------
 
 # get time animation track
 timeAnimationCue1 = GetTimeTrack()
@@ -257,17 +243,12 @@ animationScene1.Set(
     PlayMode='Snap To TimeSteps',
 )
 
-# ----------------------------------------------------------------
 # restore active source
 SetActiveSource(vpmpvd)
-# ----------------------------------------------------------------
 
-# ----------------------------------------------------------------
 # setup camera links
-# ----------------------------------------------------------------
 
 
-##--------------------------------------------
 ## You may need to add some code at the end of this python script depending on your usage, eg:
 #
 ## Render all views to see them appears
@@ -290,12 +271,9 @@ SetActiveSource(vpmpvd)
 #
 ## Please refer to the documentation of paraview.simple
 ## https://www.paraview.org/paraview-docs/nightly/python/
-##--------------------------------------------
 
 
-# ----------------------------------------------------------------
 # Force history beside the flow (tutorials/paraview_case.py)
-# ----------------------------------------------------------------
 import sys  # noqa: E402
 
 sys.path.insert(0, str(CASE_DIR.parents[1]))
