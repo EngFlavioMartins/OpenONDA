@@ -179,6 +179,87 @@ def compute_dev2_stress_source(
     return source
 
 
+def _checked_transport(
+    density: float, kinematic_viscosity: float | np.ndarray, n_cells: int
+) -> float | np.ndarray:
+    """Check the constant density and the viscosity; return the viscosity as a float or array."""
+    density = np.asarray(density, dtype=np.float64)
+    if density.ndim != 0:
+        raise ValueError("constant-density FVM requires density to be a scalar")
+    density_value = float(density.item())
+    if not np.isfinite(density_value) or density_value <= 0.0:
+        raise ValueError("density must be finite and positive")
+
+    kinematic_viscosity_array = np.asarray(kinematic_viscosity, dtype=np.float64)
+    if kinematic_viscosity_array.ndim == 0:
+        kinematic_viscosity = float(kinematic_viscosity_array.item())
+        if not np.isfinite(kinematic_viscosity) or kinematic_viscosity <= 0.0:
+            raise ValueError("kinematic_viscosity must be finite and positive")
+    else:
+        kinematic_viscosity = kinematic_viscosity_array
+        if (
+            kinematic_viscosity.shape != (n_cells,)
+            or not np.all(np.isfinite(kinematic_viscosity))
+            or np.any(kinematic_viscosity <= 0.0)
+        ):
+            raise ValueError(
+                f"kinematic_viscosity must be finite and positive with shape ({n_cells},)"
+            )
+    return kinematic_viscosity
+
+
+def _add_transient_source(
+    b: np.ndarray,
+    i_comp: int,
+    n_cells: int,
+    velocity: np.ndarray,
+    velocity_old: np.ndarray | None,
+    velocity_older: np.ndarray | None,
+    time_step_size: float | None,
+    previous_time_step_size: float | None,
+    use_bdf2: bool,
+    deforming: bool,
+    vol: np.ndarray,
+    volume_old: np.ndarray | None,
+    volume_older: np.ndarray | None,
+) -> None:
+    """Add the old-time part of the time derivative of one component to ``b`` in place."""
+    if time_step_size is not None and deforming:
+        # A deforming mesh: d(V u)/dt with the volume of each time level.
+        old_component = (
+            velocity_old[:n_cells, i_comp]
+            if velocity_old is not None
+            else velocity[:n_cells, i_comp]
+        )
+        if use_bdf2:
+            _, coefficient_old, coefficient_older = backward_coefficients(
+                time_step_size, previous_time_step_size
+            )
+            b += (
+                coefficient_old * volume_old * old_component
+                - coefficient_older * volume_older * velocity_older[:n_cells, i_comp]
+            ) / time_step_size
+        else:
+            b += volume_old * old_component / time_step_size
+    elif time_step_size is not None:
+        coefficient = vol / time_step_size
+        old_component = (
+            velocity_old[:n_cells, i_comp]
+            if velocity_old is not None
+            else velocity[:n_cells, i_comp]
+        )
+        if use_bdf2:
+            _, coefficient_old, coefficient_older = backward_coefficients(
+                time_step_size, previous_time_step_size
+            )
+            b += coefficient * (
+                coefficient_old * old_component
+                - coefficient_older * velocity_older[:n_cells, i_comp]
+            )
+        else:
+            b += coefficient * old_component
+
+
 def assemble_momentum_equation(
     velocity: np.ndarray,
     kinematic_pressure: np.ndarray,
@@ -233,28 +314,7 @@ def assemble_momentum_equation(
 
     n_cells = mesh_data["n_cells"]
 
-    density = np.asarray(density, dtype=np.float64)
-    if density.ndim != 0:
-        raise ValueError("constant-density FVM requires density to be a scalar")
-    density_value = float(density.item())
-    if not np.isfinite(density_value) or density_value <= 0.0:
-        raise ValueError("density must be finite and positive")
-
-    kinematic_viscosity_array = np.asarray(kinematic_viscosity, dtype=np.float64)
-    if kinematic_viscosity_array.ndim == 0:
-        kinematic_viscosity = float(kinematic_viscosity_array.item())
-        if not np.isfinite(kinematic_viscosity) or kinematic_viscosity <= 0.0:
-            raise ValueError("kinematic_viscosity must be finite and positive")
-    else:
-        kinematic_viscosity = kinematic_viscosity_array
-        if (
-            kinematic_viscosity.shape != (n_cells,)
-            or not np.all(np.isfinite(kinematic_viscosity))
-            or np.any(kinematic_viscosity <= 0.0)
-        ):
-            raise ValueError(
-                f"kinematic_viscosity must be finite and positive with shape ({n_cells},)"
-            )
+    kinematic_viscosity = _checked_transport(density, kinematic_viscosity, n_cells)
 
     if velocity_gradient is None:
         velocity_gradient = gradients.gradient(velocity, mesh_data, geo_data)
@@ -273,6 +333,7 @@ def assemble_momentum_equation(
     vol = geo_data["cell_volume"]
     # A deforming mesh stores the cell volumes of the earlier time levels.
     deforming = "_cell_volume_old" in geo_data
+    volume_old = volume_older = None
     if deforming:
         volume_old = geo_data["_cell_volume_old"]
         volume_older = geo_data.get("_cell_volume_older", volume_old)
@@ -429,40 +490,21 @@ def assemble_momentum_equation(
 
         # 6. Transient RHS (the component-independent diagonal was added once
         #    to ``common_matrix`` above).
-        if time_step_size is not None and deforming:
-            # A deforming mesh: d(V u)/dt with the volume of each time level.
-            old_component = (
-                velocity_old[:n_cells, i_comp]
-                if velocity_old is not None
-                else velocity[:n_cells, i_comp]
-            )
-            if use_bdf2:
-                _, coefficient_old, coefficient_older = backward_coefficients(
-                    time_step_size, previous_time_step_size
-                )
-                b += (
-                    coefficient_old * volume_old * old_component
-                    - coefficient_older * volume_older * velocity_older[:n_cells, i_comp]
-                ) / time_step_size
-            else:
-                b += volume_old * old_component / time_step_size
-        elif time_step_size is not None:
-            coefficient = vol / time_step_size
-            old_component = (
-                velocity_old[:n_cells, i_comp]
-                if velocity_old is not None
-                else velocity[:n_cells, i_comp]
-            )
-            if use_bdf2:
-                _, coefficient_old, coefficient_older = backward_coefficients(
-                    time_step_size, previous_time_step_size
-                )
-                b += coefficient * (
-                    coefficient_old * old_component
-                    - coefficient_older * velocity_older[:n_cells, i_comp]
-                )
-            else:
-                b += coefficient * old_component
+        _add_transient_source(
+            b,
+            i_comp,
+            n_cells,
+            velocity,
+            velocity_old,
+            velocity_older,
+            time_step_size,
+            previous_time_step_size,
+            use_bdf2,
+            deforming,
+            vol,
+            volume_old,
+            volume_older,
+        )
 
         results[comp_name] = {
             "A": A,

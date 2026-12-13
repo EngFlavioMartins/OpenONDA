@@ -726,6 +726,112 @@ def _pressure_interior_flux(
         )
 
 
+def _cyclic_face_fluxes(
+    cyclic_faces: np.ndarray,
+    owners: np.ndarray,
+    boundary_neighbour_cell: np.ndarray,
+    geo_data: dict,
+    pressure_velocity_coefficient: np.ndarray,
+    scalar_diagonal: bool,
+    velocity_h_over_a: np.ndarray,
+    kinematic_pressure: np.ndarray,
+    kinematic_pressure_gradient: np.ndarray,
+    face_conductance: np.ndarray,
+    ddt_values: np.ndarray,
+    flux_cf: np.ndarray | None,
+    flux_ff: np.ndarray | None,
+    flux_vf: np.ndarray,
+    reuse_matrix: bool,
+) -> None:
+    """Write the Rhie-Chow fluxes and matrix coefficients of cyclic boundary faces in place."""
+    own_b = owners[cyclic_faces]
+    nei_b = boundary_neighbour_cell[cyclic_faces]
+    weight_b_scalar = geo_data["face_interpolation_weight"][cyclic_faces]
+    weight_b = weight_b_scalar[:, np.newaxis]
+    sf_b = geo_data["face_area_vector"][cyclic_faces]
+    cf_b = geo_data["cell_connection_vector"][cyclic_faces]
+    mag_cf_b = vector_magnitude(cf_b)
+    edge_b = cf_b / mag_cf_b[:, np.newaxis]
+    if scalar_diagonal:
+        boundary_pressure_velocity_coefficient = (
+            weight_b_scalar * pressure_velocity_coefficient[nei_b]
+            + (1.0 - weight_b_scalar) * pressure_velocity_coefficient[own_b]
+        )
+    else:
+        boundary_pressure_velocity_coefficient = (
+            weight_b * pressure_velocity_coefficient[nei_b]
+            + (1.0 - weight_b) * pressure_velocity_coefficient[own_b]
+        )
+    hbya_b = weight_b * velocity_h_over_a[nei_b] + (1.0 - weight_b) * velocity_h_over_a[own_b]
+    grad_b = (
+        weight_b * kinematic_pressure_gradient[nei_b]
+        + (1.0 - weight_b) * kinematic_pressure_gradient[own_b]
+    )
+    orthogonal_area = vector_dot(sf_b, sf_b) / vector_dot(sf_b, edge_b)
+    nonorthogonal = sf_b - orthogonal_area[:, np.newaxis] * edge_b
+    conductance_b = face_conductance[cyclic_faces]
+    if not reuse_matrix:
+        assert flux_cf is not None and flux_ff is not None
+        flux_cf[cyclic_faces] = conductance_b
+        flux_ff[cyclic_faces] = -conductance_b
+    velocity_h_over_a_face_flux = vector_dot(hbya_b, sf_b)
+    if ddt_values.size:
+        normal_coefficient = (
+            boundary_pressure_velocity_coefficient
+            if scalar_diagonal
+            else vector_dot(sf_b * sf_b, boundary_pressure_velocity_coefficient)
+            / vector_dot(sf_b, sf_b)
+        )
+        velocity_h_over_a_face_flux = (
+            velocity_h_over_a_face_flux + normal_coefficient * ddt_values[cyclic_faces]
+        )
+    compact = conductance_b * (kinematic_pressure[own_b] - kinematic_pressure[nei_b])
+    if scalar_diagonal:
+        nonorthogonal_flux = -boundary_pressure_velocity_coefficient * vector_dot(
+            nonorthogonal, grad_b
+        )
+    else:
+        nonorthogonal_flux = -vector_dot(
+            nonorthogonal * boundary_pressure_velocity_coefficient, grad_b
+        )
+    flux_vf[cyclic_faces] = velocity_h_over_a_face_flux + compact + nonorthogonal_flux
+
+
+def _constrain_all_neumann_pressure(
+    pressure_matrix,
+    pressure_right_hand_side: np.ndarray,
+    mesh_data: dict,
+    pressure_constraint: str,
+    reuse_matrix: bool,
+):
+    """Fix the pressure level of an all-Neumann problem by a reference cell or a null space."""
+    if pressure_constraint == "reference":
+        if reuse_matrix:
+            # The stored matrix already carries the constraint.
+            pressure_right_hand_side[0] = 0.0
+        else:
+            pressure_matrix, pressure_right_hand_side = fix_pressure_reference(
+                pressure_matrix, pressure_right_hand_side
+            )
+    elif pressure_constraint == "nullspace":
+        # A finite-volume all-Neumann RHS should already be compatible;
+        # remove only accumulated roundoff before the backend projection.
+        parallel = mesh_data.get("_parallel_context")
+        if parallel is not None and parallel.is_partitioned:
+            n_owned = parallel.n_owned
+            global_sum = parallel.global_sum(float(np.sum(pressure_right_hand_side[:n_owned])))
+            pressure_right_hand_side = (
+                pressure_right_hand_side - global_sum / parallel.partition.n_global_cells
+            )
+        else:
+            pressure_right_hand_side = pressure_right_hand_side - np.mean(pressure_right_hand_side)
+    else:
+        raise ValueError(
+            "All-Neumann pressure requires pressure_constraint='reference' or 'nullspace'"
+        )
+    return pressure_matrix, pressure_right_hand_side
+
+
 def assemble_pressure_correction_equation_rhie_chow(
     velocity_star: np.ndarray,
     momentum_diagonal: np.ndarray,
@@ -999,59 +1105,23 @@ def assemble_pressure_correction_equation_rhie_chow(
         boundary_neighbour_cell = mesh_data["boundary_neighbour_cell"]
         cyclic_faces = np.flatnonzero(boundary_neighbour_cell >= 0)
         if cyclic_faces.size:
-            own_b = owners[cyclic_faces]
-            nei_b = boundary_neighbour_cell[cyclic_faces]
-            weight_b_scalar = geo_data["face_interpolation_weight"][cyclic_faces]
-            weight_b = weight_b_scalar[:, np.newaxis]
-            sf_b = geo_data["face_area_vector"][cyclic_faces]
-            cf_b = geo_data["cell_connection_vector"][cyclic_faces]
-            mag_cf_b = vector_magnitude(cf_b)
-            edge_b = cf_b / mag_cf_b[:, np.newaxis]
-            if scalar_diagonal:
-                boundary_pressure_velocity_coefficient = (
-                    weight_b_scalar * pressure_velocity_coefficient[nei_b]
-                    + (1.0 - weight_b_scalar) * pressure_velocity_coefficient[own_b]
-                )
-            else:
-                boundary_pressure_velocity_coefficient = (
-                    weight_b * pressure_velocity_coefficient[nei_b]
-                    + (1.0 - weight_b) * pressure_velocity_coefficient[own_b]
-                )
-            hbya_b = (
-                weight_b * velocity_h_over_a[nei_b] + (1.0 - weight_b) * velocity_h_over_a[own_b]
+            _cyclic_face_fluxes(
+                cyclic_faces,
+                owners,
+                boundary_neighbour_cell,
+                geo_data,
+                pressure_velocity_coefficient,
+                scalar_diagonal,
+                velocity_h_over_a,
+                kinematic_pressure,
+                kinematic_pressure_gradient,
+                face_conductance,
+                ddt_values,
+                flux_cf,
+                flux_ff,
+                flux_vf,
+                reuse_matrix,
             )
-            grad_b = (
-                weight_b * kinematic_pressure_gradient[nei_b]
-                + (1.0 - weight_b) * kinematic_pressure_gradient[own_b]
-            )
-            orthogonal_area = vector_dot(sf_b, sf_b) / vector_dot(sf_b, edge_b)
-            nonorthogonal = sf_b - orthogonal_area[:, np.newaxis] * edge_b
-            conductance_b = face_conductance[cyclic_faces]
-            if not reuse_matrix:
-                assert flux_cf is not None and flux_ff is not None
-                flux_cf[cyclic_faces] = conductance_b
-                flux_ff[cyclic_faces] = -conductance_b
-            velocity_h_over_a_face_flux = vector_dot(hbya_b, sf_b)
-            if ddt_values.size:
-                normal_coefficient = (
-                    boundary_pressure_velocity_coefficient
-                    if scalar_diagonal
-                    else vector_dot(sf_b * sf_b, boundary_pressure_velocity_coefficient)
-                    / vector_dot(sf_b, sf_b)
-                )
-                velocity_h_over_a_face_flux = (
-                    velocity_h_over_a_face_flux + normal_coefficient * ddt_values[cyclic_faces]
-                )
-            compact = conductance_b * (kinematic_pressure[own_b] - kinematic_pressure[nei_b])
-            if scalar_diagonal:
-                nonorthogonal_flux = -boundary_pressure_velocity_coefficient * vector_dot(
-                    nonorthogonal, grad_b
-                )
-            else:
-                nonorthogonal_flux = -vector_dot(
-                    nonorthogonal * boundary_pressure_velocity_coefficient, grad_b
-                )
-            flux_vf[cyclic_faces] = velocity_h_over_a_face_flux + compact + nonorthogonal_flux
 
     # 3b. An all-Neumann pressure problem is compatible only when the predicted
     # boundary flux balances, so that flux is balanced first (adjustPhi).  A
@@ -1091,32 +1161,13 @@ def assemble_pressure_correction_equation_rhie_chow(
 
     # 5. Fix Pressure Reference only for an all-Neumann pressure problem.
     if pressure_requires_constraint:
-        if pressure_constraint == "reference":
-            if reuse_matrix:
-                # The stored matrix already carries the constraint.
-                pressure_right_hand_side[0] = 0.0
-            else:
-                pressure_matrix, pressure_right_hand_side = fix_pressure_reference(
-                    pressure_matrix, pressure_right_hand_side
-                )
-        elif pressure_constraint == "nullspace":
-            # A finite-volume all-Neumann RHS should already be compatible;
-            # remove only accumulated roundoff before the backend projection.
-            parallel = mesh_data.get("_parallel_context")
-            if parallel is not None and parallel.is_partitioned:
-                n_owned = parallel.n_owned
-                global_sum = parallel.global_sum(float(np.sum(pressure_right_hand_side[:n_owned])))
-                pressure_right_hand_side = (
-                    pressure_right_hand_side - global_sum / parallel.partition.n_global_cells
-                )
-            else:
-                pressure_right_hand_side = pressure_right_hand_side - np.mean(
-                    pressure_right_hand_side
-                )
-        else:
-            raise ValueError(
-                "All-Neumann pressure requires pressure_constraint='reference' or 'nullspace'"
-            )
+        pressure_matrix, pressure_right_hand_side = _constrain_all_neumann_pressure(
+            pressure_matrix,
+            pressure_right_hand_side,
+            mesh_data,
+            pressure_constraint,
+            reuse_matrix,
+        )
 
     if (
         correction_workspace is None
