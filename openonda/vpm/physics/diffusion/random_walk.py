@@ -99,7 +99,7 @@ def apply_random_walk(
         random_seed,
         accepted_step,
     )
-    slab = getattr(physics, "_slip_slab_bounds", None)
+    slab = physics._slip_slab_bounds
     if slab is not None:
         _fold_into_slab_kernel(ti.f64 if particles.position.dtype == ti.f64 else ti.f32)(
             particles.position, particles.vortex_strength, N, float(slab[0]), float(slab[1])

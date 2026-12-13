@@ -184,6 +184,7 @@ class PhysicsBase:
         # backend when available; standalone PhysicsEngine users retain the
         # direct-kernel fallback below.
         self.induction: InductionMethod | None = None
+        self._slab_source_size = 0  # capacity of the slab image-source fields
 
         # Cached filtered particle fields for zone-aware BC computation
         self._filtered_field_size = self.max_n_particles
@@ -750,7 +751,7 @@ class PhysicsBase:
                 result += bg
             return result
 
-        target_backend = getattr(self, "induction", None)
+        target_backend = self.induction
         from .induction.treecode.evaluator import TreecodeInduction
 
         if isinstance(target_backend, TreecodeInduction) or (
@@ -860,7 +861,7 @@ class PhysicsBase:
                 freestream_velocity = np.zeros(3, dtype=self.np_dtype)
             return np.tile(freestream_velocity, (M, 1))
 
-        target_backend = getattr(self, "induction", None)
+        target_backend = self.induction
         from .induction.treecode.evaluator import TreecodeInduction
 
         if isinstance(target_backend, TreecodeInduction) or (
@@ -1035,7 +1036,7 @@ class PhysicsBase:
 
         self._resize_temp_fields(N)
 
-        slab = getattr(self, "_slip_slab_bounds", None)
+        slab = self._slip_slab_bounds
         if slab is not None:
             self._compute_slab_vorticities(particles, slab)
             return
@@ -1070,7 +1071,7 @@ class PhysicsBase:
         source_core = np.concatenate((core, core[owner]))
 
         size = self._target_field_size
-        if getattr(self, "_slab_source_size", 0) != size:
+        if self._slab_source_size != size:
             self._slab_source_position = ti.Vector.field(3, self.accumulator_dtype, shape=size)
             self._slab_source_strength = ti.Vector.field(3, self.accumulator_dtype, shape=size)
             self._slab_source_core = ti.field(self.accumulator_dtype, shape=size)
@@ -1105,7 +1106,7 @@ class PhysicsBase:
         from .induction.treecode.lbvh import TaichiTreecode
 
         count = len(particles)
-        backend = getattr(self, "induction", None)
+        backend = self.induction
         evaluate = getattr(backend, "evaluate_gaussian_source_vorticity", None)
         if callable(evaluate):
             evaluate(
@@ -1164,7 +1165,7 @@ class PhysicsBase:
         if N == 0 or M == 0:
             return np.zeros((M, 9), dtype=self.np_dtype)
 
-        target_backend = getattr(self, "induction", None)
+        target_backend = self.induction
         from .induction.treecode.evaluator import TreecodeInduction
 
         if isinstance(target_backend, TreecodeInduction) or (
@@ -1366,7 +1367,7 @@ class PhysicsBase:
                 theta=self.velocity_theta,
                 include_freestream=include_freestream,
             )
-        backend = getattr(self, "induction", None)
+        backend = self.induction
         if backend is not None and hasattr(backend, "evaluate_targets"):
             source_count = len(particles)
             target_count = len(target_position)

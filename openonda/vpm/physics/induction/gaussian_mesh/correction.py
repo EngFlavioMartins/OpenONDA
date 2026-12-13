@@ -307,6 +307,7 @@ class GaussianCoreCorrectionGPU:
         kernel: str = "gaussian",
     ):
         self._cleanup_failure: BaseException | None = None
+        self.closed = True
         self._memory_pool = CUDAMemoryPool(max_scratch_bytes)
         self.cp = cp = self._memory_pool.cp
         self.device_id = self._memory_pool.device_id
@@ -522,11 +523,11 @@ class GaussianCoreCorrectionGPU:
 
     def close(self) -> None:
         """Release the source index and its private memory pool; idempotent."""
-        if getattr(self, "_cleanup_failure", None) is not None:
+        if self._cleanup_failure is not None:
             raise RuntimeError(
                 "Gaussian correction GPU cleanup remains uncertain"
             ) from self._cleanup_failure
-        if getattr(self, "closed", True):
+        if self.closed:
             return
         # No implicit cross-stream allocation lifetime protocol: drain the recorded
         # stream before releasing our allocation references on every path.

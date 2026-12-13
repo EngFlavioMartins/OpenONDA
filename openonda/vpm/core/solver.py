@@ -447,7 +447,7 @@ class VPMSolver:
                 state=stabilization_state,
                 mutations=SolverParticleMutations(self, stabilization_state),
                 logger=self.logger,
-                slip_slab=getattr(self.physics, "_slip_slab_bounds", None),
+                slip_slab=self.physics._slip_slab_bounds,
             )
         )
         active = self.stabilization.active_mechanisms()
@@ -1161,7 +1161,7 @@ class VPMSolver:
             strength,
             core_radius,
             vorticity=vorticity,
-            slip_slab=getattr(self.physics, "_slip_slab_bounds", None),
+            slip_slab=self.physics._slip_slab_bounds,
         )
         limits = (
             ("vorticity_divergence_error", self.state_limits.divergence.maximum),
@@ -1180,7 +1180,7 @@ class VPMSolver:
                 core_radius,
                 vorticity=vorticity,
                 sample_all=True,
-                slip_slab=getattr(self.physics, "_slip_slab_bounds", None),
+                slip_slab=self.physics._slip_slab_bounds,
             )
         self._particle_resolution_metrics = metrics
 

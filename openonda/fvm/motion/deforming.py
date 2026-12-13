@@ -575,7 +575,7 @@ class DeformingMeshMotion(RigidMeshMotion):
         parallel = self._parallel
         n_owned = parallel.n_owned if parallel.is_partitioned else self._n_cells
         volume = geo_data["cell_volume"][:n_owned]
-        reference = getattr(self, "_reference_volume", None)
+        reference = self._reference_volume
         n_interior = self._n_interior
         orientation = np.einsum(
             "ij,ij->i",

@@ -43,6 +43,11 @@ forbids and runs on every push and pull request.
 - No `getattr` with a default on the object's own attributes; set them in `__init__`.
 - Catch specific exceptions. `except Exception` belongs only at process boundaries
   (MPI abort, command line).
+  `except BaseException:` that releases a resource (a GPU field, a file, an MPI
+  request) and then re-raises is fine.
+- `getattr(obj, name, default)` is for optional parts of a protocol (a sampler
+  without `schedule`); an object's own attributes are set in `__init__` and read
+  directly.
 - Tuning parameters are documented arguments with defaults, not private module constants.
 - Functions over about 80 lines are split at their natural steps.
 
