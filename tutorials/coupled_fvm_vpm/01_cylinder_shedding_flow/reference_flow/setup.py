@@ -2,7 +2,8 @@
 """Body-fitted FVM reference for the coupled cylinder flow at Re = 150.
 
 One periodic cell spans the cylinder. Distant slip walls and inlet approximate
-the unbounded stream that the coupled case models.
+the unbounded stream that the coupled case models. The equilibrium Smagorinsky
+model is that of the coupled FVM.
 """
 
 import argparse
@@ -39,14 +40,14 @@ BACKGROUND = 16  # background cells in units of CELL_SIZE
 
 # Time: a fixed step, as in the coupled case, refined with the cells
 TIME_STEP = 0.008  # s, at CELL_SIZE
-END_TIME = 100.0  # s
+END_TIME = 60.0  # s, statistics from 30 s
 
 # Forces, wake profiles, flow fields and backups at the intervals of the coupled case
 # (setup.py one level up), rounded to whole steps as there
 FORCE_INTERVAL = 0.04  # s
 PROFILE_INTERVAL = 0.2  # s, transverse wake profiles at x = 2 and 4 m
 FIELD_INTERVAL = 0.2  # s
-FIELD_START = 40.0  # s, developed shedding
+FIELD_START = 30.0  # s, developed shedding
 BACKUP_INTERVAL = 1.0  # s
 
 
@@ -121,11 +122,11 @@ def build_case(
             reference_length=DIAMETER,
             schedule=fvm.EveryTime(on_steps(FORCE_INTERVAL)),
         ),
-        # Recirculation region on the wake centreline
+        # Recirculation and vortex formation on the wake centreline
         fvm.LineSampler(
-            (0.6, 0.0, 0.0),
-            (1.4, 0.0, 0.0),
-            n_points=11,
+            (0.55, 0.0, 0.0),
+            (5.95, 0.0, 0.0),
+            n_points=109,
             n_neighbours=12,
             reconstruction="affine",
             file_name="centreline",
@@ -153,6 +154,7 @@ def build_case(
         pimple=fvm.PimpleConfig(
             n_outer_correctors=2, velocity_relaxation=0.7, pressure_relaxation=0.3
         ),
+        turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
         execution=fvm.ComputeConfig(operator_backend="numba"),
     )
     return fvm.FVMCase(

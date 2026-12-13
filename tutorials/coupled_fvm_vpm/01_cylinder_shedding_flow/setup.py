@@ -6,6 +6,8 @@ one periodic cell across the span. A single layer of three-dimensional vortex
 particles carries the outer wake between free-slip planes one particle spacing
 apart; with all its images in those planes it induces the planar flow. The span
 follows the particle spacing, so the FVM cell and the particle layer share it.
+The FVM uses the equilibrium Smagorinsky model, the particles the spectral eddy
+viscosity of the Kraichnan cusp.
 """
 
 import argparse
@@ -37,6 +39,7 @@ CELL_SIZE = 0.04  # m, also the baseline particle spacing
 SLAB_HALF_DEPTH_LIMIT = 0.5  # m, inside the cylinder STL, which ends at |z| = 0.6 m
 SLAB_HALF_DEPTH_CELLS = {0.056569: 7}  # cell size [m]: slab half-depth [cells] that meshes quickly
 BOX_MARGIN = 2.4  # D upstream and sideways; 2 D farther downstream
+INFLOW_RAMP_START = 0.3  # fraction of the freestream at t = 0 when the inflow is ramped
 FVM_TIME_STEP = 0.008  # s
 
 # VPM: particles in the outer wake
@@ -49,13 +52,18 @@ PARTICLE_LIMIT = 1_000_000
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 BLEND_START = 2  # cells below the transfer surface
 BLEND_END = 6  # cells below the transfer surface
+BAND_BLENDING_WEIGHT = 0.0  # blending weight of the outer band; zero leaves it to the particles
+BAND_INSET = 3.0  # cells from the outer FVM boundary to the transfer surface with band blending
 FVM_SUBSTEPS = 5  # per particle step
 COUPLING_ITERATIONS = 6  # maximum FVM solves per particle step
 COUPLING_TOLERANCE = 1.0e-5  # boundary velocity and tangential-gradient tolerance
 FIRST_ESTIMATE = "linear"  # boundary data at the end of an interval: "linear" or "constant"
 TRANSFER_REMOVAL_THRESHOLD = 0.05  # 1/s, removal threshold of the replacement region
 MOMENT_CORRECTION_FRACTION = 0.08  # largest moment correction, fraction of transferred strength
-END_TIME = 100.0  # s
+# RMS mismatch of one side of the outer FVM boundary that stops a run, in freestream speeds. With a
+# face close to the cylinder, the first pass of the start exceeds the default of 0.1.
+MISMATCH_LIMIT = 0.1
+END_TIME = 60.0  # s, statistics from 30 s
 
 # Solver options of the sensitivity study
 VPM_INTEGRATORS = {"rk2": vpm.RK2, "ssprk3": vpm.SSPRK3, "rk4": vpm.RK4}
@@ -66,19 +74,23 @@ FVM_OUTER_CORRECTORS = 2
 FORCE_INTERVAL = 0.04  # s
 PROFILE_INTERVAL = 0.2  # s, transverse wake profiles at x = 2 and 4 m
 FIELD_INTERVAL = 0.2  # s, FVM and particle fields
-FIELD_START = 40.0  # s, developed shedding
+FIELD_START = 30.0  # s, developed shedding
 BACKUP_INTERVAL = 1.0  # s
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 
 
-def initial_velocity(position):
-    """Freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder."""
+def initial_velocity(position, freestream=FREESTREAM_VELOCITY):
+    """Freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder.
+
+    The amplitude scales with the freestream, so that a ramped start has the same relative vortex.
+    """
     x = position[:, 0] - DISTURBANCE_CENTRE
     y = position[:, 1]
     support = np.maximum(1.0 - (x**2 + y**2) / DISTURBANCE_RADIUS**2, 0.0)
-    swirl = 8.0 * DISTURBANCE_AMPLITUDE / DISTURBANCE_RADIUS**2 * support**3
+    amplitude = DISTURBANCE_AMPLITUDE * freestream[0] / FREESTREAM_VELOCITY[0]
+    swirl = 8.0 * amplitude / DISTURBANCE_RADIUS**2 * support**3
 
-    velocity = np.tile(FREESTREAM_VELOCITY, (len(position), 1))
+    velocity = np.tile(freestream, (len(position), 1))
     velocity[:, 0] -= swirl * y
     velocity[:, 1] += swirl * x
     return velocity
@@ -107,10 +119,18 @@ def build_case(
     max_courant=None,
     fvm_outer_correctors=FVM_OUTER_CORRECTORS,
     directory=CASE_DIR,
+    box_side=None,
+    band_blending_weight=BAND_BLENDING_WEIGHT,
+    inflow_ramp=0.0,
+    compute_device="auto",
+    mismatch_limit=MISMATCH_LIMIT,
 ):
     """Return the FVM case, the particle case and the coupling settings, written to ``directory``.
 
     With ``max_courant`` the FVM step adapts, and ``fvm_time_step`` is its largest value.
+    ``box_side`` sets the side faces apart from the upstream face, which stays at ``box_margin``.
+    A positive ``inflow_ramp`` raises the freestream from INFLOW_RAMP_START of its value over that
+    time [s], for boxes whose boundary the impulsively started flow would cross too strongly.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
 
@@ -120,15 +140,22 @@ def build_case(
 
     # FVM domain, transfer region and coupling interval.
     margin = box_margin * DIAMETER
+    side = margin if box_side is None else box_side * DIAMETER
     downstream = box_downstream * DIAMETER
-    fvm_domain_bounds = (-margin, downstream, -margin, margin)
-    inset = transfer_inset * interface_cell_size
-    transfer_region = (-margin + inset, downstream - inset, -margin + inset, margin - inset)
+    fvm_domain_bounds = (-margin, downstream, -side, side)
+    # With band blending the transfer surface moves out to the band inset; the replacement region
+    # stays where the transfer inset puts it
+    inset = (BAND_INSET if band_blending_weight > 0.0 else transfer_inset) * interface_cell_size
+    transfer_region = (-margin + inset, downstream - inset, -side + inset, side - inset)
     coupling_time_step_size = fvm_substeps * fvm_time_step
 
     # Output times coincide with accepted coupling states.
     def on_coupling_times(interval):
         return max(1, round(interval / coupling_time_step_size)) * coupling_time_step_size
+
+    start_velocity = tuple(INFLOW_RAMP_START * u for u in FREESTREAM_VELOCITY)
+    if inflow_ramp <= 0.0:
+        start_velocity = FREESTREAM_VELOCITY
 
     # Choose enough diffusion stages for the particle spacing and time step.
     fourier_number = kinematic_viscosity * coupling_time_step_size / particle_spacing**2
@@ -208,9 +235,10 @@ def build_case(
                 velocity_relaxation=0.7,
                 pressure_relaxation=0.3,
             ),
+            turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
-        initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
+        initial_conditions=fvm.InitialFields(velocity=start_velocity),
         run=fvm.RunPlan(end_time=on_coupling_times(end_time)),
         output=fvm.Output(
             schedule=fvm.EveryTime(
@@ -226,7 +254,7 @@ def build_case(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
                 name="numericalBoundary",
-                velocity_value=FREESTREAM_VELOCITY,
+                velocity_value=start_velocity,
                 pressure_type="fixed_flux_pressure",
             ),
             fvm.BoundaryConfig.cyclic("zmin", "zmax"),
@@ -241,6 +269,7 @@ def build_case(
         directory=directory,
         numerics=vpm.Numerics(
             time_step_size=coupling_time_step_size,
+            compute_device=compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=VPM_INTEGRATORS[vpm_integrator](),
             # Full 3D induction of the particle layer and all its images in the span planes
@@ -289,7 +318,21 @@ def build_case(
     # Coupling: transfer region, coupling iterations and coupled backups with particle fields
     coupling = coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
+        freestream=(
+            coupler.VelocityRamp(
+                initial=start_velocity,
+                final=FREESTREAM_VELOCITY,
+                start_time=0.0,
+                end_time=inflow_ramp,
+            )
+            if inflow_ramp > 0.0
+            else None
+        ),
         transfer_region_bounds=(*transfer_region, -half_span, half_span),
+        transfer_inset_spacings=transfer_inset * interface_cell_size / particle_spacing,
+        boundary_mismatch_rms_limit=mismatch_limit,
+        band_blending_weight=band_blending_weight,
+        band_inset_spacings=BAND_INSET * interface_cell_size / particle_spacing,
         blend_start_depth=blend_start * interface_cell_size,
         blend_end_depth=blend_end * interface_cell_size,
         max_coupling_iterations=coupling_iterations,
@@ -316,6 +359,11 @@ if __name__ == "__main__":
         help="FVM domain margin upstream and sideways [D]",
     )
     parser.add_argument(
+        "--box-side",
+        type=float,
+        help="side faces of the outer FVM boundary from the cylinder axis [D]; the margin by default",
+    )
+    parser.add_argument(
         "--box-downstream",
         type=float,
         help="downstream outer FVM boundary from the cylinder axis [D]; the margin + 2 by default",
@@ -325,6 +373,20 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--transfer-inset", type=float, default=TRANSFER_INSET, help="transfer-region inset [cells]"
+    )
+    parser.add_argument(
+        "--band-blending",
+        type=float,
+        default=BAND_BLENDING_WEIGHT,
+        help=f"blending weight of the band between {BAND_INSET:g} cells from the outer FVM boundary "
+        "and the replacement region, in [0, 1)",
+    )
+    parser.add_argument(
+        "--inflow-ramp",
+        type=float,
+        default=0.0,
+        help=f"time over which the freestream rises from {INFLOW_RAMP_START:g} U to U [s]; 0 starts "
+        "the flow impulsively",
     )
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
     parser.add_argument(
@@ -378,6 +440,12 @@ if __name__ == "__main__":
         default=BLEND_END,
         help="depth delta_1 at which the blending weight reaches one [interface cells]",
     )
+    parser.add_argument(
+        "--mismatch-limit",
+        type=float,
+        default=MISMATCH_LIMIT,
+        help="rms FVM-particle velocity mismatch on one side that stops the run [U]",
+    )
     # Transfer thresholds and corrections
     parser.add_argument(
         "--transfer-removal-threshold",
@@ -417,8 +485,13 @@ if __name__ == "__main__":
         help="PIMPLE outer correctors per FVM step",
     )
     parser.add_argument(
-        "--name",
-        help="sensitivity case: solution/sensitivity_analysis/<name>; this directory by default",
+        "--compute-device",
+        default="auto",
+        choices=("auto", "cpu", "cuda", "vulkan"),
+        help="particle solver device; auto takes the GPU when there is one",
+    )
+    parser.add_argument(
+        "--name", help="run of the study: solution/study_2026-12/<name>; this directory by default"
     )
     arguments = parser.parse_args()
 
@@ -451,11 +524,18 @@ if __name__ == "__main__":
         arguments.vorticity_floor,
         arguments.max_courant,
         arguments.fvm_outer_correctors,
-        CASE_DIR / "solution/sensitivity_analysis" / arguments.name if arguments.name else CASE_DIR,
+        CASE_DIR / "solution/study_2026-12" / arguments.name if arguments.name else CASE_DIR,
+        arguments.box_side,
+        arguments.band_blending,
+        arguments.inflow_ramp,
+        arguments.compute_device,
+        arguments.mismatch_limit,
     )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup
         fvm_solver = solver.fvm_solver
         cell_centres = fvm_solver.geo_data["cell_centre"][: fvm_solver.mesh_data["n_cells"]]
-        fvm_solver.set_initial_velocity(initial_velocity(cell_centres))
+        fvm_solver.set_initial_velocity(
+            initial_velocity(cell_centres, flow.initial_conditions.velocity)
+        )
         solver.run(start_from="latest")

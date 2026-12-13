@@ -3,60 +3,35 @@ set -e
 
 cd "$(dirname "$0")"
 
-# Calibration study of the coupling interface: 18 coupled runs, each written to
-# solution/sensitivity_analysis/<label>_<settings> and resumed from its latest coupled backup. The
-# labels, groups and roles are those of the paper, listed in one map beside the run data:
-# ~/openonda_runs/coupled_fvm_vpm/01_cylinder_shedding_flow/assets/cases.json.
-#
-# The baseline of the study is A, the largest FVM box (margin 4.0 D). The box runs D1-D4 are
-# compared with A. The groups H, B, N, I and P each change one setting of run D3
-# (margin 2.4 D): h = 0.04 m cells and
-# particles, dt_FVM = 0.008 s, N = 5, FVM box margin 2.4 D, transfer inset 8.75 cells, coupling
-# iterations to the tolerance 1e-5 from a linear first estimate. Every error is measured against
-# the FVM-only reference (reference_flow/allrun.sh). Runs end at t = 55 s unless noted (the stored
-# runs were continued to t = 100 s).
-#
-# Folder names: <label>_box<margin>_sub<N>_inset<cells>, then one suffix per setting changed from
-# D3: _h<cell size>, _hp<particle spacing>, _k<coupling iterations>, _tol<tolerance>, _const.
+# Calibration study of the coupling interface. Each coupled run changes one setting of the baseline,
+# writes to solution/study_2026-12/<name> and resumes from its latest coupled backup. The series are
+# described in README.md; the errors are measured against reference_flow/allrun.sh.
 
-run() { python setup.py --box-margin 2.4 --transfer-inset 8.75 --end-time 55 "$@"; }
+run() { python setup.py --name "$@"; }
 
-# D. FVM box margin upstream and sideways (the downstream face 2 D farther): how far the particle
-# boundary data can come from the body. A is the baseline of the study; D3 is
-# run to 100 s: its 40-55 s window against its later whole periods measures the uncertainty of the
-# statistics window of every other run.
-python setup.py --box-margin 4.0 --fvm-substeps 5 --transfer-inset 8.75 --end-time 55 --name A_box4.0_sub5_inset8.75
-run --fvm-substeps 5 --end-time 100 --name D3_box2.4_sub5_inset8.75
-for pair in D1:1.6 D2:2.0 D4:3.2; do
-    label=${pair%%:*}; margin=${pair##*:}
-    python setup.py --box-margin $margin --fvm-substeps 5 --transfer-inset 8.75 --end-time 55 \
-        --name ${label}_box${margin}_sub5_inset8.75
+# Baseline: Re = 150, h = 0.04 D, N = 5, faces at -2.4, 4.4 and +-2.4 D, transfer inset 8.75 cells
+run base
+
+# L. Side faces, with the inflow ramped over 2 s: the impulsive start stops the run at 1.2 D. Near
+# faces see more of the startup vortex in the first intervals, so their mismatch limit is wider.
+run L1.2 --box-side 1.2 --inflow-ramp 2 --mismatch-limit 0.3
+for side in 1.6 2.4; do run L$side --box-side $side --inflow-ramp 2; done
+
+# R. Particle spacing against the size of the vortex cores at the handover, with the cells, the FVM
+# step, the coupling interval and the interface widths
+for h in 0.08 0.06 0.03; do run R$h --cell-size $h; done
+
+# T. Transfer surface 3 cells from the outer FVM boundary, the band blended with weight 0.3
+run T3 --band-blending 0.3
+
+# N. FVM steps per coupling interval
+for n in 1 6; do run N$n --fvm-substeps $n; done
+
+# X. Downstream face against the formation length L_f of the reference: 2.03 D at Re = 100, 1.31 D at
+# Re = 300. The mesher needs x+ >= 0.82 D.
+for x in 1.00 1.52 2.04 3.04 5.08; do
+    run X${x}_Re100 --reynolds-number 100 --box-downstream $x --mismatch-limit 0.3
 done
-
-# H. Cell size at the fixed coupling interval 0.048 s: cells of 0.08 m (N = 3) and 0.06 m (N = 4),
-# the FVM step, particle spacing and interface widths scaled with the cells, against h = 0.04 m at
-# N = 6 (N6).
-run --fvm-substeps 3 --cell-size 0.08 --name H1_box2.4_sub3_inset8.75_h0.08
-run --fvm-substeps 4 --cell-size 0.06 --name H2_box2.4_sub4_inset8.75_h0.06
-
-# B. Boundary data: one pass from the lagged data, the tolerances 1e-3 and 1e-4 from the linear
-# first estimate, and the tolerance 1e-5 from the previous-change (constant) first estimate. D3 uses
-# the tolerance 1e-5 from the linear estimate.
-run --fvm-substeps 5 --coupling-iterations 1 --name B1_box2.4_sub5_inset8.75_k1
-run --fvm-substeps 5 --coupling-tolerance 1e-3 --name B2_box2.4_sub5_inset8.75_tol1e-3
-run --fvm-substeps 5 --coupling-tolerance 1e-4 --name B3_box2.4_sub5_inset8.75_tol1e-4
-run --fvm-substeps 5 --first-estimate constant --name B4_box2.4_sub5_inset8.75_const
-
-# N. VPM time step dt_VPM = N dt_FVM at the FVM step of D3, from a transfer every FVM step (N = 1)
-# to N = 6, near the interval at which the coupler's particle-strain limit starts to shorten it.
-for n in 1 2 3 6; do run --fvm-substeps $n --name N${n}_box2.4_sub${n}_inset8.75; done
-
-# I. Transfer inset, the distance in cells from the outer FVM boundary to the transfer surface, in
-# the box of D3: how close to the boundary the FVM vorticity may be handed to the particles.
-for inset in 4 14; do
-    python setup.py --box-margin 2.4 --fvm-substeps 5 --transfer-inset $inset --end-time 55 \
-        --name I${inset}_box2.4_sub5_inset${inset}
+for x in 0.84 1.00 1.32 1.96 3.28; do
+    run X${x}_Re300 --reynolds-number 300 --box-downstream $x --mismatch-limit 0.3
 done
-
-# P. Particles twice as coarse as the cells of D3.
-run --fvm-substeps 5 --particle-spacing 0.08 --name P2_box2.4_sub5_inset8.75_hp0.08
