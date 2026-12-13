@@ -610,6 +610,55 @@ def _expand_lattice_faces(
     return np.asarray(flat, dtype=np.int64), offsets, expanded_count
 
 
+def _octree_cell_face_order(encoded_faces, signatures, attached, leaves):
+    """Return each leaf's faces in cfMesh's octree order."""
+    face_ids, matched = last_key_matches(_quad_keys(encoded_faces), _quad_keys(signatures))
+    if not np.all(matched):
+        raise RuntimeError("cfMesh cell-face ordering references an absent octree face")
+    cells = attached.reshape(-1)
+    cell_faces = np.repeat(face_ids, 2)[cells >= 0]
+    cells = cells[cells >= 0]
+    counts = np.bincount(cells, minlength=len(leaves))
+    if np.any(counts == 0):
+        raise RuntimeError("cfMesh cell-face ordering left an empty mesh cell")
+    flat_cell_faces = cell_faces[np.argsort(cells, kind="stable")].tolist()
+    offsets = np.concatenate(([0], np.cumsum(counts))).tolist()
+    cfmesh_cell_face_order = [
+        flat_cell_faces[start:stop] for start, stop in zip(offsets[:-1], offsets[1:], strict=True)
+    ]
+    return (cfmesh_cell_face_order,)
+
+
+def _lattice_points_and_faces(limits, encoded_faces, root_size, max_level, root_bounds):
+    """Return the lattice strides, the unique points in m and the faces as point indices."""
+    sx = limits[0] + 1
+    sy = limits[1] + 1
+    # Retain hanging edge vertices with compiled integer lattice arithmetic.
+    flat_face_codes, face_offsets, expanded_face_count = _expand_lattice_faces(
+        encoded_faces, sx, sy
+    )
+    point_codes = np.unique(flat_face_codes)
+    flat_face_indices = np.searchsorted(point_codes, flat_face_codes).astype(np.int32)
+    face_widths = np.diff(face_offsets)
+    faces: list[np.ndarray] | np.ndarray = (
+        np.ascontiguousarray(flat_face_indices.reshape(-1, int(face_widths[0])), dtype=np.int32)
+        if len(face_widths) and np.all(face_widths == face_widths[0])
+        else [
+            flat_face_indices[start:stop]
+            for start, stop in zip(face_offsets[:-1], face_offsets[1:], strict=True)
+        ]
+    )
+    px = point_codes % sx
+    yz = point_codes // sx
+    py = yz % sy
+    pz = yz // sy
+    points = np.column_stack((px, py, pz)).astype(np.float64)
+    finest_size = root_size / (2**max_level)
+    points *= finest_size
+    points += np.asarray(root_bounds[::2], dtype=np.float64)
+    return sx, sy, expanded_face_count, point_codes, faces, points, finest_size
+
+
 def _extract_mesh(
     root_bounds: SurfaceBounds,
     root_size: float,
@@ -664,46 +713,11 @@ def _extract_mesh(
 
     # Each cell lists its octree faces in creation order; a signature repeated
     # by several faces names the last of them.
-    face_ids, matched = last_key_matches(_quad_keys(encoded_faces), _quad_keys(signatures))
-    if not np.all(matched):
-        raise RuntimeError("cfMesh cell-face ordering references an absent octree face")
-    cells = attached.reshape(-1)
-    cell_faces = np.repeat(face_ids, 2)[cells >= 0]
-    cells = cells[cells >= 0]
-    counts = np.bincount(cells, minlength=len(leaves))
-    if np.any(counts == 0):
-        raise RuntimeError("cfMesh cell-face ordering left an empty mesh cell")
-    flat_cell_faces = cell_faces[np.argsort(cells, kind="stable")].tolist()
-    offsets = np.concatenate(([0], np.cumsum(counts))).tolist()
-    cfmesh_cell_face_order = [
-        flat_cell_faces[start:stop] for start, stop in zip(offsets[:-1], offsets[1:], strict=True)
-    ]
+    (cfmesh_cell_face_order,) = _octree_cell_face_order(encoded_faces, signatures, attached, leaves)
 
-    sx = limits[0] + 1
-    sy = limits[1] + 1
-    # Retain hanging edge vertices with compiled integer lattice arithmetic.
-    flat_face_codes, face_offsets, expanded_face_count = _expand_lattice_faces(
-        encoded_faces, sx, sy
+    sx, sy, expanded_face_count, point_codes, faces, points, finest_size = (
+        _lattice_points_and_faces(limits, encoded_faces, root_size, max_level, root_bounds)
     )
-    point_codes = np.unique(flat_face_codes)
-    flat_face_indices = np.searchsorted(point_codes, flat_face_codes).astype(np.int32)
-    face_widths = np.diff(face_offsets)
-    faces: list[np.ndarray] | np.ndarray = (
-        np.ascontiguousarray(flat_face_indices.reshape(-1, int(face_widths[0])), dtype=np.int32)
-        if len(face_widths) and np.all(face_widths == face_widths[0])
-        else [
-            flat_face_indices[start:stop]
-            for start, stop in zip(face_offsets[:-1], face_offsets[1:], strict=True)
-        ]
-    )
-    px = point_codes % sx
-    yz = point_codes // sx
-    py = yz % sy
-    pz = yz // sy
-    points = np.column_stack((px, py, pz)).astype(np.float64)
-    finest_size = root_size / (2**max_level)
-    points *= finest_size
-    points += np.asarray(root_bounds[::2], dtype=np.float64)
     # meshOctreeCubeCoordinates::vertices expands EACH leaf by SMALL*span.
     # createOctreePoints writes shared nodes in leaf order, so the last
     # participating leaf determines each vertex's signed perturbation. It is
@@ -817,27 +831,18 @@ def _extract_mesh(
     }
 
 
-def build_cfmesh_template(
-    *,
-    domain: SurfaceBounds,
-    surfaces: Sequence[TriangulatedSurface],
-    max_cell_size: float,
-    boundary_cell_size: float,
-    min_cell_size: float | None = None,
-    box_refinements: Sequence[BoxRefinement] = (),
-    patch_refinements: Sequence[PatchRefinement] = (),
-    domain_patch_names: Sequence[str] = (),
-    surface_patch_names: Sequence[str] = (),
-    exact_cell_sizes: bool = False,
-    root_lattice_spacing: float | None = None,
-    root_lattice_origin: Sequence[float] | None = None,
-) -> MeshData:
-    """Build the cfMesh template, optionally preserving an exact size lattice.
-
-    ``root_lattice_spacing`` and ``root_lattice_origin`` align the octree with the
-    planes ``origin + k * spacing`` (see :func:`_root_cube`); exact Cartesian
-    coupling sides require it.
-    """
+def _template_levels(
+    domain,
+    max_cell_size,
+    root_lattice_spacing,
+    root_lattice_origin,
+    boundary_cell_size,
+    min_cell_size,
+    patch_refinements,
+    exact_cell_sizes,
+    box_refinements,
+):
+    """Return the root cube and the boundary, automatic, patch, object and finest octree levels."""
     root_bounds, global_level = _root_cube(
         domain, max_cell_size, root_lattice_spacing, root_lattice_origin
     )
@@ -873,6 +878,57 @@ def build_cfmesh_template(
             f"integer lattice codes of the template hold at most {MAX_OCTREE_LEVEL}. Raise "
             "the finest cell size or lower the background size"
         )
+    return (
+        root_bounds,
+        global_level,
+        boundary_level,
+        automatic_level,
+        needs_automatic,
+        patch_levels,
+        max_level,
+    )
+
+
+def build_cfmesh_template(
+    *,
+    domain: SurfaceBounds,
+    surfaces: Sequence[TriangulatedSurface],
+    max_cell_size: float,
+    boundary_cell_size: float,
+    min_cell_size: float | None = None,
+    box_refinements: Sequence[BoxRefinement] = (),
+    patch_refinements: Sequence[PatchRefinement] = (),
+    domain_patch_names: Sequence[str] = (),
+    surface_patch_names: Sequence[str] = (),
+    exact_cell_sizes: bool = False,
+    root_lattice_spacing: float | None = None,
+    root_lattice_origin: Sequence[float] | None = None,
+) -> MeshData:
+    """Build the cfMesh template, optionally preserving an exact size lattice.
+
+    ``root_lattice_spacing`` and ``root_lattice_origin`` align the octree with the
+    planes ``origin + k * spacing`` (see :func:`_root_cube`); exact Cartesian
+    coupling sides require it.
+    """
+    (
+        root_bounds,
+        global_level,
+        boundary_level,
+        automatic_level,
+        needs_automatic,
+        patch_levels,
+        max_level,
+    ) = _template_levels(
+        domain,
+        max_cell_size,
+        root_lattice_spacing,
+        root_lattice_origin,
+        boundary_cell_size,
+        min_cell_size,
+        patch_refinements,
+        exact_cell_sizes,
+        box_refinements,
+    )
     root_lower = np.asarray(root_bounds[::2], dtype=np.float64)
     root_upper = np.asarray(root_bounds[1::2], dtype=np.float64)
     root_size = float(root_upper[0] - root_lower[0])
