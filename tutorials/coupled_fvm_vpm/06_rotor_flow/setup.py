@@ -58,92 +58,55 @@ ANGULAR_VELOCITY = TIP_SPEED_RATIO * FREESTREAM_SPEED / ROTOR_RADIUS  # rad/s, 1
 REVOLUTION = 2.0 * math.pi / ANGULAR_VELOCITY  # s, 0.0468
 BLADE_AZIMUTHS = (0.0, 120.0, 240.0)  # degrees about +x; the rotor turns about -x
 
-# Resolution. The particle spacing equals the cells on the coupling faces; the whole surface of
-# each blade takes cells four octree levels finer. The flat trailing-edge base, 0.9 mm on the
-# outer blade, is 1.2 blade cells wide: the wall projection inverts the wall layer over a base
-# narrower than its cells. Refinement boxes over the leading and trailing edges only, with
-# coarser cells between, are not usable on the turned blades: an axis-aligned box face crosses
-# a blade at 120 or 240 degrees obliquely, and the change of cell size along that line left
-# irregular wall edges (README, mesh).
+# Resolution. The particle spacing equals the cell size on the coupling faces; the blade surfaces
+# are four octree levels finer, so the 0.9 mm trailing-edge base is about one blade cell wide.
 CELL_SIZE = 0.012  # m, D / 75
 BLADE_CELL_SIZE = CELL_SIZE / 16  # m, 0.75 mm: 35 cells along the tip chord, 108 at the root
 
-# The FVM box, in the coordinates of the rotor at t = 0 (it turns with the rotor). Each face lies
-# the transfer layout, an inset of 5 h and the blending ramp to 6 h (11 h = 0.132 m), plus a
-# clearance from the blades: 0.045 m past the tips in every direction of the turning box, 0.048 m
-# upstream of the leading edges and 0.07 m (0.9 root chords) downstream of the trailing edges.
-# The blades span x = -0.0124 to 0.0375 m. Faces on the 12 mm lattice.
+# FVM box, in the rotor frame at t = 0 (it turns with the rotor). Each face lies 11 h outside the
+# blades and nacelle (transfer inset plus blending ramp) plus a clearance; faces on the 12 mm lattice.
 TRANSFER_INSET = 5.0  # particle spacings from the outer FVM boundary to the transfer surface
-# Tip-vortex path. With 12 mm cells behind the blades the tip vortices spread to cores of 26-38 mm
-# within 0.1 m and about 50 mm (4 h) at the downstream face (spin-up test of 10 Dec, t = 0.09 s).
-# Cells of h/2 = 6 mm over the annulus the tips sweep and the near wake expands into keep them
-# narrower up to the transfer region. The annulus is a ring of axis-aligned boxes, one per
-# sector, so it is the same at every rotor angle; the blade surfaces keep their 0.75 mm cells
-# inside it. It stops 7 h before the downstream face, so the transfer region keeps h cells
+# Cells of h/2 over the annulus swept by the tips keep the tip-vortex cores narrow up to the
+# transfer region; a ring of axis-aligned boxes makes the refinement the same at every rotor angle.
 TIP_PATH_CELL_SIZE = CELL_SIZE / 2  # m, 6 mm
 TIP_PATH_RADII = (0.40, 0.52)  # m, 0.89-1.16 R
 TIP_PATH_X = (-0.03, 0.672)  # m, from ahead of the tips to 7 h inside the downstream face
 TIP_PATH_SECTORS = 24
-# Spinner and nacelle (Flavio, 11 Dec: closer to the measured turbine; no tower, which a turning box
-# cannot hold): the box encloses them with the clearances above, 0.048 m ahead of the nose and
-# 0.05 m (0.56 nacelle diameters) behind the rounded rear, plus the transfer layout. Without the
-# nacelle the box was (-0.192, 0.240) in x. The nacelle turns with the mesh: its wall spins with the
-# rotor (the real nacelle behind the hub does not), which adds swirl next to it only
-NACELLE_CELL_SIZE = CELL_SIZE / 8  # m, 1.5 mm on the nacelle surface (blade_geometry.py, root gap)
+# Spinner and nacelle of the measured turbine; the tower is left out because a turning box cannot
+# hold it. The nacelle wall turns with the mesh.
+NACELLE_CELL_SIZE = CELL_SIZE / 8  # m, 1.5 mm on the nacelle surface
 # ROTOR_JUNCTION_BOXES=1 (mesher test only) adds boxes of blade cells round each blade root
 BOX_BOUNDS = (-0.288, 0.756, -0.624, 0.624, -0.624, 0.624)  # m
 
-# Time. A blade wall may move at most a quarter particle spacing per coupling interval relative to
-# the particles next to it, or the particle wall projection stops the run (coupler/geometry.py):
-# a particle that the moving blade covers is moved to its nearest surface, by up to the smaller
-# of the blade travel and its half thickness. The half thickness exceeds h/4 = 3 mm inboard of
-# r = 0.26 m, where the blade moves at 35 m/s: the interval is at most 8.6e-5 s (--check computes
-# the largest correction along the span, 2.94 mm at r = 0.27 m for 8e-5 s). The coupling interval
-# holds two FVM steps of 4e-5 s: the transfer of every interval costs about as much as one FVM
-# step (pre-run of 9 Dec), so two steps per interval save about a tenth of the run against one
-# step of 5e-5 s. The tip meets the air at 61 m/s: 4e-5 s gives a Courant number of 3.3 in the
-# 0.75 mm blade cells there, and about 13 in the partial wall cells at the corners of the outer
-# trailing-edge base, where the flow turns round the corner (README, FVM step).
-FVM_TIME_STEP = 4.0e-5  # s, 1,170 per revolution
+# Time. A blade wall moves at most h/4 per coupling interval relative to the particles next to it
+# (the limit of the particle wall projection); --check prints the largest correction along the span.
+FVM_TIME_STEP = 4.0e-5  # s, 1,170 per revolution; tip Courant number 3.3 in the blade cells
 FVM_SUBSTEPS = 2
 COUPLING_TIME_STEP = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 8e-5 s, 585 per revolution
+# The spin-up must be longer than the wake build-up time D/U = 0.09 s, so that the induction
+# builds with the rotor speed and the blades do not stall.
 SPIN_UP = 3.0 * REVOLUTION  # s, sin^2 spin-up over three revolutions, 0.14 s
-# A spin-up shorter than the wake build-up (about D/U = 0.09 s) brings the blades to full speed
-# with little induction: over one revolution the first runs of 10 Dec had a = 0.07-0.10 at the
-# disc at full speed, against about 0.3 at the operating point, so the blades met the flow
-# several degrees steeper and stalled. Three revolutions let the induction build with the speed;
-# ``--spin-up-revolutions`` changes it
-# End time: the start-up vortex reaches 6 D, the station of the open wake data (Bartl et al.
-# 2018, x/D = 6), at about 0.86 s (the longer spin-up plus a wake speed of 0.75 U); the statistics
-# window runs from 0.95 s to 1.35 s, 8.5 revolutions or 4.5 D/U (the analysis takes the whole
-# revolutions 20-28, 0.936-1.311 s). 28.8 revolutions in all: 16,875 coupling intervals of
-# 33,750 FVM steps (README, cost)
+# The start-up vortex reaches 6 D at about 0.86 s; statistics over 8.5 revolutions after that.
 END_TIME = 1.35  # s
 STATISTICS_START = 0.95  # s
 PRE_RUN_INTERVALS = 10
-# FVM subgrid closure. The Smagorinsky models have no wall damping: in the 0.75 mm blade cells
-# (C_s Delta)^2 |S| reaches about 100-170 nu in the wall cells at full speed, which thickens the blade
-# boundary layer; ``--fvm-closure dns`` switches the FVM closure off for comparison. WALE
-# (Nicoud and Ducros 1999, C_w = 0.325) vanishes in pure shear, so its eddy viscosity falls as the
-# cube of the wall distance without damping: ``--fvm-closure wale``
+# FVM subgrid closure. WALE (Nicoud and Ducros 1999) vanishes in pure shear, so its eddy viscosity
+# falls as the cube of the wall distance without damping; the Smagorinsky models have no wall
+# damping and thicken the blade boundary layer.
 FVM_CLOSURES = {
     "equilibrium_smagorinsky": fvm.TurbulenceConfig.equilibrium_smagorinsky,
     "wale": fvm.TurbulenceConfig.wale,
     "smagorinsky": fvm.TurbulenceConfig.smagorinsky,
     "dns": fvm.TurbulenceConfig.dns,
 }
-# WALE is the default: in the spin-up tests of 10 Dec it held C_T 0.61 and 58 W at t = 0.07 s,
-# against 0.55 and -12 W with equilibrium Smagorinsky, and its wall eddy viscosity is about zero
 FVM_CLOSURE = "wale"
-OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step; --outer-correctors 2 if the pre-run is too slow
+OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step
 
 # Output, whole multiples of the coupling interval
 FORCE_INTERVAL = COUPLING_TIME_STEP  # blade forces, torque and power every interval
 MOTION_INTERVAL = 6 * COUPLING_TIME_STEP
-# Fields every six intervals (4.8e-4 s, 3.7 degrees of rotation) over the last 720 frames, the
-# last 0.35 s or 7.4 revolutions, for a video of 12 s at 60 frames per second (16 s at 45)
-FIELD_INTERVAL = 6 * COUPLING_TIME_STEP  # s
-FIELD_FRAMES = 720
+FIELD_INTERVAL = 6 * COUPLING_TIME_STEP  # s, 3.7 degrees of rotation
+FIELD_FRAMES = 720  # the last 7.4 revolutions
 WAKE_LINE_INTERVAL = 6 * COUPLING_TIME_STEP  # s, traverses at 1, 3, 5 and 6 D, 98 per revolution
 WAKE_PLANE_INTERVAL = 25 * COUPLING_TIME_STEP  # s, planes at 1, 3, 5 and 6 D, 23 per revolution
 WAKE_SAMPLE_START = 0.9  # s, interval 11,250
@@ -152,26 +115,18 @@ BACKUP_INTERVAL = 0.024  # s, every 300 intervals; the coupler keeps every backu
 TRANSFER_DIAGNOSTIC_INTERVALS = 125  # 0.01 s
 FVM_CORES = 8
 
-# Particles
-# Inertial frame. The turning box reaches r = 0.88 m at its corners; the wake to 7 D, one
-# diameter past the last measured station, then an outflow fringe over 1.5 D
+# Particles, in the inertial frame. The wake reaches 7 D, one diameter past the last measured
+# station, followed by an outflow fringe of 1.5 D.
 VPM_DOMAIN = (-0.6, 8.5 * DIAMETER, -1.2, 1.2, -1.2, 1.2)  # m
 OUTFLOW_FRINGE = 1.5 * DIAMETER  # m
 VORTICITY_FLOOR = 0.1  # 1/s, about 0.01 U/D: weak diffused particles are removed
-TRANSFER_REMOVAL_THRESHOLD = 0.5  # 1/s, about 0.05 U/D, the default of the U = D = 1 cases
+TRANSFER_REMOVAL_THRESHOLD = 0.5  # 1/s, about 0.05 U/D
 CORE_RADIUS_RATIO = 1.05
-# FMM workspace 1.2 GiB per million of capacity, plus about 1 GiB of pool. The spin-up test of
-# 10 Dec held about 240 k particles per metre of wake at a third of the full thrust, so the loaded
-# wake over 7.6 m needs about 3-4 million: 8 million (about 11 GB, a third of a 32 GB V100S) keeps
-# twice that margin. The run stops cleanly when the lattice needs more; a restart may raise it
+# Particle capacity, about twice the 3-4 million the developed wake holds; a restart may raise it.
 PARTICLE_LIMIT = 8_000_000
 
-# Coupling iterations converge when the boundary data change by less than 2e-4 U (normal velocity)
-# and 2e-4 U/h (normal gradient of the tangential velocity). The default 1e-5 took a second
-# iteration in every interval once the start-up wake crossed the downstream face (spin-up test of
-# 10 Dec, residual 7-10 times the tolerance there, 0.3-1.5 elsewhere), and that iteration changed
-# the normal velocity by about 3e-5 U, a thousandth of the FVM-particle mismatch on that face
-# (0.04-0.05 U rms): a fifth of the run cost for no visible change
+# Coupling iterations stop when the boundary data change by less than this fraction of U
+# (normal velocity) and of U/h (normal gradient of the tangential velocity).
 COUPLING_TOLERANCE = 2.0e-4
 
 # Wake sampling at the Blind Test traverses: horizontal and vertical lines through the axis and

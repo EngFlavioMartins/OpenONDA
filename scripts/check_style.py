@@ -79,7 +79,7 @@ def read_allow():
 
 def grep(options, pattern, paths):
     result = subprocess.run(
-        ["git", "grep", "-n", options, pattern, "--", *paths],
+        ["git", "grep", "-nI", options, pattern, "--", *paths],
         cwd=ROOT,
         capture_output=True,
         text=True,
