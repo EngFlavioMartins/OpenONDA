@@ -15,8 +15,10 @@ case/
 ├── reference_data/ published or measured values the case is compared with
 ├── postprocessing/ validate.py, ParaView state, video render
 ├── media/          GIFs shown in the README
+├── initial_conditions.py  particle sets of the VPM cases without a body
 ├── mesh/           stored FVM mesh, built on the first run (not in git)
-└── README.md       the physics, the parameters and what to look for
+└── README.md       Problem, Parameters, Geometry and mesh, Boundary and initial
+                    conditions, Models and numerics, Run, Results, Limits, References
 ```
 
 `setup.py` begins with the physical inputs in SI units: lengths in m, velocities in m/s, kinematic viscosity in m²/s, times in s. Below them, one function builds the solver configuration, and the last lines run it. To make your own variant, copy the directory and edit the constants:

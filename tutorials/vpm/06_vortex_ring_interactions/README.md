@@ -1,6 +1,8 @@
 # Interacting vortex rings: DNS against the spectral-cusp LES
 
-Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large Widnall disturbance, either collide head-on or leapfrog. Both flows use the particle numerics of the coupled cases, grid-based diffusion (GBD) with the M4′ kernel. Each flow runs twice:
+## Problem
+
+Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large Widnall disturbance, either collide head-on or leapfrog. Each flow runs twice, as a DNS and with the spectral-cusp LES of the coupled cases:
 
 | Run | Closure |
 | --- | --- |
@@ -9,9 +11,9 @@ Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large W
 
 The particle spacing resolves the initial cores but not the secondary vortices that the instability creates, so the DNS is under-resolved once the rings break down. The case measures what the closure then does: where in wavenumber it removes energy, how much, and how far each run gets before the lattice fills.
 
-## Physics and numerical model
+## Parameters
 
-The inputs are at the top of [setup.py](setup.py). Lengths are in units of $R_0=1$ m and $\Gamma_0=1$ m²/s, so $t\Gamma_0/R_0^2$ is the time in seconds.
+Lengths are in units of $R_0=1$ m and $\Gamma_0=1$ m²/s, so $t\Gamma_0/R_0^2$ is the time in seconds. The inputs are at the top of [setup.py](setup.py).
 
 | Quantity | Collision | Leapfrogging |
 | --- | --- | --- |
@@ -23,13 +25,19 @@ The inputs are at the top of [setup.py](setup.py). Lengths are in units of $R_0=
 | Step $\Delta t$; end | 0.0125 s; 15 s | 0.02 s; 20 s |
 | Domain | $3\times6.5\times6.5\,R_0^3$ | $7\times4.5\times4.5\,R_0^3$, moving with the pair at $0.26\,\Gamma_0/R_0$ |
 
-Above $m=8$ every mode bends the centreline as much as $m=8$ does. The radius of curvature stays above $1.7a_0$, and the largest displacement is $0.034R_0$, a third of the core. An equal amplitude up to $m=48$ would bend the centreline more tightly than the core and fold it, and in the DNS the folded cores create kinetic energy.
+## Geometry and mesh
+
+There is no body. `initial_conditions.py` places each ring's particles on a toroidal lattice of spacing $h$ ([particle distributions](../../../docs/vpm.md#particle-distributions)). Grid-based diffusion (GBD) regenerates the particles on its lattice every step, so the lattice also bounds the run: the case declares at most 1.8 million particles.
+
+## Boundary and initial conditions
+
+The rings are in unbounded space. Above $m=8$ every mode bends the centreline as much as $m=8$ does. The radius of curvature stays above $1.7a_0$, and the largest displacement is $0.034R_0$, a third of the core. An equal amplitude up to $m=48$ would bend the centreline more tightly than the core and fold it, and in the DNS the folded cores create kinetic energy.
 
 The rings are listed as groups 0 and 1. GBD regenerates the particles on its lattice every step and gives each new particle the group that holds most of the strength at its node, so the colours of the renders follow how the rings exchange vorticity.
 
-A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\Delta t>1$), when the particles have lost their vortex lines (vorticity-divergence error above 0.5; with the solenoidal projection it stays below 0.01), or when the regenerated lattice needs more than the 1.8 million particles that `setup.py` declares.
+## Models and numerics
 
-## Energy budget
+Both flows use the particle numerics of the coupled cases, GBD with the M4′ kernel ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\Delta t>1$), when the particles have lost their vortex lines (vorticity-divergence error above 0.5; with the solenoidal projection it stays below 0.01), or when the regenerated lattice needs more than the 1.8 million particles that `setup.py` declares.
 
 `postprocessing/energy_transfer.py` splits the change of the energy spectrum of the particle field,
 
@@ -47,7 +55,7 @@ Each term is a shell density in $k$; its integral over $k$ is the total rate.
 
 ## Run
 
-Run commands from this directory.
+From this directory:
 
 ```bash
 ./allrun.sh
@@ -96,6 +104,12 @@ In the renders the colliding rings stay smooth up to $t=6$. By $t=7$ the stretch
 
 `media/collision.gif` and `media/leapfrog.gif` show the two runs side by side.
 
-### Recommendation
+## Limits
 
-At $h=R_0/40$ keep the spectral cusp for these rings: it matches the DNS where the DNS is resolved and removes energy only near the cut-off. Once the rings break down, the lattice removes most of the energy in every run. Following the breakdown further needs more particles than the 1.8 million declared here.
+- At $h=R_0/40$ the DNS is under-resolved once the rings break down; the lattice then acts as its sub-grid sink.
+- Every run ends when the regenerated lattice needs more than 1.8 million particles; following the breakdown further needs more.
+- At $h=R_0/40$ keep the spectral cusp for these rings: it matches the DNS where the DNS is resolved and removes energy only near the cut-off.
+
+## References
+
+- Chollet and Lesieur (1981), the shape of the spectral eddy viscosity with the Kraichnan cusp used by `les_cusp`.

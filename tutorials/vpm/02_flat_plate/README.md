@@ -1,40 +1,55 @@
 # Flat plate: bound circulation and a particle wake
 
-Compare a stationary plate in inclined flow with the same plate moving through still fluid. The case tests VLM loading, wake shedding and frame agreement. See [surface mesh setup and VLM assumptions](../../../docs/vpm.md#vlm-surfaces-and-wakes) and [diffusion and LES](../../../docs/vpm.md#diffusion-and-les).
+## Problem
+
+A stationary plate in an inclined stream is compared with the same plate moving through still fluid. The case tests the vortex-lattice (VLM) loading, the shedding of the particle wake and the agreement between the two frames.
+
+<p align="center">
+  <img src="media/flat_plate_wake.gif" alt="Particle wake and force coefficients for a moving flat plate" width="700">
+</p>
+
+## Parameters
 
 | Quantity | Value |
 | --- | --- |
-| Chord; span | 1 m; 10 m |
-| Speed; density; viscosity | 10 m/s; 1 kg/m³; 0.01 m²/s, $Re_c=1000$ |
-| Panels | 8 chordwise and 14 spanwise per half-span, growing by 4 toward the tips |
+| Chord $c$; span $b$ | 1 m; 10 m |
+| Speed; density; kinematic viscosity | 10 m/s; 1 kg/m³; 0.01 m²/s, $Re_c=1000$ |
 | Angles of attack | −10° to 15°, in the static and the moving frame |
 | Step; travel | 0.0125 s; 24 chord lengths |
 
-## Physics and numerical model
+## Geometry and mesh
 
-The inputs are at the top of [setup.py](setup.py): chord $c=1$ m, span $b=10$ m, reference speed $U=10$ m/s, density $\rho=1$ kg/m³ and viscosity $\nu=0.01$ m²/s, so $Re_c=Uc/\nu=1000$.
+`geometry/generate_surface.py` writes the plate surface into `geometry/surfaces/`: 8 chordwise and 14 spanwise panels per half-span, the spanwise panels growing by a factor 4 toward the tips ([VLM surfaces](../../../docs/vpm.md#vlm-surfaces-and-wakes)). Change the counts, chord and span in `setup.py` for another rectangular wing.
 
-The generated surface has 8 chordwise and 14 spanwise panels per half-span, with geometric spacing ratio 4 toward the end. Change these counts, chord and span to create a new rectangular wing. The static plate remains at $x=0$ to 1 m while flow travels toward positive $x$. The moving plate accelerates toward negative $x$, with a 0.12 s ramp, and leaves the wake behind its trailing edge.
+## Boundary and initial conditions
 
-The wake uses Gaussian particles, fast-multipole (FMM) induction and transposed stretching. Viscous diffusion runs on a grid-based (GBD) lattice whose spacing equals the convected row length, $h=U\Delta t=0.125$ m, and the spectral-cusp LES adds its eddy viscosity on the same lattice. The case needs a GPU. `wake_core_overlap=2.5` sets trailing and transverse wake cores from the larger span spacing or convected row length. The step is 0.0125 s; each plate travels 24 chord lengths (2.4 s static, approximately 2.46 s moving). Loads include the unsteady pressure contribution from changing bound potential jump.
+The static plate stays at $x=0$ to 1 m while the stream moves toward positive $x$. The moving plate accelerates toward negative $x$ from rest over a ramp of 0.6 chord lengths and leaves its wake behind the trailing edge. The flow starts with no particles; the wake is shed from the trailing edge.
+
+## Models and numerics
+
+The wake uses Gaussian particles, fast-multipole (FMM) induction and transposed stretching. Viscous diffusion runs on a grid-based (GBD) lattice whose spacing equals the convected row length, $h=U\Delta t=0.125$ m, and the spectral-cusp LES adds its eddy viscosity on the same lattice ([diffusion and LES](../../../docs/vpm.md#diffusion-and-les)). The loads include the unsteady pressure from the changing bound potential jump. Each plate travels 24 chord lengths (2.4 s static, about 2.46 s moving).
 
 ## Run
 
-Run commands from this directory.
+From this directory:
 
 ```bash
 python setup.py --mode static --angle 5
 python setup.py --mode moving --angle 5
+paraview --state=postprocessing/paraview_state.py
 ```
 
-The cases run on the CPU (`compute_device="cpu"` in `setup.py`).
-
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs ten angles in each frame, from −10° to 15°. `./allcontinue.sh` resumes the saved backups. `python -m postprocessing.render_flat_plate_animation` renders the animation `media/flat_plate_wake.gif`.
+The particles run on a GPU with `compute_device="auto"`, which never falls back to the CPU. `./allrun.sh` runs ten angles in each frame, from −10° to 15°; it stops if `solution/` or `samples/` already holds a run (delete it with `./allclean.sh --all`). `./allcontinue.sh` resumes the saved backups. `python -m postprocessing.render_flat_plate_animation` renders `media/flat_plate_wake.gif`.
 
 ## Results
 
-Force, spanwise/chordwise loading and flow-integral CSVs are in `samples/exp_<mode>_aoa<angle>/`. `paraview --state=postprocessing/paraview_state.py` opens the plate and its particle wake beside the lift and drag histories (moving plate at 12° by default; set `CASE` at its top for another run); VLM+VPM backups are written every 0.5 s.
+Force, spanwise and chordwise loading and flow-integral CSVs are in `samples/exp_<mode>_aoa<angle>/`: the lift, induced drag and pitching moment histories in `vlm_forces.csv`, the spanwise loading in `vlm_spanwise_flat_plate.csv` and the panel circulation and velocities in `vlm_chordwise_flat_plate.csv`. Average the final five chord lengths for the steady polar. The ParaView state opens the plate and its particle wake beside the lift and drag histories (moving plate at 12° by default; set `CASE` at its top for another run). `media/flat_plate_wake.gif` animates the wake of the moving plate at 12° from rest, with its lift and drag coefficients; that case writes a particle frame every quarter chord of travel.
 
-The lift, induced drag and pitching moment histories of each frame are in `vlm_forces.csv`, the spanwise loading in `vlm_spanwise_flat_plate.csv` and the panel circulation and velocities in `vlm_chordwise_flat_plate.csv`. Average the final five chord lengths for the steady polar. The reference is rectangular-wing lifting-line theory, an attached-flow, small-incidence, high-aspect-ratio approximation. `media/flat_plate_wake.gif` animates the wake of the moving plate at 12° from rest, with its lift and drag coefficients; that case writes a particle frame every quarter chord of travel.
+## Limits
 
-Refine the panels, the time step and the particle cores together before treating the polar as converged. VLM does not resolve skin friction, boundary layers, stall or separation; the 15° case does not validate those effects.
+- The VLM does not resolve skin friction, boundary layers, stall or separation; the 15° case does not validate those effects.
+- Refine the panels, the time step and the particle cores together before treating the polar as converged.
+
+## References
+
+- Lifting-line theory for a rectangular wing, an attached-flow, small-incidence, high-aspect-ratio approximation, is the comparison for the steady polar.

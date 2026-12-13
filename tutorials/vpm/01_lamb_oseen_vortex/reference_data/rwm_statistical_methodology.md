@@ -1,6 +1,6 @@
 # Random-walk mean flow and uncertainty
 
-The [Lamb–Oseen tutorial](../../README.md) compares random-walk diffusion with deterministic methods. Each seeded RWM run adds Brownian displacement
+The [Lamb–Oseen tutorial](../README.md) compares random-walk diffusion with deterministic methods. Each seeded RWM run adds Brownian displacement
 
 $$
 \Delta\boldsymbol{x}_p=\sqrt{2\nu\Delta t}\,\boldsymbol{\eta}_p,

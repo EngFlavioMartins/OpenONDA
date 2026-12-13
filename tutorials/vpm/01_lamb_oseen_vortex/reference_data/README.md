@@ -1,6 +1,6 @@
 # Vortex-merger reference data
 
-Digitized curves from Cerretelli, C. & Williamson, C. H. K. (2003), [The physical mechanism for vortex merging](https://doi.org/10.1017/S0022112002002847), *Journal of Fluid Mechanics* 475, 41–77. See the [Lamb–Oseen comparison](../../README.md).
+Digitized curves from Cerretelli, C. & Williamson, C. H. K. (2003), [The physical mechanism for vortex merging](https://doi.org/10.1017/S0022112002002847), *Journal of Fluid Mechanics* 475, 41–77. See the [Lamb–Oseen comparison](../README.md).
 
 Each CSV has two headerless columns:
 
