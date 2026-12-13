@@ -1,6 +1,7 @@
 """Particle storage for the VPM solver."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import wraps
 from typing import Any, TypeVar
 
@@ -116,6 +117,99 @@ def _coerce_int_id_array(arr: np.ndarray | None, N: int) -> np.ndarray:
     if isinstance(arr, int):
         return np.full(N, arr, dtype=np.int32)
     return np.ascontiguousarray(arr, dtype=np.int32)
+
+
+@dataclass(frozen=True)
+class _ParticleBatch:
+    """Host arrays of one particle batch in the container's float precision."""
+
+    position: np.ndarray
+    velocity: np.ndarray
+    vortex_strength: np.ndarray
+    vorticity: np.ndarray
+    core_radius: np.ndarray
+    particle_volume: np.ndarray
+    kinematic_viscosity: np.ndarray
+    eddy_viscosity: np.ndarray
+    effective_viscosity: np.ndarray
+    group_id: np.ndarray
+    zone_id: np.ndarray
+    velocity_gradient: np.ndarray
+    strain_rate: np.ndarray
+
+
+def _host_batch_arrays(
+    float_dtype: np.dtype, required: dict[str, np.ndarray], optional: dict[str, np.ndarray | None]
+) -> dict[str, np.ndarray]:
+    """Return the required arrays as contiguous ``float_dtype`` copies after a finite check.
+
+    Optional arrays that are given are only checked here; they are converted with the
+    defaults in :func:`_complete_batch`.
+    """
+    for name, values in required.items():
+        _validate_finite_array(values, name)
+    for name, values in optional.items():
+        if values is not None:
+            _validate_finite_array(values, name)
+    return {
+        name: np.ascontiguousarray(values, dtype=float_dtype) for name, values in required.items()
+    }
+
+
+def _complete_batch(
+    float_dtype: np.dtype,
+    arrays: dict[str, np.ndarray],
+    eddy_viscosity: np.ndarray | None,
+    group_id: np.ndarray | None,
+    zone_id: np.ndarray | None,
+    velocity_gradient: np.ndarray | None,
+    strain_rate: np.ndarray | None,
+) -> _ParticleBatch:
+    """Return the full batch after shape checks, with zero defaults for missing fields."""
+    N = arrays["position"].shape[0]
+    if any(arrays[name].shape != (N, 3) for name in ("position", "velocity", "vortex_strength")):
+        raise ValueError("position, velocity, and vortex_strength must have shape (N, 3)")
+    if any(
+        arrays[name].shape != (N,)
+        for name in ("core_radius", "particle_volume", "kinematic_viscosity")
+    ):
+        raise ValueError("Radius, particle_volume, and viscosity must have shape (N,).")
+    if eddy_viscosity is None:
+        eddy_viscosity = np.zeros(N, dtype=float_dtype)
+    else:
+        eddy_viscosity = np.ascontiguousarray(eddy_viscosity, dtype=float_dtype)
+        if eddy_viscosity.shape != (N,):
+            raise ValueError("Turbulent viscosity must have shape (N,).")
+    group_id = _coerce_int_id_array(group_id, N)
+    zone_id = _coerce_int_id_array(zone_id, N)
+    if group_id.shape != (N,) or zone_id.shape != (N,):
+        raise ValueError("Group and zone IDs must have shape (N,).")
+    tensors = []
+    for tensor in (velocity_gradient, strain_rate):
+        if tensor is None:
+            tensors.append(np.zeros((N, 3, 3), dtype=float_dtype))
+        else:
+            tensors.append(np.ascontiguousarray(tensor, dtype=float_dtype))
+    if tensors[0].shape != (N, 3, 3) or tensors[1].shape != (N, 3, 3):
+        raise ValueError("Velocity gradient and strain rate must have shape (N, 3, 3).")
+    return _ParticleBatch(
+        position=arrays["position"],
+        velocity=arrays["velocity"],
+        vortex_strength=arrays["vortex_strength"],
+        # Vorticity is vortex strength divided by particle volume.
+        vorticity=(arrays["vortex_strength"] / arrays["particle_volume"][:, None]).astype(
+            float_dtype
+        ),
+        core_radius=arrays["core_radius"],
+        particle_volume=arrays["particle_volume"],
+        kinematic_viscosity=arrays["kinematic_viscosity"],
+        eddy_viscosity=eddy_viscosity,
+        effective_viscosity=arrays["kinematic_viscosity"] + eddy_viscosity,
+        group_id=group_id,
+        zone_id=zone_id,
+        velocity_gradient=tensors[0],
+        strain_rate=tensors[1],
+    )
 
 
 @ti.data_oriented
@@ -964,76 +1058,41 @@ class Particles:
         tensors to zero, and increments the source-state revision.
         """
 
-        # INPUT VALIDATION: NaN/Inf CHECKS
-        _validate_finite_array(position, "position")
-        _validate_finite_array(velocity, "velocity")
-        _validate_finite_array(vortex_strength, "vortex_strength")
-        _validate_finite_array(core_radius, "core_radius")
-        _validate_finite_array(particle_volume, "particle_volume")
-        _validate_finite_array(kinematic_viscosity, "kinematic_viscosity")
-
-        if eddy_viscosity is not None:
-            _validate_finite_array(eddy_viscosity, "eddy_viscosity")
-        if velocity_gradient is not None:
-            _validate_finite_array(velocity_gradient, "velocity_gradient")
-
-        # Honor the configured float precision: the Taichi fields are created
-        # with self._taichi_dtype, so feeding them self._np_float_dtype arrays
-        # keeps the transfer exact (no f32<-f64 / f64<-f32 precision warnings)
-        # and makes a precision='f64' VPM run end-to-end double-precision.
+        # The Taichi fields use the configured precision, so the host arrays are
+        # converted to it once and the upload is exact.
         float_dtype = self._np_float_dtype
-        position = np.ascontiguousarray(position, dtype=float_dtype)
-        velocity = np.ascontiguousarray(velocity, dtype=float_dtype)
-        vortex_strength = np.ascontiguousarray(vortex_strength, dtype=float_dtype)
-        core_radius = np.ascontiguousarray(core_radius, dtype=float_dtype)
-        particle_volume = np.ascontiguousarray(particle_volume, dtype=float_dtype)
-        kinematic_viscosity = np.ascontiguousarray(kinematic_viscosity, dtype=float_dtype)
-
-        N = position.shape[0]
-        if position.shape[1] != 3 or velocity.shape[1] != 3 or vortex_strength.shape[1] != 3:
-            raise ValueError("position, velocity, and vortex_strength must have shape (N, 3)")
-        if not (core_radius.shape[0] == N):
-            raise ValueError("core_radius must match the number of position")
-
-        if eddy_viscosity is None:
-            eddy_viscosity = np.zeros(N, dtype=float_dtype)
-        else:
-            eddy_viscosity = np.ascontiguousarray(eddy_viscosity, dtype=float_dtype)
-
-        effective_viscosity = kinematic_viscosity + eddy_viscosity
-
-        # Prepare other fields
-        group_id = _coerce_int_id_array(group_id, N)
-        zone_id = _coerce_int_id_array(zone_id, N)
-
-        if velocity_gradient is None:
-            velocity_gradient = np.zeros((N, 3, 3), dtype=float_dtype)
-        else:
-            velocity_gradient = np.ascontiguousarray(velocity_gradient, dtype=float_dtype)
-
-        # Initialize strain_rate tensor - will be computed from velocity_gradient later
-        strain_rate = np.zeros((N, 3, 3), dtype=float_dtype)
-
-        # Vorticity is vortex strength divided by particle volume.
-        vorticity = (vortex_strength / particle_volume[:, None]).astype(float_dtype)
-
+        arrays = _host_batch_arrays(
+            float_dtype,
+            {
+                "position": position,
+                "velocity": velocity,
+                "vortex_strength": vortex_strength,
+                "core_radius": core_radius,
+                "particle_volume": particle_volume,
+                "kinematic_viscosity": kinematic_viscosity,
+            },
+            {"eddy_viscosity": eddy_viscosity, "velocity_gradient": velocity_gradient},
+        )
+        batch = _complete_batch(
+            float_dtype, arrays, eddy_viscosity, group_id, zone_id, velocity_gradient, None
+        )
+        N = len(batch.position)
         total_particles = self.n_particles_total + N
         self._grow_capacity(total_particles)
-
         self._fast_batch_add(
-            position,
-            velocity,
-            vortex_strength,
-            vorticity,
-            core_radius,
-            particle_volume,
-            kinematic_viscosity,
-            eddy_viscosity,
-            effective_viscosity,
-            group_id,
-            zone_id,
-            velocity_gradient,
-            strain_rate,
+            batch.position,
+            batch.velocity,
+            batch.vortex_strength,
+            batch.vorticity,
+            batch.core_radius,
+            batch.particle_volume,
+            batch.kinematic_viscosity,
+            batch.eddy_viscosity,
+            batch.effective_viscosity,
+            batch.group_id,
+            batch.zone_id,
+            batch.velocity_gradient,
+            batch.strain_rate,
         )
 
         self.n_particles_total = total_particles
@@ -1084,84 +1143,47 @@ class Particles:
         invalidates caches, and records the replaced particle set.
         """
         previous = int(self.n_particles_total)
-        _validate_finite_array(position, "position")
-        _validate_finite_array(velocity, "velocity")
-        _validate_finite_array(vortex_strength, "vortex_strength")
-        _validate_finite_array(core_radius, "core_radius")
-        _validate_finite_array(particle_volume, "particle_volume")
-        _validate_finite_array(kinematic_viscosity, "kinematic_viscosity")
-
-        if eddy_viscosity is not None:
-            _validate_finite_array(eddy_viscosity, "eddy_viscosity")
-        if velocity_gradient is not None:
-            _validate_finite_array(velocity_gradient, "velocity_gradient")
-        if strain_rate is not None:
-            _validate_finite_array(strain_rate, "strain_rate")
-
         float_dtype = self._np_float_dtype
-        position = np.ascontiguousarray(position, dtype=float_dtype)
-        velocity = np.ascontiguousarray(velocity, dtype=float_dtype)
-        vortex_strength = np.ascontiguousarray(vortex_strength, dtype=float_dtype)
-        core_radius = np.ascontiguousarray(core_radius, dtype=float_dtype)
-        particle_volume = np.ascontiguousarray(particle_volume, dtype=float_dtype)
-        kinematic_viscosity = np.ascontiguousarray(kinematic_viscosity, dtype=float_dtype)
-
-        N = position.shape[0]
+        arrays = _host_batch_arrays(
+            float_dtype,
+            {
+                "position": position,
+                "velocity": velocity,
+                "vortex_strength": vortex_strength,
+                "core_radius": core_radius,
+                "particle_volume": particle_volume,
+                "kinematic_viscosity": kinematic_viscosity,
+            },
+            {
+                "eddy_viscosity": eddy_viscosity,
+                "velocity_gradient": velocity_gradient,
+                "strain_rate": strain_rate,
+            },
+        )
+        N = arrays["position"].shape[0]
         if N == 0:
             self.n_particles_total = 0
             self.touch_state()
             self._log_particles_replaced(previous)
             return
-        if position.shape != (N, 3) or velocity.shape != (N, 3) or vortex_strength.shape != (N, 3):
-            raise ValueError("position, velocity, and vortex_strength must have shape (N, 3)")
-        if (
-            core_radius.shape != (N,)
-            or particle_volume.shape != (N,)
-            or kinematic_viscosity.shape != (N,)
-        ):
-            raise ValueError("Radius, particle_volume, and viscosity must have shape (N,).")
-
-        if eddy_viscosity is None:
-            eddy_viscosity = np.zeros(N, dtype=float_dtype)
-        else:
-            eddy_viscosity = np.ascontiguousarray(eddy_viscosity, dtype=float_dtype)
-            if eddy_viscosity.shape != (N,):
-                raise ValueError("Turbulent viscosity must have shape (N,).")
-        effective_viscosity = kinematic_viscosity + eddy_viscosity
-
-        group_id = _coerce_int_id_array(group_id, N)
-        zone_id = _coerce_int_id_array(zone_id, N)
-        if group_id.shape != (N,) or zone_id.shape != (N,):
-            raise ValueError("Group and zone IDs must have shape (N,).")
-
-        if velocity_gradient is None:
-            velocity_gradient = np.zeros((N, 3, 3), dtype=float_dtype)
-        else:
-            velocity_gradient = np.ascontiguousarray(velocity_gradient, dtype=float_dtype)
-        if strain_rate is None:
-            strain_rate = np.zeros((N, 3, 3), dtype=float_dtype)
-        else:
-            strain_rate = np.ascontiguousarray(strain_rate, dtype=float_dtype)
-        if velocity_gradient.shape != (N, 3, 3) or strain_rate.shape != (N, 3, 3):
-            raise ValueError("Velocity gradient and strain rate must have shape (N, 3, 3).")
-        vorticity = (vortex_strength / particle_volume[:, None]).astype(float_dtype)
-
+        batch = _complete_batch(
+            float_dtype, arrays, eddy_viscosity, group_id, zone_id, velocity_gradient, strain_rate
+        )
         self._grow_capacity(N)
-
         self._populate_from_numpy(
-            position,
-            velocity,
-            vortex_strength,
-            core_radius,
-            particle_volume,
-            kinematic_viscosity,
-            eddy_viscosity,
-            effective_viscosity,
-            group_id,
-            velocity_gradient,
-            strain_rate,
-            vorticity,
-            zone_id,
+            batch.position,
+            batch.velocity,
+            batch.vortex_strength,
+            batch.core_radius,
+            batch.particle_volume,
+            batch.kinematic_viscosity,
+            batch.eddy_viscosity,
+            batch.effective_viscosity,
+            batch.group_id,
+            batch.velocity_gradient,
+            batch.strain_rate,
+            batch.vorticity,
+            batch.zone_id,
         )
         self.touch_state()
         self._log_particles_replaced(previous)
