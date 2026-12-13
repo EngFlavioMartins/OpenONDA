@@ -48,9 +48,9 @@ def introduction():
 
 # Symbols that the manual fonts lack, as LaTeX math
 MATH_SYMBOLS = {
-    "ℓ": r"\ell ", "𝒫": r"\mathcal{P}", "ℱ": r"\mathcal{F}", "𝒜": r"\mathcal{A}",
-    "ℬ": r"\mathcal{B}", "𝒯": r"\mathcal{T}", "𝒞": r"\mathcal{C}", "𝒮": r"\mathcal{S}",
-    "𝟙": r"\mathbf{1}",
+    "\u2113": r"\ell ", "\U0001d4ab": r"\mathcal{P}", "\u2131": r"\mathcal{F}", "\U0001d49c": r"\mathcal{A}",
+    "\u212c": r"\mathcal{B}", "\U0001d4af": r"\mathcal{T}", "\U0001d49e": r"\mathcal{C}", "\U0001d4ae": r"\mathcal{S}",
+    "\U0001d7d9": r"\mathbf{1}",
 }
 
 
@@ -67,7 +67,7 @@ def typeset_symbols(text):
         return f"${body}$"
 
     text = re.sub(r"`([^`\n]+)`", code, text)
-    return text.replace("⁻¹", "$^{-1}$")
+    return text.replace("\u207b\u00b9", "$^{-1}$")
 
 
 def slug(text):
