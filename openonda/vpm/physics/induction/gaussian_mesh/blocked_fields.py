@@ -1,7 +1,7 @@
 """Bounded CUDA blocks of the unchanged finite Gaussian image operator."""
 
 from collections.abc import Sequence
-import math
+from dataclasses import asdict
 import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -14,23 +14,11 @@ from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
 from .coordinates import finite_images, slab_coordinates
-from .runtime import Diagnostics, positive_integer
+from .field_inputs import FieldLimits, check_field_settings, host_sources, host_targets
+from .runtime import Diagnostics
 
 if TYPE_CHECKING:
     from .fields import GaussianImageFields
-
-
-def _snapshot(values: np.ndarray, name: str, *, vector: bool = True) -> np.ndarray:
-    if hasattr(values, "__cuda_array_interface__") or np.iscomplexobj(values):
-        raise ValueError(f"{name} requires real host values")
-    array = np.array(values, dtype=np.float64, copy=True, order="C")
-    if (
-        array.ndim != (2 if vector else 1)
-        or (vector and array.shape[1:] != (3,))
-        or not np.isfinite(array).all()
-    ):
-        raise ValueError(f"{name} requires finite matching host values")
-    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
 
 
 class GaussianBlockedCUDAFields:
@@ -80,52 +68,36 @@ class GaussianBlockedCUDAFields:
         self._cached_values: np.ndarray | None = None
         self._cached_report: Diagnostics | None = None
         self.cp = SimpleNamespace(asnumpy=np.asarray)
+        check_field_settings(
+            dtype=dtype,
+            correction_dtype=correction_dtype,
+            order=order,
+            tau=tau,
+            spacing=spacing,
+            cutoff=cutoff,
+            source_only_primary=source_only_primary,
+            complete_image_tail=complete_image_tail,
+        )
         self.dtype = np.dtype(dtype)
         self.correction_dtype = np.dtype(correction_dtype)
-        if self.dtype not in (
-            np.dtype("float32"),
-            np.dtype("float64"),
-        ) or self.correction_dtype not in (np.dtype("float32"), np.dtype("float64")):
-            raise ValueError("float32/float64 field and correction precision required")
-        if isinstance(order, bool) or order not in (4, 6, 8, 10):
-            raise ValueError("even cardinal order4..10 required")
-        if not all(math.isfinite(v) and v > 0 for v in (tau, spacing, cutoff)):
-            raise ValueError("positive finite tau, spacing and cutoff required")
-        if type(source_only_primary) is not bool or type(complete_image_tail) is not bool:
-            raise ValueError(
-                "source-only primary and image tail completion must be explicit booleans"
-            )
         self.order, self.zmin, self.zmax = int(order), float(zmin), float(zmax)
         self.tau, self.spacing, self.cutoff = float(tau), float(spacing), float(cutoff)
         self.source_only_primary, self.profile = source_only_primary, bool(profile)
-        self.max_scratch_bytes = positive_integer(max_scratch_bytes, "max_scratch_bytes")
-        self.max_correction_bytes = positive_integer(max_correction_bytes, "max_correction_bytes")
-        self.max_plan_bytes = positive_integer(max_plan_bytes, "max_plan_bytes")
-        self.max_total_bytes = positive_integer(max_total_bytes, "max_total_bytes")
-        self.max_images = positive_integer(max_images, "max_images")
-        self.max_query_points = positive_integer(max_query_points, "max_query_points")
-        if self.max_scratch_bytes + self.max_correction_bytes > self.max_total_bytes:
-            raise MemoryError("combined array-pool limits exceed total cap")
-        if self.max_plan_bytes >= self.max_scratch_bytes:
-            raise ValueError("plan reserve must be smaller than smooth pool")
-        if self.max_query_points > 2**30:
-            raise ValueError("query count exceeds index range")
-        self.host_x = _snapshot(source_x, "source")
-        self.host_gamma = _snapshot(source_gamma, "strength")
-        self._host_sigma = _snapshot(source_sigma, "core", vector=False)
+        limits = FieldLimits.checked(
+            max_scratch_bytes=max_scratch_bytes,
+            max_correction_bytes=max_correction_bytes,
+            max_plan_bytes=max_plan_bytes,
+            max_total_bytes=max_total_bytes,
+            max_images=max_images,
+            max_query_points=max_query_points,
+        )
+        limits.assign_to(self)
+        self.host_x, self.host_gamma, self._host_sigma = host_sources(
+            source_x, source_gamma, source_sigma, tau=self.tau, zmin=zmin, zmax=zmax
+        )
         self.host_targets = self._query(initial_targets)
-        if (
-            not 1 <= len(self.host_x) <= np.iinfo(np.int32).max
-            or self.host_gamma.shape != self.host_x.shape
-            or self._host_sigma.shape != (len(self.host_x),)
-            or np.any(self._host_sigma <= 0)
-            or np.any(self._host_sigma > self.tau)
-        ):
-            raise ValueError("matching nonempty sources and 0<core<=tau required")
         if not len(self.host_targets):
             raise ValueError("nonempty initial target envelope required")
-        if np.any(self.host_x[:, 2] < zmin) or np.any(self.host_x[:, 2] > zmax):
-            raise ValueError("physical sources must lie within the slip slab")
         self._lattice_x, self.steps, self.cells = slab_coordinates(
             self.host_x, self.zmin, self.zmax, self.spacing
         )
@@ -144,15 +116,7 @@ class GaussianBlockedCUDAFields:
             "profile": self.profile,
             "kernel": kernel,
         }
-        for name in (
-            "max_scratch_bytes",
-            "max_correction_bytes",
-            "max_plan_bytes",
-            "max_total_bytes",
-            "max_images",
-            "max_query_points",
-        ):
-            self._options[name] = getattr(self, name)
+        self._options.update(asdict(limits))
         self.snapshot_bytes = sum(
             a.nbytes
             for a in (
@@ -173,10 +137,7 @@ class GaussianBlockedCUDAFields:
             raise RuntimeError("Blocked Gaussian CUDA solver belongs to another thread")
 
     def _query(self, values: np.ndarray) -> np.ndarray:
-        query = _snapshot(values, "target")
-        if len(query) > self.max_query_points:
-            raise ValueError("target count exceeds explicit capacity")
-        return query
+        return host_targets(values, self.max_query_points)
 
     def can_evaluate_targets(self, targets: np.ndarray) -> bool:
         """Whether the prepared field's stencil domain covers ``targets``."""

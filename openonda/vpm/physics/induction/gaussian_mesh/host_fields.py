@@ -24,9 +24,16 @@ from openonda.core.cleanup import on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
-from .coordinates import finite_images, image_tail_edges, slab_coordinates
+from .coordinates import slab_coordinates
 from .correction import _correction_factors, _possibly_near, _residual_factors, residual_family
-from .runtime import Diagnostics, positive_integer
+from .field_inputs import (
+    FieldLimits,
+    check_field_settings,
+    host_sources,
+    host_targets,
+    image_descriptors,
+)
+from .runtime import Diagnostics
 
 _COMPONENTS = ((0, -1), (1, -1), (2, -1), (0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
 
@@ -36,19 +43,6 @@ def _routes(column: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int
     derivative = -1 if column < 3 else (column - 3) % 3
     a, b = ((1, 2), (2, 0), (0, 1))[row]
     return ((a, derivative, b, 1), (b, derivative, a, -1))
-
-
-def _snapshot(value: np.ndarray, name: str, *, vector: bool = True) -> np.ndarray:
-    if hasattr(value, "__cuda_array_interface__") or np.iscomplexobj(value):
-        raise ValueError(f"{name} requires real host values")
-    array = np.array(value, dtype=np.float64, copy=True, order="C")
-    if (
-        array.ndim != (2 if vector else 1)
-        or (vector and array.shape[1:] != (3,))
-        or not np.isfinite(array).all()
-    ):
-        raise ValueError(f"{name} must contain finite matching host values")
-    return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
 
 
 def _stencil(points: np.ndarray, order: int, dtype: np.dtype) -> tuple[np.ndarray, np.ndarray]:
@@ -444,54 +438,37 @@ class GaussianHostImageFields:
         # Source cores are the kernel's Gaussian partner widths.
         self.kernel, self._residual = kernel, residual_family(kernel)
         self.cp = SimpleNamespace(asnumpy=np.asarray)
+        check_field_settings(
+            dtype=dtype,
+            correction_dtype=correction_dtype,
+            order=order,
+            tau=tau,
+            spacing=spacing,
+            cutoff=cutoff,
+            source_only_primary=source_only_primary,
+            complete_image_tail=complete_image_tail,
+        )
         self.dtype = np.dtype(dtype)
         self.correction_dtype = np.dtype(correction_dtype)
-        if self.dtype not in (
-            np.dtype("float32"),
-            np.dtype("float64"),
-        ) or self.correction_dtype not in (np.dtype("float32"), np.dtype("float64")):
-            raise ValueError("float32/float64 field and correction precision required")
-        if isinstance(order, bool) or order not in (4, 6, 8, 10):
-            raise ValueError("even cardinal order4..10 required")
         self.order = int(order)
-        if not all(math.isfinite(v) and v > 0 for v in (tau, spacing, cutoff)):
-            raise ValueError("positive finite tau, spacing and cutoff required")
         self.zmin, self.zmax, self.tau = float(zmin), float(zmax), float(tau)
         self.spacing, self.cutoff = float(spacing), float(cutoff)
-        self.max_scratch_bytes = positive_integer(max_scratch_bytes, "max_scratch_bytes")
-        self.max_correction_bytes = positive_integer(max_correction_bytes, "max_correction_bytes")
-        self.max_plan_bytes = positive_integer(max_plan_bytes, "max_plan_bytes")
-        self.max_total_bytes = positive_integer(max_total_bytes, "max_total_bytes")
-        self.max_images = positive_integer(max_images, "max_images")
-        self.max_query_points = positive_integer(max_query_points, "max_query_points")
-        if self.max_scratch_bytes + self.max_correction_bytes > self.max_total_bytes:
-            raise MemoryError("combined scratch limits exceed total cap")
-        if self.max_plan_bytes >= self.max_scratch_bytes:
-            raise ValueError("plan reserve must be smaller than smooth-field cap")
-        if type(source_only_primary) is not bool or type(complete_image_tail) is not bool:
-            raise ValueError(
-                "source-only primary and image tail completion must be explicit booleans"
-            )
+        FieldLimits.checked(
+            max_scratch_bytes=max_scratch_bytes,
+            max_correction_bytes=max_correction_bytes,
+            max_plan_bytes=max_plan_bytes,
+            max_total_bytes=max_total_bytes,
+            max_images=max_images,
+            max_query_points=max_query_points,
+        ).assign_to(self)
         self.source_only_primary, self.profile = source_only_primary, bool(profile)
         self.complete_image_tail = complete_image_tail
-        self.host_x, self.host_gamma = (
-            _snapshot(source_x, "source"),
-            _snapshot(source_gamma, "strength"),
+        self.host_x, self.host_gamma, self._host_sigma = host_sources(
+            source_x, source_gamma, source_sigma, tau=self.tau, zmin=zmin, zmax=zmax
         )
-        self._host_sigma = _snapshot(source_sigma, "core", vector=False)
-        self.host_targets = _snapshot(initial_targets, "target")
-        if (
-            not len(self.host_x)
-            or self.host_gamma.shape != self.host_x.shape
-            or self._host_sigma.shape != (len(self.host_x),)
-            or np.any(self._host_sigma <= 0)
-            or np.any(self._host_sigma > self.tau)
-        ):
-            raise ValueError("matching nonempty sources and 0<core<=tau required")
-        if not 1 <= len(self.host_targets) <= self.max_query_points:
-            raise ValueError("nonempty bounded initial targets required")
-        if np.any(self.host_x[:, 2] < zmin) or np.any(self.host_x[:, 2] > zmax):
-            raise ValueError("physical sources must lie within the slip slab")
+        self.host_targets = self._query(initial_targets)
+        if not len(self.host_targets):
+            raise ValueError("nonempty initial target envelope required")
         self._lattice_x, self.steps, self.cells = slab_coordinates(self.host_x, zmin, zmax, spacing)
         _, minimum = _field_bytes((order,) * 3, 1, 1, order, self.dtype.itemsize)
         self._minimum_field_bytes = minimum
@@ -519,10 +496,7 @@ class GaussianHostImageFields:
             raise RuntimeError("Gaussian host solver belongs to another thread")
 
     def _query(self, targets: np.ndarray) -> np.ndarray:
-        query = _snapshot(targets, "target")
-        if len(query) > self.max_query_points:
-            raise ValueError("target count exceeds explicit capacity")
-        return query
+        return host_targets(targets, self.max_query_points)
 
     def can_evaluate_targets(self, targets: np.ndarray) -> bool:
         """Whether the prepared field's stencil domain covers ``targets``."""
@@ -537,19 +511,7 @@ class GaussianHostImageFields:
         """Validate and store the image descriptors the field will sum."""
         self._check_context()
         self._prepared_images = self._prepared_world_images = self._integer_images = None
-        saved, world, integer = finite_images(
-            images,
-            self.zmin,
-            self.zmax,
-            self.cells,
-            self.max_images,
-            include_primary=self.source_only_primary,
-        )
-        self._tail_edges = (
-            image_tail_edges(integer, self.cells, include_primary=self.source_only_primary)
-            if self.complete_image_tail
-            else {}
-        )
+        saved, world, integer, self._tail_edges = image_descriptors(images, self)
         self._prepared_images, self._prepared_world_images, self._integer_images = (
             saved,
             world,

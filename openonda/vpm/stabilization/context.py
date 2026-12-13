@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from openonda.core.log_style import StepLog
 
     from ..config.stabilization import StabilizationConfig
+    from ..core.solver import VPMSolver
 
 
 class ParticleMutationPort(Protocol):
@@ -38,50 +39,11 @@ class ParticleMutationPort(Protocol):
         ...
 
 
-class _ParticleSolver(Protocol):
-    """Concrete solver operations used by :class:`SolverParticleMutations`."""
-
-    np_dtype: np.dtype
-    _particles_removed_this_step: int
-    _vortex_strength_removed_this_step: np.ndarray
-
-    def replace_vortex_particles(
-        self,
-        position: np.ndarray,
-        velocity: np.ndarray,
-        vortex_strength: np.ndarray,
-        core_radius: np.ndarray,
-        particle_volume: np.ndarray,
-        kinematic_viscosity: np.ndarray | None = None,
-        eddy_viscosity: np.ndarray | None = None,
-        group_id: np.ndarray | None = None,
-        zone_id: np.ndarray | None = None,
-        velocity_gradient: np.ndarray | None = None,
-        strain_rate: np.ndarray | None = None,
-        report_removal: bool = True,
-    ) -> None:
-        """Replace the solver's active particle prefix with validated arrays."""
-
-        ...
-
-    def set_particle_properties(self, **properties: object) -> None:
-        """Update selected aligned particle fields in place."""
-
-        ...
-
-    def remove_particles_by_bounds(
-        self, bounds: Sequence[float], invert_selection: bool = False
-    ) -> int:
-        """Remove particles inside or outside a six-value axis-aligned box."""
-
-        ...
-
-
 @dataclass(frozen=True)
 class SolverParticleMutations:
     """Adapter exposing the solver's approved particle-mutation operations."""
 
-    solver: _ParticleSolver
+    solver: VPMSolver
     state: StabilizationStepState
 
     def replace(self, **properties: object) -> None:

@@ -16,8 +16,15 @@ from openonda.core.cleanup import FailureCollector, note_cleanup_failure, on_fai
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
-from .coordinates import finite_images, image_tail_edges, slab_coordinates
+from .coordinates import finite_images, slab_coordinates
 from .correction import GaussianCoreCorrectionGPU
+from .field_inputs import (
+    FieldLimits,
+    check_field_settings,
+    host_sources,
+    host_targets,
+    image_descriptors,
+)
 from .planning import (
     correction_query_reserve,
     device_field_execution_plan,
@@ -25,7 +32,7 @@ from .planning import (
     query_batch_size,
     required_channels,
 )
-from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics, FFTPlanPair, positive_integer
+from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics, FFTPlanPair
 from .stencil import cardinal_stencil_gpu
 
 
@@ -453,59 +460,40 @@ class GaussianImageFields:
         self.closed = False
         self._cleanup_failure: BaseException | None = None
         self.profile = bool(profile)
-        if type(source_only_primary) is not bool or type(complete_image_tail) is not bool:
-            raise ValueError(
-                "source_only_primary and complete_image_tail must be explicit booleans"
-            )
+        check_field_settings(
+            dtype=dtype,
+            correction_dtype=correction_dtype,
+            order=order,
+            tau=tau,
+            spacing=spacing,
+            cutoff=cutoff,
+            source_only_primary=source_only_primary,
+            complete_image_tail=complete_image_tail,
+        )
         self.source_only_primary = source_only_primary
         self.complete_image_tail = complete_image_tail
-        self.max_images = positive_integer(max_images, "max_images")
-        self.max_query_points = positive_integer(max_query_points, "max_query_points")
-        if self.max_query_points > 2**30:
-            raise ValueError("query count exceeds index range")
-        self.max_scratch_bytes = positive_integer(max_scratch_bytes, "max_scratch_bytes")
-        self.max_correction_bytes = positive_integer(max_correction_bytes, "max_correction_bytes")
-        self.max_plan_bytes = positive_integer(max_plan_bytes, "max_plan_bytes")
-        self.max_total_bytes = positive_integer(max_total_bytes, "max_total_bytes")
-        if self.max_scratch_bytes + self.max_correction_bytes > self.max_total_bytes:
-            raise MemoryError("combined array-pool limits exceed total cap")
-        if self.max_plan_bytes >= self.max_scratch_bytes:
-            raise ValueError("plan reserve must be smaller than smooth pool")
-        if dtype not in ("float32", "float64") or correction_dtype not in ("float32", "float64"):
-            raise ValueError("float32/float64 field and correction precision required")
-        if order not in (4, 6, 8, 10) or isinstance(order, bool):
-            raise ValueError("even cardinal order4..10 required")
+        FieldLimits.checked(
+            max_scratch_bytes=max_scratch_bytes,
+            max_correction_bytes=max_correction_bytes,
+            max_plan_bytes=max_plan_bytes,
+            max_total_bytes=max_total_bytes,
+            max_images=max_images,
+            max_query_points=max_query_points,
+        ).assign_to(self)
         self.dtype = np.dtype(dtype)
         self.real_type = np.float32 if dtype == "float32" else np.float64
         self.complex_type = np.complex64 if dtype == "float32" else np.complex128
-        if not all(math.isfinite(v) and v > 0 for v in (tau, spacing, cutoff)):
-            raise ValueError("finite positive tau/spacing/cutoff required")
         self.zmin, self.zmax, self.tau = float(zmin), float(zmax), float(tau)
         self.spacing, self.cutoff, self.order = float(spacing), float(cutoff), int(order)
-        self.host_x = self._host_array(source_x, "source")
-        self.host_gamma = self._host_array(source_gamma, "strength")
-        self.host_targets = self._host_array(initial_targets, "target")
-        if hasattr(source_sigma, "__cuda_array_interface__") or np.iscomplexobj(source_sigma):
-            raise ValueError("real host source cores required")
-        self._host_sigma = self._immutable_snapshot(
-            np.array(source_sigma, dtype=np.float64, copy=True, order="C")
+        self.host_x, self.host_gamma, self._host_sigma = host_sources(
+            source_x, source_gamma, source_sigma, tau=self.tau, zmin=zmin, zmax=zmax
         )
         count = len(self.host_x)
-        if (
-            not 1 <= count <= np.iinfo(np.int32).max
-            or self.host_gamma.shape != self.host_x.shape
-            or self._host_sigma.shape != (count,)
-            or not np.isfinite(self._host_sigma).all()
-            or np.any(self._host_sigma <= 0)
-            or np.any(self._host_sigma > self.tau)
-        ):
-            raise ValueError("matching finite sources and 0<source core<=tau required")
-        if not 1 <= len(self.host_targets) <= self.max_query_points:
-            raise ValueError("nonempty bounded initial target envelope required")
+        self.host_targets = host_targets(initial_targets, self.max_query_points)
+        if not len(self.host_targets):
+            raise ValueError("nonempty initial target envelope required")
         x, self.steps, self.cells = slab_coordinates(self.host_x, zmin, zmax, spacing)
         q, _, _ = slab_coordinates(self.host_targets, zmin, zmax, spacing)
-        if np.any(self.host_x[:, 2] < zmin) or np.any(self.host_x[:, 2] > zmax):
-            raise ValueError("physical sources must lie within the slip slab")
         reflected = x.copy()
         reflected[:, 2] *= -1
         points = np.concatenate((x, reflected, q))
@@ -695,22 +683,6 @@ class GaussianImageFields:
                     max_new_bytes=self.max_scratch_bytes,
                 )
                 self._source_stencils[odd] = first, weights
-
-    @staticmethod
-    def _immutable_snapshot(array: np.ndarray) -> np.ndarray:
-        # A write-disabled owning ndarray is not immutable: setflags(write=True)
-        # can enable mutation and desynchronise cached smooth families from the
-        # core-correction source copy. A bytes solver cannot be made writable.
-        return np.frombuffer(array.tobytes(order="C"), dtype=array.dtype).reshape(array.shape)
-
-    @staticmethod
-    def _host_array(value: np.ndarray | Sequence[Sequence[float]], name: str) -> np.ndarray:
-        if hasattr(value, "__cuda_array_interface__") or np.iscomplexobj(value):
-            raise ValueError(f"{name} requires real host coordinates/values")
-        array = np.array(value, dtype=np.float64, copy=True, order="C")
-        if array.ndim != 2 or array.shape[1:] != (3,) or not np.isfinite(array).all():
-            raise ValueError(f"{name} must be finite (N,3)")
-        return GaussianImageFields._immutable_snapshot(array)
 
     def _validate_image_indices(self, integer: Sequence[tuple[int, bool]]) -> None:
         # The CUDA kernel casts the DIFFERENCE lz-shift, not shift alone.
@@ -1056,19 +1028,7 @@ class GaussianImageFields:
         self._check_context()
         cp = self.cp
         self._prepared_images = self._prepared_world_images = None
-        descriptors, world, integer = finite_images(
-            images,
-            self.zmin,
-            self.zmax,
-            self.cells,
-            self.max_images,
-            include_primary=self.source_only_primary,
-        )
-        self._tail_edges = (
-            image_tail_edges(integer, self.cells, include_primary=self.source_only_primary)
-            if self.complete_image_tail
-            else {}
-        )
+        descriptors, world, integer, self._tail_edges = image_descriptors(images, self)
         self._validate_image_indices(
             (*integer, *((edge, odd) for odd, pair in self._tail_edges.items() for edge in pair))
         )
