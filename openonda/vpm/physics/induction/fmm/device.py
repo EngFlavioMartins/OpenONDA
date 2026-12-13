@@ -101,6 +101,10 @@ _ACTIVE_CELL_FRACTION = 0.25
 # Particle-capacity growth of the workspace; doubling a million-particle workspace
 # would not fit a 6 GB device.
 _CAPACITY_GROWTH = 1.25
+# Below this many particles the workspace doubles instead. Every growth compiles
+# all FMM kernels again, and a run growing from 1e4 to 3e6 particles by 1.25
+# alone would recompile about 26 times; doubling first halves that.
+_CAPACITY_DOUBLING_LIMIT = 1_000_000
 _MAX_PAIR_CAPACITY = (1 << 30) - 1  # A queued pair can produce two i32 entries.
 _MAX_LIST_GROWTH_RETRIES = 8
 _ONE_OVER_FOUR_PI = 0.07957747154594767
@@ -1422,7 +1426,11 @@ class FMMInduction:
             raise RuntimeError("cannot grow FMM workspace inside fixed-source target scope")
         capacity = min(
             self.max_n_particles,
-            max(source_count, math.ceil(_CAPACITY_GROWTH * current.max_n_particles)),
+            max(
+                source_count,
+                math.ceil(_CAPACITY_GROWTH * current.max_n_particles),
+                min(2 * current.max_n_particles, _CAPACITY_DOUBLING_LIMIT),
+            ),
         )
         pairs = _ListCapacities(
             *(max(_PAIR_CAPACITY_FACTOR * capacity, item) for item in current.list_capacities)
