@@ -235,7 +235,7 @@ class ForceSampler(Sampler):
             rotational_power, translational_power = motion_power(context, total_force, moment)
             power = rotational_power + translational_power
             if context.mesh_motion is not None and context.mesh_motion.deformation is not None:
-                # A deforming wall: the face loads times the wall velocity, deformation included
+                # On a deforming wall, multiply the face loads by the wall velocity with deformation
                 power = fdata["wall_power"]
             rows.append(
                 [

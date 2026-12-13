@@ -1440,28 +1440,7 @@ class VPMSolver:
         prop_value: np.ndarray,
         n_particles_total: int,
     ) -> np.ndarray:
-        """Validate one standard active-particle field before device upload.
-
-        Parameters
-        ----------
-        prop_name : str
-            Standard field name, used to select the expected trailing shape.
-        prop_value : array-like
-            Candidate values. It is converted to a NumPy array when needed.
-        n_particles_total : int
-            Active count defining the leading dimension.
-
-        Returns
-        -------
-        numpy.ndarray
-            The validated array. It is not copied here; the device setter owns
-            the subsequent conversion/copy.
-
-        Raises
-        ------
-        ValueError
-            If shape is incompatible or any value is NaN/Inf.
-        """
+        """Validate one standard active-particle field before device upload."""
         if not isinstance(prop_value, np.ndarray):
             prop_value = np.asarray(prop_value)
 

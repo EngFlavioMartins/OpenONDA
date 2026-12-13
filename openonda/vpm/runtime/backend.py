@@ -67,7 +67,7 @@ def _query_vulkan_budget() -> tuple[int, int] | None:
         )
         if proc.returncode != 0:
             return None
-        # Match: size = <bytes> ... budget = <bytes> (first occurrence)
+        # Match the first 'size = <bytes> ... budget = <bytes>'.
         m = re.search(
             r"memoryHeaps\[\d+\]:\s*\n"
             r"\s*size\s*=\s*(\d+).*?\n"

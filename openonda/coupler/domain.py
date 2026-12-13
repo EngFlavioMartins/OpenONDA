@@ -330,7 +330,7 @@ class CoupledDomain:
         )
 
     def deformed_walls_at(self, time_end: float):
-        """The walls of the last transfer deformed on to ``time_end``, and their largest travel in m.
+        """Return the last walls deformed on to ``time_end`` and their largest travel in m.
 
         The particles of an interval see the walls where the FVM walls will be
         at its end, as the moving meshes take their end pose.
@@ -504,7 +504,7 @@ def _separated(first: np.ndarray, second: np.ndarray) -> bool:
     """
     edges = []
     for corners in (first, second):
-        # Corners from meshgrid(ij): neighbours along the three box axes.
+        # meshgrid(ij) orders the corners so that neighbours differ along one box axis.
         edges.append([corners[4] - corners[0], corners[2] - corners[0], corners[1] - corners[0]])
     axes = [*edges[0], *edges[1]]
     axes.extend(np.cross(a, b) for a in edges[0] for b in edges[1])
@@ -586,7 +586,7 @@ def _overlap_message(first: CoupledDomain, second: CoupledDomain, when: float) -
 
 
 def lattice_phase(anchors: list[np.ndarray]) -> np.ndarray:
-    """The particle-lattice anchor shared by all domains: the smallest natural anchor.
+    """Return the particle-lattice anchor shared by all domains: the smallest natural anchor.
 
     The smallest in the order (x, y, z) does not depend on the order in which
     the domains are listed.

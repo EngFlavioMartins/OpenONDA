@@ -225,7 +225,7 @@ def _add_transient_source(
 ) -> None:
     """Add the old-time part of the time derivative of one component to ``b`` in place."""
     if time_step_size is not None and deforming:
-        # A deforming mesh: d(V u)/dt with the volume of each time level.
+        # A deforming mesh takes d(V u)/dt with the volume of each time level.
         old_component = (
             velocity_old[:n_cells, i_comp]
             if velocity_old is not None
@@ -390,7 +390,7 @@ def assemble_momentum_equation(
             velocity_gradient[:, :, i_comp] if velocity_gradient.ndim == 3 else velocity_gradient
         )  # (n_cells, 3) or full
 
-        # 1. Diffusion term: div (nugrad velocity)
+        # 1. Diffusion term div(nu grad velocity).
         diff_flux = diffusion.assemble_diffusion_term(
             velocity_component,
             velocity_gradient_component,
@@ -607,7 +607,7 @@ def solve_momentum_predictor(
     momentum_diagonal = np.empty((n_cells, 3) if component_diagonal else n_cells, dtype=np.float64)
     solve_diagnostics = {}
 
-    # Relax each distinct matrix once: components may share one matrix.
+    # Relax each distinct matrix once because components may share one matrix.
     relaxed_diagonals: dict[int, np.ndarray] = {}
     for i_comp, comp_name in enumerate(["x", "y", "z"]):
         A_relaxed = mom_eqs[comp_name]["A"]
@@ -627,7 +627,7 @@ def solve_momentum_predictor(
         source_relax = (1.0 - under_relaxation) * diag_new * velocity[:n_cells, i_comp]
         b_relaxed = b + source_relax
 
-        # Determine initial guess x0 for iterative solver: prefer velocity_old
+        # The iterative solver starts from velocity_old when it is available.
         # (previous time step) if available
         x0_vec = None
         if velocity_old is not None:

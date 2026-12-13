@@ -257,31 +257,15 @@ def _compute_face_viscous_forces(
 ) -> np.ndarray:
     """Compute viscous traction forces on boundary faces.
 
-    Corrects the reconstructed owner-cell gradient so that its face-normal
-    derivative matches the boundary diffusion operator,
+    Corrects the reconstructed owner-cell gradient so that its face-normal derivative matches the
+    boundary diffusion operator,
 
     ``snGrad(velocity) = (velocity_boundary - velocity_owner) / wall_distance``.
 
-    The resulting face stress uses the incompressible convention
-    ``dynamic_viscosity * dev(twoSymm(grad(velocity)))``. Returning the stress traction here keeps
-    force diagnostics consistent with the actual fixed-value wall flux rather
-    than sampling an uncorrected cell-centred gradient half a cell away.
-
-    Args:
-        velocity: Velocity field including boundary-face values.
-        velocity_gradient: Velocity gradient field ``(n_cells, 3, 3)``.
-        owners_idx: Indices into *velocity_gradient* for the owner cells of the
-            boundary faces ``(nf,)``.
-        boundary_idx: Indices into *velocity* for the boundary-face values.
-        n_vec: Unit face normal vectors ``(nf, 3)``.
-        mag_Sf: Face area magnitudes ``(nf,)``.
-        wall_distance: Owner-cell-centre to face distance normal to the face.
-        dynamic_viscosity: Dynamic viscosity - scalar ``float`` or per-element array
-            ``(n_cells,)``.
-        nf: Number of boundary faces (``int``).
-
-    Returns:
-        ndarray: Viscous force per face ``(nf, 3)``.
+    The resulting face stress uses the incompressible convention ``dynamic_viscosity *
+    dev(twoSymm(grad(velocity)))``. Returning the stress traction here keeps force diagnostics
+    consistent with the actual fixed-value wall flux rather than sampling an uncorrected
+    cell-centred gradient half a cell away.
     """
     grad_face = np.asarray(velocity_gradient[owners_idx], dtype=np.float64).copy()
     distance = np.asarray(wall_distance, dtype=np.float64)
@@ -319,20 +303,8 @@ def _compute_force_coefficients(
 ) -> dict[str, float]:
     """Compute force coefficients and the z-axis pitching-moment coefficient.
 
-    Coefficients are normalised by the dynamic pressure
-    ``q = 0.5 * density * reference_velocity**2``.
-
-    Args:
-        total_force: Total force vector ``(3,)``.
-        reference_velocity: Reference velocity magnitude.
-        reference_area: Reference area.  If zero all coefficients are set to
-            ``0.0``.
-        density: Fluid density.
-        moment: Integrated moment vector about the requested centre.
-        reference_length: Reference length for pitching moment (optional).
-
-    Returns:
-        dict: Dictionary with standard force and moment coefficient keys.
+    Coefficients are normalised by the dynamic pressure ``q = 0.5 * density *
+    reference_velocity**2``.
     """
     q = 0.5 * density * reference_velocity**2
     force_coefficients = (
@@ -423,7 +395,7 @@ def compute_y_plus(
         idx = np.arange(start, start + nf)
         own = owners[idx]
 
-        # 1. Wall distance: cell centre to face centre
+        # 1. The wall distance runs from the cell centre to the face centre.
         d = geo_data["wall_distance"][idx]
         if not np.all(np.isfinite(d)) or np.any(d <= 0.0):
             raise ValueError(f"wall distance must be finite and positive on patch {name!r}")
@@ -440,11 +412,11 @@ def compute_y_plus(
             raise ValueError(f"face areas must be finite and positive on patch {name!r}")
         n_vec = sf / mag_sf[:, np.newaxis]
 
-        # Normal velocity: normal_velocity = (cell_velocity * normal) * normal
+        # Project the cell velocity on the face normal.
         normal_velocity_magnitude = np.sum(cell_velocity * n_vec, axis=1)
         normal_velocity = normal_velocity_magnitude[:, np.newaxis] * n_vec
 
-        # Tangential velocity: tangential_velocity = cell_velocity - normal_velocity
+        # The tangential velocity is the remainder.
         tangential_velocity = cell_velocity - normal_velocity
         tangential_velocity_magnitude = np.linalg.norm(tangential_velocity, axis=1)
 

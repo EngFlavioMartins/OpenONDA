@@ -375,7 +375,7 @@ class TriangleGrid:
     """
 
     def __init__(self, triangles: np.ndarray, normals: np.ndarray) -> None:
-        # Private copies that cannot be written: the cell lists below describe them.
+        # The copies are private and read-only because the cell lists below describe them.
         self.triangles = np.array(triangles, dtype=np.float64).reshape(-1, 3, 3)
         self.normals = np.array(normals, dtype=np.float64).reshape(-1, 3)
         self.triangles.flags.writeable = False

@@ -108,7 +108,7 @@ def restart_configuration(coupler) -> dict:
 
 
 def _without_coupling_tolerances(configuration: dict) -> dict:
-    """The coupling settings without the iteration tolerances, which a continued run may change.
+    """Return the coupling settings without the iteration tolerances a continued run may change.
 
     The tolerances only decide when the coupling iterations stop; the backup still
     records them.
@@ -126,7 +126,7 @@ def _without_coupling_tolerances(configuration: dict) -> dict:
 
 
 def _boundary_state(domain) -> dict:
-    """The boundary data of one domain and its two boundary-data corrections, for ``np.savez``."""
+    """Return the boundary data of a domain and its two corrections, for ``np.savez``."""
     boundary_data = {
         "velocity": (domain._velocity_boundary_condition_old, (0, 3)),
         "normal_velocity": (domain._normal_velocity_boundary_condition_old, (0,)),

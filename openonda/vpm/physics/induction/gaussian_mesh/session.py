@@ -445,7 +445,7 @@ class GaussianSlabFieldSession:
                 )
                 velocity_error = float(upper_bound(tail.velocity_upper + correction.velocity_upper))
                 gradient_error = float(upper_bound(tail.gradient_upper + correction.gradient_upper))
-                # One ulp down: the product of two floats is rounded.
+                # Step one ulp down because the product of two floats is rounded.
                 velocity_limit = math.nextafter(self.tolerance * self.velocity_scale, 0.0)
                 gradient_limit = math.nextafter(self.tolerance * self.gradient_scale, 0.0)
                 if velocity_error <= velocity_limit and gradient_error <= gradient_limit:

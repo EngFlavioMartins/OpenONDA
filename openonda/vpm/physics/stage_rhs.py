@@ -75,10 +75,10 @@ class VLMStageContribution:
     ) -> Iterator[None]:
         """Retain only accepted RK contributions, excluding diagnostic probes.
 
-        Exchange weights are indexed by the explicit RK stage identity supplied
- in :class:`StageState`.  A repeated field query at the same stage can
-        still evaluate the VLM field, but it cannot publish a second exchange
-        contribution. Published exchange requires an explicit stage index.
+               Exchange weights are indexed by the explicit RK stage identity supplied
+        in :class:`StageState`.  A repeated field query at the same stage can
+               still evaluate the VLM field, but it cannot publish a second exchange
+               contribution. Published exchange requires an explicit stage index.
         """
         scale = time_step_size if strength_enabled else 0.0
         self._stage_weights = tuple(scale * weight for weight in tableau.b)

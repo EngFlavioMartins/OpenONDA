@@ -337,7 +337,7 @@ def _rebuild_from_cells(
     marked = np.zeros(n_source_cells, dtype=bool)
     marked[np.fromiter(marked_cells, dtype=np.int64, count=len(marked_cells))] = True
 
-    # Unmarked cells: their faces, reversed (first vertex kept) where they are the neighbour
+    # Unmarked cells keep their faces, reversed (first vertex kept) where they are the neighbour
     kept = ~marked[entry_cells]
     kept_faces, kept_owner = entry_faces[kept], entry_owner[kept]
     lengths = offsets[kept_faces + 1] - offsets[kept_faces]
@@ -349,7 +349,7 @@ def _rebuild_from_cells(
     kept_cell_ids = np.cumsum(~marked) - 1
     kept_face_cells = kept_cell_ids[entry_cells[kept]]
 
-    # Marked cells: one pyramid per face, apex at the mean of the cell's vertices
+    # Marked cells get one pyramid per face, apex at the mean of the cell's vertices
     n_kept_cells = int(np.count_nonzero(~marked))
     point_values = [points]
     pyramid_nodes: list[np.ndarray] = []

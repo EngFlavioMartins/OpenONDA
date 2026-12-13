@@ -132,7 +132,7 @@ class FVMConfiguration:
 
 
 def _turbulence_digest(turbulence) -> dict:
-    """The turbulence settings of the digest: ``wale_coefficient`` only for WALE, so
+    """Return the turbulence settings of the digest: ``wale_coefficient`` only for WALE, so
     that the backups of the other models written before WALE existed still match."""
     values = asdict(turbulence)
     if values.get("model") != "wale":

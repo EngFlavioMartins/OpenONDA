@@ -155,7 +155,7 @@ def make_random_walk_kernel() -> Callable:
         for i in range(N):
             effective_viscosity = viscosities_eff[i]
             displacement_factor = ti.sqrt(2.0 * effective_viscosity * time_step_size)
-            # Box-Muller transform: two uniform samples -> two standard normals
+            # The Box-Muller transform turns two uniform samples into two standard normals.
             u1 = uniform_01(random_seed, accepted_step, i, 0)
             u2 = uniform_01(random_seed, accepted_step, i, 1)
             u3 = uniform_01(random_seed, accepted_step, i, 2)

@@ -823,7 +823,7 @@ class SurfaceIndex:
         return result
 
     def packed_grid(self) -> tuple[np.ndarray, ...]:
-        """The bucket grid for compiled queries, built on first use.
+        """Return the bucket grid for compiled queries, built on first use.
 
         Returns the grid shape in buckets, the sorted linear bucket keys, the
         offsets of each bucket's triangle ids, those ids, and the oversized

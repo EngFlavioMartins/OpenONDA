@@ -142,7 +142,7 @@ def _make_target_vorticity_kernel(zeta_: Callable) -> Callable:
                 r_mag = ti.sqrt(r_ij.dot(r_ij))
                 sigma = core_radius[j]
                 r_sigma = r_mag / sigma
-                # A target may coincide with a source: zeta(0) is finite.
+                # A target may coincide with a source because zeta(0) is finite.
                 vort += zeta_(r_sigma) / (sigma * sigma * sigma) * strength_j
             target_vorticity[i] = vort
 

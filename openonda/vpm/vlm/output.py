@@ -323,7 +323,7 @@ class VLMLoadingDistribution:
         lift_axis = lift_direction(reference_direction)
         drag_direction = reference_direction.copy()
 
-        # dCp denominator: panel chord from panel_corner_position (TE_mid - LE_mid)
+        # The dCp denominator is the panel chord TE_mid - LE_mid from panel_corner_position.
         trailing_edge_midpoint = 0.5 * (
             panel_corner_position[:, 3] + panel_corner_position[:, 2]
         )  # S+R / 2
@@ -367,7 +367,7 @@ class VLMLoadingDistribution:
                     if span_direction_magnitude > 1e-12
                     else np.array([0.0, 1.0, 0.0])
                 )
-                # Deterministic orientation: largest-magnitude component positive,
+                # Orient deterministically with the largest-magnitude component positive,
                 # so 'orig' and 'mirror' halves share one axis and stations sort
                 # consistently run-to-run.
                 dominant_span_axis = int(np.argmax(np.abs(span_direction)))
@@ -395,7 +395,7 @@ class VLMLoadingDistribution:
                         - kinematic_velocity[station_panel_indices]
                     )  # (n_chordwise_panels, 3)
 
-                    # spanwise station coordinate: bound midpoints projected on s_hat
+                    # The spanwise station coordinate is the bound midpoint projected on s_hat.
                     span_coordinate = float(np.mean(station_bound_vortex_midpoint @ span_direction))
                     absolute_span_coordinate = abs(span_coordinate)
 
@@ -411,7 +411,7 @@ class VLMLoadingDistribution:
                     min_span_edge = float(station_corner_coordinates.min())
                     max_span_edge = float(station_corner_coordinates.max())
 
-                    # station width: bound-leg length (V3-V2) projected on s_hat
+                    # The station width is the bound-leg length (V3-V2) projected on s_hat.
                     bound_vortex_leg = (
                         vortex_point_position[station_panel_indices, 2]
                         - vortex_point_position[station_panel_indices, 1]
@@ -475,7 +475,7 @@ class VLMLoadingDistribution:
                     )
 
                     # chordwise
-                    # x/c at panel midpoints: cumulative chord from LE
+                    # x/c at panel midpoints is the cumulative chord from the LE.
                     station_leading_edge_midpoint = leading_edge_midpoint[
                         station_panel_indices
                     ]  # (n_chordwise_panels, 3)
@@ -485,7 +485,7 @@ class VLMLoadingDistribution:
                     panel_chord_centre = 0.5 * (
                         station_leading_edge_midpoint + station_trailing_edge_midpoint
                     )
-                    # chord_fraction: fractional distance along chord
+                    # chord_fraction is the fractional distance along the chord.
                     if local_chord > 1e-10:
                         chord_fraction = (
                             np.linalg.norm(

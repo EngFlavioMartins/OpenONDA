@@ -139,39 +139,39 @@ class DirectInduction:
     ) -> None:
         """Evaluate velocity, stretching, and optional gradient for one stage.
 
-        Parameters
-        ----------
-        position : ti.Field
-            Stage source positions, logical shape ``(count, 3)``, in m.
-        vortex_strength : ti.Field
-            Stage particle-strength vectors ``Gamma = omega V``, shape ``(count, 3)``,
- in m^3/s.
-        core_radius : ti.Field
-            Stage core radii, shape ``(count,)``, in m.
-        count : int
-            Active prefix length. The direct walk costs O(count^2).
-        velocity_out : ti.Field
-            Caller-owned output field, shape ``(count, 3)``, in m/s.
-        vortex_strength_rate_out : ti.Field
-            Caller-owned output field, shape ``(count, 3)``, in m^3/s^2.
-        velocity_gradient_out : ti.Field or None, default=None
-            Optional caller-owned output tensor, shape ``(count, 3, 3)``, in
-            1/s. Supplying it triggers a separate direct gradient pass.
-        strength_rate_enabled : bool, default=True
-            If false, the rate field is explicitly zeroed while velocity and a
-            requested gradient are still evaluated.
+               Parameters
+               ----------
+               position : ti.Field
+                   Stage source positions, logical shape ``(count, 3)``, in m.
+               vortex_strength : ti.Field
+                   Stage particle-strength vectors ``Gamma = omega V``, shape ``(count, 3)``,
+        in m^3/s.
+               core_radius : ti.Field
+                   Stage core radii, shape ``(count,)``, in m.
+               count : int
+                   Active prefix length. The direct walk costs O(count^2).
+               velocity_out : ti.Field
+                   Caller-owned output field, shape ``(count, 3)``, in m/s.
+               vortex_strength_rate_out : ti.Field
+                   Caller-owned output field, shape ``(count, 3)``, in m^3/s^2.
+               velocity_gradient_out : ti.Field or None, default=None
+                   Optional caller-owned output tensor, shape ``(count, 3, 3)``, in
+                   1/s. Supplying it triggers a separate direct gradient pass.
+               strength_rate_enabled : bool, default=True
+                   If false, the rate field is explicitly zeroed while velocity and a
+                   requested gradient are still evaluated.
 
-        Raises
-        ------
-        RuntimeError
-            If :meth:`bind` has not been called.
-        ValueError
-            If ``count`` is outside the bound capacity.
+               Raises
+               ------
+               RuntimeError
+                   If :meth:`bind` has not been called.
+               ValueError
+                   If ``count`` is outside the bound capacity.
 
-        Notes
-        -----
-        Only the supplied output fields and the backend's temporary strain
-        workspace are mutated. The source stage fields are read-only here.
+               Notes
+               -----
+               Only the supplied output fields and the backend's temporary strain
+               workspace are mutated. The source stage fields are read-only here.
         """
         if self.physics is None:
             raise RuntimeError("DirectInduction must be bound to a PhysicsEngine before evaluation")

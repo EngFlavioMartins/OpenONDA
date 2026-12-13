@@ -348,7 +348,7 @@ class VLMSolver:
             name, (aircraft, _) = next(iter(self.surfaces.items()))
             self.aircraft = aircraft
         else:
-            # Multi-surface: merge into combined aircraft
+            # Merge several surfaces into one aircraft.
             combined = Aircraft(uid="combined")
             for name, (aircraft, _) in self.surfaces.items():
                 for wing_uid, wing in aircraft.wings.items():
@@ -390,16 +390,11 @@ class VLMSolver:
         return rotation_axis * maximum_tip_speed, maximum_tip_speed
 
     def _get_active_kinematic_velocity(self) -> np.ndarray:
-        """
-        Get a representative kinematic velocity from active surfaces.
+        """Get a representative kinematic velocity from active surfaces.
 
-        For translating surfaces, returns the translational velocity.
-        For rotating surfaces, returns a velocity vector whose magnitude
-        equals the maximum tip speed (omega x R_max) across all rotors,
-        directed along the rotation axis (for reference scaling only).
-
-        Returns:
-            Velocity vector [vx, vy, vz] or zeros if no active kinematics
+        For translating surfaces, returns the translational velocity. For rotating surfaces, returns
+        a velocity vector whose magnitude equals the maximum tip speed (omega x R_max) across all
+        rotors, directed along the rotation axis (for reference scaling only).
         """
         current_time = self._current_time if self._current_time is not None else 0.0
         representative_velocity = np.zeros(3)

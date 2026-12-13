@@ -225,20 +225,7 @@ class FVMSolver(CouplerInterfaceMixin):
         return gradient
 
     def _courant_field(self, time_step_size: float) -> np.ndarray:
-        """Return the cached cell-local Courant field for one ``dt``.
-
-        Parameters
-        ----------
-        time_step_size : float
-            Candidate physical time step in seconds used with the current
-            face fluxes and cell volumes.
-
-        Returns
-        -------
-        numpy.ndarray, shape (n_cells,)
-            Dimensionless local Courant numbers. The result is cached by
-            ``dt`` and is recomputed after derived-field invalidation.
-        """
+        """Return the cached cell-local Courant field for one ``dt``."""
         key = ("courant", float(time_step_size))
         courant = self._derived_fields.get(key)
         if courant is None:
@@ -256,14 +243,7 @@ class FVMSolver(CouplerInterfaceMixin):
         return courant
 
     def _vorticity_field(self) -> np.ndarray:
-        """Return the cached cell-centred curl of the current velocity.
-
-        Returns
-        -------
-        numpy.ndarray, shape (n_cells, 3)
-            Vorticity in 1/s using the configured gradient convention. The
-            result is a derived cache entry and does not mutate the velocity.
-        """
+        """Return the cached cell-centred curl of the current velocity."""
         vorticity = self._derived_fields.get("vorticity")
         if vorticity is None:
             vorticity = diagnostics.compute_vorticity(
@@ -1454,7 +1434,7 @@ class FVMSolver(CouplerInterfaceMixin):
                 f"by one time step of {self._accepted_time_step_size!r} s"
             )
         with self.profiler.section("field history"):
-            # Roll the BDF history: older <- old (u^n-1), old <- u^n+1.
+            # Roll the BDF history so that older holds u^n-1 and old holds u^n+1.
             self.velocity_older[:] = self.velocity_old[:]
             self.velocity_old[:] = self.velocity[:]
             self.volumetric_face_flux_older[:] = self.volumetric_face_flux_old[:]

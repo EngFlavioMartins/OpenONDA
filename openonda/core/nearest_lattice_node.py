@@ -62,7 +62,7 @@ def _lower_envelope(cost, count, vertex, boundary, argument):  # pragma: no cove
         while True:
             p = vertex[last]
             if q - p == 1:
-                # Neighbouring nodes, the usual case inside a cloud: no division.
+                # Neighbouring nodes, the usual case inside a cloud, need no division.
                 crossing = 0.5 * (cost[q] - cost[p] + q + p)
             else:
                 crossing = ((cost[q] + q * q) - (cost[p] + p * p)) / (2.0 * (q - p))

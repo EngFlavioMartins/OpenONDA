@@ -295,7 +295,7 @@ def assemble_diffusion_term_boundary_fixed_value(
     flux_cf = boundary_diffusivity * geo_diff_b
     flux_ff = np.zeros_like(flux_cf)  # No neighbour contribution (BC is fixed)
 
-    # Explicit correction: contribution from known boundary value
+    # The explicit correction carries the known boundary value.
     # This goes to RHS: b[owner] -= flux_vf
     # So flux_vf = -diffusivity * geo_diff * scalar_field_b
     flux_vf = -boundary_diffusivity * geo_diff_b * scalar_field_b
@@ -641,7 +641,7 @@ def assemble_diffusion_term(
             )
 
         elif strategy is BoundaryStrategy.ZERO_GRADIENT:
-            # Zero gradient: no flux contribution
+            # A zero-gradient face adds no flux.
             continue
 
         else:

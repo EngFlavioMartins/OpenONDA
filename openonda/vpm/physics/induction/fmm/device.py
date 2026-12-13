@@ -171,19 +171,7 @@ class _ExpansionCapacityError(RuntimeError):
 
 
 def _double_factorial(value: int) -> int:
-    """Return ``value!!`` for the derivative-table coefficient builder.
-
-    Parameters
-    ----------
-    value : int
-        Non-negative integer whose same-parity factors are multiplied.
-
-    Returns
-    -------
-    int
-        Product ``value * (value - 2) * ...`` down to one or two. The helper
-        is evaluated during host-side FMM metadata construction only.
-    """
+    """Return ``value!!`` for the derivative-table coefficient builder."""
     result = 1
     for factor in range(value, 0, -2):
         result *= factor

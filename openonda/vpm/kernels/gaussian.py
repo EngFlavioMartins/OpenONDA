@@ -249,7 +249,7 @@ DEFINITION = KernelDefinition(
     zeta=zeta_host,
     device_factory=create_gaussian_kernels,
     second_moment=SECOND_MOMENT,
-    # The slab image mesh is itself Gaussian: no residual.
+    # The slab image mesh is itself Gaussian, so there is no residual.
     slab_split=SlabImageSplit(),
     treecode_kernel_id=0,
 )

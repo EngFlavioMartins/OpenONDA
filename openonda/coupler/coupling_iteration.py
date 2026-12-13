@@ -289,7 +289,7 @@ def advance_coupling_iterations(coupler, next_velocities):
 
 
 def _unconverged_message(coupler, row, tolerances) -> str:
-    """The stop message of unconverged coupling iterations, for the domain furthest from its tolerance."""
+    """Return the stop message of unconverged iterations for the domain furthest from tolerance."""
     domains = coupler.domains
     records = [row] if len(domains) == 1 else [row["domains"][domain.name] for domain in domains]
     index = max(range(len(domains)), key=lambda item: records[item]["scaled_residual"])

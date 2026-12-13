@@ -889,7 +889,7 @@ def m4_scatter_gpu_kernel(
         iy0 = int(ti.floor(fy))
         iz0 = int(ti.floor(fz))
 
-        # M4' 4^3 stencil: offsets -1, 0, 1, 2 relative to base index
+        # The M4' 4^3 stencil spans offsets -1, 0, 1, 2 from the base index.
         for di in ti.static(range(-1, 3)):
             rx = ti.abs(fx - ti.cast(ix0 + di, ti.f32))
             wx = m4_prime_ti(rx)

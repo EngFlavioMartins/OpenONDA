@@ -98,20 +98,7 @@ def inside_box(position: np.ndarray, bounds: Sequence[float]) -> np.ndarray:
 
 
 def _validate_finite_array(arr: np.ndarray, name: str) -> None:
-    """Check that an array contains only finite (non-NaN, non-Inf) values.
-
-    Parameters
-    ----------
-    arr : np.ndarray
-        Array to validate.
-    name : str
-        Human-readable name of the array, used in error messages.
-
-    Raises
-    ------
-    ValueError
-        If any element is NaN or Inf, with a count of each.
-    """
+    """Check that an array contains only finite (non-NaN, non-Inf) values."""
     if not np.all(np.isfinite(arr)):
         nan_count = np.sum(np.isnan(arr))
         inf_count = np.sum(np.isinf(arr))
@@ -123,27 +110,7 @@ def _validate_finite_array(arr: np.ndarray, name: str) -> None:
 
 
 def _coerce_int_id_array(arr: np.ndarray | None, N: int) -> np.ndarray:
-    """Coerce an integer ID array to a contiguous ``np.int32`` array.
-
-    Parameters
-    ----------
-    arr : np.ndarray | int | None
-        Input array, a scalar int, or ``None``.
-    N : int
-        Desired length when ``arr`` is ``None`` or a scalar.
-
-    Returns
-    -------
-    np.ndarray
-        C-contiguous ``np.int32`` array of length ``N``.
-
-    Examples
-    --------
-    >>> _coerce_int_id_array(None, 5)
-    array([0, 0, 0, 0, 0], dtype=int32)
-    >>> _coerce_int_id_array(3, 5)
-    array([3, 3, 3, 3, 3], dtype=int32)
-    """
+    """Coerce an integer ID array to a contiguous ``np.int32`` array."""
     if arr is None:
         return np.zeros(N, dtype=np.int32)
     if isinstance(arr, int):
@@ -1047,7 +1014,7 @@ class Particles:
         # Initialize strain_rate tensor - will be computed from velocity_gradient later
         strain_rate = np.zeros((N, 3, 3), dtype=float_dtype)
 
-        # Initialize vorticity field: vorticity = vortex strength / particle_volume
+        # Vorticity is vortex strength divided by particle volume.
         vorticity = (vortex_strength / particle_volume[:, None]).astype(float_dtype)
 
         total_particles = self.n_particles_total + N

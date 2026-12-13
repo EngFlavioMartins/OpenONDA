@@ -283,7 +283,7 @@ def _face_frame(
 
 @njit(cache=True, fastmath=False)
 def _grown(array: np.ndarray) -> np.ndarray:
-    """A copy of ``array`` with more rows."""
+    """Return a copy of ``array`` with more rows."""
     result = np.empty((2 * len(array) + 16,) + array.shape[1:], dtype=array.dtype)
     result[: len(array)] = array
     return result
@@ -1251,7 +1251,7 @@ def _level_leaf(
     z: int,
     limit: int,
 ) -> int:
-    """The leaf of ``level`` with origin ``(x, y, z)``, else -1."""
+    """Return the leaf of ``level`` with origin ``(x, y, z)``, else -1."""
     code = x + limit * (y + limit * z)
     start, stop = level_starts[level], level_starts[level + 1]
     position = start + np.searchsorted(level_codes[start:stop], code)
@@ -2426,7 +2426,7 @@ def _elements_in_chain(selected: Sequence[bool]) -> bool:
 
 
 def _dominant_patch(neighbour_patches: Sequence[int], current_patch: int) -> tuple[int, int]:
-    """The patch across most edges of a face and its edge count; a tie keeps ``current_patch``."""
+    """Return the patch across most edges of a face and its count; a tie keeps ``current_patch``."""
     counts: dict[int, int] = {}
     for patch_id in neighbour_patches:
         counts[patch_id] = counts.get(patch_id, 0) + 1
@@ -2530,7 +2530,7 @@ def _region_topology_adjustment(
 def _region_feature_segments(
     triangle_groups: Sequence[np.ndarray], patch_group: Sequence[int | None]
 ) -> dict[tuple[int, int], np.ndarray]:
-    """The STL edges between two regions of one surface, shape ``(n, 2, 3)`` per patch pair."""
+    """Return the STL edges between two regions of a surface, ``(n, 2, 3)`` per patch pair."""
     regions = [patch_id for patch_id, group in enumerate(patch_group) if group is not None]
     if not regions:
         return {}
@@ -2562,7 +2562,7 @@ def _region_feature_segments(
 
 
 def _nearest_points_on_segments(points: np.ndarray, segments: np.ndarray) -> np.ndarray:
-    """The nearest point of each of ``points`` on a set of segments, shape ``(n, 2, 3)``."""
+    """Return the nearest point of each of ``points`` on a set of segments, shape ``(n, 2, 3)``."""
     start = segments[:, 0]
     direction = segments[:, 1] - segments[:, 0]
     length_squared = np.maximum(np.einsum("ij,ij->i", direction, direction), 1.0e-300)

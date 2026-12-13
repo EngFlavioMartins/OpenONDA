@@ -766,7 +766,7 @@ class SlipSlabInduction:
             target_count,
             source_only=True,
         )
-        # Coherent SOURCE-ONLY primary+images: no base target
+        # Evaluate the primary and its images as sources only, without a base target.
         # call, which would double count primary and spoil wall cancellation.
         _publish_mesh_results(
             self._bound_physics,

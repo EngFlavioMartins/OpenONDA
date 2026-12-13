@@ -881,7 +881,7 @@ class DeformingMeshMotion(RigidMeshMotion):
             return
         time_step_size = self.time - self.accepted_time
         if time_step_size <= 0.0:
-            # At the accepted placement: the instantaneous normal mesh velocity.
+            # Take the instantaneous normal mesh velocity at the accepted placement.
             self.swept_volume[:] = 0.0
             face_velocity = self._face_mesh_velocity()
             self.mesh_face_flux[:] = np.einsum(

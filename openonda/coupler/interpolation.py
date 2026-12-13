@@ -263,21 +263,7 @@ class FVMVelocityInterpolator:
         return digest.digest()
 
     def _stencil(self, evaluation_position: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return nearest-cell indices and normalized inverse-square weights.
-
-        Parameters
-        ----------
-        evaluation_position : ndarray, shape (N, 3)
-            Cartesian query points in metres.
-
-        Returns
-        -------
-        tuple of ndarray
-            ``(indices, weights)`` with shapes ``(N, K)`` and ``(N, K)``;
-            ``K`` includes the widest tied cell shell in this target array.
-            Shorter stencils have zero-weight padding. Each weight row sums
-            to one. These internal cache entries must not be modified.
-        """
+        """Return nearest-cell indices and normalized inverse-square weights."""
         key = self._key(evaluation_position)
         cached = self._cache.get(key)
         if cached is not None:

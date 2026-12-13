@@ -158,11 +158,11 @@ _PHASE_SECTION_LABELS: dict[str, str] = {
 class StabilizationManager:
     """Run each stabilization mechanism in its step phase and record what it changed.
 
-    The solver owns one instance and the step loop calls :meth:`run_phase` at
-    each run phase declared in :data:`PHASES`; no stabilization state or
-    bookkeeping lives on the solver itself.  The schedule - which worker runs
- in which phase - is owned here, so adding a stabilization mechanism means
-    registering its worker in ``PHASES`` rather than growing the step loop.
+       The solver owns one instance and the step loop calls :meth:`run_phase` at
+       each run phase declared in :data:`PHASES`; no stabilization state or
+       bookkeeping lives on the solver itself.  The schedule - which worker runs
+    in which phase - is owned here, so adding a stabilization mechanism means
+       registering its worker in ``PHASES`` rather than growing the step loop.
     """
 
     def __init__(self, context: StabilizationContext) -> None:

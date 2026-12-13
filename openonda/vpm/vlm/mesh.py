@@ -409,18 +409,9 @@ def _compute_bilinear_coefficients(
 
 
 def _bilinear_interp(alpha: np.ndarray, s: float, c: float) -> np.ndarray:
-    """
-    Bilinear interpolation within unit square.
+    """Interpolate bilinearly within the unit square.
 
     Position(s, c) = alpha[0] + alpha[1]*s + alpha[2]*c + alpha[3]*s*c
-
-    Args:
-        alpha: Interpolation coefficients (3 x 4) for [x, y, z]
-        s: Spanwise coordinate [0, 1]
-        c: Chordwise coordinate [0, 1]
-
-    Returns:
-        3D position
     """
     pos = np.zeros(3)
     for dim in range(3):
@@ -431,19 +422,10 @@ def _bilinear_interp(alpha: np.ndarray, s: float, c: float) -> np.ndarray:
 def _mirror_vertices(
     a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray, symmetry_plane: int
 ) -> tuple[np.ndarray, ...]:
-    """
-    Mirror vertex_position across symmetry plane.
+    """Mirror vertex_position across symmetry plane.
 
-    Vertex order is kept; ``_generate_segment_to_numpy`` negates the normal
-    of mirrored panels. Original and mirrored panels so share the root->tip
-    spanwise order that wake shedding relies on.
-
-    Args:
-        a, b, c, d: Original vertex_position
-        symmetry_plane: 1 (XY/Z-mirror), 2 (XZ/Y-mirror), 3 (YZ/X-mirror)
-
-    Returns:
-        Mirrored vertex_position in SAME ORDER (a_m, b_m, c_m, d_m)
+    Vertex order is kept; ``_generate_segment_to_numpy`` negates the normal of mirrored panels.
+    Original and mirrored panels so share the root->tip spanwise order that wake shedding relies on.
     """
     a_m = a.copy()
     b_m = b.copy()
@@ -636,17 +618,7 @@ def update_trailing_directions_local(lattice: "VLMLattice", transport_velocity: 
 
 
 def _geometric_spacing_single_end(n: int, ratio: float, refine_start: bool) -> np.ndarray:
-    """
-    Compute geometric spacing refined at one end.
-
-    Args:
-        n: Number of panels
-        ratio: Concentration ratio (d_max / d_min)
-        refine_start: If True, refine at start (s=0); if False, refine at end (s=1)
-
-    Returns:
-        Array of n+1 edge locations
-    """
+    """Compute geometric spacing refined at one end."""
     if refine_start:
         r = ratio ** (1.0 / (n - 1))
         d = np.zeros(n)
@@ -668,16 +640,7 @@ def _geometric_spacing_single_end(n: int, ratio: float, refine_start: bool) -> n
 
 
 def _geometric_spacing_both_ends(n: int, ratio: float) -> np.ndarray:
-    """
-    Compute geometric spacing refined at both ends.
-
-    Args:
-        n: Number of panels
-        ratio: Concentration ratio (d_max / d_min)
-
-    Returns:
-        Array of n+1 edge locations
-    """
+    """Compute geometric spacing refined at both ends."""
     n1 = n // 2
     n2 = n - n1
 
@@ -719,21 +682,7 @@ def _geometric_spacing_both_ends(n: int, ratio: float) -> np.ndarray:
 def _compute_spanwise_edges(
     n: int, spacing_type: str = "uniform", ratio: float = 1.0, region: str = "both"
 ) -> np.ndarray:
-    """
-    Compute the spanwise panel edge locations of one wing segment in [0, 1].
-
-    Args:
-        n: Number of panels of the segment
-        spacing_type: 'uniform' or 'geometric'
-        ratio: Concentration ratio (d_max / d_min) for geometric spacing
-        region: Where to apply refinement for geometric spacing:
-                'start': Refine at s=0 (smallest panels at start)
-                'end': Refine at s=1 (smallest panels at end)
-                'both': Refine at both ends (smallest at 0 and 1, largest at center)
-
-    Returns:
-        Array of n+1 edge locations starting at 0 and ending at 1
-    """
+    """Compute the spanwise panel edge locations of one wing segment in [0, 1]."""
     if spacing_type != "geometric" or n < 2 or ratio < 1.0 + 1e-9:
         return np.linspace(0, 1, n + 1)
     if region == "both":

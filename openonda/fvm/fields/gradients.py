@@ -618,7 +618,7 @@ def compute_lsq_gradient(
     if parallel is not None and parallel.is_partitioned:
         parallel.exchange_halo(grad[:n_cells])
 
-    # Boundary ghost cells: copy owner gradient (same convention as Gauss)
+    # Boundary ghost cells copy the owner gradient, as the Gauss scheme does.
     owners_b = mesh_data["owners"][n_interior:n_faces]
     i_boundary = np.arange(n_cells, n_cells + n_boundary)
     boundary_neighbour_cell = mesh_data["boundary_neighbour_cell"][n_interior:n_faces]

@@ -320,7 +320,7 @@ def box_mesh_3d(
         (OUTER_PATCH_NAMES[5], oriented_block(q_z1, ez), o_z1),
     ]
 
-    # Optional body: carve the hole and expose its faces as a wall patch.
+    # Carve the optional body hole and expose its faces as a wall patch.
     wall_quads, wall_owners, keep, interior_quads, interior_owners, interior_neighbours, outer = (
         _cut_box_hole(
             nx,

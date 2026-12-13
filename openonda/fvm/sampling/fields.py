@@ -165,18 +165,8 @@ class _PointProbe(Sampler):
     def sample(self, context: FVMSolver) -> dict[str, np.ndarray] | None:
         """Interpolate velocity, vorticity and pressure at the probe points.
 
-        In a partitioned run this is collective (owned cells are gathered to
-        root); non-root ranks return ``None``.
-
-        Parameters
-        ----------
-        context : FVMSolver
-            Solver at the accepted state.
-
-        Returns
-        -------
-        dict[str, numpy.ndarray] or None
-            Standard columns on root, or ``None`` on non-root MPI ranks.
+        In a partitioned run this is collective (owned cells are gathered to root); non-root ranks
+        return ``None``.
         """
         basis = _global_owned_view(context)
         if basis is None:

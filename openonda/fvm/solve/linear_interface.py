@@ -603,20 +603,8 @@ def _solve_pressure(
 ) -> tuple[np.ndarray, dict[str, object]]:
     """Solve the pressure Poisson equation.
 
-    Runs algebraic-multigrid-preconditioned CG via ``pyamg``, reusing the
-    hierarchy kept on ``workspace``; a failure raises.
-
-    Args:
-        A:           Sparse matrix.
-        b:           Right-hand side vector.
-        tol:         CG tolerance.
-        maxiter:     CG iteration cap.
-        x0:          Initial guess (optional).
-        log_sink:    Step log for debug notes.
-        workspace:   Owner of the AMG hierarchy, or ``None`` to build one for this solve.
-
-    Returns:
-        Solution vector and solve metadata.
+    Runs algebraic-multigrid-preconditioned CG via ``pyamg``, reusing the hierarchy kept on
+    ``workspace``; a failure raises.
     """
     setup_start = Stopwatch()
     x_early = _trivial_solution(A, b, x0, tol)

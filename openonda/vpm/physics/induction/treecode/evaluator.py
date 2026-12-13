@@ -153,33 +153,7 @@ class TreecodeInduction:
         traversal_block_dim: int = _TREECODE_TRAVERSAL_BLOCK_DIM,
         stretching_scheme: str = "transposed",
     ) -> Self:
-        """Construct a tuned evaluator for controlled qualification studies.
-
-        Parameters
-        ----------
-        theta : float, default=0.4
-            Barnes--Hut opening angle. Smaller values improve accuracy and
-            increase traversal work; it must lie in ``(0, 2)``.
-        multipole_order : {1, 2, 3}, default=3
-            Truncated multipole order used by the tree workspace.
-        sort_particle_targets : bool, default=False
-            Whether particle targets are reordered for traversal locality.
-        traversal_block_dim : int, default=128
-            Device traversal block size; zero leaves the runtime default.
-        stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
-            Strength-rate contraction formulation.
-
-        Returns
-        -------
-        TreecodeInduction
-            Unbound evaluator. This helper is private API intended for
-            accuracy/performance tests, not case configuration.
-
-        Raises
-        ------
-        ValueError
-            If a tree parameter is outside its supported range.
-        """
+        """Construct a tuned evaluator for controlled qualification studies."""
         if not 0.0 < float(theta) < 2.0:
             raise ValueError("treecode theta must be in (0, 2)")
         if int(multipole_order) not in (1, 2, 3):

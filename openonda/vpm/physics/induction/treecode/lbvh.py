@@ -651,7 +651,7 @@ class TaichiTreecode:
             self._node_last[j] = j
             self.node_particle_start[j] = j
             self.node_particle_count[j] = 1
-        # -- internal nodes: one independent thread per node --
+        # Each internal node gets one independent thread.
         for i in range(N - 1):
             # Direction of the range (toward the neighbour with longer prefix).
             dl = self._delta(i, i - 1, N)
@@ -674,7 +674,7 @@ class TaichiTreecode:
             j = i + range_length * d
             first = ti.min(i, j)
             last = ti.max(i, j)
-            # Find split: last index of the left subrange.
+            # Find the split, the last index of the left subrange.
             node_delta = self._delta(first, last, N)
             split = first
             stride = last - first
@@ -686,7 +686,7 @@ class TaichiTreecode:
                     split = newsplit
                 if stride <= 1:
                     cont = 0
-            # Children: leaf if the sub-range is a single element, else internal.
+            # A child is a leaf when its sub-range holds one element, else internal.
             left = split if split == first else (N + split)
             right = (split + 1) if (split + 1) == last else (N + split + 1)
             idx = N + i
@@ -767,7 +767,7 @@ class TaichiTreecode:
     def _build_lbvh(self, N: int) -> None:
         """Internal LBVH build sequence (all steps after data upload)."""
         if N <= 1:
-            # Trivial: single particle, root = that particle
+            # A single particle is its own root.
             self.n_nodes[None] = N
             self._root[None] = 0
             self._max_depth[None] = 0
@@ -1756,7 +1756,7 @@ class TaichiTreecode:
                     )
                     != 0
                 ):
-                    # Far field: one node, both fields share sigma / r_sigma / q.
+                    # In the far field both fields of one node share sigma, r_sigma and q.
                     sigma = 0.5 * (target_rad + self.node_avg_radius[node])
                     vel += self._far_velocity_node(node, r_vec, r_mag, sigma)
                     gradu += self._far_gradient_node(node, r_vec, r_mag, sigma)

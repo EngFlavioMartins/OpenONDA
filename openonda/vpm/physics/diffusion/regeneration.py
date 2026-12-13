@@ -492,7 +492,7 @@ def build_particle_arrays(
 ) -> dict:
     """Assemble the new-particle dict from the diffused grid (3-D)."""
     M = len(ix)
-    # 3-D cell particle_volume: particle_spacing^3
+    # The particle volume of a 3-D cell is particle_spacing^3.
     vol = float(particle_spacing) ** 3
     r = float(core_radius)
     new_pos = np.stack(
@@ -503,7 +503,7 @@ def build_particle_arrays(
         ],
         axis=1,
     ).astype(np.float32)
-    # Carry the pre-regen turbulent viscosity forward: reconstructs nu_eff = nu + nu_t.
+    # Carry the turbulent viscosity forward so that nu_eff = nu + nu_t is rebuilt.
     if eddy_viscosity_grid is not None:
         eddy_viscosity = eddy_viscosity_grid[ix, iy, iz].astype(np.float32)
     else:

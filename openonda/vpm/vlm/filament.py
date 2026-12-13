@@ -168,7 +168,7 @@ def compute_aerodynamic_influence_coefficient_matrix(
             # 3. Right internal leg (Bound to TE)
             vel += bound_vortex_velocity(collocation_point[i], v3, v_te_R, 1.0, epsilon)
         else:
-            # FULL semi-infinite horseshoe: used for standalone VLM
+            # A standalone VLM uses the full semi-infinite horseshoe.
             vel = horseshoe_velocity(collocation_point[i], v1, v2, v3, v4, 1.0, epsilon)
 
         # Normal component (downwash factor)

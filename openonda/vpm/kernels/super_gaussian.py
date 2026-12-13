@@ -93,7 +93,7 @@ def create_super_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]
 
 
 def q_host(rho: np.ndarray | float) -> np.ndarray:
-    """The corrected Gaussian q at the rescaled core coordinate rho/sqrt(2)."""
+    """Return the corrected Gaussian q at the rescaled core coordinate rho/sqrt(2)."""
     return corrected_q_host(np.asarray(rho, dtype=np.float64) / WIDTH_RATIO)
 
 

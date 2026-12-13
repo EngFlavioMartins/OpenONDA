@@ -273,32 +273,32 @@ def dvh_diffusion(
 ) -> dict[str, np.ndarray] | None:
     """DVH diffusion + particle regeneration (Durante et al. 2024).
 
-    Spreads each particle's vortex strength to nearby grid nodes via the
-    Gaussian heat-kernel Green's function, then replaces all particles with
-    surviving grid nodes. No finite-difference solve is used.
+       Spreads each particle's vortex strength to nearby grid nodes via the
+       Gaussian heat-kernel Green's function, then replaces all particles with
+       surviving grid nodes. No finite-difference solve is used.
 
-    The operator is narrower than a general variable-coefficient diffusion
-    operator: the effective viscosity must be spatially uniform, the
-    accepted interval must be resolved by the configured lattice, and the
-    incoming core radius must be finite, positive, and uniform. Smaller
-    accepted intervals are accumulated by the solver before this remap is
-    called. The incoming core radius is preserved on regenerated particles
-    so remapping is not mistaken for physical diffusion.
+       The operator is narrower than a general variable-coefficient diffusion
+       operator: the effective viscosity must be spatially uniform, the
+       accepted interval must be resolved by the configured lattice, and the
+       incoming core radius must be finite, positive, and uniform. Smaller
+       accepted intervals are accumulated by the solver before this remap is
+       called. The incoming core radius is preserved on regenerated particles
+       so remapping is not mistaken for physical diffusion.
 
-    Algorithm
-    ---------
-    1. DVH scatter: each particle's vortex strength is spread to grid nodes
-       within R_d = rd_ratio * particle_spacing using the exact heat-kernel Gaussian.
-       Shepard normalization ensures exact per-particle Gamma conservation.
-    2. Weak-strength removal: discard nodes whose |Gamma| is below the threshold.
-    3. Spawn new particles at surviving grid nodes.
+       Algorithm
+       ---------
+       1. DVH scatter: each particle's vortex strength is spread to grid nodes
+          within R_d = rd_ratio * particle_spacing using the exact heat-kernel Gaussian.
+          Shepard normalization ensures exact per-particle Gamma conservation.
+       2. Weak-strength removal: discard nodes whose |Gamma| is below the threshold.
+       3. Spawn new particles at surviving grid nodes.
 
-    No finite-difference solve is involved - diffusion is encoded directly
- in the Gaussian scatter weights. The finite-lattice scatter, support
-    truncation, and optional weak-strength removal are a remap approximation, not an
-    exact continuum heat solve. The remap requires a
-    uniform effective viscosity and an accepted interval resolved by the
-    configured lattice; callers must accumulate smaller intervals first.
+       No finite-difference solve is involved - diffusion is encoded directly
+    in the Gaussian scatter weights. The finite-lattice scatter, support
+       truncation, and optional weak-strength removal are a remap approximation, not an
+       exact continuum heat solve. The remap requires a
+       uniform effective viscosity and an accepted interval resolved by the
+       configured lattice; callers must accumulate smaller intervals first.
     """
     N = particles.n_particles_total
     if N == 0 or time_step_size == 0.0:

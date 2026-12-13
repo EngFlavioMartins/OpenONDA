@@ -38,11 +38,8 @@ EQUILIBRIUM_CE = 1.048
 def _filter_width(mesh_data: dict, geo_data: dict) -> np.ndarray:
     """Return the ``cubeRootVol`` filter width ``V^(1/3)`` of every cell.
 
-    A subgrid model is a three-dimensional closure; a one-cell-thick mesh
-    with ``empty`` patches has no resolved spanwise scale and is rejected.
-
-    Raises:
-        ValueError: If the mesh has an ``empty`` patch.
+    A subgrid model is a three-dimensional closure; a one-cell-thick mesh with ``empty`` patches has
+    no resolved spanwise scale and is rejected.
     """
     empty = [
         boundary.get("name")

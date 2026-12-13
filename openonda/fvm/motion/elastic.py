@@ -219,7 +219,7 @@ class ElasticMount(RigidMotion):
         return self.direction_matrix().T @ self._free(time)[1]
 
     def get_angular_velocity(self, time: float) -> np.ndarray:
-        """The mount does not rotate."""
+        """Return zero angular velocity in rad/s; the mount does not rotate."""
         return np.zeros(3)
 
     def increment(self, time: float, time_step_size: float) -> tuple[np.ndarray, np.ndarray]:
@@ -268,7 +268,7 @@ class MountedBody(RigidMotion):
         return self._directions.T @ self.response(time)[1]
 
     def get_angular_velocity(self, time: float) -> np.ndarray:
-        """The body does not rotate."""
+        """Return zero angular velocity in rad/s; the body does not rotate."""
         return np.zeros(3)
 
     def increment(self, time: float, time_step_size: float) -> tuple[np.ndarray, np.ndarray]:

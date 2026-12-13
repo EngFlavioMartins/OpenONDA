@@ -305,7 +305,7 @@ def domain_diagnostics(domain, transfer_result=None) -> dict:
 
 
 def _particle_set_record(result) -> dict[str, object]:
-    """The whole particle set after the transfers of all domains, from the last transfer."""
+    """Return the whole particle set after the transfers of all domains, from the last transfer."""
     record = {
         "particle_count": 0,
         "vortex_strength_l1": 0.0,

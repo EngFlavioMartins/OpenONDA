@@ -371,7 +371,7 @@ class DiffusionLattice:
         self.fixed_grid_min = origin.astype(np.float32)
 
     def require_fixed_slab_extent(self, scheme: str) -> None:
-        """A slip-slab diffusion step needs the pre-allocated lattice that fixes its z phase."""
+        """Require the pre-allocated lattice that fixes the z phase of slip-slab diffusion."""
         if self.fixed_grid_min is None or self.max_grid_dims is None:
             raise RuntimeError(f"slip-slab {scheme} requires a configured fixed grid extent")
 

@@ -824,18 +824,7 @@ class ParticleFieldEvaluation:
         total_kinetic_energy: float,
         measurement: str,
     ) -> None:
-        """
-        Update the time history of kinetic energy.
-
-        Parameters
-        ----------
-        time
-            Current simulation time [s]
-        total_kinetic_energy
-            Current total kinetic energy [J]
-        measurement
-            Energy definition shared by comparable samples.
-        """
+        """Update the time history of kinetic energy."""
         # Replace the latest entry when callers request diagnostics multiple
         # times at the same physical time. This keeps dE/dt finite differences
         # well-posed and avoids zero-dt history pairs.
@@ -902,7 +891,7 @@ class ParticleFieldEvaluation:
         estimate: float,
         budget: float,
     ) -> dict:
-        """The strength and impulse moments alone, when the Fourier grid would not fit in memory.
+        """Return the strength and impulse moments alone, for a Fourier grid too large for memory.
 
         Energy, helicity and enstrophy are written as NaN; the run goes on.
         """

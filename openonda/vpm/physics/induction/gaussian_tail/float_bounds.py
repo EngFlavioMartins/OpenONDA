@@ -49,7 +49,7 @@ _SERIES_TERMS = 128
 
 
 def upper_bound(value: float | np.ndarray) -> float | np.ndarray:
-    """A float64 evaluation of a positive bound, raised to a valid upper bound."""
+    """Return a float64 evaluation of a positive bound, raised to a valid upper bound."""
     return value * UPPER_SAFETY + UNDERFLOW_ALLOWANCE
 
 

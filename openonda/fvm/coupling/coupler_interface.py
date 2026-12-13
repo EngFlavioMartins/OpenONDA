@@ -246,17 +246,7 @@ class CouplerInterfaceMixin:
     def _patch(self, patch_name: str) -> dict[str, object]:
         """Look up a boundary patch dict by name.
 
-        Searches ``self.boundaries`` for a patch whose ``"name"`` key
-        matches *patch_name*.
-
-        Args:
-            patch_name: Name of the boundary patch (e.g. ``"inlet"``).
-
-        Returns:
-            The boundary patch dictionary.
-
-        Raises:
-            KeyError: If no patch with the given name exists.
+        Searches ``self.boundaries`` for a patch whose ``"name"`` key matches *patch_name*.
         """
         boundary = self._optional_patch(patch_name)
         if boundary is not None:
@@ -266,21 +256,13 @@ class CouplerInterfaceMixin:
     def _patch_face_slice(self, patch_name: str) -> tuple[dict[str, object], slice]:
         """Return (boundary_dict, slice) covering the patch faces.
 
-        The slice indexes into face-centred arrays such as
-        ``geo_data["face_centre"]``.
-
-        Args:
-            patch_name: Name of the boundary patch.
-
-        Returns:
-            Tuple of ``(boundary_dict, slice)`` where *slice* covers
-            ``startFace`` ... ``startFace + nFaces - 1``.
+        The slice indexes into face-centred arrays such as ``geo_data["face_centre"]``.
         """
         b = self._patch(patch_name)
         start, nf = b["start_face"], b["n_faces"]
         return b, slice(start, start + nf)
 
-    # Getters: cell fields.
+    # Cell-field getters.
     def gather_wall_surface_triangles(self) -> np.ndarray:
         """Collect body-fitted wall triangles on root, empty on other ranks.
 
@@ -392,7 +374,7 @@ class CouplerInterfaceMixin:
             np.copyto(arr, values)
         return arr
 
-    # Getters: boundary-face geometry (per patch).
+    # Boundary-face geometry getters, per patch.
     def gather_boundary_face_centre_coordinates(self, patch_name: str) -> np.ndarray:
         """Return face-centre coordinates ``(nFaces, 3)`` for a patch.
 
@@ -486,9 +468,9 @@ class CouplerInterfaceMixin:
         """Number of MPI ranks of the FVM solve."""
         return int(self.parallel.size)
 
-    # Setters: registered volume fields (fvOptions source inputs).
-    # Setters: scalar parameters.
-    # Setters: velocity boundary conditions.
+    # Setters of the registered volume fields (fvOptions source inputs).
+    # Scalar-parameter setters.
+    # Velocity boundary-condition setters.
     def set_dirichlet_velocity_boundary_condition(
         self, prescribed_velocity: np.ndarray, patch_name: str
     ) -> None:
@@ -586,15 +568,9 @@ class CouplerInterfaceMixin:
     def _write_patch_ghosts(self, boundary: dict[str, object], field: np.ndarray) -> None:
         """Write a boundary-face-centred field into the velocity ghost layer.
 
-        The FVM solver stores boundary values in a contiguous slab
-        ``velocity[n_cells : n_cells + n_boundary_faces]``, indexed by
-        ``(startFace - n_interior_faces)``.  This helper writes the
+        The FVM solver stores boundary values in a contiguous slab ``velocity[n_cells : n_cells +
+        n_boundary_faces]``, indexed by ``(startFace - n_interior_faces)``.  This helper writes the
         per-face *field* into the correct slice.
-
-        Args:
-            boundary: Boundary patch dictionary (must contain ``startFace``,
-                      ``nFaces``).
-            field:    Per-face values ``(nFaces, 3)`` to impose.
         """
         n_elem = self.mesh_data["n_cells"]
         n_int = self.mesh_data["n_interior_faces"]

@@ -75,10 +75,10 @@ class TurbulenceConfig:
     def wale(wale_coefficient: float = 0.325) -> TurbulenceConfig:
         """Return the WALE closure of Nicoud and Ducros (1999).
 
-        ``nu_t = (C_w Delta)^2 (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4))``, with
-        ``Sd`` the traceless symmetric part of the squared velocity gradient: zero
- in pure shear, so the eddy viscosity falls as the cube of the distance to
-        a no-slip wall.
+               ``nu_t = (C_w Delta)^2 (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4))``, with
+               ``Sd`` the traceless symmetric part of the squared velocity gradient: zero
+        in pure shear, so the eddy viscosity falls as the cube of the distance to
+               a no-slip wall.
         """
         return TurbulenceConfig(model="wale", wale_coefficient=wale_coefficient)
 

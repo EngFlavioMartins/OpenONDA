@@ -118,19 +118,9 @@ def _compute_rhie_chow_coefficients(
 ) -> np.ndarray:
     """Compute the pressure_velocity_coefficient coefficients for Rhie-Chow interpolation.
 
-    ``pressure_velocity_coefficient = V / momentum_diagonal`` converts pressure-gradient cell values to velocity
-    corrections: ``dvelocity = -pressure_velocity_coefficient * grad kinematic_pressure'``.
-
-    Args:
-        volumes: Cell volumes ``(n_cells,)``.
-        momentum_diagonal:     Diagonal coefficients from the momentum equation
-                 ``(n_cells, 3)`` (per component).
-
-    Returns:
-        pressure_velocity_coefficient array, ``(n_cells,)`` or ``(n_cells, 3)``.
-
-    Raises:
-        ValueError: If a diagonal coefficient is not finite and positive.
+    ``pressure_velocity_coefficient = V / momentum_diagonal`` converts pressure-gradient cell values
+    to velocity corrections: ``dvelocity = -pressure_velocity_coefficient * grad
+    kinematic_pressure'``.
     """
     diagonal = np.asarray(momentum_diagonal, dtype=np.float64)
     if not np.all(np.isfinite(diagonal)) or np.any(diagonal <= 0.0):
@@ -273,29 +263,8 @@ def _process_boundary_faces_jit(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Numba-JITted boundary-face processing for Rhie-Chow assembly.
 
-    Vectorised over all boundary faces using integer-coded BC types.
-    Significantly faster than looping per patch in pure Python.
-
-    Args:
-        n_interior:           Number of interior faces.
-        n_cells:           Number of interior cells.
-        owners:               Owner index array.
-        face_area_vector:              Face area vectors ``(n_faces, 3)``.
-        cell_connection_vector:       Centre-to-centre vectors ``(n_faces, 3)``.
-        velocity_star:               Predicted velocity ``(n_total, 3)``.
-        pressure_velocity_coefficient_x, pressure_velocity_coefficient_y, pressure_velocity_coefficient_z:       Component views of the Rhie-Chow coefficients.
-                              For a scalar momentum diagonal all three
-                              arguments are the same one-dimensional array.
-        kinematic_pressure_gradient:               Pressure gradient ``(n_total, 3)``.
-        kinematic_pressure:                    Pressure field ``(n_total,)``.
-        bc_type_codes:        Integer-coded BC: 0=zero_gradient, 1=fixed_value, 2=empty,
-                              3=freestream (fixed_value on outflow, zero_gradient on inflow).
-        kinematic_pressure_boundary_values:    Fixed pressure values for fixed_value patches.
-        boundary_face_indices: Global face index for each boundary face.
-
-    Returns:
-        Tuple ``(flux_cf_out, flux_ff_out, flux_vf_out)`` - coefficient
-        arrays for all boundary faces.
+    Vectorised over all boundary faces using integer-coded BC types. Significantly faster than
+    looping per patch in pure Python.
     """
     n_total_boundary = len(boundary_face_indices)
     flux_cf_out = np.zeros(n_total_boundary, dtype=np.float64)
@@ -397,7 +366,7 @@ def _process_boundary_faces_jit(
             flux_vf_out[i] = flux_vf
             continue
 
-        # bc_code == 2 (empty): nothing to do - already zero-initialized
+        # bc_code == 2 (empty) needs nothing; the arrays start at zero.
     return flux_cf_out, flux_ff_out, flux_vf_out
 
 
@@ -472,18 +441,7 @@ def _build_boundary_face_arrays(
     geo_data: dict[str, object],
     layout: "PressureBoundaryLayout | None" = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the standard pressure boundary arrays.
-
-    Returns
-    -------
-    bc_type_codes : ndarray
-        0=zero_gradient, 1=fixed_value, 2=empty; a freestream face is 0 on
-        inflow and 1 on outflow
-    kinematic_pressure_boundary_values : ndarray
-        Fixed pressure value (or 0.0 if not applicable)
-    boundary_face_indices : ndarray
-        Global face index for each boundary face
-    """
+    """Return the standard pressure boundary arrays."""
     signature = _pressure_boundary_signature(boundaries)
     if layout is None or layout.signature != signature:
         layout = build_pressure_boundary_layout(boundaries, n_interior, n_faces)
@@ -596,7 +554,7 @@ def adjust_boundary_flux_for_continuity(
             )
         return volumetric_face_flux
 
-    # Already balanced (relative test, dimensionless): nothing to do.
+    # Return when the fluxes are already balanced (relative, dimensionless test).
     if abs(net) <= 1e-11 * outflow_total:
         return volumetric_face_flux
     # Not enough floating outflow to absorb the imbalance without reversing a
@@ -1249,17 +1207,9 @@ def _extend_kinematic_pressure_correction_bcs(
 ) -> np.ndarray:
     """Extend the pressure-correction array with ghost-cell values.
 
-    For ``fixed_value`` pressure boundaries, the ghost value is set to
-    zero (``kinematic_pressure' = 0`` at a fixed-pressure face).  For all other types,
-    the ghost cell inherits the owner cell value (zero-gradient).
-
-    Args:
-        kinematic_pressure_correction:    Pressure correction for interior cells ``(n_cells,)``.
-        mesh_data:  Mesh dictionary.
-        boundaries: List of boundary patch dictionaries.
-
-    Returns:
-        Extended ``kinematic_pressure_correction`` array ``(n_cells + n_boundary_faces,)``.
+    For ``fixed_value`` pressure boundaries, the ghost value is set to zero (``kinematic_pressure' =
+    0`` at a fixed-pressure face).  For all other types, the ghost cell inherits the owner cell
+    value (zero-gradient).
     """
     n_cells = mesh_data["n_cells"]
     n_interior = mesh_data["n_interior_faces"]
@@ -1306,15 +1256,9 @@ def _correct_interior_fluxes(
 ) -> None:
     """Correct interior face fluxes with the Rhie-Chow pressure correction.
 
-    Applies the volumetric-flux correction ``Deltaphi = g*(kinematic_pressure'_P - kinematic_pressure'_N)`` where *g* is
-    the geometric diffusion coefficient based on the interpolated pressure_velocity_coefficient and
-    face-normal projection.
-
-    Args:
-        volumetric_face_flux:      Face flux array ``(n_faces,)`` (mutated in place).
-        kinematic_pressure_correction:  Pressure correction ``(n_cells,)``.
-        mesh_data: Mesh dictionary.
-        face_conductance: Shared pressure-face conductance array.
+    Applies the volumetric-flux correction ``Deltaphi = g*(kinematic_pressure'_P -
+    kinematic_pressure'_N)`` where *g* is the geometric diffusion coefficient based on the
+    interpolated pressure_velocity_coefficient and face-normal projection.
     """
     n_interior = mesh_data["n_interior_faces"]
     owners = mesh_data["owners"]
@@ -1335,15 +1279,8 @@ def _correct_boundary_fluxes(
 ) -> None:
     """Correct boundary-face fluxes for ``fixed_value`` pressure boundaries.
 
-    Only patches whose pressure BC type is ``fixed_value`` receive a
-    correction, computed from the geometric diffusion and wall distance.
-
-    Args:
-        volumetric_face_flux:        Face flux array ``(n_faces,)`` (mutated in place).
-        kinematic_pressure_correction:    Pressure correction ``(n_cells,)``.
-        boundaries: List of boundary patch dictionaries.
-        owners:     Owner index array.
-        face_conductance: Shared pressure-face conductance array.
+    Only patches whose pressure BC type is ``fixed_value`` receive a correction, computed from the
+    geometric diffusion and wall distance.
     """
     for boundary in boundaries:
         start = boundary["start_face"]

@@ -214,12 +214,9 @@ class VTKExporter:
     def _initialize_grid(self) -> Any:
         """Construct a :class:`pyvista.UnstructuredGrid` from mesh data.
 
-        Uses the explicit cell vertices of an all-hexahedron mesh when the
-        mesh has them. Otherwise the hexahedra are recovered from the faces,
-        cell by cell, and the other cells become polyhedra.
-
-        Returns:
-            A fully constructed :class:`pyvista.UnstructuredGrid`.
+        Uses the explicit cell vertices of an all-hexahedron mesh when the mesh has them. Otherwise
+        the hexahedra are recovered from the faces, cell by cell, and the other cells become
+        polyhedra.
         """
         points = self.mesh_data["vertex_position"]
         cell_vertex_indices = self.mesh_data.get("cell_vertex_indices")

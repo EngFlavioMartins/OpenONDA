@@ -86,7 +86,7 @@ class VLMLattice:
         # [0] = left trailing direction, [1] = right trailing direction
         self.trailing_direction = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 2))
 
-        # Solution: circulation strength Gamma (N,) - matching VPM convention
+        # Circulation strength Gamma (N,), with the VPM sign convention.
         # This is the horseshoe increment, not the cumulative potential jump.
         self.circulation = ti.field(dtype=dtype, shape=(max_n_panels,))
 
@@ -146,7 +146,7 @@ class VLMLattice:
 
         # Panel center position (N x 3) - for visualization/export
 
-        # Bookkeeping: which wing/segment each panel belongs to
+        # Wing and segment of each panel.
         self.wing_id = ti.field(dtype=ti.i32, shape=(max_n_panels,))
         self.segment_id = ti.field(dtype=ti.i32, shape=(max_n_panels,))
         self.is_mirrored = ti.field(dtype=ti.i32, shape=(max_n_panels,))
@@ -178,7 +178,7 @@ class VLMLattice:
         # WAKE PARTICLE BUFFER (for direct Taichi-to-VPM transfer)
         # Pre-allocated buffer for wake particles shed per time step.
         # Avoids numpy intermediate for GPU-to-GPU transfer.
-        # Factor 3x: longitudinal (left+right) + transverse per TE panel,
+        # Each TE panel has three edges, longitudinal left and right and transverse,
         # plus headroom for LEV particles when enabled.
         max_n_wake_particles_per_step = 3 * self.max_n_panels
         # Particle properties (for wake shedding)

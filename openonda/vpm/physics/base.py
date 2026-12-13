@@ -458,14 +458,7 @@ class PhysicsBase:
         return self.download_vector_field(self.target_velocity, n)
 
     def _resize_filtered_fields(self, N: int) -> None:
-        """
-        Validate filtered particle capacity for zone-aware field evaluation.
-
-        Parameters
-        ----------
-        N
-            Required number of filtered particles
-        """
+        """Validate filtered particle capacity for zone-aware field evaluation."""
         if self._filtered_field_size >= N:
             return
 
@@ -480,20 +473,8 @@ class PhysicsBase:
     def _get_or_create_treecode(self, required_size: int, theta: float = 0.5) -> "TaichiTreecode":
         """Reuse tree scratch sized to the active source count.
 
-        The source ceiling remains a hard limit. Scratch grows geometrically
-        and releases its previous Taichi allocation before replacement.
-
-        Parameters
-        ----------
-        required_size
-            Required max_n_particles capacity
-        theta
-            Opening angle for MAC (updates cached tree's theta)
-
-        Returns
-        -------
-        TaichiTreecode
-            Cached or newly created treecode instance
+        The source ceiling remains a hard limit. Scratch grows geometrically and releases its
+        previous Taichi allocation before replacement.
         """
         from .induction.treecode.lbvh import TaichiTreecode
 
@@ -922,28 +903,11 @@ class PhysicsBase:
         include_freestream: bool = True,
         target_velocity: TaichiField | None = None,
     ) -> np.ndarray | None:
-        """
-        Compute velocity at target position using only selected particles.
+        """Compute velocity at target position using only selected particles.
 
-        This is a CPU-based fallback for zone-aware BC computation that filters
-        particles before velocity computation. Only particles where zone_mask[i]=True
-        contribute to the induced velocity.
-
-        Parameters
-        ----------
-        particles
-            Full particle set
-        target_position
-            np.ndarray (M, 3) evaluation points
-        zone_mask
-            Boolean mask (N,) - only True particles contribute
-        include_freestream
-            If True, adds background velocity
-
-        Returns
-        -------
-        np.ndarray
-            Velocities at target position (M, 3)
+        This is a CPU-based fallback for zone-aware BC computation that filters particles before
+        velocity computation. Only particles where zone_mask[i]=True contribute to the induced
+        velocity.
         """
         if not isinstance(target_position, np.ndarray):
             target_position = target_position.to_numpy()

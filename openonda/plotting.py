@@ -589,7 +589,7 @@ _DISC_SHADER = (
 def vorticity_discs(
     points, vorticity, camera_position, *, radius, cut, opaque, maximum, colormap, steps=16
 ):
-    """A VTK actor drawing `points` as discs coloured by `vorticity` on `colormap` in `steps`
+    """Return a VTK actor drawing `points` as discs coloured by `vorticity` on `colormap` in `steps`
     steps over [0, maximum], farthest from `camera_position` first; points at or below `cut` are
     left out."""
     import vtk
@@ -734,8 +734,11 @@ VORTICITY_POINTS = "vorticity_points"  # samples/<this>.pvd and samples/<this>/p
 
 
 def vorticity_points(fvm_data, particle_data, fvm_bounds):
-    """The points the presentation videos draw: the FVM cell centres and the particles outside
-    the FVM box (`fvm_bounds`, x0, x1, y0, y1, z0, z1), with |omega|."""
+    """Return the drawn points and their |omega|.
+
+    The points are the FVM cell centres and the particles outside the FVM box
+    ``fvm_bounds`` = (x0, x1, y0, y1, z0, z1).
+    """
     particles = np.asarray(particle_data.points)
     bounds = np.asarray(fvm_bounds, dtype=float)
     outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)

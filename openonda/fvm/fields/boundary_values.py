@@ -422,18 +422,8 @@ def _apply_scalar_bc(
 ) -> None:
     """Apply a boundary condition to a scalar field ghost-cell block.
 
-    Zero-gradient BCs (including inlet, outlet, empty, slip)
-    copy the owner value.  ``fixed_value`` sets the prescribed
-    boundary value.
-
-    Args:
-        field_values: Scalar field array (mutated in place).
-        indices:    Ghost-cell indices for this patch.
-        owners_b:   Owner cell indices for the boundary faces.
-        strategy:   Validated boundary behavior.
-        boundary:   Boundary patch dictionary with standard field-value keys.
-        field_name: Field name for value lookup (e.g. ``"kinematic_pressure"``,
-            ``"scalar_field"``).
+    Zero-gradient BCs (including inlet, outlet, empty, slip) copy the owner value.  ``fixed_value``
+    sets the prescribed boundary value.
     """
     if strategy in (BoundaryStrategy.ZERO_GRADIENT, BoundaryStrategy.EMPTY):
         field_values[indices] = field_values[owners_b]

@@ -215,27 +215,27 @@ class RadialVortexKernel:
     ) -> np.ndarray:
         """Evaluate one conservative transposed stretching pair contribution.
 
-        Parameters
-        ----------
-        displacement : numpy.ndarray
-            Target-minus-source displacement, shape ``(..., 3)``, in m.
-        target_strength, source_strength : numpy.ndarray
-            Target/source vortex strengths, shape ``(..., 3)``, in m^3/s.
-        target_core, source_core : float or numpy.ndarray
-            Pair core radii in m.
+               Parameters
+               ----------
+               displacement : numpy.ndarray
+                   Target-minus-source displacement, shape ``(..., 3)``, in m.
+               target_strength, source_strength : numpy.ndarray
+                   Target/source vortex strengths, shape ``(..., 3)``, in m^3/s.
+               target_core, source_core : float or numpy.ndarray
+                   Pair core radii in m.
 
-        Returns
-        -------
-        numpy.ndarray
-            Contribution to ``dGamma_target/dt`` with shape ``(..., 3)`` in
-            m^3/s^2. Coincident points return zero.
+               Returns
+               -------
+               numpy.ndarray
+                   Contribution to ``dGamma_target/dt`` with shape ``(..., 3)`` in
+                   m^3/s^2. Coincident points return zero.
 
-        Notes
-        -----
-        Pair contributions are antisymmetric under target/source exchange in
-        the discrete structure used by the solver, which is why the
-        transposed formulation preserves total particle strength to round-off
- in the qualification tests.
+               Notes
+               -----
+               Pair contributions are antisymmetric under target/source exchange in
+               the discrete structure used by the solver, which is why the
+               transposed formulation preserves total particle strength to round-off
+        in the qualification tests.
         """
         displacement = np.asarray(displacement, dtype=np.float64)
         target_strength = np.asarray(target_strength, dtype=np.float64)

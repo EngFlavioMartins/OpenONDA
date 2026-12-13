@@ -55,7 +55,7 @@ def assemble_convection_term_upwind(
 
     interior_advective_face_flux = advective_face_flux[:n_interior_faces]
 
-    # Upwind scheme: use upstream value
+    # The upwind scheme takes the upstream value.
     # If advective_face_flux > 0: flow from owner to neighbour, use owner value
     # If advective_face_flux < 0: flow from neighbour to owner, use neighbour value
 
@@ -191,7 +191,7 @@ def assemble_convection_term_limited(
     flux_cf = np.maximum(interior_advective_face_flux, 0.0)
     flux_ff = np.minimum(interior_advective_face_flux, 0.0)
 
-    # Deferred high-resolution correction: psi*advective_face_flux*(phi_linear - phi_upwind).
+    # The deferred high-resolution correction is psi*advective_face_flux*(phi_linear - phi_upwind).
     scalar_field_upwind = np.where(
         interior_advective_face_flux >= 0.0, scalar_field[owners], scalar_field[neighbours]
     )
@@ -383,10 +383,10 @@ def assemble_convection_term_boundary(
     # Set flux_ff to 0 for matrix assembly (no neighbour column for boundary)
     flux_ff = np.zeros_like(boundary_advective_face_flux)
 
-    # Explicit correction: contribution from known boundary value
-    # Equation: flux_cf * scalar_field_c + flux_ff_val * scalar_field_b = source
+    # The explicit correction carries the known boundary value.
+    # The face equation is flux_cf * scalar_field_c + flux_ff_val * scalar_field_b = source
     # Matrix: A[c,c] * scalar_field_c = ... - flux_ff_val * scalar_field_b
-    # RHS assembly does: b -= flux_vf
+    # The RHS assembly subtracts flux_vf from b.
     # So we need flux_vf = flux_ff_val * scalar_field_b
 
     scalar_field_c = scalar_field[owners_b]
@@ -670,7 +670,7 @@ def assemble_convection_term(
             include_total_flux=include_total_flux,
         )
     elif s == "linear_upwind":
-        # Linear-upwind: second-order upwind-biased interpolation.
+        # Linear upwind is a second-order upwind-biased interpolation.
         interior_fluxes = assemble_convection_term_gradient_upwind(
             scalar_field,
             advective_face_flux,
@@ -776,7 +776,7 @@ def compute_volumetric_face_flux(
         u_face = w * velocity[neighbours[face_slice]] + (1.0 - w) * velocity[owners[face_slice]]
         volumetric_face_flux[face_slice] = np.sum(u_face * face_area_vector[face_slice], axis=1)
 
-    # Boundary faces: use boundary velocity
+    # Boundary faces take the boundary velocity.
     n_cells = mesh_data["n_cells"]
 
     # Vectorized boundary processing

@@ -129,7 +129,9 @@ class WALEModel:
         for start in range(0, n_cells, chunk_size):
             stop = min(start + chunk_size, n_cells)
             width = self.wale_coefficient * self.filter_width[start:stop]
-            eddy_viscosity[start:stop] = width * width * wale_operator(velocity_gradient[start:stop])
+            eddy_viscosity[start:stop] = (
+                width * width * wale_operator(velocity_gradient[start:stop])
+            )
         if not np.all(np.isfinite(eddy_viscosity)) or np.any(eddy_viscosity < 0.0):
             raise FloatingPointError("WALE model produced invalid eddy viscosity")
         return eddy_viscosity

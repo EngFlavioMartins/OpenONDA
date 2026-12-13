@@ -50,7 +50,7 @@ _FIELD_MODEL = {
     "transport_target_operator": "symmetric_pair_radius",
     "near_wake_treatment": "partial_newborn_row",
 }
-# Accumulated rigid pose of each surface: x = rotation @ x_placed + translation.
+# Accumulated rigid pose of each surface, x = rotation @ x_placed + translation.
 _POSE_SHAPES = {"rotation": (3, 3), "translation": (3,)}
 
 
