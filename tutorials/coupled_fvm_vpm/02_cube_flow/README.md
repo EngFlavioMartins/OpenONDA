@@ -3,7 +3,7 @@
 The FVM resolves separation from a no-slip unit cube and its near wake; vortex particles carry the outer wake. Both solvers use LES: the FVM the equilibrium Smagorinsky model, the particles the spectral eddy viscosity of the Kraichnan cusp. The [reference flow](reference_flow/README.md) is a body-fitted FVM grid study of the same problem.
 
 <p align="center">
-  <img src="assets/cube_flow.gif" alt="Coupled FVM and VPM vorticity fields around a cube, with drag coefficient history" width="800">
+  <img src="media/cube_flow.gif" alt="Coupled FVM and VPM vorticity fields around a cube, with drag coefficient history" width="800">
 </p>
 
 | Quantity | Value |
@@ -21,7 +21,7 @@ The FVM resolves separation from a no-slip unit cube and its near wake; vortex p
 
 ## Physics and numerical model
 
-`assets/cube.stl` defines the cube for the [body-fitted Cartesian mesh](../../../docs/fvm.md#mesh-setup). Particle boundary data supply normal velocity and the normal gradient of tangential velocity on the outer FVM faces. The FVM then replaces particle vorticity inside the transfer region, with a two-cell buffer and a four-cell blending layer.
+`geometry/cube.stl` defines the cube for the [body-fitted Cartesian mesh](../../../docs/fvm.md#mesh-setup). Particle boundary data supply normal velocity and the normal gradient of tangential velocity on the outer FVM faces. The FVM then replaces particle vorticity inside the transfer region, with a two-cell buffer and a four-cell blending layer.
 
 The particle wake uses Gaussian cores, RK2 transport, grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice ([LES](../../../docs/vpm.md)), and FMM induction. With the FVM box ending at $x=3.6$ m a run ended at $t=39$ s when a stretched wake vortex collapsed to the particle spacing at $x=6.2$ m: the boundary velocity mismatch at the downstream face had grown from $0.03U_\infty$ before $t=12$ s to $0.5U_\infty$, and the collapsing vortex formed just behind it. The box therefore ends at $x=5.05$ m, 1.5 formation lengths behind the cube; a run with that box showed a mismatch three to five times smaller. Vorticity fades through the outflow fringe rather than being removed at the downstream face. A tilted vortex behind the cube starts asymmetric shedding in both the coupled and reference cases.
 
@@ -34,11 +34,11 @@ Run commands from this directory.
 ```bash
 (cd reference_flow && ./allrun.sh)
 ./allrun.sh
-python -m assets.compare
-paraview --state=assets/paraview_state.py
+python -m postprocessing.validate
+paraview --state=postprocessing/paraview_state.py
 ```
 
-`python -m assets.compare` compares the coupled run with the FVM-only reference `reference_flow/samples/grid_h0045_dt0.02`, on the cells and at the FVM step 0.02 s of the coupled box. It prints the statistics, their errors, the interface measures and the cost. `python -m assets.render_cube_flow_animation` redraws the animation `assets/cube_flow.gif` from the finished run. `./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup.
+`python -m postprocessing.validate` compares the coupled run with the FVM-only reference `reference_flow/samples/grid_h0045_dt0.02`, on the cells and at the FVM step 0.02 s of the coupled box. It prints the statistics, their errors, the interface measures and the cost. `python -m postprocessing.render_cube_flow_animation` redraws the animation `media/cube_flow.gif` from the finished run. `./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest accepted coupled backup.
 
 The slip walls of the reference domain speed up the stream at the cube; the coupled flow is unbounded. The force comparison divides the reference forces by $(U'/U)^2$ and its Strouhal number by $U'/U$, with Maskell's wake-blockage speed-up $(U'/U)^2 = 1 + 2.5\,C_D S/C$ ($S$ the frontal area, $C$ the cross-section between the walls): $U'/U = 1.008$, forces $-1.6$ %. The mean streamwise velocity beside the cube ($y=\pm2$ m, mid-plane) is 0.7–0.9 % higher in the reference than in the coupled flow, which confirms the size of the correction.
 
@@ -47,6 +47,6 @@ The slip walls of the reference domain speed up the stream at the cube; the coup
 | File | Content |
 | --- | --- |
 | `analysis/comparison_summary.csv` | Mean drag, rms side force and lift of the run and the reference with their errors, rms velocity mismatch per FVM box side and its maximum, FVM budget error, near-wall circulation ratio, wall time per flow time |
-| `assets/paraview_state.py` | Mid-plane FVM vorticity and the particles around the box, beside the drag history of the run |
-| `assets/cube_flow.gif` | Mid-plane and particle vorticity with drag history, from the finished run |
+| `postprocessing/paraview_state.py` | Mid-plane FVM vorticity and the particles around the box, beside the drag history of the run |
+| `media/cube_flow.gif` | Mid-plane and particle vorticity with drag history, from the finished run |
 | `solution/fvm.pvd`, `solution/vpm.pvd` | FVM fields and particle states for ParaView |

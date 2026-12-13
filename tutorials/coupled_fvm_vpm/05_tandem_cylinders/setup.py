@@ -15,6 +15,7 @@ stream, y = 0.2 D sin(2 pi f t), on its own moving mesh.
 """
 
 import argparse
+from dataclasses import replace
 import math
 from pathlib import Path
 
@@ -25,7 +26,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from assets.cylinder_surface import CYLINDER_HALF_LENGTH, CYLINDER_STL, write_cylinder_stl
+from geometry.cylinder_surface import CYLINDER_HALF_LENGTH, CYLINDER_STL, write_cylinder_stl
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -200,11 +201,11 @@ def build_cylinder(
         surface = (
             CYLINDER_STL
             if centre == (0.0, 0.0)
-            else write_cylinder_stl(Path(directory) / f"assets/cylinder_{name}.stl", centre)
+            else write_cylinder_stl(Path(directory) / f"geometry/cylinder_{name}.stl", centre)
         )
     else:
         surface = write_cylinder_stl(
-            Path(directory) / f"assets/cylinder_{name}_span{span / DIAMETER:g}D.stl",
+            Path(directory) / f"geometry/cylinder_{name}_span{span / DIAMETER:g}D.stl",
             centre,
             half_span + 0.5 * DIAMETER,
         )
@@ -461,6 +462,12 @@ if __name__ == "__main__":
         " span of Papaioannou et al.",
     )
     parser.add_argument(
+        "--cores",
+        type=int,
+        default=None,
+        help=f"MPI ranks of the FVM; default {FVM_CORES}, {FULL_SPAN_FVM_CORES} on the full span",
+    )
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
@@ -471,6 +478,8 @@ if __name__ == "__main__":
     flows, particles, couplings = build_case(
         arguments.end_time, arguments.heave_frequency, arguments.compute_device, span
     )
+    if arguments.cores is not None:
+        flows = tuple(replace(flow, cores=arguments.cores) for flow in flows)
     with coupler.CoupledSolver(flows, particles, couplings) as solver:
         # The startup vortex behind each cylinder; a restart replaces it with the backup
         for domain, (_, centre) in zip(solver.domains, CYLINDERS, strict=True):

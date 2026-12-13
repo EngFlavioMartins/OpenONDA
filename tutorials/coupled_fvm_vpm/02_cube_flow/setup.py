@@ -7,6 +7,8 @@ Smagorinsky model, the particles the spectral eddy viscosity of the Kraichnan cu
 symmetry of the impulsively started flow so that the wake sheds.
 """
 
+import argparse
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -86,7 +88,7 @@ FVM_MESH = msh.CartesianMesher(
         # The whole box is the coupling interface: exact Cartesian faces, edges and corners.
         patches=msh.BoxPatches.coupled("numericalBoundary"),
     ),
-    surfaces=(msh.STLSurface(CASE_DIR / "assets/cube.stl", patch="cube"),),
+    surfaces=(msh.STLSurface(CASE_DIR / "geometry/cube.stl", patch="cube"),),
     max_cell_size=CELL_SIZE,
     cell_size_anchor=CELL_SIZE,
 )
@@ -240,7 +242,25 @@ COUPLER_CONFIG = coupler.CouplerConfig(
 
 
 if __name__ == "__main__":
-    with coupler.CoupledSolver(FVM_CASE, VPM_CASE, COUPLER_CONFIG) as solver:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
+    parser.add_argument(
+        "--compute-device",
+        default="auto",
+        choices=("auto", "cpu", "cuda", "vulkan"),
+        help="particle solver device; auto takes the GPU when there is one",
+    )
+    arguments = parser.parse_args()
+    flow = replace(
+        FVM_CASE, cores=arguments.cores, run=replace(FVM_CASE.run, end_time=arguments.end_time)
+    )
+    particles = replace(
+        VPM_CASE,
+        numerics=replace(VPM_CASE.numerics, compute_device=arguments.compute_device),
+        run=replace(VPM_CASE.run, end_time=arguments.end_time),
+    )
+    with coupler.CoupledSolver(flow, particles, COUPLER_CONFIG) as solver:
         # The startup vortex behind the cube; a restart replaces it with the backup
         fvm_solver = solver.fvm_solver
         cell_centres = fvm_solver.geo_data["cell_centre"][: fvm_solver.mesh_data["n_cells"]]

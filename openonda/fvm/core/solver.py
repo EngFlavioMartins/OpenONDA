@@ -292,7 +292,7 @@ class FVMSolver(CouplerInterfaceMixin):
         Notes
         -----
         Construction creates ``solution/``, stores a generated mesh as
-        ``assets/<name>_mesh.npz`` and writes ``solution/fvm_metadata.json``.
+        ``mesh/<name>_mesh.npz`` and writes ``solution/fvm_metadata.json``.
         It does not advance ``time`` or ``step``.
         """
         if not isinstance(case, FVMCase):
@@ -474,7 +474,7 @@ class FVMSolver(CouplerInterfaceMixin):
     def _construct_mesh(self) -> dict[str, Any] | None:
         """Build or load the case mesh on the rank that needs it.
 
-        Rank 0 builds the mesh and stores it as ``assets/<name>_mesh.npz``
+        Rank 0 builds the mesh and stores it as ``mesh/<name>_mesh.npz``
         with its ParaView view; a replicated run broadcasts it to every rank.
         Progress is written to ``solution/mesher.log``.
         """

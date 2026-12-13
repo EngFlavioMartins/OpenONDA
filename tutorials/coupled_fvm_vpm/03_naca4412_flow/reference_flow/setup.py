@@ -11,7 +11,7 @@ from pathlib import Path
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 
-from assets.naca_surface import write_wing_stl
+from geometry.naca_surface import write_wing_stl
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -20,7 +20,7 @@ NACA_CODE = "4412"
 CHORD = 1.0  # m
 SPAN = 5.0  # m
 N_SECTION_POINTS = 161
-WING_STL = CASE_DIR / "assets/naca4412_wing.stl"
+WING_STL = CASE_DIR / "geometry/naca4412_wing.stl"
 
 # Flow
 ANGLE_OF_ATTACK = 10.0  # degrees

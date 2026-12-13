@@ -10,6 +10,8 @@ outer FVM faces normally or not at all.
 """
 
 import math
+import argparse
+from dataclasses import replace
 from pathlib import Path
 
 import openonda.coupler as coupler
@@ -17,7 +19,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from assets.naca_surface import write_wing_stl
+from geometry.naca_surface import write_wing_stl
 
 CASE_DIR = Path(__file__).resolve().parent
 CASE_NAME = "coupled_naca4412_flow"
@@ -27,7 +29,7 @@ NACA_CODE = "4412"
 CHORD = 1.0  # m
 SPAN = 5.0  # m
 N_SECTION_POINTS = 161  # per surface
-WING_STL = CASE_DIR / "assets/naca4412_wing.stl"
+WING_STL = CASE_DIR / "geometry/naca4412_wing.stl"
 
 # Flow
 ANGLE_OF_ATTACK = 10.0  # degrees
@@ -327,5 +329,23 @@ COUPLER_CONFIG = coupler.CouplerConfig(
 )
 
 if __name__ == "__main__":
-    with coupler.CoupledSolver(FVM_CASE, VPM_CASE, COUPLER_CONFIG) as solver:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
+    parser.add_argument(
+        "--compute-device",
+        default="auto",
+        choices=("auto", "cpu", "cuda", "vulkan"),
+        help="particle solver device; auto takes the GPU when there is one",
+    )
+    arguments = parser.parse_args()
+    flow = replace(
+        FVM_CASE, cores=arguments.cores, run=replace(FVM_CASE.run, end_time=arguments.end_time)
+    )
+    particles = replace(
+        VPM_CASE,
+        numerics=replace(VPM_CASE.numerics, compute_device=arguments.compute_device),
+        run=replace(VPM_CASE.run, end_time=arguments.end_time),
+    )
+    with coupler.CoupledSolver(flow, particles, COUPLER_CONFIG) as solver:
         solver.run(start_from="latest")

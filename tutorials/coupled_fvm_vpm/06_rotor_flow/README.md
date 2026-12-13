@@ -5,7 +5,7 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 | Quantity | Value |
 | --- | --- |
 | Rotor | $D=0.894$ m ($R=0.447$ m), three blades 120° apart, pitch 0, turning counter-clockwise seen from upstream (about $-x$) |
-| Blades | Chord and twist of `assets/references/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `assets/references/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from r = 0.051 m, 6 mm off the nacelle, to the tip, flat caps at both ends; spinner and nacelle as one body of revolution, no tower (Hub, nacelle and tower) |
+| Blades | Chord and twist of `reference_data/ntnu_bt_blade_geometry.csv` (30 stations), NREL S826 section of `reference_data/s826_coordinates.csv`, root cylinder of 13.5 mm to r = 0.049 m and a linear transition to the first S826 station at r = 0.055 m; from r = 0.051 m, 6 mm off the nacelle, to the tip, flat caps at both ends; spinner and nacelle as one body of revolution, no tower (Hub, nacelle and tower) |
 | Wind; air | $U_\infty=10$ m/s along $+x$, uniform, no inflow turbulence; $\rho=1.2$ kg/m³, $\nu=1.5\times10^{-5}$ m²/s; tip chord Reynolds number $1.05\times10^5$ |
 | Rotation | $\lambda=\Omega R/U_\infty=6$, $\Omega=134.2$ rad/s, one revolution 0.0468 s; sin² spin-up over the first three revolutions (0.14 s) |
 | FVM box | $[-0.288,0.756]\times[-0.624,0.624]\times[-0.624,0.624]$ m in the frame of the rotor, rotor plane at $x=0$; all six faces on the particle interface |
@@ -16,14 +16,14 @@ The three-bladed model turbine of the NTNU "Blind Test" workshops (Krogstad and 
 
 ## Physics and numerical model
 
-**Geometry.** The planform and section are the published ones; the builder `assets/blade_geometry.py` lofts each blade from the 30 stations of the table and adds only what the table does not fix. Each of these additions is a choice:
+**Geometry.** The planform and section are the published ones; the builder `geometry/blade_geometry.py` lofts each blade from the 30 stations of the table and adds only what the table does not fix. Each of these additions is a choice:
 
 - **Stacking.** The sections are stacked on a straight radial line through their quarter chord, and the cylinder through its centre.
 - **Root.** The root cylinder carries the twist of the first S826 station, a flag value in the table.
 - **Tip.** Beyond the last station (r = 0.4425 m) the blade keeps that chord and twist to the tip, where it is cut straight.
 - **Trailing edge.** The sharp S826 trailing edge gets a flat base of 0.9 mm (2.4 mm inboard of r = 0.075 m, narrowing to 0.9 mm at r = 0.10 m). The thickness is added linearly in chord, half on each side of the camber line. The mesher's wall projection inverts the wall layer over a base narrower than about 1.2 of its cells.
 
-The builder writes `assets/blade_0.stl`, `blade_1.stl` and `blade_2.stl` at setup. Each surface is checked to be closed: every edge has its opposite, and the surface is outward-oriented with positive volume. Each blade has 43,228 triangles and 94.4 cm³.
+The builder writes `geometry/blade_0.stl`, `blade_1.stl` and `blade_2.stl` at setup. Each surface is checked to be closed: every edge has its opposite, and the surface is outward-oriented with positive volume. Each blade has 43,228 triangles and 94.4 cm³.
 
 | r (m) | Chord (mm) | Thickness (mm) | Cells along the chord |
 | --- | --- | --- | --- |
@@ -60,9 +60,9 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 
 **FVM step.** The relative flow at the tip is 61 m/s, so a step of 4e-5 s gives a Courant number of 3.3 in the 0.75 mm blade cells. The largest Courant numbers lie elsewhere: in the partial wall cells (a tenth to a quarter of a full cell) at the corners of the flat trailing-edge base, where the flow turns round the corner at up to 2.5 times the local speed. At full speed they reach about 13 along the outer base, in one or two rows of cells.
 
-**Turbulence models.** The FVM uses the WALE model of Nicoud and Ducros (1999), $C_w=0.325$, whose eddy viscosity vanishes in pure shear and falls as the cube of the wall distance (`--fvm-closure` chooses another). The equilibrium Smagorinsky model has no wall damping: in the 0.75 mm blade cells $(C_s\Delta)^2\lvert S\rvert$ reaches about 100–170 $\nu$ in the wall cells at full speed, which thickens the blade boundary layer enough to lose most of the power at full speed. `--fvm-closure dns` takes no model. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`TurbulenceConfig.spectral_cusp()`), the GBD-based LES.
+**Turbulence models.** The FVM uses the WALE model of Nicoud and Ducros (1999), $C_w=0.325$, whose eddy viscosity vanishes in pure shear and falls as the cube of the wall distance. The equilibrium Smagorinsky model has no wall damping: in the 0.75 mm blade cells $(C_s\Delta)^2\lvert S\rvert$ reaches about 100–170 $\nu$ in the wall cells at full speed, which thickens the blade boundary layer enough to lose most of the power at full speed. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`TurbulenceConfig.spectral_cusp()`), the GBD-based LES.
 
-**Solenoidal projection.** The GBD solenoidal projection (`gbd(solenoidal_projection=True)`) removes the divergent part of the lattice vorticity every interval, on the host. It is on by default: without it, stretching amplifies the divergent remainder and the lattice-scale energy of the wake behind the FVM box grows exponentially. `--no-solenoidal-projection` turns it off.
+**Solenoidal projection.** The GBD solenoidal projection (`gbd(solenoidal_projection=True)`) removes the divergent part of the lattice vorticity every interval, on the host. It is on by default: without it, stretching amplifies the divergent remainder and the lattice-scale energy of the wake behind the FVM box grows exponentially.
 
 **Particle domain.** The domain holds the turning box at every angle (corners at r = 0.88 m). The outflow fringe removes the wake beyond 7 D, one diameter past the last measured station.
 
@@ -79,28 +79,28 @@ The blades lie 14.7 background cells from the nearest face. `python setup.py --c
 **Mesh.** `CartesianMesher` builds the octree mesh: background cells $h$, `PatchRefinement` to 0.75 mm over the whole surface of each blade, and 6 mm cells ($h/2$) over the tip-vortex path: an annulus r = 0.40–0.52 m from x = −0.03 to 0.672 m, built from 24 axis-aligned boxes so that it is the same at every rotor angle, stopping 7 $h$ inside the downstream face so the transfer region keeps $h$ cells. The mesh follows these rules, each needed to pass the mesher's checks:
 
 - **One cell size over each blade.** An axis-aligned refinement box crosses a blade turned by 120° or 240° obliquely, and a change of cell size along that line leaves irregular wall edges.
-- **Smooth root transition.** The blade blends from the root cylinder to the S826 with a smoothstep between r = 0.046 and 0.058 m (`assets/blade_geometry.py`); a linear blend leaves sliver cells at the kinks.
+- **Smooth root transition.** The blade blends from the root cylinder to the S826 with a smoothstep between r = 0.046 and 0.058 m (`geometry/blade_geometry.py`); a linear blend leaves sliver cells at the kinks.
 - **Root base.** The trailing-edge base stays 2.4 mm thick inboard of r = 0.075 m; thinner bases invert the wall layer or leave fluid-cell centres inside the blade.
 - **Centres inside the blade.** The wall faces are flat chords of the curved surface, so at the leading edge and the corners of the root base a thin wall cell can have its centre just inside the surface. The mesher accepts centres up to `inside_centre_tolerance` = 0.15 of the finest cell at the surface (112 µm here) and refuses deeper ones ([mesh checks](../../../docs/fvm.md)); `--mesh-only` prints each centre and its depth.
 
-`python setup.py --mesh-only` (`assets/premesh.py`) prints the place of every defect that these checks find.
+`python setup.py --mesh-only` (`geometry/premesh.py`) prints the place of every defect that these checks find.
 
 ## Reference data
 
 | File | Content | Source | How it was read |
 | --- | --- | --- | --- |
-| `assets/published_values.csv` | $C_P=0.468$ and $C_T=0.893$ at $\lambda=6$, yaw 0, inflow A (uniform, TI 0.23 %, $u_\mathrm{ref}=10$ m/s), with their definitions and conditions | Bartl, Mühle, Schottler, Sætran, Peinke, Adaramola and Hölling (2018), *Wind Energ. Sci.* 3, 329–343, [doi:10.5194/wes-3-329-2018](https://doi.org/10.5194/wes-3-329-2018) (CC-BY-4.0): Table 2 | printed values |
-| `assets/references/bartl2018_table2_operating_point.csv` | All of Table 2: inflows A, B and C, yaw 0 and ±30° | as above | printed values |
-| `assets/references/bartl2018_inflowA_cp_digitised.csv`, `_ct_digitised.csv` | $C_P(\lambda)$ and $C_T(\lambda)$, yaw 0, inflow A | as above, Fig. 3 | digitised from the raster figure (±0.005 in $C_P$, ±0.01 in $C_T$); method, calibration and the check against Table 2 in `bartl2018.json` |
-| `assets/references/ntnu_bt_blade_geometry.csv` | Chord and twist of the blade at 30 radii | Sætran, Mühle, Bartl, Schottler, Hölling and Adaramola (2018), Invitation to Blind Test 5, Zenodo, [doi:10.5281/zenodo.1218555](https://doi.org/10.5281/zenodo.1218555): Table C.1, the blade of turbine T2, used in Blind Tests 1–4 | text layer of the PDF, typed and compared with an independent parse; provenance in `ntnu_bt_geometry.json` |
-| `assets/references/s826_coordinates.csv` | NREL S826 coordinates | as above, Table B.1 (Somers 2005, NREL/SR-500-36344) | as above |
-| `assets/references/ntnu_bt_geometry.json`, `bartl2018.json` | Provenance: sources, retrieval dates, hub, nacelle, tower and tunnel dimensions, notes | | |
+| `reference_data/published_values.csv` | $C_P=0.468$ and $C_T=0.893$ at $\lambda=6$, yaw 0, inflow A (uniform, TI 0.23 %, $u_\mathrm{ref}=10$ m/s), with their definitions and conditions | Bartl, Mühle, Schottler, Sætran, Peinke, Adaramola and Hölling (2018), *Wind Energ. Sci.* 3, 329–343, [doi:10.5194/wes-3-329-2018](https://doi.org/10.5194/wes-3-329-2018) (CC-BY-4.0): Table 2 | printed values |
+| `reference_data/bartl2018_table2_operating_point.csv` | All of Table 2: inflows A, B and C, yaw 0 and ±30° | as above | printed values |
+| `reference_data/bartl2018_inflowA_cp_digitised.csv`, `_ct_digitised.csv` | $C_P(\lambda)$ and $C_T(\lambda)$, yaw 0, inflow A | as above, Fig. 3 | digitised from the raster figure (±0.005 in $C_P$, ±0.01 in $C_T$); method, calibration and the check against Table 2 in `bartl2018.json` |
+| `reference_data/ntnu_bt_blade_geometry.csv` | Chord and twist of the blade at 30 radii | Sætran, Mühle, Bartl, Schottler, Hölling and Adaramola (2018), Invitation to Blind Test 5, Zenodo, [doi:10.5281/zenodo.1218555](https://doi.org/10.5281/zenodo.1218555): Table C.1, the blade of turbine T2, used in Blind Tests 1–4 | text layer of the PDF, typed and compared with an independent parse; provenance in `ntnu_bt_geometry.json` |
+| `reference_data/s826_coordinates.csv` | NREL S826 coordinates | as above, Table B.1 (Somers 2005, NREL/SR-500-36344) | as above |
+| `reference_data/ntnu_bt_geometry.json`, `bartl2018.json` | Provenance: sources, retrieval dates, hub, nacelle, tower and tunnel dimensions, notes | | |
 
 Table 3 of the Blind Test 1 report (Krogstad and Lund) has the same chord and twist; the Blind Test 5 invitation states that its rotor is that of turbine T2, the rotor of Blind Tests 1–4. Bartl et al. measured on this rotor in the same NTNU tunnel. Their inflow A is the low-turbulence uniform inflow of Blind Test 1. The torque was measured on a separate rig with bearing friction subtracted, and no blockage correction was applied. The Blind Test 1 measurements themselves (Krogstad and Eriksen 2013, *Renew. Energy* 50, 325–333) are behind a paywall and only plotted. A later study quotes them as $C_P=0.45$, $C_T=0.9$ (arXiv:2406.09993, Sect. 3), consistent with Table 2 within the rounding.
 
-No tabulated wake traverses of Blind Test 1 were found (the report's old address gives 404, the Wayback Machine has no copy, and Krogstad and Eriksen 2013 is behind a paywall). The measured wake at 6 D comes from the open data of Bartl et al. (2018), Zenodo [doi:10.5281/zenodo.1193656](https://doi.org/10.5281/zenodo.1193656) (CC-BY-NC-4.0), file `all_means.mat`, case `NTNU.NoGrid.D6.zero`: the same rotor at $\lambda=6$ in inflow A, a 17 × 21 two-component LDA grid at 90 mm spacing. `assets/references/bartl2018_wake_x6D_horizontal.csv` and `_vertical.csv` hold its lines through the rotor centre, with $k=(\overline{u'u'}+2\overline{v'v'})/2$ because the LDA has no third component; provenance in `bartl2018_wake.json`. `assets/validation.py` writes the computed profiles in the same format as the measured ones, so Blind Test 1 profiles can be added beside them as `assets/references/bt1_wake_x<N>D_<line>.csv` (columns `r_over_R,velocity_deficit,tke`, $r$ signed along the line, deficit $1-u/U_\infty$, $k/U_\infty^2$). The measured bypass flow at 6 D runs at 1.03–1.13 $U_\mathrm{ref}$ from the tunnel blockage, which the unbounded particle domain does not have.
+No tabulated wake traverses of Blind Test 1 were found (the report's old address gives 404, the Wayback Machine has no copy, and Krogstad and Eriksen 2013 is behind a paywall). The measured wake at 6 D comes from the open data of Bartl et al. (2018), Zenodo [doi:10.5281/zenodo.1193656](https://doi.org/10.5281/zenodo.1193656) (CC-BY-NC-4.0), file `all_means.mat`, case `NTNU.NoGrid.D6.zero`: the same rotor at $\lambda=6$ in inflow A, a 17 × 21 two-component LDA grid at 90 mm spacing. `reference_data/bartl2018_wake_x6D_horizontal.csv` and `_vertical.csv` hold its lines through the rotor centre, with $k=(\overline{u'u'}+2\overline{v'v'})/2$ because the LDA has no third component; provenance in `bartl2018_wake.json`. `postprocessing/validate.py` writes the computed profiles in the same format as the measured ones, so Blind Test 1 profiles can be added beside them as `reference_data/bt1_wake_x<N>D_<line>.csv` (columns `r_over_R,velocity_deficit,tke`, $r$ signed along the line, deficit $1-u/U_\infty$, $k/U_\infty^2$). The measured bypass flow at 6 D runs at 1.03–1.13 $U_\mathrm{ref}$ from the tunnel blockage, which the unbounded particle domain does not have.
 
-**Blockage.** The run is in free stream; the measurements are not corrected for the 12.8 % blockage of the closed tunnel. The tunnel walls cannot be modelled in this run: the particle solver has slip images in one direction only (the z slab of the spanwise cases), and a duct needs a second family of images with the diffusion, remeshing and FVM boundary velocities to match. `assets/blockage_correction.py` corrects the measured coefficients to free stream with Glauert's correction and with the closed-channel actuator disc of Barnsley and Wellicome (1990) in the form of Bahaj et al. (2007, *Renew. Energy* 32, 407–426). At $C_T=0.893$ they give $U_F/U_T=1.087$ and 1.053, so $C_P=0.364$–0.401 and $C_T=0.755$–0.805; `assets/validation.py` gives the band of all three corrections beside the uncorrected values. The channel disc puts the bypass at 1.095 $U_T$, within the 1.03–1.13 $U_\mathrm{ref}$ measured at 6 D. Glauert's correction over-corrects as $C_T$ approaches 1. The actuator-line LES of Sarlak et al. (2016, *Renew. Energy* 93, 340–352) of this rotor between symmetry walls finds a much smaller effect: at $\lambda=6$, $C_P$ 0.54 and $C_T$ 0.83 at $B=0.2$ against 0.50 and 0.80 at $B=0.02$ (Figs 13 and 14, digitised to ±0.01). Interpolated to $B=0.128$ this scales the measurement to $C_P=0.447$ and $C_T=0.873$, the third estimate of the band. Their $B=0.2$ run misses the measurement by +0.07 in $C_P$ and −0.05 in $C_T$, so only the ratio is used. The band is therefore wide: $C_P$ 0.36–0.45 and $C_T$ 0.76–0.87. $C_T$ is the firmer comparison. The wake deficit of the measurement is plotted against its own bypass speed, the mean of $u$ beyond 1.5 R.
+**Blockage.** The run is in free stream; the measurements are not corrected for the 12.8 % blockage of the closed tunnel. The tunnel walls cannot be modelled in this run: the particle solver has slip images in one direction only (the z slab of the spanwise cases), and a duct needs a second family of images with the diffusion, remeshing and FVM boundary velocities to match. `postprocessing/blockage_correction.py` corrects the measured coefficients to free stream with Glauert's correction and with the closed-channel actuator disc of Barnsley and Wellicome (1990) in the form of Bahaj et al. (2007, *Renew. Energy* 32, 407–426). At $C_T=0.893$ they give $U_F/U_T=1.087$ and 1.053, so $C_P=0.364$–0.401 and $C_T=0.755$–0.805; `postprocessing/validate.py` gives the band of all three corrections beside the uncorrected values. The channel disc puts the bypass at 1.095 $U_T$, within the 1.03–1.13 $U_\mathrm{ref}$ measured at 6 D. Glauert's correction over-corrects as $C_T$ approaches 1. The actuator-line LES of Sarlak et al. (2016, *Renew. Energy* 93, 340–352) of this rotor between symmetry walls finds a much smaller effect: at $\lambda=6$, $C_P$ 0.54 and $C_T$ 0.83 at $B=0.2$ against 0.50 and 0.80 at $B=0.02$ (Figs 13 and 14, digitised to ±0.01). Interpolated to $B=0.128$ this scales the measurement to $C_P=0.447$ and $C_T=0.873$, the third estimate of the band. Their $B=0.2$ run misses the measurement by +0.07 in $C_P$ and −0.05 in $C_T$, so only the ratio is used. The band is therefore wide: $C_P$ 0.36–0.45 and $C_T$ 0.76–0.87. $C_T$ is the firmer comparison. The wake deficit of the measurement is plotted against its own bypass speed, the mean of $u$ beyond 1.5 R.
 
 ## Run
 
@@ -109,14 +109,13 @@ Run commands from this directory. `./allrun.sh` starts from $t=0$ and refuses to
 | Command | What it does |
 | --- | --- |
 | `python setup.py --check` | Writes the STLs, checks that they are closed and that the layout is accepted, and prints clearances, Courant numbers and wall travel. Takes 15 s; no meshing. |
-| `python setup.py --mesh-only` | Builds the mesh and stores it as `assets/coupled_rotor_mesh.npz` with its input hash; the run then finds it in the cache. |
-| `python setup.py --pre-run` | Runs 10 coupling intervals into `solution/pre_run/` and `samples/pre_run/`, which `./allrun.sh` ignores. |
-| `python setup.py --coarse N` | Coarsens every length by $2^N$ and thickens the blades by $2^N$, into `coarseN/`: a set-up check, not a flow. |
-| `--end-time`, `--cores`, `--compute-device`, `--solenoidal-projection` | As named. |
+| `python setup.py --mesh-only` | Builds the mesh and stores it as `mesh/coupled_rotor_mesh.npz` with its input hash; the run then finds it in the cache. |
+| `python setup.py --resolution coarse` (or `coarser`) | Coarsens every length by 2 (or 4) and thickens the blades to match, into `coarse1/` (or `coarse2/`): a set-up check, not a flow. |
+| `--end-time`, `--cores`, `--compute-device` | As named. |
 
 ### Run time and memory
 
-The mesh has about 3.8 M cells; meshing takes about 35 GB of RAM and an hour with 24 threads. The run covers 16,875 coupling intervals of two FVM steps each; with 8 FVM ranks and two PIMPLE passes it takes about ten days, most of it in the FVM, and more FVM ranks shorten it. The particle wake grows to 3-4 M particles, about 11 GB of GPU memory at the 8 M capacity. Fields, particles and backups take about 150 GB. `python setup.py --pre-run` measures the time per interval of the machine at hand; multiply it by 16,875.
+The mesh has about 3.8 M cells; meshing takes about 35 GB of RAM and an hour with 24 threads. The run covers 16,875 coupling intervals of two FVM steps each; with 8 FVM ranks and two PIMPLE passes it takes about ten days, most of it in the FVM, and more FVM ranks shorten it. The particle wake grows to 3-4 M particles, about 11 GB of GPU memory at the 8 M capacity. Fields, particles and backups take about 150 GB. A short run (`--end-time 0.0008`, ten intervals) measures the time per interval of the machine at hand; multiply it by 16,875.
 
 ### Output
 
@@ -130,12 +129,12 @@ The particle invariants are written every 12 intervals. 720 FVM and particle fra
 
 ## Results
 
-`paraview --state=assets/paraview_state.py` shows the blades, the FVM vorticity in the turning box and the particle wake beside the thrust and power histories. The statistics are taken over the whole revolutions 20–28, 0.936–1.311 s.
+`paraview --state=postprocessing/paraview_state.py` shows the blades, the FVM vorticity in the turning box and the particle wake beside the thrust and power histories. The statistics are taken over the whole revolutions 20–28, 0.936–1.311 s.
 
 | File | Content |
 | --- | --- |
-| `analysis/validation_coefficients.csv` | Revolution means of $C_P$ and $C_T$ after 0.95 s with their standard error, against Bartl et al. (2018) Table 2 and its free-stream band (`python -m assets.validation`) |
-| `analysis/wake_x<N>D_<line>.csv` | Mean velocity deficit and $k/U_\infty^2$ on the horizontal and vertical lines at x/D = 1, 3, 5 and 6, in the format of the measured profiles in `assets/references/` |
-| `assets/rotor_flow.gif` | The last revolutions: FVM vorticity on the plane through the axis, particle vorticity outside the box, the blades |
+| `analysis/validation_coefficients.csv` | Revolution means of $C_P$ and $C_T$ after 0.95 s with their standard error, against Bartl et al. (2018) Table 2 and its free-stream band (`python -m postprocessing.validate`) |
+| `analysis/wake_x<N>D_<line>.csv` | Mean velocity deficit and $k/U_\infty^2$ on the horizontal and vertical lines at x/D = 1, 3, 5 and 6, in the format of the measured profiles in `reference_data/` |
+| `media/rotor_flow.gif` | The last revolutions: FVM vorticity on the plane through the axis, particle vorticity outside the box, the blades |
 
 The coefficients are $C_T=T/(\tfrac12\rho U_\infty^2\pi R^2)$ and $C_P=P/(\tfrac12\rho U_\infty^3\pi R^2)$, the definitions of Bartl et al. The power $P=\mathbf{M}\cdot\boldsymbol{\Omega}$ is the shaft power the fluid delivers, and $T$ is the thrust of the blades alone.

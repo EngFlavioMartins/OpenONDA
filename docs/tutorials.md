@@ -11,9 +11,15 @@ case/
 ├── allcontinue.sh  resume from the latest backup
 ├── allclean.sh     --case_name <name>: delete solution/<name>/ and samples/<name>/;
 │                   --all: delete solution/ and samples/
-├── assets/         geometry, initial conditions, ParaView state, video render
+├── geometry/       surfaces (STL) and the scripts that build them
+├── reference_data/ published or measured values the case is compared with
+├── postprocessing/ validate.py, ParaView state, video render
+├── media/          GIFs shown in the README
+├── mesh/           stored FVM mesh, built on the first run (not in git)
 └── README.md       the physics, the parameters and what to look for
 ```
+
+The coupled cases 02 to 06 use this layout; case 01 and the VPM and FVM tutorials still keep these files in `assets/`.
 
 `setup.py` begins with the physical inputs in SI units: lengths in m, velocities in m/s, kinematic viscosity in m²/s, times in s. Below them, one function builds the solver configuration, and the last lines run it. To make your own variant, copy the directory and edit the constants:
 
@@ -58,7 +64,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Tandem cylinders](../tutorials/coupled_fvm_vpm/05_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, three-dimensional | Two FVM domains sharing one particle wake, optionally one of them heaving |
 | [Wind turbine](../tutorials/coupled_fvm_vpm/06_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$, $Re_c\approx10^5$ at the tip | One FVM box turning with three meshed blades, blade surfaces lofted from a published planform and airfoil, power, thrust and wake traverses against wind-tunnel measurements |
 
-Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 and 05 are compared with published simulations and the wind turbine, case 06, with wind-tunnel measurements, each listed in its `assets/published_values.csv`.
+Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 and 05 are compared with published simulations and the wind turbine, case 06, with wind-tunnel measurements, each listed in its `reference_data/published_values.csv`.
 
 ## Variants
 

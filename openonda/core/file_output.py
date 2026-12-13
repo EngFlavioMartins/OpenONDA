@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 import numpy as np
 
@@ -33,6 +34,7 @@ __all__ = [
     "append_csv_rows",
     "append_jsonl",
     "atomic_path",
+    "mpi_rank",
     "npz_size_bound",
     "require_free_space",
     "rewind_csv",
@@ -40,6 +42,7 @@ __all__ = [
     "write_json_atomic",
     "write_npz_atomic",
     "write_text_atomic",
+    "write_text_once",
 ]
 
 _DEFAULT_RESERVE_BYTES = 1 << 30
@@ -148,6 +151,66 @@ def write_text_atomic(path: str | Path, text: str) -> Path:
     ):
         stream.write(text)
     return destination
+
+
+def mpi_rank() -> int:
+    """Return the MPI rank of this process from the launcher's environment, 0 without one.
+
+    Reads the variables of Open MPI, MPICH/PMI, PMIx and Slurm, so it works before MPI is
+    initialized.
+    """
+    for name in ("OMPI_COMM_WORLD_RANK", "PMI_RANK", "PMIX_RANK", "SLURM_PROCID"):
+        value = os.environ.get(name)
+        if value is not None and value.strip().isdigit():
+            return int(value)
+    return 0
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def write_text_once(
+    path: str | Path, text: str, *, keep_existing: bool = False, timeout: float = 300.0
+) -> Path:
+    """Write a text file that every MPI rank of a run asks for, from the first rank only.
+
+    Rank 0 writes ``text`` atomically unless the file already holds it; the other ranks wait
+    until it does. With ``keep_existing`` an existing file is left as it is, so a file that
+    differs only in round-off (an STL that feeds a mesh-cache hash) does not change.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Destination file. Missing parent directories are created.
+    text : str
+        Complete file content.
+    keep_existing : bool, default=False
+        Keep an existing file instead of replacing it with ``text``.
+    timeout : float, default=300.0
+        Seconds the other ranks wait for rank 0, in s.
+
+    Returns
+    -------
+    pathlib.Path
+        The destination path.
+    """
+    destination = Path(path)
+    existing = _read_text(destination)
+    if existing is not None and (existing == text or keep_existing):
+        return destination
+    if mpi_rank() == 0:
+        return write_text_atomic(destination, text)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = _read_text(destination)
+        if current is not None and (current == text or keep_existing):
+            return destination
+        time.sleep(0.5)
+    raise RuntimeError(f"{destination} was not written by rank 0 within {timeout:g} s")
 
 
 def npz_size_bound(arrays: Mapping[str, object]) -> int:

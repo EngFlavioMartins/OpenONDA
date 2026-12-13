@@ -3,10 +3,12 @@
 Each tutorial opens its results in ParaView with a ready-made state:
 
 ```bash
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
-The state loads the fields of `solution/` and, where the loads matter, plots the force history of `samples/` in charts beside them: each curve is drawn whole in grey and in colour up to the time shown. A case with several runs opens the most recent one; set `RUN` at the top of the state, or the environment variable `OPENONDA_RUN`, to pick another. `pvpython assets/paraview_state.py --last --screenshot view.png` writes the last state as an image. Without a display, run it with EGL (`VTK_DEFAULT_OPENGL_WINDOW=vtkEGLRenderWindow`); ParaView's software renderer (OSMesa) can crash while saving a layout that holds charts. The layout is shared by all tutorials in `tutorials/paraview_case.py`. It reads the files relative to the case, so it works from any directory and on any machine. Perceptually uniform colour maps for ParaView are in `docs/assets/scientific_colour_maps/`.
+Case 01 and the VPM tutorials keep the state in `assets/` instead of `postprocessing/`.
+
+The state loads the fields of `solution/` and, where the loads matter, plots the force history of `samples/` in charts beside them: each curve is drawn whole in grey and in colour up to the time shown. A case with several runs opens the most recent one; set `RUN` at the top of the state, or the environment variable `OPENONDA_RUN`, to pick another. `pvpython postprocessing/paraview_state.py --last --screenshot view.png` writes the last state as an image. Without a display, run it with EGL (`VTK_DEFAULT_OPENGL_WINDOW=vtkEGLRenderWindow`); ParaView's software renderer (OSMesa) can crash while saving a layout that holds charts. The layout is shared by all tutorials in `tutorials/paraview_case.py`. It reads the files relative to the case, so it works from any directory and on any machine. Perceptually uniform colour maps for ParaView are in `docs/assets/scientific_colour_maps/`.
 
 ## Reading the fields
 
@@ -29,7 +31,7 @@ Your own plots can share the tutorial style: call `openonda.plotting.set_thesis_
 Each case's animation script writes its video with the `presentation` argument, from the case folder:
 
 ```bash
-python -m assets.render_cube_flow_animation presentation
+python -m postprocessing.render_cube_flow_animation presentation
 ```
 
 The script keeps one PNG per saved state in `solution/presentation_frames/` and shows one saved state per video frame, without interpolation. A run with at least 600 saved states plays at 60 frames per second; one with fewer plays at 10 per second. The last state is held for one second. [RIFE](https://github.com/nihui/rife-ncnn-vulkan) (`rife-ncnn-vulkan`, MIT licence) can interpolate between sparse states on request (`write_presentation_video(..., interpolate=True)` in `openonda/plotting.py`).
@@ -37,8 +39,8 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | Video | Case | Script |
 | --- | --- | --- |
 | `cylinder_shedding.mp4` | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `assets/render_cylinder_animation.py` |
-| `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `assets/render_cube_flow_animation.py` |
-| `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `assets/render_wing_flow_animation.py` |
+| `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `postprocessing/render_cube_flow_animation.py` |
+| `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `postprocessing/render_wing_flow_animation.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
 | `heaving_wings.mp4` | [Two heaving wings](../tutorials/vpm/03_heaving_wings/README.md) | `assets/render_heaving_wings_animation.py` |
 | `rotor_flow.mp4` | [Wind turbine](../tutorials/vpm/04_rotor_flow/README.md) | `assets/render_rotor_wake_animation.py` |
@@ -49,7 +51,7 @@ The coupled cases write their FVM and particle fields once per coupling interval
 Such a render run has its own folder in the case's `solution/`: `render_t98_208/` for the cube, `render_t0_6/` and `render_t48_96/` for the wing (its start-up and its developed flow). The folder holds the run's `setup.py`, `solution/` and `samples/`. The fields take 50 to 150 GB per run, so `samples/vorticity_points.pvd` keeps what the videos draw: the FVM cell centres and the particles outside the FVM box whose $|\omega|$ lies above the disc cut, one lzma-compressed `.vtp` file per state, about 5 % of the fields (`openonda.plotting.write_vorticity_points`). The scripts read it when it is there and give the same frames as from the fields, and ParaView opens it. Only `setup.py`, `samples/` and the videos in `docs/assets/presentation/` are needed to remake a video. The frames go to `solution/presentation_frames/`; `--frames` sends them to another folder. From the case folder:
 
 ```bash
-python -m assets.render_cube_flow_animation presentation --run solution/render_t98_208
+python -m postprocessing.render_cube_flow_animation presentation --run solution/render_t98_208
 ```
 
 A frame takes 1 to 2 s on a GPU. Without one, Mesa's software renderer works (`LIBGL_ALWAYS_SOFTWARE=1`, and `__GLX_VENDOR_LIBRARY_NAME=mesa` beside an NVIDIA driver) at about 25 s per 960 × 540 frame.

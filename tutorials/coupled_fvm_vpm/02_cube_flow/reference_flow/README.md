@@ -22,4 +22,4 @@ The launcher runs three grid levels:
 
 Use `python setup.py --name grid_h0045 -h 0.045` for one grid.
 
-Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `python -m assets.compare` in the case folder compares the completed reference with the coupled solution; `python -m assets.postprocess_grid_study` here gives the force statistics and grid-convergence estimates.
+Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `python -m postprocessing.validate` in the case folder compares the completed reference with the coupled solution; `python -m postprocessing.postprocess_grid_study` here gives the force statistics and grid-convergence estimates.

@@ -111,7 +111,7 @@ class FVMCase:
         Case name used in file names and metadata.
     directory : str or pathlib.Path, default='.'
         Case root. Results go to ``solution/`` and ``samples/`` below it; a
-        generated mesh is kept as ``assets/<mesh_name>_mesh.npz``.
+        generated mesh is kept as ``mesh/<mesh_name>_mesh.npz``.
     variant : str or None, default=None
         Optional sub-directory of ``solution/`` and ``samples/`` for one
         variant of the case.
@@ -238,5 +238,11 @@ class FVMCase:
 
     @property
     def mesh_path(self) -> Path:
-        """Return the stored native mesh ``directory/assets/<mesh_name>_mesh.npz``."""
-        return self.directory / "assets" / f"{self.mesh_name or self.name}_mesh.npz"
+        """Return the stored native mesh ``directory/mesh/<mesh_name>_mesh.npz``.
+
+        A mesh already stored in the case's ``assets/`` folder is used where it is.
+        """
+        name = f"{self.mesh_name or self.name}_mesh.npz"
+        path = self.directory / "mesh" / name
+        legacy = self.directory / "assets" / name
+        return legacy if legacy.is_file() and not path.is_file() else path

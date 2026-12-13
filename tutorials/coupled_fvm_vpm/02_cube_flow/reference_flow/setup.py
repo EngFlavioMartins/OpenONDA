@@ -76,7 +76,7 @@ def create_solver(name: str, h: float, time_step: float | None = None) -> fvm.FV
                 zmax="zmax",
             ),
         ),
-        surfaces=(msh.STLSurface(CASE_DIR / "assets/cube.stl", patch="cube"),),
+        surfaces=(msh.STLSurface(CASE_DIR / "geometry/cube.stl", patch="cube"),),
         max_cell_size=BACKGROUND_CELL_SIZE_RATIO * h,
         cell_size_anchor=h,
         refinements=(

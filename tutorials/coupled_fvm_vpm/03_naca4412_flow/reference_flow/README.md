@@ -19,4 +19,4 @@ Run commands from this directory.
 ./allrun.sh
 ```
 
-`./allcontinue.sh` resumes the latest accepted backup. `python -m assets.compare` in the case folder compares the forces with the coupled case.
+`./allcontinue.sh` resumes the latest accepted backup. `python -m postprocessing.validate` in the case folder compares the forces with the coupled case.

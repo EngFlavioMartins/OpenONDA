@@ -105,14 +105,12 @@ log.*
 
 # Fixed geometry inputs required by the native tutorials
 !tutorials/fvm/05_stl_body/assets/object.stl
-!tutorials/coupled_fvm_vpm/02_cube_flow/assets/cube.stl
-!tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/assets/cube.stl
+!tutorials/coupled_fvm_vpm/02_cube_flow/geometry/cube.stl
+!tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/geometry/cube.stl
 !tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/assets/cylinder_long.stl
 !tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/reference_flow/assets/cylinder_long.stl
-!tutorials/coupled_fvm_vpm/04_oscillating_cylinder/assets/cylinder_long.stl
-!tutorials/coupled_fvm_vpm/04_oscillating_cylinder/reference_flow/assets/cylinder_long.stl
-!tutorials/coupled_fvm_vpm/05_tandem_cylinders/assets/cylinder_long.stl
-!tutorials/coupled_fvm_vpm/05_tandem_cylinders/reference_flow/assets/cylinder_long.stl
+!tutorials/coupled_fvm_vpm/04_oscillating_cylinder/geometry/cylinder_long.stl
+!tutorials/coupled_fvm_vpm/05_tandem_cylinders/geometry/cylinder_long.stl
 
 # Other simulation data
 *.xdmf
@@ -121,7 +119,8 @@ log.*
 *.csv
 
 # The validation data of every case: published values and digitised reference curves in its
-# assets/, named and attributed in its README
+# reference_data/ (or assets/), named and attributed in its README
+!tutorials/**/reference_data/*.csv
 !tutorials/**/assets/references/*.csv
 !tutorials/**/assets/published_values.csv
 
@@ -145,6 +144,7 @@ vpm*.json
 
 # Working output stays local.
 **/samples
+tutorials/**/mesh/
 **/study_results/
 **/assets/results/data.tar.gz
 **/assets/results/data.tar.gz.part[0-9]*

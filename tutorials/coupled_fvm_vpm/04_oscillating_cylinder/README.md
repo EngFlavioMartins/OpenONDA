@@ -26,15 +26,15 @@ The FVM mesh and the particle frame translate with the cylinder, as described in
 
 ## Reference data
 
-The validation data are files in `assets/`, each with its source:
+The validation data are files in `reference_data/`, each with its source:
 
 | File | Content | Source | How it was read |
 | --- | --- | --- | --- |
-| `assets/published_values.csv` | $A_y^*$ and $C_{L,\mathrm{rms}}$ at $\mathrm{Re}=1000$, $m^*=2$, $\zeta=0$, $U_r=6$ (grids 3 and 4); $A_y^*$ and $f_y/f_n$ at $m^*=2.546$; $A_x^*$, $\overline{C_D}$ and the frequency ratios at $\mathrm{Re}=800$, for context | Verma and De (2022), *Phys. Fluids* 34, 103616, [doi:10.1063/5.0121944](https://doi.org/10.1063/5.0121944), [arXiv:2211.03307](https://arxiv.org/abs/2211.03307): table II; figures 11 and 22 | table II read directly; figures digitised, with the reading uncertainty in the file |
-| `assets/references/martins_avila_2019_low_re_zeta_0p5.csv` | $A_y^*$ against Re of the *Low Re, $\zeta=0.5\,\%$* set ($\mathrm{Re}=250V^*$, $m^*=2.4$, $C_A=1$, 3D URANS over a span of $\pi D$), for context | Martins and Avila (2019), *Int. J. Mech. Sci.* 156, 235–249, [doi:10.1016/j.ijmecsci.2019.03.024](https://doi.org/10.1016/j.ijmecsci.2019.03.024): points A1 and A2 of table 5 and figure 12 | table 5 read directly (`table5_*`); figure 12 digitised by marker colour (`fig12`) |
-| `assets/references/martins_avila_2019_medium_re_zeta_0p5.csv` | $A_y^*$ of points B1 ($\mathrm{Re}=6400$) and B2 ($\mathrm{Re}=8300$) of the *Medium Re, $\zeta=0.5\,\%$* set, for context | Martins and Avila (2019), table 5 | read directly |
+| `reference_data/published_values.csv` | $A_y^*$ and $C_{L,\mathrm{rms}}$ at $\mathrm{Re}=1000$, $m^*=2$, $\zeta=0$, $U_r=6$ (grids 3 and 4); $A_y^*$ and $f_y/f_n$ at $m^*=2.546$; $A_x^*$, $\overline{C_D}$ and the frequency ratios at $\mathrm{Re}=800$, for context | Verma and De (2022), *Phys. Fluids* 34, 103616, [doi:10.1063/5.0121944](https://doi.org/10.1063/5.0121944), [arXiv:2211.03307](https://arxiv.org/abs/2211.03307): table II; figures 11 and 22 | table II read directly; figures digitised, with the reading uncertainty in the file |
+| `reference_data/martins_avila_2019_low_re_zeta_0p5.csv` | $A_y^*$ against Re of the *Low Re, $\zeta=0.5\,\%$* set ($\mathrm{Re}=250V^*$, $m^*=2.4$, $C_A=1$, 3D URANS over a span of $\pi D$), for context | Martins and Avila (2019), *Int. J. Mech. Sci.* 156, 235–249, [doi:10.1016/j.ijmecsci.2019.03.024](https://doi.org/10.1016/j.ijmecsci.2019.03.024): points A1 and A2 of table 5 and figure 12 | table 5 read directly (`table5_*`); figure 12 digitised by marker colour (`fig12`) |
+| `reference_data/martins_avila_2019_medium_re_zeta_0p5.csv` | $A_y^*$ of points B1 ($\mathrm{Re}=6400$) and B2 ($\mathrm{Re}=8300$) of the *Medium Re, $\zeta=0.5\,\%$* set, for context | Martins and Avila (2019), table 5 | read directly |
 
-The comparison uses the definitions of Verma and De: $A_y^*=[(y/D)_\max+\lvert(y/D)_\min\rvert]/2$ and the rms of the lift coefficient on the span, over the statistics window. `python -m assets.validate` computes both, with $f_y/f_n$, $A_x^*$ and the mean drag, over the latest whole cross-flow cycles of the samples, so the comparison can be followed while the run writes.
+The comparison uses the definitions of Verma and De: $A_y^*=[(y/D)_\max+\lvert(y/D)_\min\rvert]/2$ and the rms of the lift coefficient on the span, over the statistics window. `python -m postprocessing.validate` computes both, with $f_y/f_n$, $A_x^*$ and the mean drag, over the latest whole cross-flow cycles of the samples, so the comparison can be followed while the run writes.
 
 ## Run
 
@@ -48,10 +48,10 @@ Run commands from this directory.
 
 ## Results
 
-`paraview --state=assets/paraview_state.py` shows the FVM and particle vorticity around the moving box beside the lift, drag and displacement histories. 
+`paraview --state=postprocessing/paraview_state.py` shows the FVM and particle vorticity around the moving box beside the lift, drag and displacement histories. 
 
 | File | Content |
 | --- | --- |
-| `assets/published_values.csv` | The published values with their conditions, source, table or figure, and how they were read |
+| `reference_data/published_values.csv` | The published values with their conditions, source, table or figure, and how they were read |
 
 A run writes `samples/forces_history.csv`, the pressure and viscous forces and the drag and lift coefficients of the span every 0.05 s; `samples/motion_history.csv`, the position, displacement and velocity of the cylinder axis every 0.05 s; `samples/vpm_transverse_x2D.csv` and `_x4D.csv`, particle velocity and vorticity on transverse lines at mid-span, fixed in the inertial frame 2 D and 4 D behind the rest position of the axis, every 0.15 s; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written every 0.2 s from the start, 600 frames, for the contour plots and the animations, with a coupled backup every tenth frame. The particles are solved in the frame of the moving cylinder and written in the inertial frame, where the FVM writes its moving mesh.

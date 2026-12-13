@@ -11,11 +11,11 @@ the inertial frame to 6 D, with an outflow fringe beyond. Both solvers are LES: 
 equilibrium Smagorinsky model, the particles with the spectral eddy viscosity of the Kraichnan
 cusp on the diffusion lattice.
 
-``--end-time`` shortens the run; ``--pre-run`` runs the ten-interval test into ``pre_run/``;
-``--check`` builds and checks the configuration without meshing or running; ``--coarse N``
-coarsens every length of the mesh and the particles by 2^N, and thickens the blades by 2^N so
-that they stay over two cells thick, into its own output and mesh: a check of the set-up on a
-small machine, not a flow to compare.
+``--end-time`` shortens the run; ``--check`` checks the configuration without meshing or
+running; ``--mesh-only`` builds and stores the mesh; ``--resolution coarse`` (or ``coarser``)
+coarsens every length of the mesh and the particles by 2 (or 4), and thickens the blades so that
+they stay over two cells thick, into its own output and mesh: a check of the set-up on a small
+machine, not a flow to compare.
 """
 
 import argparse
@@ -30,7 +30,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from assets.blade_geometry import (
+from geometry.blade_geometry import (
     HUB_RADIUS,
     NACELLE_NOSE,
     NACELLE_REAR,
@@ -89,7 +89,6 @@ SPIN_UP = 3.0 * REVOLUTION  # s, sin^2 spin-up over three revolutions, 0.14 s
 # The start-up vortex reaches 6 D at about 0.86 s; statistics over 8.5 revolutions after that.
 END_TIME = 1.35  # s
 STATISTICS_START = 0.95  # s
-PRE_RUN_INTERVALS = 10
 # FVM subgrid closure. WALE (Nicoud and Ducros 1999) vanishes in pure shear, so its eddy viscosity
 # falls as the cube of the wall distance without damping; the Smagorinsky models have no wall
 # damping and thicken the blade boundary layer.
@@ -100,7 +99,7 @@ FVM_CLOSURES = {
     "dns": fvm.TurbulenceConfig.dns,
 }
 FVM_CLOSURE = "wale"
-OUTER_CORRECTORS = 3  # PIMPLE passes per FVM step
+OUTER_CORRECTORS = 2  # PIMPLE passes per FVM step
 
 # Output, whole multiples of the coupling interval
 FORCE_INTERVAL = COUPLING_TIME_STEP  # blade forces, torque and power every interval
@@ -214,25 +213,19 @@ def build_case(
     compute_device="auto",
     coarse=0,
     projection=True,
-    pre_run=False,
     cores=FVM_CORES,
     outer_correctors=OUTER_CORRECTORS,
     fvm_closure=FVM_CLOSURE,
-    tag=None,
     spin_up=SPIN_UP,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
-    The run writes to solution/ and samples/; a coarse run to their ``coarse<N>/``, a pre-run
-    test to their ``pre_run/`` (or ``coarse<N>_pre_run/``), so that it never blocks ./allrun.sh.
+    The run writes to solution/ and samples/; a coarse run to their ``coarse<N>/``, so that it
+    never blocks ./allrun.sh.
     """
     h, blade_cell = resolution(coarse)
     fvm_step, interval = time_steps(coarse)
     variant = None if coarse == 0 else f"coarse{coarse}"
-    if pre_run:
-        variant = "pre_run" if variant is None else f"{variant}_pre_run"
-    if tag:
-        variant = tag if variant is None else f"{variant}_{tag}"
     mesh_name = None if coarse == 0 else f"coupled_rotor_coarse{coarse}"
     bounds = box_bounds(coarse)
     field_interval = FIELD_INTERVAL * 2.0**coarse
@@ -242,7 +235,7 @@ def build_case(
     surfaces = tuple(
         msh.STLSurface(
             write_blade_stl(
-                CASE_DIR / f"assets/blade_{index}{'' if coarse == 0 else f'_coarse{coarse}'}.stl",
+                CASE_DIR / f"geometry/blade_{index}{'' if coarse == 0 else f'_coarse{coarse}'}.stl",
                 azimuth,
                 2.0**coarse,
                 2.0**coarse,
@@ -252,7 +245,7 @@ def build_case(
         )
         for index, azimuth in enumerate(BLADE_AZIMUTHS)
     )
-    nacelle = msh.STLSurface(write_nacelle_stl(CASE_DIR / "assets/nacelle.stl"), patch="nacelle")
+    nacelle = msh.STLSurface(write_nacelle_stl(CASE_DIR / "geometry/nacelle.stl"), patch="nacelle")
     mesh = msh.CartesianMesher(
         domain=msh.BoxDomain(bounds=bounds, patches=msh.BoxPatches.coupled("numericalBoundary")),
         surfaces=(*surfaces, nacelle),
@@ -507,59 +500,33 @@ def check(coarse=0):
           f"{NACELLE_ROOT_RADIUS} m off the nacelle (r = {HUB_RADIUS} m); particle case {particles.name!r}")
 
 
+RESOLUTIONS = {"default": 0, "coarse": 1, "coarser": 2}
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--end-time", type=float, default=None,
-                        help=f"end time [s], default {END_TIME:g}")
-    parser.add_argument(
-        "--pre-run",
-        action="store_true",
-        help=f"the pre-run test: {PRE_RUN_INTERVALS} coupling intervals into solution/pre_run/",
-    )
+    parser.add_argument("--end-time", type=float, default=END_TIME, help=f"end time [s], default {END_TIME:g}")
+    parser.add_argument("--resolution", default="default", choices=tuple(RESOLUTIONS),
+                        help="coarse and coarser halve and quarter every length: set-up checks, not flows")
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
-    parser.add_argument("--coarse", type=int, default=0,
-                        help="coarsen cells, particles and steps by 2^N, into solution/coarseN/")
-    parser.add_argument("--solenoidal-projection", action=argparse.BooleanOptionalAction, default=True,
-                        help="project the diffusion lattice onto its divergence-free part every interval")
-    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
-    parser.add_argument("--outer-correctors", type=int, default=OUTER_CORRECTORS,
-                        help=f"PIMPLE outer passes per FVM step, default {OUTER_CORRECTORS}")
-    parser.add_argument("--fvm-closure", default=FVM_CLOSURE, choices=sorted(FVM_CLOSURES),
-                        help=f"FVM subgrid closure, default {FVM_CLOSURE}")
-    parser.add_argument("--spin-up-revolutions", type=float, default=SPIN_UP / REVOLUTION,
-                        help=f"sin^2 spin-up length in revolutions, default {SPIN_UP / REVOLUTION:g}")
-    parser.add_argument("--tag", default=None,
-                        help="write into solution/<tag>/ and samples/<tag>/, for test variants")
     parser.add_argument("--check", action="store_true",
                         help="check the configuration and print the layout; no meshing, no run")
-    parser.add_argument("--mesh-only", action="store_true",
-                        help="build and store the FVM mesh, then stop")
+    parser.add_argument("--mesh-only", action="store_true", help="build and store the FVM mesh, then stop")
     arguments = parser.parse_args()
-    end_time = END_TIME if arguments.end_time is None else arguments.end_time
-    if arguments.pre_run:
-        end_time = PRE_RUN_INTERVALS * time_steps(arguments.coarse)[1]
+    coarse = RESOLUTIONS[arguments.resolution]
     if arguments.check:
-        check(arguments.coarse)
+        check(coarse)
         raise SystemExit(0)
     flow, particles, coupling = build_case(
-        end_time,
-        arguments.compute_device,
-        arguments.coarse,
-        arguments.solenoidal_projection,
-        arguments.pre_run,
-        arguments.cores,
-        arguments.outer_correctors,
-        arguments.fvm_closure,
-        arguments.tag,
-        arguments.spin_up_revolutions * REVOLUTION,
+        arguments.end_time, arguments.compute_device, coarse, cores=arguments.cores
     )
     if arguments.mesh_only:
-        from assets.premesh import build_and_store
+        from geometry.premesh import build_and_store
 
         build_and_store(flow)
         raise SystemExit(0)

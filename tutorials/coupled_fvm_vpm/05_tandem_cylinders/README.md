@@ -27,9 +27,9 @@ With `--heave-frequency f` the downstream cylinder heaves across the stream, $y=
 
 | File | Content | Source | How it was read |
 | --- | --- | --- | --- |
-| `assets/published_values.csv` | Mean drag coefficient of each cylinder and the Strouhal number at $\mathrm{Re}=500$ and $P/D=5$, with 32 and 64 Fourier planes; the single cylinder at $\mathrm{Re}=500$ | Papaioannou, Yue, Triantafyllou and Karniadakis (2006), *J. Fluid Mech.* 558, 387–413, [doi:10.1017/S0022112006000139](https://doi.org/10.1017/S0022112006000139): table 2 (appendix A.2) | read directly |
+| `reference_data/published_values.csv` | Mean drag coefficient of each cylinder and the Strouhal number at $\mathrm{Re}=500$ and $P/D=5$, with 32 and 64 Fourier planes; the single cylinder at $\mathrm{Re}=500$ | Papaioannou, Yue, Triantafyllou and Karniadakis (2006), *J. Fluid Mech.* 558, 387–413, [doi:10.1017/S0022112006000139](https://doi.org/10.1017/S0022112006000139): table 2 (appendix A.2) | read directly |
 
-Their simulation is a spectral/hp DNS with a periodic span of $3\pi D$; this case has a span of 2.08 D between free-slip planes. `python -m assets.validate` computes the mean drag of each cylinder and the Strouhal number of each lift over the whole cycles of the downstream lift after the start-up, so the comparison can be followed while the run writes.
+Their simulation is a spectral/hp DNS with a periodic span of $3\pi D$; this case has a span of 2.08 D between free-slip planes. `python -m postprocessing.validate` computes the mean drag of each cylinder and the Strouhal number of each lift over the whole cycles of the downstream lift after the start-up, so the comparison can be followed while the run writes.
 
 ## Run
 
@@ -43,10 +43,10 @@ Run commands from this directory.
 
 ## Results
 
-`paraview --state=assets/paraview_state.py` shows the two FVM boxes and the shared particle wake beside the drag and lift histories of both cylinders. 
+`paraview --state=postprocessing/paraview_state.py` shows the two FVM boxes and the shared particle wake beside the drag and lift histories of both cylinders. 
 
 | File | Content |
 | --- | --- |
-| `assets/published_values.csv` | The published values with their conditions, source, table, and how they were read |
+| `reference_data/published_values.csv` | The published values with their conditions, source, table, and how they were read |
 
 A run writes, per cylinder, `samples/<run>/<cylinder>/forces_history.csv` (pressure and viscous forces and moments of the span every coupling interval) and `fvm_slice_z0_*.vts` (the FVM mid-span section every 0.48 s); the heaving cylinder also writes `motion_history.csv`. The particle samples are `samples/<run>/flow_integrals.csv` every coupling interval and `samples/<run>/<cylinder>_transverse_x2D.csv` and `_x4D.csv`, velocity and vorticity on transverse lines at mid-span 2 and 4 D behind each cylinder every 0.144 s. FVM and particle fields are written every 0.192 s from the start, 575 frames, for the contour plots and the animations, with a coupled backup every tenth frame.
