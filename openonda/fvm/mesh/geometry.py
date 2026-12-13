@@ -100,132 +100,63 @@ class MeshGeometry:
         )
 
 
-def compute_geometry(
-    vertex_position: np.ndarray,
-    faces: list[np.ndarray] | np.ndarray,
-    owners: np.ndarray,
-    neighbours: np.ndarray,
-    n_cells: int,
-    n_faces: int,
-    n_interior_faces: int,
-    cell_face_csr: tuple[np.ndarray, np.ndarray],
-) -> GeometryData:
-    """Compute centres, oriented areas, volumes, and interpolation geometry.
+def _secondary_geometry(
+    n_interior_faces,
+    secondary_chunk,
+    owners,
+    neighbours,
+    face_area_vector,
+    face_area,
+    cell_centre,
+    face_centre,
+    cell_connection_vector,
+    face_interpolation_weight,
+    n_faces,
+    wall_distance,
+):
+    """Fill interpolation weights, cell connection vectors and wall distances, in chunks."""
+    for start in range(0, n_interior_faces, secondary_chunk):
+        stop = min(start + secondary_chunk, n_interior_faces)
+        face_slice = slice(start, stop)
+        own = owners[face_slice]
+        nei = neighbours[face_slice]
+        normals = face_area_vector[face_slice] / face_area[face_slice, np.newaxis]
+        owner_centres = cell_centre[own]
+        neighbour_centres = cell_centre[nei]
+        owner_to_face = face_centre[face_slice] - owner_centres
+        neighbour_to_face = face_centre[face_slice] - neighbour_centres
+        cell_connection_vector[face_slice] = neighbour_centres - owner_centres
+        owner_normal = np.sum(owner_to_face * normals, axis=1)
+        neighbour_normal = np.sum(neighbour_to_face * normals, axis=1)
+        denominator = owner_normal - neighbour_normal
+        weights = np.full(stop - start, 0.5, dtype=np.float64)
+        np.divide(
+            owner_normal,
+            denominator,
+            out=weights,
+            where=np.abs(denominator) >= 1e-20,
+        )
+        face_interpolation_weight[face_slice] = weights
 
-    Parameters
-    ----------
-    vertex_position : numpy.ndarray
-        Vertex coordinates with shape ``(n_vertices, 3)`` in m.
-    faces : sequence[numpy.ndarray] or numpy.ndarray
-        Face vertex indices. A ragged sequence is accepted; a rectangular
-        array represents fixed-width faces.
-    owners : numpy.ndarray
-        Owner cell index for every face, shape ``(n_faces,)``.
-    neighbours : numpy.ndarray
-        Neighbour cell index for interior faces, shape at least
-        ``(n_interior_faces,)``.
-    n_cells, n_faces, n_interior_faces : int
-        Native mesh counts. Boundary faces occupy
-        ``[n_interior_faces, n_faces)``.
-    cell_face_csr : tuple[numpy.ndarray, numpy.ndarray]
-        Cell-to-face incidence as a CSR ``(indices, offsets)`` pair.
+    # Boundary faces use a virtual neighbour at the face centre.
+    for start in range(n_interior_faces, n_faces, secondary_chunk):
+        stop = min(start + secondary_chunk, n_faces)
+        face_slice = slice(start, stop)
+        own = owners[face_slice]
+        vector = face_centre[face_slice] - cell_centre[own]
+        normals = face_area_vector[face_slice] / face_area[face_slice, np.newaxis]
+        cell_connection_vector[face_slice] = vector
+        face_interpolation_weight[face_slice] = 1.0
+        # Keep the signed projection visible to validation.  Clamping a
+        # non-positive owner-to-wall distance here hides inverted wall
+        # pyramids and lets boundary diffusion divide by an artificial floor.
+        wall_distance[face_slice] = np.sum(vector * normals, axis=1)
 
-    Returns
-    -------
-    dict[str, numpy.ndarray]
-        ``face_centre``/``cell_centre`` in m, ``face_area_vector``/``face_area``
- in m^2, ``cell_volume`` in m^3, interpolation weights (dimensionless),
-        cell-connection vectors in m, and signed boundary wall distances in m.
 
-    Notes
-    -----
-    Face area vectors point out of the owner cell. Interior connection vectors
-    point from owner centre to neighbour centre. Boundary faces use the face
-    centre as a virtual neighbour and retain signed owner-to-wall distance;
-    invalid orientation is left visible for mesh validation rather than
-    clamped away.
-    """
-
-    # --- Initialize Arrays ---
-    face_centre = np.zeros((n_faces, 3), dtype=np.float64)
-    face_area_vector = np.zeros((n_faces, 3), dtype=np.float64)
-    face_area = np.zeros(n_faces, dtype=np.float64)
-
-    cell_centre = np.zeros((n_cells, 3), dtype=np.float64)
-    cell_volume = np.zeros(n_cells, dtype=np.float64)
-
-    face_interpolation_weight = np.zeros(n_faces, dtype=np.float64)
-    cell_connection_vector = np.zeros(
-        (n_faces, 3), dtype=np.float64
-    )  # faceCF in uFVM (owner to neighbour)
-    wall_distance = np.zeros(n_faces, dtype=np.float64)
-
-    # --- Process Basic Face Geometry ---
-    # 1. Convert faces to a compact padded array.  Rectilinear meshes already
-    # store fixed-width quads contiguously, so avoid rebuilding them through a
-    # Python loop.
-    face_array = faces if isinstance(faces, np.ndarray) else None
-    if face_array is not None and face_array.ndim == 2:
-        padded_faces = np.ascontiguousarray(face_array, dtype=np.int32)
-        max_nodes = padded_faces.shape[1]
-        counts = np.full(n_faces, max_nodes, dtype=np.int32)
-    else:
-        nodes, face_offsets = pack_face_nodes(faces)
-        face_lengths = np.diff(face_offsets)
-        max_nodes = int(face_lengths.max())
-        padded_faces = np.full((n_faces, max_nodes), -1, dtype=np.int32)
-        counts = np.zeros(n_faces, dtype=np.int32)
-        counts[: len(faces)] = face_lengths
-        rows = np.repeat(np.arange(len(faces)), face_lengths)
-        columns = np.arange(len(nodes)) - np.repeat(face_offsets[:-1], face_lengths)
-        padded_faces[rows, columns] = nodes
-
-    # Vectorizing every face at once creates several ``(n_faces, n_nodes, 3)``
-    # temporaries.  At reference-mesh scale their simultaneous peak is larger
-    # than the final geometry itself.  Work in bounded blocks while retaining
-    # the same fan-triangulation arithmetic.
-    vertex_position_array = np.asarray(vertex_position, dtype=np.float64)
-    face_chunk = 100_000
-    for start in range(0, n_faces, face_chunk):
-        stop = min(start + face_chunk, n_faces)
-        face_block = padded_faces[start:stop]
-        count_block = counts[start:stop]
-        safe_faces = face_block.copy()
-        safe_faces[safe_faces < 0] = 0
-        face_coords = vertex_position_array[safe_faces]
-        valid_nodes = face_block >= 0
-        local_centre = np.sum(face_coords * valid_nodes[:, :, np.newaxis], axis=1)
-        local_centre /= count_block[:, np.newaxis]
-
-        face_centre_sum = np.zeros((stop - start, 3), dtype=np.float64)
-        sf_sum = np.zeros((stop - start, 3), dtype=np.float64)
-        area_sum = np.zeros(stop - start, dtype=np.float64)
-        for index in range(max_nodes):
-            point1 = face_coords[:, index, :]
-            is_last = np.equal(index, count_block - 1)
-            point2_raw = (
-                face_coords[:, index + 1, :] if index + 1 < max_nodes else face_coords[:, 0, :]
-            )
-            point2 = np.where(is_last[:, np.newaxis], face_coords[:, 0, :], point2_raw)
-            valid_triangle = np.less(index, count_block)[:, np.newaxis]
-            local_sf = 0.5 * np.cross(point1 - local_centre, point2 - local_centre)
-            local_area = np.linalg.norm(local_sf, axis=1)
-            face_centre_sum += (
-                ((local_centre + point1 + point2) / 3.0)
-                * local_area[:, np.newaxis]
-                * valid_triangle
-            )
-            sf_sum += local_sf * valid_triangle
-            area_sum += local_area * valid_triangle[:, 0]
-
-        safe_area = np.where(area_sum == 0.0, 1.0, area_sum)
-        face_centre[start:stop] = face_centre_sum / safe_area[:, np.newaxis]
-        face_area_vector[start:stop] = sf_sum
-        face_area[start:stop] = area_sum
-
-    # --- Process Element Geometry ---
-    # Only the counts persist globally; padded connectivity and all gathered
-    # face tensors are bounded to one block.
+def _cell_centres_and_volumes(
+    cell_face_csr, n_cells, face_centre, face_area_vector, owners, cell_centre, cell_volume
+):
+    """Fill cell centres and volumes from the face pyramids, in chunks."""
     csr_cell_face_indices, raw_cell_face_offset = cell_face_csr
     cell_face_offset = np.asarray(raw_cell_face_offset)
     cell_counts = np.diff(cell_face_offset).astype(np.int32, copy=False)
@@ -274,44 +205,176 @@ def compute_geometry(
         cell_centre[start:stop] = weighted / safe_volume[:, np.newaxis]
         cell_volume[start:stop] = local_sum
 
+
+def _face_centres_and_areas(
+    vertex_position,
+    n_faces,
+    padded_faces,
+    counts,
+    max_nodes,
+    face_centre,
+    face_area_vector,
+    face_area,
+):
+    """Fill face centres and area vectors from the face triangles, in chunks."""
+    vertex_position_array = np.asarray(vertex_position, dtype=np.float64)
+    face_chunk = 100_000
+    for start in range(0, n_faces, face_chunk):
+        stop = min(start + face_chunk, n_faces)
+        face_block = padded_faces[start:stop]
+        count_block = counts[start:stop]
+        safe_faces = face_block.copy()
+        safe_faces[safe_faces < 0] = 0
+        face_coords = vertex_position_array[safe_faces]
+        valid_nodes = face_block >= 0
+        local_centre = np.sum(face_coords * valid_nodes[:, :, np.newaxis], axis=1)
+        local_centre /= count_block[:, np.newaxis]
+
+        face_centre_sum = np.zeros((stop - start, 3), dtype=np.float64)
+        sf_sum = np.zeros((stop - start, 3), dtype=np.float64)
+        area_sum = np.zeros(stop - start, dtype=np.float64)
+        for index in range(max_nodes):
+            point1 = face_coords[:, index, :]
+            is_last = np.equal(index, count_block - 1)
+            point2_raw = (
+                face_coords[:, index + 1, :] if index + 1 < max_nodes else face_coords[:, 0, :]
+            )
+            point2 = np.where(is_last[:, np.newaxis], face_coords[:, 0, :], point2_raw)
+            valid_triangle = np.less(index, count_block)[:, np.newaxis]
+            local_sf = 0.5 * np.cross(point1 - local_centre, point2 - local_centre)
+            local_area = np.linalg.norm(local_sf, axis=1)
+            face_centre_sum += (
+                ((local_centre + point1 + point2) / 3.0)
+                * local_area[:, np.newaxis]
+                * valid_triangle
+            )
+            sf_sum += local_sf * valid_triangle
+            area_sum += local_area * valid_triangle[:, 0]
+
+        safe_area = np.where(area_sum == 0.0, 1.0, area_sum)
+        face_centre[start:stop] = face_centre_sum / safe_area[:, np.newaxis]
+        face_area_vector[start:stop] = sf_sum
+        face_area[start:stop] = area_sum
+
+
+def compute_geometry(
+    vertex_position: np.ndarray,
+    faces: list[np.ndarray] | np.ndarray,
+    owners: np.ndarray,
+    neighbours: np.ndarray,
+    n_cells: int,
+    n_faces: int,
+    n_interior_faces: int,
+    cell_face_csr: tuple[np.ndarray, np.ndarray],
+) -> GeometryData:
+    """Compute centres, oriented areas, volumes, and interpolation geometry.
+
+       Parameters
+       ----------
+       vertex_position : numpy.ndarray
+           Vertex coordinates with shape ``(n_vertices, 3)`` in m.
+       faces : sequence[numpy.ndarray] or numpy.ndarray
+           Face vertex indices. A ragged sequence is accepted; a rectangular
+           array represents fixed-width faces.
+       owners : numpy.ndarray
+           Owner cell index for every face, shape ``(n_faces,)``.
+       neighbours : numpy.ndarray
+           Neighbour cell index for interior faces, shape at least
+           ``(n_interior_faces,)``.
+       n_cells, n_faces, n_interior_faces : int
+           Native mesh counts. Boundary faces occupy
+           ``[n_interior_faces, n_faces)``.
+       cell_face_csr : tuple[numpy.ndarray, numpy.ndarray]
+           Cell-to-face incidence as a CSR ``(indices, offsets)`` pair.
+
+       Returns
+       -------
+       dict[str, numpy.ndarray]
+           ``face_centre``/``cell_centre`` in m, ``face_area_vector``/``face_area``
+    in m^2, ``cell_volume`` in m^3, interpolation weights (dimensionless),
+           cell-connection vectors in m, and signed boundary wall distances in m.
+
+       Notes
+       -----
+       Face area vectors point out of the owner cell. Interior connection vectors
+       point from owner centre to neighbour centre. Boundary faces use the face
+       centre as a virtual neighbour and retain signed owner-to-wall distance;
+       invalid orientation is left visible for mesh validation rather than
+       clamped away.
+    """
+
+    # --- Initialize Arrays ---
+    face_centre = np.zeros((n_faces, 3), dtype=np.float64)
+    face_area_vector = np.zeros((n_faces, 3), dtype=np.float64)
+    face_area = np.zeros(n_faces, dtype=np.float64)
+
+    cell_centre = np.zeros((n_cells, 3), dtype=np.float64)
+    cell_volume = np.zeros(n_cells, dtype=np.float64)
+
+    face_interpolation_weight = np.zeros(n_faces, dtype=np.float64)
+    cell_connection_vector = np.zeros(
+        (n_faces, 3), dtype=np.float64
+    )  # faceCF in uFVM (owner to neighbour)
+    wall_distance = np.zeros(n_faces, dtype=np.float64)
+
+    # --- Process Basic Face Geometry ---
+    # 1. Convert faces to a compact padded array.  Rectilinear meshes already
+    # store fixed-width quads contiguously, so avoid rebuilding them through a
+    # Python loop.
+    face_array = faces if isinstance(faces, np.ndarray) else None
+    if face_array is not None and face_array.ndim == 2:
+        padded_faces = np.ascontiguousarray(face_array, dtype=np.int32)
+        max_nodes = padded_faces.shape[1]
+        counts = np.full(n_faces, max_nodes, dtype=np.int32)
+    else:
+        nodes, face_offsets = pack_face_nodes(faces)
+        face_lengths = np.diff(face_offsets)
+        max_nodes = int(face_lengths.max())
+        padded_faces = np.full((n_faces, max_nodes), -1, dtype=np.int32)
+        counts = np.zeros(n_faces, dtype=np.int32)
+        counts[: len(faces)] = face_lengths
+        rows = np.repeat(np.arange(len(faces)), face_lengths)
+        columns = np.arange(len(nodes)) - np.repeat(face_offsets[:-1], face_lengths)
+        padded_faces[rows, columns] = nodes
+
+    # Vectorizing every face at once creates several ``(n_faces, n_nodes, 3)``
+    # temporaries.  At reference-mesh scale their simultaneous peak is larger
+    # than the final geometry itself.  Work in bounded blocks while retaining
+    # the same fan-triangulation arithmetic.
+    _face_centres_and_areas(
+        vertex_position,
+        n_faces,
+        padded_faces,
+        counts,
+        max_nodes,
+        face_centre,
+        face_area_vector,
+        face_area,
+    )
+
+    # --- Process Element Geometry ---
+    # Only the counts persist globally; padded connectivity and all gathered
+    # face tensors are bounded to one block.
+    _cell_centres_and_volumes(
+        cell_face_csr, n_cells, face_centre, face_area_vector, owners, cell_centre, cell_volume
+    )
+
     # Evaluate interior-face owner/neighbour geometry in bounded vectorized blocks.
     secondary_chunk = 200_000
-    for start in range(0, n_interior_faces, secondary_chunk):
-        stop = min(start + secondary_chunk, n_interior_faces)
-        face_slice = slice(start, stop)
-        own = owners[face_slice]
-        nei = neighbours[face_slice]
-        normals = face_area_vector[face_slice] / face_area[face_slice, np.newaxis]
-        owner_centres = cell_centre[own]
-        neighbour_centres = cell_centre[nei]
-        owner_to_face = face_centre[face_slice] - owner_centres
-        neighbour_to_face = face_centre[face_slice] - neighbour_centres
-        cell_connection_vector[face_slice] = neighbour_centres - owner_centres
-        owner_normal = np.sum(owner_to_face * normals, axis=1)
-        neighbour_normal = np.sum(neighbour_to_face * normals, axis=1)
-        denominator = owner_normal - neighbour_normal
-        weights = np.full(stop - start, 0.5, dtype=np.float64)
-        np.divide(
-            owner_normal,
-            denominator,
-            out=weights,
-            where=np.abs(denominator) >= 1e-20,
-        )
-        face_interpolation_weight[face_slice] = weights
-
-    # Boundary faces use a virtual neighbour at the face centre.
-    for start in range(n_interior_faces, n_faces, secondary_chunk):
-        stop = min(start + secondary_chunk, n_faces)
-        face_slice = slice(start, stop)
-        own = owners[face_slice]
-        vector = face_centre[face_slice] - cell_centre[own]
-        normals = face_area_vector[face_slice] / face_area[face_slice, np.newaxis]
-        cell_connection_vector[face_slice] = vector
-        face_interpolation_weight[face_slice] = 1.0
-        # Keep the signed projection visible to validation.  Clamping a
-        # non-positive owner-to-wall distance here hides inverted wall
-        # pyramids and lets boundary diffusion divide by an artificial floor.
-        wall_distance[face_slice] = np.sum(vector * normals, axis=1)
+    _secondary_geometry(
+        n_interior_faces,
+        secondary_chunk,
+        owners,
+        neighbours,
+        face_area_vector,
+        face_area,
+        cell_centre,
+        face_centre,
+        cell_connection_vector,
+        face_interpolation_weight,
+        n_faces,
+        wall_distance,
+    )
 
     return {
         "face_centre": face_centre,

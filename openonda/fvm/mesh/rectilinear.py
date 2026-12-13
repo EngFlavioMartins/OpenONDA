@@ -48,6 +48,141 @@ def _plane_index(coords: np.ndarray, value: float, what: str) -> int:
     return idx
 
 
+def _box_boundary_patches(
+    merge_outer_patch,
+    outer,
+    _is_standalone,
+    interior_quads,
+    wall_quads,
+    interior_owners,
+    wall_owners,
+    empty_spanwise,
+    hole_box,
+    wall_patch_name,
+):
+    """Return the face blocks and owners in patch order, the interior face count and the patches."""
+    if merge_outer_patch is not None:
+        # Merged families first, so every patch is a contiguous range.
+        outer = [entry for entry in outer if not _is_standalone(entry[0])] + [
+            entry for entry in outer if _is_standalone(entry[0])
+        ]
+
+    all_quads = [interior_quads] + [quads for _, quads, _ in outer] + [wall_quads]
+    all_owners = [interior_owners] + [own for _, _, own in outer] + [wall_owners]
+    n_interior = interior_quads.shape[0]
+
+    boundary: list[BoundaryPatchData] = []
+    start = n_interior
+    if merge_outer_patch is not None:
+        merged = [entry for entry in outer if not _is_standalone(entry[0])]
+        standalone = [entry for entry in outer if _is_standalone(entry[0])]
+        n_outer = sum(quads.shape[0] for _, quads, _ in merged)
+        if n_outer:
+            boundary.append(
+                {
+                    "name": merge_outer_patch,
+                    "start_face": start,
+                    "n_faces": n_outer,
+                    "type": "patch",
+                }
+            )
+            start += n_outer
+        for name, quads, _ in standalone:
+            boundary.append(
+                {
+                    "name": name,
+                    "start_face": start,
+                    "n_faces": quads.shape[0],
+                    "type": "empty" if empty_spanwise and name in {"zmin", "zmax"} else "patch",
+                }
+            )
+            start += quads.shape[0]
+    else:
+        for name, quads, _ in outer:
+            boundary.append(
+                {
+                    "name": name,
+                    "start_face": start,
+                    "n_faces": quads.shape[0],
+                    "type": "empty" if empty_spanwise and name in {"zmin", "zmax"} else "patch",
+                }
+            )
+            start += quads.shape[0]
+    if hole_box is not None:
+        boundary.append(
+            {
+                "name": wall_patch_name,
+                "start_face": start,
+                "n_faces": wall_quads.shape[0],
+                "type": "wall",
+            }
+        )
+    return all_quads, all_owners, n_interior, boundary
+
+
+def _cut_box_hole(
+    nx,
+    ny,
+    nz,
+    hole_box,
+    xs,
+    wall_patch_name,
+    ys,
+    zs,
+    cid,
+    interior_owners,
+    interior_neighbours,
+    interior_quads,
+    outer,
+):
+    """Remove the cells inside the hole box; return its wall faces, their owners and the kept-cell mask."""
+    wall_quads = np.empty((0, 4), dtype=np.int32)
+    wall_owners = np.empty(0, dtype=np.int64)
+    keep = np.ones(nx * ny * nz, dtype=bool)
+    if hole_box is not None:
+        i0 = _plane_index(xs, hole_box[0], f"{wall_patch_name} x-min face")
+        i1 = _plane_index(xs, hole_box[1], f"{wall_patch_name} x-max face")
+        j0 = _plane_index(ys, hole_box[2], f"{wall_patch_name} y-min face")
+        j1 = _plane_index(ys, hole_box[3], f"{wall_patch_name} y-max face")
+        k0 = _plane_index(zs, hole_box[4], f"{wall_patch_name} z-min face")
+        k1 = _plane_index(zs, hole_box[5], f"{wall_patch_name} z-max face")
+        if i0 >= i1 or j0 >= j1 or k0 >= k1:
+            raise ValueError(f"hole_box {hole_box} has empty extent on the grid.")
+
+        ci, cj, ck = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
+        in_hole = (ci >= i0) & (ci < i1) & (cj >= j0) & (cj < j1) & (ck >= k0) & (ck < k1)
+        keep[cid(ci.ravel(), cj.ravel(), ck.ravel())] = ~in_hole.ravel()
+
+        own_kept = keep[interior_owners]
+        nb_kept = keep[interior_neighbours]
+        both = own_kept & nb_kept
+        # Wall faces sit between a fluid cell and a removed cell.  Interior
+        # winding points from owner (lower cell) to neighbour (upper cell), so
+        # it already points out of the fluid when the owner survives; when the
+        # neighbour survives it becomes the owner and the ring is reversed.
+        low_side = own_kept & ~nb_kept
+        up_side = ~own_kept & nb_kept
+        wall_quads = np.vstack([interior_quads[low_side], interior_quads[up_side][:, ::-1]]).astype(
+            np.int32
+        )
+        wall_owners = np.concatenate([interior_owners[low_side], interior_neighbours[up_side]])
+        interior_quads = interior_quads[both]
+        interior_owners = interior_owners[both]
+        interior_neighbours = interior_neighbours[both]
+        # Outer faces owned by removed cells vanish with them (only possible
+        # when the hole touches an outer boundary).
+        outer = [(name, quads[keep[own]], own[keep[own]]) for name, quads, own in outer]
+    return (
+        wall_quads,
+        wall_owners,
+        keep,
+        interior_quads,
+        interior_owners,
+        interior_neighbours,
+        outer,
+    )
+
+
 def box_mesh_3d(
     xs: np.ndarray,
     ys: np.ndarray,
@@ -186,42 +321,23 @@ def box_mesh_3d(
     ]
 
     # Optional body: carve the hole and expose its faces as a wall patch.
-    wall_quads = np.empty((0, 4), dtype=np.int32)
-    wall_owners = np.empty(0, dtype=np.int64)
-    keep = np.ones(nx * ny * nz, dtype=bool)
-    if hole_box is not None:
-        i0 = _plane_index(xs, hole_box[0], f"{wall_patch_name} x-min face")
-        i1 = _plane_index(xs, hole_box[1], f"{wall_patch_name} x-max face")
-        j0 = _plane_index(ys, hole_box[2], f"{wall_patch_name} y-min face")
-        j1 = _plane_index(ys, hole_box[3], f"{wall_patch_name} y-max face")
-        k0 = _plane_index(zs, hole_box[4], f"{wall_patch_name} z-min face")
-        k1 = _plane_index(zs, hole_box[5], f"{wall_patch_name} z-max face")
-        if i0 >= i1 or j0 >= j1 or k0 >= k1:
-            raise ValueError(f"hole_box {hole_box} has empty extent on the grid.")
-
-        ci, cj, ck = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
-        in_hole = (ci >= i0) & (ci < i1) & (cj >= j0) & (cj < j1) & (ck >= k0) & (ck < k1)
-        keep[cid(ci.ravel(), cj.ravel(), ck.ravel())] = ~in_hole.ravel()
-
-        own_kept = keep[interior_owners]
-        nb_kept = keep[interior_neighbours]
-        both = own_kept & nb_kept
-        # Wall faces sit between a fluid cell and a removed cell.  Interior
-        # winding points from owner (lower cell) to neighbour (upper cell), so
-        # it already points out of the fluid when the owner survives; when the
-        # neighbour survives it becomes the owner and the ring is reversed.
-        low_side = own_kept & ~nb_kept
-        up_side = ~own_kept & nb_kept
-        wall_quads = np.vstack([interior_quads[low_side], interior_quads[up_side][:, ::-1]]).astype(
-            np.int32
+    wall_quads, wall_owners, keep, interior_quads, interior_owners, interior_neighbours, outer = (
+        _cut_box_hole(
+            nx,
+            ny,
+            nz,
+            hole_box,
+            xs,
+            wall_patch_name,
+            ys,
+            zs,
+            cid,
+            interior_owners,
+            interior_neighbours,
+            interior_quads,
+            outer,
         )
-        wall_owners = np.concatenate([interior_owners[low_side], interior_neighbours[up_side]])
-        interior_quads = interior_quads[both]
-        interior_owners = interior_owners[both]
-        interior_neighbours = interior_neighbours[both]
-        # Outer faces owned by removed cells vanish with them (only possible
-        # when the hole touches an outer boundary).
-        outer = [(name, quads[keep[own]], own[keep[own]]) for name, quads, own in outer]
+    )
 
     outer_names = [name for name, _, _ in outer]
     unknown = [name for name in separate_outer if name not in outer_names]
@@ -233,62 +349,18 @@ def box_mesh_3d(
     def _is_standalone(name: str) -> bool:
         return name in separate_outer or (empty_spanwise and name in {"zmin", "zmax"})
 
-    if merge_outer_patch is not None:
-        # Merged families first, so every patch is a contiguous range.
-        outer = [entry for entry in outer if not _is_standalone(entry[0])] + [
-            entry for entry in outer if _is_standalone(entry[0])
-        ]
-
-    all_quads = [interior_quads] + [quads for _, quads, _ in outer] + [wall_quads]
-    all_owners = [interior_owners] + [own for _, _, own in outer] + [wall_owners]
-    n_interior = interior_quads.shape[0]
-
-    boundary: list[BoundaryPatchData] = []
-    start = n_interior
-    if merge_outer_patch is not None:
-        merged = [entry for entry in outer if not _is_standalone(entry[0])]
-        standalone = [entry for entry in outer if _is_standalone(entry[0])]
-        n_outer = sum(quads.shape[0] for _, quads, _ in merged)
-        if n_outer:
-            boundary.append(
-                {
-                    "name": merge_outer_patch,
-                    "start_face": start,
-                    "n_faces": n_outer,
-                    "type": "patch",
-                }
-            )
-            start += n_outer
-        for name, quads, _ in standalone:
-            boundary.append(
-                {
-                    "name": name,
-                    "start_face": start,
-                    "n_faces": quads.shape[0],
-                    "type": "empty" if empty_spanwise and name in {"zmin", "zmax"} else "patch",
-                }
-            )
-            start += quads.shape[0]
-    else:
-        for name, quads, _ in outer:
-            boundary.append(
-                {
-                    "name": name,
-                    "start_face": start,
-                    "n_faces": quads.shape[0],
-                    "type": "empty" if empty_spanwise and name in {"zmin", "zmax"} else "patch",
-                }
-            )
-            start += quads.shape[0]
-    if hole_box is not None:
-        boundary.append(
-            {
-                "name": wall_patch_name,
-                "start_face": start,
-                "n_faces": wall_quads.shape[0],
-                "type": "wall",
-            }
-        )
+    all_quads, all_owners, n_interior, boundary = _box_boundary_patches(
+        merge_outer_patch,
+        outer,
+        _is_standalone,
+        interior_quads,
+        wall_quads,
+        interior_owners,
+        wall_owners,
+        empty_spanwise,
+        hole_box,
+        wall_patch_name,
+    )
 
     stacked_quads = np.vstack(all_quads)
     owners = np.concatenate(all_owners)
