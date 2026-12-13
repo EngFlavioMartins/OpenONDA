@@ -46,6 +46,30 @@ def introduction():
     )
 
 
+# Symbols that the manual fonts lack, as LaTeX math
+MATH_SYMBOLS = {
+    "ℓ": r"\ell ", "𝒫": r"\mathcal{P}", "ℱ": r"\mathcal{F}", "𝒜": r"\mathcal{A}",
+    "ℬ": r"\mathcal{B}", "𝒯": r"\mathcal{T}", "𝒞": r"\mathcal{C}", "𝒮": r"\mathcal{S}",
+    "𝟙": r"\mathbf{1}",
+}
+
+
+def typeset_symbols(text):
+    """Write inline code holding script letters as math, and superscript minus signs as math."""
+
+    def code(match):
+        body = match.group(1)
+        if not any(symbol in body for symbol in MATH_SYMBOLS):
+            return match.group(0)
+        for symbol, latex in MATH_SYMBOLS.items():
+            body = body.replace(symbol, latex)
+        body = re.sub(r"_([A-Za-z]{2,})", r"_{\\mathrm{\1}}", body)
+        return f"${body}$"
+
+    text = re.sub(r"`([^`\n]+)`", code, text)
+    return text.replace("⁻¹", "$^{-1}$")
+
+
 def slug(text):
     """Pandoc-style identifier of a heading."""
     text = re.sub(r"[`*$\\{}]", "", text).strip().lower()
@@ -80,7 +104,7 @@ def chapter(name):
         relative = resolved.relative_to(ROOT).as_posix()
         return f"[{label}]({REPOSITORY}{relative}{'#' + anchor if anchor else ''})"
 
-    return re.sub(r"\[([^\]]*)\]\(([^)\s]+)\)", link, text)
+    return typeset_symbols(re.sub(r"\[([^\]]*)\]\(([^)\s]+)\)", link, text))
 
 
 def main():
