@@ -10,7 +10,7 @@ A fish-like body is held in a uniform stream at $\mathrm{Re}=300$ while its midl
 | Kinematics | $h(\xi,t)=L\,a(\xi)\sin[2\pi(\xi L/\lambda-ft)]$ along $y$, $a=0.02-0.08\xi+0.16\xi^2$, $\lambda=0.95L$, tail amplitude 0.1 L |
 | Strouhal number | $\mathrm{St}=2fA_\mathrm{tail}/U=1.08$, $f=5.4$ Hz, St* of the reference at $\mathrm{Re}=300$ |
 | FVM domain | $[-1.5,2]\times[-1.25,1.25]^2$ m, deformation fading to zero between 0.03 m and 0.53 m from the wall |
-| Cell and particle spacing | $L/16$ at the interface, $L/64$ at the wall; about 98,000 cells |
+| Cell and particle spacing | $L/16$ at the interface, $L/32$ around the body and its near wake, $L/64$ at the wall; about 128,000 cells |
 | FVM step; coupling interval | 0.0021 s; 0.0042 s, two FVM steps, 44 intervals per tail beat |
 | Particle domain | $[-2.5,10]\times[-3,3]^2$ m, outflow fringe over the last 3 m |
 | End time; statistics window | 12 tail beats, 2.2 s; the last 6 |
@@ -21,7 +21,7 @@ The wall points follow the travelling wave exactly; the mesh points within 0.03 
 
 The particles see the deformed body as a solid that moves with the wave. The outer boundary data of the FVM carry the flow the moving wall induces in the box: the source and vortex sheets of the wall velocity over the wall triangles ([coupling with deforming walls](../../../docs/theory/coupling.md#deforming-walls)). The flow is laminar at this Reynolds number: neither solver uses a turbulence model, and the particles use grid-based diffusion with the solenoidal projection of the diffusion lattice.
 
-The fastest wall point, the tail, sets the time step: its peak lateral speed $2\pi fA_\mathrm{tail}=3.4$ m/s with the stream gives a wall Courant number of 0.6 on the wall cell, and the tail travels about a quarter of the interface spacing per coupling interval.
+The near wake is refined to $L/32$ over $-0.6<x<1.75$ m, $|y|<0.35$ m, $|z|<0.25$ m, about six cells across the tail excursion: on $L/16$ cells the tail vortices lose most of their vorticity within $0.2L$ of the tail. The fastest wall point, the tail, sets the time step: its peak lateral speed $2\pi fA_\mathrm{tail}=3.4$ m/s with the stream gives a wall Courant number of 0.6 on the wall cell, and the tail travels about a quarter of the interface spacing per coupling interval.
 
 ## Reference data
 
@@ -54,4 +54,5 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 - The deformation must fade to zero before the coupling faces: the blending distance and the box leave at least the transfer inset and the blending depth of the coupling between the body and the box faces.
 - The tail may travel at most about a quarter of the interface spacing per coupling interval; a faster or larger undulation needs more coupling intervals per tail beat.
 - The body is tethered: the solver does not integrate the swimming speed of a free fish.
+- The particles carry the wake beyond the box at $L/16$, coarser than the near wake.
 - The analytic body has no caudal fin, so its St* and power differ from the mackerel of the reference.
