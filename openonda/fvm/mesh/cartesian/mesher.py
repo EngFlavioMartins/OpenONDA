@@ -1017,7 +1017,9 @@ class CartesianMesher:
                 and surface.bounds[2 * axis] <= box.bounds[2 * axis + 1]
                 for axis in range(3)
             ):
-                sizes.append(self.background_cell_size / (2 ** self._size_level(box.cell_size, strict=True)))
+                sizes.append(
+                    self.background_cell_size / (2 ** self._size_level(box.cell_size, strict=True))
+                )
         return float(min(sizes))
 
     def _cfmesh_size_reports(self) -> tuple[SizeReport, ...]:
@@ -1321,104 +1323,21 @@ class CartesianMesher:
                 generation["resolved_boundary_cell_size"] = root_size / (2 ** int(boundary_level))
         return mesh_data
 
-    def _constrain_cfmesh_wall_points(self, mesh_data: MeshData) -> None:
-        """Commit a surface-constrained wall projection state update.
-
-        The cfMesh finite-volume optimizer is allowed to move partition points
-        slightly while untangling the wrapper.  The public OpenONDA mesh definition
-        requires the named wall patches to remain on their reference STL,
-        so project those boundary vertices back to the same surface while
-        translating each first inner wrapper point by the identical correction.
-        Topology and all-face geometry validation are then repeated immediately.
-        A candidate that inverts a cell or creates a non-positive wall pyramid
-        is rejected and the original optimizer result is retained for the
-        caller's diagnostic traceback.
-        """
-        points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
-        original = points.copy()
-        candidate = points.copy()
-        max_before = 0.0
-        max_after = 0.0
-        max_inner_displacement = 0.0
-        assigned_points: dict[int, str] = {}
-        inner_displacements: dict[int, list[np.ndarray]] = {}
-        boundary_columns: list[tuple[int, int, str, dict[int, int]]] = []
-        constrained_outer_ids: set[int] = set()
-        box_wall_constraints: dict[int, dict[int, float]] = {}
-        planar_wall_constraints: FeaturePlaneConstraints = {}
-        column_maps = mesh_data.get("_cfmesh_boundary_column_inner", {})
-
-        # The volume optimizer is also allowed to drift outer box points.
-        # Restore every named domain plane before treating curved STL walls;
-        # edge/corner points naturally accumulate one orthogonal constraint
-        # per incident box patch.  A merged patch name no longer retains an
-        # unambiguous side-level topology after cfMesh patch assignment.  In
-        # that conventional farfield configuration, preserve the valid native
-        # outer wrapper rather than stretching it to six independently named
-        # planes; the surface-wall constraint remains exact.
-        domain_points: list[tuple[int, float, np.ndarray, dict[int, int]]] = []
-        declared_patches = self.domain.patches.as_tuple()
-        constrain_domain_planes = len(set(declared_patches)) == len(declared_patches)
-        for patch_name in dict.fromkeys(declared_patches):
-            patch = next(
-                (item for item in mesh_data["boundary"] if item["name"] == patch_name),
-                None,
-            )
-            if patch is None or int(patch["n_faces"]) == 0:
-                raise ValueError(f"cfMesh workflow did not create domain patch {patch_name!r}")
-            start = int(patch["start_face"])
-            stop = start + int(patch["n_faces"])
-            column_map = column_maps.get(patch_name)
-            if column_map is None:
-                raise ValueError(
-                    f"cfMesh wrapper has no boundary-column mapping for {patch_name!r}"
-                )
-            point_ids = np.unique(
-                np.concatenate(
-                    [np.asarray(mesh_data["faces"][face]) for face in range(start, stop)]
-                )
-            )
-            boundary_columns.append((start, stop, patch_name, column_map))
-            constrained_outer_ids.update(map(int, point_ids))
-            if not constrain_domain_planes:
-                continue
-            matching_sides = [
-                side for side, name in enumerate(declared_patches) if name == patch_name
-            ]
-            side_points: dict[int, set[int]] = {side: set() for side in matching_sides}
-            for face_id in range(start, stop):
-                face_ids = np.asarray(mesh_data["faces"][face_id], dtype=np.int64)
-                centre = candidate[face_ids].mean(axis=0)
-                side = min(
-                    matching_sides,
-                    key=lambda item: abs(
-                        centre[item // 2] - float(self._workflow_domain.bounds[item])
-                    ),
-                )
-                side_points[side].update(map(int, face_ids))
-            for side, ids in side_points.items():
-                if not ids:
-                    raise ValueError(
-                        f"cfMesh workflow did not create side {side} of domain patch {patch_name!r}"
-                    )
-                axis = side // 2
-                bound = float(self._workflow_domain.bounds[side])
-                side_ids = np.fromiter(sorted(ids), dtype=np.int64)
-                domain_points.append((axis, bound, side_ids, column_map))
-                for point_id_value in side_ids:
-                    point_id = int(point_id_value)
-                    mapped = candidate[point_id].copy()
-                    mapped[axis] = bound
-                    displacement = mapped - candidate[point_id]
-                    candidate[point_id] = mapped
-                    inner_id = column_map.get(point_id)
-                    if inner_id is None:
-                        raise ValueError(
-                            "cfMesh wrapper has no inner column point for domain vertex "
-                            f"{point_id} on patch {patch_name!r}"
-                        )
-                    inner_displacements.setdefault(int(inner_id), []).append(displacement)
-
+    def _project_surface_wall_points(
+        self,
+        mesh_data,
+        column_maps,
+        boundary_columns,
+        constrained_outer_ids,
+        candidate,
+        box_wall_constraints,
+        planar_wall_constraints,
+        assigned_points,
+        max_before,
+        inner_displacements,
+        max_after,
+    ):
+        """Project the wrapper's outer wall points onto each surface and record their constraints."""
         for surface in self.surfaces:
             # The feature regions of the surface still carry patches of their own, each with
             # its wrapper column map
@@ -1524,6 +1443,144 @@ class CartesianMesher:
             if mapped_points:
                 for distance in index.indexed_nearest_points(np.asarray(mapped_points))[1]:
                     max_after = max(max_after, float(distance))
+        return max_before, max_after
+
+    def _restore_domain_plane_points(
+        self,
+        declared_patches,
+        mesh_data,
+        column_maps,
+        boundary_columns,
+        constrained_outer_ids,
+        constrain_domain_planes,
+        candidate,
+        domain_points,
+        inner_displacements,
+    ):
+        """Restore each named outer-domain plane and record its points and wrapper column maps."""
+        for patch_name in dict.fromkeys(declared_patches):
+            patch = next(
+                (item for item in mesh_data["boundary"] if item["name"] == patch_name),
+                None,
+            )
+            if patch is None or int(patch["n_faces"]) == 0:
+                raise ValueError(f"cfMesh workflow did not create domain patch {patch_name!r}")
+            start = int(patch["start_face"])
+            stop = start + int(patch["n_faces"])
+            column_map = column_maps.get(patch_name)
+            if column_map is None:
+                raise ValueError(
+                    f"cfMesh wrapper has no boundary-column mapping for {patch_name!r}"
+                )
+            point_ids = np.unique(
+                np.concatenate(
+                    [np.asarray(mesh_data["faces"][face]) for face in range(start, stop)]
+                )
+            )
+            boundary_columns.append((start, stop, patch_name, column_map))
+            constrained_outer_ids.update(map(int, point_ids))
+            if not constrain_domain_planes:
+                continue
+            matching_sides = [
+                side for side, name in enumerate(declared_patches) if name == patch_name
+            ]
+            side_points: dict[int, set[int]] = {side: set() for side in matching_sides}
+            for face_id in range(start, stop):
+                face_ids = np.asarray(mesh_data["faces"][face_id], dtype=np.int64)
+                centre = candidate[face_ids].mean(axis=0)
+                side = min(
+                    matching_sides,
+                    key=lambda item: abs(
+                        centre[item // 2] - float(self._workflow_domain.bounds[item])
+                    ),
+                )
+                side_points[side].update(map(int, face_ids))
+            for side, ids in side_points.items():
+                if not ids:
+                    raise ValueError(
+                        f"cfMesh workflow did not create side {side} of domain patch {patch_name!r}"
+                    )
+                axis = side // 2
+                bound = float(self._workflow_domain.bounds[side])
+                side_ids = np.fromiter(sorted(ids), dtype=np.int64)
+                domain_points.append((axis, bound, side_ids, column_map))
+                for point_id_value in side_ids:
+                    point_id = int(point_id_value)
+                    mapped = candidate[point_id].copy()
+                    mapped[axis] = bound
+                    displacement = mapped - candidate[point_id]
+                    candidate[point_id] = mapped
+                    inner_id = column_map.get(point_id)
+                    if inner_id is None:
+                        raise ValueError(
+                            "cfMesh wrapper has no inner column point for domain vertex "
+                            f"{point_id} on patch {patch_name!r}"
+                        )
+                    inner_displacements.setdefault(int(inner_id), []).append(displacement)
+
+    def _constrain_cfmesh_wall_points(self, mesh_data: MeshData) -> None:
+        """Commit a surface-constrained wall projection state update.
+
+        The cfMesh finite-volume optimizer is allowed to move partition points
+        slightly while untangling the wrapper.  The public OpenONDA mesh definition
+        requires the named wall patches to remain on their reference STL,
+        so project those boundary vertices back to the same surface while
+        translating each first inner wrapper point by the identical correction.
+        Topology and all-face geometry validation are then repeated immediately.
+        A candidate that inverts a cell or creates a non-positive wall pyramid
+        is rejected and the original optimizer result is retained for the
+        caller's diagnostic traceback.
+        """
+        points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
+        original = points.copy()
+        candidate = points.copy()
+        max_before = 0.0
+        max_after = 0.0
+        max_inner_displacement = 0.0
+        assigned_points: dict[int, str] = {}
+        inner_displacements: dict[int, list[np.ndarray]] = {}
+        boundary_columns: list[tuple[int, int, str, dict[int, int]]] = []
+        constrained_outer_ids: set[int] = set()
+        box_wall_constraints: dict[int, dict[int, float]] = {}
+        planar_wall_constraints: FeaturePlaneConstraints = {}
+        column_maps = mesh_data.get("_cfmesh_boundary_column_inner", {})
+
+        # The volume optimizer is also allowed to drift outer box points.
+        # Restore every named domain plane before treating curved STL walls;
+        # edge/corner points naturally accumulate one orthogonal constraint
+        # per incident box patch.  A merged patch name no longer retains an
+        # unambiguous side-level topology after cfMesh patch assignment.  In
+        # that conventional farfield configuration, preserve the valid native
+        # outer wrapper rather than stretching it to six independently named
+        # planes; the surface-wall constraint remains exact.
+        domain_points: list[tuple[int, float, np.ndarray, dict[int, int]]] = []
+        declared_patches = self.domain.patches.as_tuple()
+        constrain_domain_planes = len(set(declared_patches)) == len(declared_patches)
+        self._restore_domain_plane_points(
+            declared_patches,
+            mesh_data,
+            column_maps,
+            boundary_columns,
+            constrained_outer_ids,
+            constrain_domain_planes,
+            candidate,
+            domain_points,
+            inner_displacements,
+        )
+
+        max_before, max_after = self._project_surface_wall_points(
+            mesh_data,
+            column_maps,
+            boundary_columns,
+            constrained_outer_ids,
+            candidate,
+            box_wall_constraints,
+            planar_wall_constraints,
+            assigned_points,
+            max_before,
+            inner_displacements,
+            max_after,
+        )
 
         # Curved surfaces can share rim vertices with an outer plane.  Apply
         # the compatible planar component last and propagate that final small

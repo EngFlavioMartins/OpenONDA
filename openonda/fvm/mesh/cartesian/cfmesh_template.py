@@ -2583,219 +2583,17 @@ def _polygon_area(points: np.ndarray) -> float:
     return float(np.linalg.norm(area))
 
 
-def assign_cfmesh_patches(
-    mesh_data: MeshData,
-    *,
-    domain: SurfaceBounds,
-    domain_patch_names: Sequence[str],
-    surface_triangles: Sequence[np.ndarray],
-    surface_patch_names: Sequence[str],
-    patch_groups: Sequence[Sequence[str]] = (),
-) -> None:
-    """Assign projected boundary faces to cfMesh input-surface regions.
-
-    The patches named together in each of ``patch_groups``, the feature regions
-    of one surface, take cfMesh's topological adjustment between them, for the
-    faces that the edge mapping would flatten onto the feature edge between two
-    regions.
-    """
-    if len(domain_patch_names) != 6:
-        raise ValueError("domain_patch_names must follow xmin, xmax, ymin, ymax, zmin, zmax")
-    if len(surface_patch_names) != len(surface_triangles):
-        raise ValueError("surface_patch_names must correspond one-to-one with surface_triangles")
-    groups: dict[str, list[np.ndarray]] = {}
-    domain_triangles = _box_triangles(domain)
-    for side, patch_name in enumerate(domain_patch_names):
-        groups.setdefault(patch_name, []).extend(domain_triangles[2 * side : 2 * side + 2])
-    for patch_name, patch_triangles in zip(surface_patch_names, surface_triangles, strict=True):
-        groups.setdefault(patch_name, []).extend(patch_triangles)
-    patch_names = tuple(sorted(groups))
-    triangle_groups = tuple(np.ascontiguousarray(groups[name]) for name in patch_names)
-    global_index = SurfaceIndex.build(np.ascontiguousarray(np.concatenate(triangle_groups)))
-    triangle_patch_ids = np.concatenate(
-        [
-            np.full(len(group), patch_id, dtype=np.int32)
-            for patch_id, group in enumerate(triangle_groups)
-        ]
-    )
-    octree_leaves = np.asarray(mesh_data["_cfmesh_octree_leaves"], dtype=np.int32)
-    root_bounds = tuple(mesh_data["mesh_generation"]["root_box"])
-    finest_cell_size = float(mesh_data["mesh_generation"]["finest_cell_size"])
-    global_locator = _OctreeSurfaceLocator(
-        global_index,
-        root_bounds=root_bounds,
-        finest_cell_size=finest_cell_size,
-        leaves=octree_leaves,
-    )
-    patch_locators = tuple(
-        _OctreeSurfaceLocator(
-            SurfaceIndex.build(group),
-            root_bounds=root_bounds,
-            finest_cell_size=finest_cell_size,
-            leaves=octree_leaves,
-        )
-        for group in triangle_groups
-    )
-
-    n_internal = int(mesh_data["n_interior_faces"])
-    points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
-    source_faces = [np.asarray(face, dtype=np.int32) for face in mesh_data["faces"]]
-    source_owners = np.asarray(mesh_data["owners"], dtype=np.int32)
-    boundary_face_ids = tuple(range(n_internal, len(source_faces)))
-    face_centres = np.asarray(
-        [_foam_face_centre(points[source_faces[face_id]]) for face_id in boundary_face_ids],
-        dtype=np.float64,
-    )
-    _nearest, _distance, triangle_ids = global_index.nearest_points(face_centres)
-    face_patch_ids = np.asarray(triangle_patch_ids[triangle_ids], dtype=np.int32)
-
-    initial_patch_counts = {
-        patch_name: int(np.count_nonzero(face_patch_ids == patch_id))
-        for patch_id, patch_name in enumerate(patch_names)
-    }
-
-    edge_faces: dict[tuple[int, int], list[int]] = defaultdict(list)
-    for local_face_id, face_id in enumerate(boundary_face_ids):
-        face = source_faces[face_id]
-        for first_value, second_value in zip(face, np.roll(face, -1), strict=True):
-            first_id = int(first_value)
-            second_id = int(second_value)
-            edge = (min(first_id, second_id), max(first_id, second_id))
-            edge_faces[edge].append(local_face_id)
-
-    # The faces across each boundary face's edges, in edge order
-    edge_neighbour_faces: list[list[int]] = []
-    for local_face_id, face_id in enumerate(boundary_face_ids):
-        face = source_faces[face_id]
-        across: list[int] = []
-        for first_value, second_value in zip(face, np.roll(face, -1), strict=True):
-            first_id = int(first_value)
-            second_id = int(second_value)
-            edge = (min(first_id, second_id), max(first_id, second_id))
-            across.extend(
-                neighbour_face
-                for neighbour_face in edge_faces[edge]
-                if neighbour_face != local_face_id
-            )
-        edge_neighbour_faces.append(across)
-
-    normal_alignment_changes = 0
-    normal_alignment_history: list[list[int]] = []
-    for _iteration in range(5):
-        updated = face_patch_ids.copy()
-        changed = 0
-        changed_faces: list[int] = []
-        patch_list = face_patch_ids.tolist()
-        for local_face_id, face_id in enumerate(boundary_face_ids):
-            neighbour_patches: list[int] = []
-            for neighbour_face in edge_neighbour_faces[local_face_id]:
-                patch_id = patch_list[neighbour_face]
-                if patch_id not in neighbour_patches:
-                    neighbour_patches.append(patch_id)
-            if len(neighbour_patches) <= 1:
-                continue
-            face = source_faces[face_id]
-            centre = _foam_face_centre(points[face])
-            face_normal = _face_area_vector_with_centre(points[face], centre)
-            face_normal /= max(float(np.linalg.norm(face_normal)), np.finfo(np.float64).tiny)
-            candidates: list[tuple[int, float, float]] = []
-            for patch_id in neighbour_patches:
-                _mapped, distance, triangle_id = patch_locators[patch_id].nearest_triangle(
-                    centre,
-                    max_search_iterations=5,
-                )
-                triangle = triangle_groups[patch_id][triangle_id]
-                triangle_normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
-                triangle_normal /= max(
-                    float(np.linalg.norm(triangle_normal)), np.finfo(np.float64).tiny
-                )
-                candidates.append(
-                    (
-                        patch_id,
-                        distance * distance,
-                        abs(float(_dot(triangle_normal, face_normal))),
-                    )
-                )
-            if not candidates:
-                continue
-            max_distance_squared = max(item[1] for item in candidates)
-            best_patch = max(
-                candidates,
-                key=lambda item: _patch_alignment_weight(max_distance_squared, item[1], item[2]),
-            )[0]
-            if best_patch != int(face_patch_ids[local_face_id]):
-                updated[local_face_id] = best_patch
-                changed += 1
-                changed_faces.append(local_face_id)
-        face_patch_ids = updated
-        normal_alignment_changes += changed
-        normal_alignment_history.append(changed_faces)
-        if changed == 0:
-            break
-
-    normal_alignment_patch_counts = {
-        patch_name: int(np.count_nonzero(face_patch_ids == patch_id))
-        for patch_id, patch_name in enumerate(patch_names)
-    }
-
-    # cfMesh's topological adjustment, between the feature regions of one surface only
-    group_of = {
-        name: index
-        for index, group in enumerate(patch_groups)
-        if sum(name in patch_names for name in group) > 1
-        for name in group
-    }
-    patch_group = [group_of.get(name) for name in patch_names]
-    region_topology_history: list[list[int]] | None = None
-    if any(group is not None for group in patch_group):
-        boundary_point_ids = np.unique(
-            np.concatenate([source_faces[face_id] for face_id in boundary_face_ids])
-        )
-        _mapped, _distances, point_triangles = global_index.nearest_points(
-            points[boundary_point_ids]
-        )
-        point_patch = dict(
-            zip(
-                map(int, boundary_point_ids),
-                map(int, triangle_patch_ids[point_triangles]),
-                strict=True,
-            )
-        )
-        edge_neighbours: list[list[int]] = []
-        for local_face_id, face_id in enumerate(boundary_face_ids):
-            face = source_faces[face_id]
-            neighbours = []
-            for first_value, second_value in zip(face, np.roll(face, -1), strict=True):
-                first_id, second_id = sorted((int(first_value), int(second_value)))
-                attached = edge_faces[(first_id, second_id)]
-                neighbours.append(
-                    next(other for other in attached if other != local_face_id)
-                    if len(attached) == 2
-                    else -1
-                )
-            edge_neighbours.append(neighbours)
-        feature_segments = _region_feature_segments(triangle_groups, patch_group)
-
-        def collapses_onto_feature_edge(local_face_id: int, patch: int, new_patch: int) -> bool:
-            # Only a face that the edge mapping would flatten onto the feature
-            # edge between two regions of one surface moves. A region narrower
-            # than one face, such as a thin flat base, borders the other region
-            # along two separate edges; its faces span it and keep their patch.
-            segments = feature_segments.get((min(patch, new_patch), max(patch, new_patch)))
-            if segments is None:
-                return False
-            face_points = points[source_faces[boundary_face_ids[local_face_id]]]
-            mapped = _nearest_points_on_segments(face_points, segments)
-            return _polygon_area(mapped) < 0.5 * _polygon_area(face_points)
-
-        face_patch_ids, region_topology_history = _region_topology_adjustment(
-            face_patch_ids,
-            [source_faces[face_id] for face_id in boundary_face_ids],
-            edge_neighbours,
-            point_patch,
-            collapses_onto_feature_edge,
-        )
-
+def _correct_patch_geometry(
+    patch_locators,
+    mesh_data,
+    face_patch_ids,
+    global_locator,
+    points,
+    boundary_face_ids,
+    source_faces,
+    edge_faces,
+):
+    """Move patch-boundary points onto the patch junctions and reassign faces that cross them."""
     geometry_patch_changes = 0
     geometry_patch_history: list[list[int]] = []
     inverted_point_counts: list[int] = []
@@ -2921,6 +2719,312 @@ def assign_cfmesh_patches(
         geometry_patch_history.append(changed_faces)
         if changed == 0:
             break
+    return (
+        geometry_patch_changes,
+        geometry_patch_history,
+        inverted_point_counts,
+        untangling_iteration_counts,
+        face_patch_ids,
+    )
+
+
+def _enforce_region_topology(
+    patch_groups,
+    patch_names,
+    source_faces,
+    boundary_face_ids,
+    global_index,
+    points,
+    triangle_patch_ids,
+    edge_faces,
+    triangle_groups,
+    face_patch_ids,
+):
+    """Make each grouped surface region one connected patch per side."""
+    group_of = {
+        name: index
+        for index, group in enumerate(patch_groups)
+        if sum(name in patch_names for name in group) > 1
+        for name in group
+    }
+    patch_group = [group_of.get(name) for name in patch_names]
+    region_topology_history: list[list[int]] | None = None
+    if any(group is not None for group in patch_group):
+        boundary_point_ids = np.unique(
+            np.concatenate([source_faces[face_id] for face_id in boundary_face_ids])
+        )
+        _mapped, _distances, point_triangles = global_index.nearest_points(
+            points[boundary_point_ids]
+        )
+        point_patch = dict(
+            zip(
+                map(int, boundary_point_ids),
+                map(int, triangle_patch_ids[point_triangles]),
+                strict=True,
+            )
+        )
+        edge_neighbours: list[list[int]] = []
+        for local_face_id, face_id in enumerate(boundary_face_ids):
+            face = source_faces[face_id]
+            neighbours = []
+            for first_value, second_value in zip(face, np.roll(face, -1), strict=True):
+                first_id, second_id = sorted((int(first_value), int(second_value)))
+                attached = edge_faces[(first_id, second_id)]
+                neighbours.append(
+                    next(other for other in attached if other != local_face_id)
+                    if len(attached) == 2
+                    else -1
+                )
+            edge_neighbours.append(neighbours)
+        feature_segments = _region_feature_segments(triangle_groups, patch_group)
+
+        def collapses_onto_feature_edge(local_face_id: int, patch: int, new_patch: int) -> bool:
+            # Only a face that the edge mapping would flatten onto the feature
+            # edge between two regions of one surface moves. A region narrower
+            # than one face, such as a thin flat base, borders the other region
+            # along two separate edges; its faces span it and keep their patch.
+            segments = feature_segments.get((min(patch, new_patch), max(patch, new_patch)))
+            if segments is None:
+                return False
+            face_points = points[source_faces[boundary_face_ids[local_face_id]]]
+            mapped = _nearest_points_on_segments(face_points, segments)
+            return _polygon_area(mapped) < 0.5 * _polygon_area(face_points)
+
+        face_patch_ids, region_topology_history = _region_topology_adjustment(
+            face_patch_ids,
+            [source_faces[face_id] for face_id in boundary_face_ids],
+            edge_neighbours,
+            point_patch,
+            collapses_onto_feature_edge,
+        )
+    return region_topology_history, face_patch_ids
+
+
+def _align_patches_with_normals(
+    face_patch_ids,
+    boundary_face_ids,
+    edge_neighbour_faces,
+    source_faces,
+    points,
+    patch_locators,
+    triangle_groups,
+    patch_names,
+):
+    """Reassign faces whose normal disagrees with their patch triangles."""
+    normal_alignment_changes = 0
+    normal_alignment_history: list[list[int]] = []
+    for _iteration in range(5):
+        updated = face_patch_ids.copy()
+        changed = 0
+        changed_faces: list[int] = []
+        patch_list = face_patch_ids.tolist()
+        for local_face_id, face_id in enumerate(boundary_face_ids):
+            neighbour_patches: list[int] = []
+            for neighbour_face in edge_neighbour_faces[local_face_id]:
+                patch_id = patch_list[neighbour_face]
+                if patch_id not in neighbour_patches:
+                    neighbour_patches.append(patch_id)
+            if len(neighbour_patches) <= 1:
+                continue
+            face = source_faces[face_id]
+            centre = _foam_face_centre(points[face])
+            face_normal = _face_area_vector_with_centre(points[face], centre)
+            face_normal /= max(float(np.linalg.norm(face_normal)), np.finfo(np.float64).tiny)
+            candidates: list[tuple[int, float, float]] = []
+            for patch_id in neighbour_patches:
+                _mapped, distance, triangle_id = patch_locators[patch_id].nearest_triangle(
+                    centre,
+                    max_search_iterations=5,
+                )
+                triangle = triangle_groups[patch_id][triangle_id]
+                triangle_normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
+                triangle_normal /= max(
+                    float(np.linalg.norm(triangle_normal)), np.finfo(np.float64).tiny
+                )
+                candidates.append(
+                    (
+                        patch_id,
+                        distance * distance,
+                        abs(float(_dot(triangle_normal, face_normal))),
+                    )
+                )
+            if not candidates:
+                continue
+            max_distance_squared = max(item[1] for item in candidates)
+            best_patch = max(
+                candidates,
+                key=lambda item: _patch_alignment_weight(max_distance_squared, item[1], item[2]),
+            )[0]
+            if best_patch != int(face_patch_ids[local_face_id]):
+                updated[local_face_id] = best_patch
+                changed += 1
+                changed_faces.append(local_face_id)
+        face_patch_ids = updated
+        normal_alignment_changes += changed
+        normal_alignment_history.append(changed_faces)
+        if changed == 0:
+            break
+
+    normal_alignment_patch_counts = {
+        patch_name: int(np.count_nonzero(face_patch_ids == patch_id))
+        for patch_id, patch_name in enumerate(patch_names)
+    }
+    return (
+        normal_alignment_changes,
+        normal_alignment_history,
+        face_patch_ids,
+        normal_alignment_patch_counts,
+    )
+
+
+def _boundary_edge_neighbours(boundary_face_ids, source_faces):
+    """Return the edge-neighbour faces of every boundary face."""
+    edge_faces: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for local_face_id, face_id in enumerate(boundary_face_ids):
+        face = source_faces[face_id]
+        for first_value, second_value in zip(face, np.roll(face, -1), strict=True):
+            first_id = int(first_value)
+            second_id = int(second_value)
+            edge = (min(first_id, second_id), max(first_id, second_id))
+            edge_faces[edge].append(local_face_id)
+
+    # The faces across each boundary face's edges, in edge order
+    edge_neighbour_faces: list[list[int]] = []
+    for local_face_id, face_id in enumerate(boundary_face_ids):
+        face = source_faces[face_id]
+        across: list[int] = []
+        for first_value, second_value in zip(face, np.roll(face, -1), strict=True):
+            first_id = int(first_value)
+            second_id = int(second_value)
+            edge = (min(first_id, second_id), max(first_id, second_id))
+            across.extend(
+                neighbour_face
+                for neighbour_face in edge_faces[edge]
+                if neighbour_face != local_face_id
+            )
+        edge_neighbour_faces.append(across)
+    return edge_faces, edge_neighbour_faces
+
+
+def assign_cfmesh_patches(
+    mesh_data: MeshData,
+    *,
+    domain: SurfaceBounds,
+    domain_patch_names: Sequence[str],
+    surface_triangles: Sequence[np.ndarray],
+    surface_patch_names: Sequence[str],
+    patch_groups: Sequence[Sequence[str]] = (),
+) -> None:
+    """Assign projected boundary faces to cfMesh input-surface regions.
+
+    The patches named together in each of ``patch_groups``, the feature regions
+    of one surface, take cfMesh's topological adjustment between them, for the
+    faces that the edge mapping would flatten onto the feature edge between two
+    regions.
+    """
+    if len(domain_patch_names) != 6:
+        raise ValueError("domain_patch_names must follow xmin, xmax, ymin, ymax, zmin, zmax")
+    if len(surface_patch_names) != len(surface_triangles):
+        raise ValueError("surface_patch_names must correspond one-to-one with surface_triangles")
+    groups: dict[str, list[np.ndarray]] = {}
+    domain_triangles = _box_triangles(domain)
+    for side, patch_name in enumerate(domain_patch_names):
+        groups.setdefault(patch_name, []).extend(domain_triangles[2 * side : 2 * side + 2])
+    for patch_name, patch_triangles in zip(surface_patch_names, surface_triangles, strict=True):
+        groups.setdefault(patch_name, []).extend(patch_triangles)
+    patch_names = tuple(sorted(groups))
+    triangle_groups = tuple(np.ascontiguousarray(groups[name]) for name in patch_names)
+    global_index = SurfaceIndex.build(np.ascontiguousarray(np.concatenate(triangle_groups)))
+    triangle_patch_ids = np.concatenate(
+        [
+            np.full(len(group), patch_id, dtype=np.int32)
+            for patch_id, group in enumerate(triangle_groups)
+        ]
+    )
+    octree_leaves = np.asarray(mesh_data["_cfmesh_octree_leaves"], dtype=np.int32)
+    root_bounds = tuple(mesh_data["mesh_generation"]["root_box"])
+    finest_cell_size = float(mesh_data["mesh_generation"]["finest_cell_size"])
+    global_locator = _OctreeSurfaceLocator(
+        global_index,
+        root_bounds=root_bounds,
+        finest_cell_size=finest_cell_size,
+        leaves=octree_leaves,
+    )
+    patch_locators = tuple(
+        _OctreeSurfaceLocator(
+            SurfaceIndex.build(group),
+            root_bounds=root_bounds,
+            finest_cell_size=finest_cell_size,
+            leaves=octree_leaves,
+        )
+        for group in triangle_groups
+    )
+
+    n_internal = int(mesh_data["n_interior_faces"])
+    points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
+    source_faces = [np.asarray(face, dtype=np.int32) for face in mesh_data["faces"]]
+    source_owners = np.asarray(mesh_data["owners"], dtype=np.int32)
+    boundary_face_ids = tuple(range(n_internal, len(source_faces)))
+    face_centres = np.asarray(
+        [_foam_face_centre(points[source_faces[face_id]]) for face_id in boundary_face_ids],
+        dtype=np.float64,
+    )
+    _nearest, _distance, triangle_ids = global_index.nearest_points(face_centres)
+    face_patch_ids = np.asarray(triangle_patch_ids[triangle_ids], dtype=np.int32)
+
+    initial_patch_counts = {
+        patch_name: int(np.count_nonzero(face_patch_ids == patch_id))
+        for patch_id, patch_name in enumerate(patch_names)
+    }
+
+    edge_faces, edge_neighbour_faces = _boundary_edge_neighbours(boundary_face_ids, source_faces)
+
+    (
+        normal_alignment_changes,
+        normal_alignment_history,
+        face_patch_ids,
+        normal_alignment_patch_counts,
+    ) = _align_patches_with_normals(
+        face_patch_ids,
+        boundary_face_ids,
+        edge_neighbour_faces,
+        source_faces,
+        points,
+        patch_locators,
+        triangle_groups,
+        patch_names,
+    )
+
+    # cfMesh's topological adjustment, between the feature regions of one surface only
+    region_topology_history, face_patch_ids = _enforce_region_topology(
+        patch_groups,
+        patch_names,
+        source_faces,
+        boundary_face_ids,
+        global_index,
+        points,
+        triangle_patch_ids,
+        edge_faces,
+        triangle_groups,
+        face_patch_ids,
+    )
+
+    (
+        geometry_patch_changes,
+        geometry_patch_history,
+        inverted_point_counts,
+        untangling_iteration_counts,
+        face_patch_ids,
+    ) = _correct_patch_geometry(
+        patch_locators,
+        mesh_data,
+        face_patch_ids,
+        global_locator,
+        points,
+        boundary_face_ids,
+        source_faces,
+        edge_faces,
+    )
 
     grouped_faces: list[list[np.ndarray]] = [[] for _name in patch_names]
     grouped_owners: list[list[int]] = [[] for _name in patch_names]
