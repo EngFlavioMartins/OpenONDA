@@ -15,8 +15,8 @@ import numpy as np
 
 import openonda.fvm as fvm
 
-from assets.mesh_step import backward_facing_step_mesh
-from assets.reattachment import history_row, write_solution_tables
+from geometry.mesh_step import backward_facing_step_mesh
+from postprocessing.reattachment import history_row, write_solution_tables
 
 # Case definition
 

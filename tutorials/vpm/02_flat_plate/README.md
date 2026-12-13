@@ -29,12 +29,12 @@ python setup.py --mode moving --angle 5
 
 The cases run on the CPU (`compute_device="cpu"` in `setup.py`).
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs ten angles in each frame, from −10° to 15°. `./allcontinue.sh` resumes the saved backups. `python -m assets.render_flat_plate_animation` renders the animation `assets/flat_plate_wake.gif`.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs ten angles in each frame, from −10° to 15°. `./allcontinue.sh` resumes the saved backups. `python -m postprocessing.render_flat_plate_animation` renders the animation `media/flat_plate_wake.gif`.
 
 ## Results
 
-Force, spanwise/chordwise loading and flow-integral CSVs are in `samples/exp_<mode>_aoa<angle>/`. `paraview --state=assets/paraview_state.py` opens the plate and its particle wake beside the lift and drag histories (moving plate at 12° by default; set `CASE` at its top for another run); VLM+VPM backups are written every 0.5 s.
+Force, spanwise/chordwise loading and flow-integral CSVs are in `samples/exp_<mode>_aoa<angle>/`. `paraview --state=postprocessing/paraview_state.py` opens the plate and its particle wake beside the lift and drag histories (moving plate at 12° by default; set `CASE` at its top for another run); VLM+VPM backups are written every 0.5 s.
 
-The lift, induced drag and pitching moment histories of each frame are in `vlm_forces.csv`, the spanwise loading in `vlm_spanwise_flat_plate.csv` and the panel circulation and velocities in `vlm_chordwise_flat_plate.csv`. Average the final five chord lengths for the steady polar. The reference is rectangular-wing lifting-line theory, an attached-flow, small-incidence, high-aspect-ratio approximation. `assets/flat_plate_wake.gif` animates the wake of the moving plate at 12° from rest, with its lift and drag coefficients; that case writes a particle frame every quarter chord of travel.
+The lift, induced drag and pitching moment histories of each frame are in `vlm_forces.csv`, the spanwise loading in `vlm_spanwise_flat_plate.csv` and the panel circulation and velocities in `vlm_chordwise_flat_plate.csv`. Average the final five chord lengths for the steady polar. The reference is rectangular-wing lifting-line theory, an attached-flow, small-incidence, high-aspect-ratio approximation. `media/flat_plate_wake.gif` animates the wake of the moving plate at 12° from rest, with its lift and drag coefficients; that case writes a particle frame every quarter chord of travel.
 
 Refine the panels, the time step and the particle cores together before treating the polar as converged. VLM does not resolve skin friction, boundary layers, stall or separation; the 15° case does not validate those effects.

@@ -1,8 +1,8 @@
 """Shared ParaView layout for the tutorial states: the flow in 3D beside its force histories.
 
-Each tutorial's ``assets/paraview_state.py`` describes what to show and calls :func:`build`.
-Open it from the case folder with ``paraview --state=assets/paraview_state.py``, or with
-``pvpython assets/paraview_state.py --screenshot out.png`` to write one image.
+Each tutorial's ``postprocessing/paraview_state.py`` describes what to show and calls :func:`build`.
+Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``, or with
+``pvpython postprocessing/paraview_state.py --screenshot out.png`` to write one image.
 
 The left view shows what the run wrote to ``solution/``: an FVM slice coloured by the
 vorticity magnitude, the strongest particles, lifting surfaces, moving walls and STL bodies.
@@ -311,7 +311,7 @@ def finish(layout, render, refresh=None, size=(1600, 700), history_end=None, sce
 
 
 def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
-    """Build the layout for the case whose ``assets/paraview_state.py`` is ``case_file``."""
+    """Build the layout for the case whose ``postprocessing/paraview_state.py`` is ``case_file``."""
     case_dir = Path(case_file).resolve().parents[1]
     run = os.environ.get("OPENONDA_RUN", run)
     solution, samples = run_folder(case_dir, run)

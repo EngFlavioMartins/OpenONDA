@@ -20,9 +20,9 @@ The force coefficients use the frontal area $Db$, with $b$ the depth of the sing
 
 | File | Content | Source | How it was read |
 | --- | --- | --- | --- |
-| `assets/references/square_cylinder_re100.csv` | Strouhal number and mean drag coefficient at $Re=100$ | Okajima (1982), *J. Fluid Mech.* 123, 379–398 (experiment, $St\approx0.14$); Sohankar, Norberg and Davidson (1998), *Int. J. Numer. Meth. Fluids* 26 ($St=0.146$, $C_D=1.48$); Sen, Mittal and Biswas (2011), *Int. J. Numer. Meth. Fluids* 67, 1160–1174 ($St=0.145$, $C_D=1.53$) | values carried over from earlier versions of this case, not read again from the papers |
+| `reference_data/square_cylinder_re100.csv` | Strouhal number and mean drag coefficient at $Re=100$ | Okajima (1982), *J. Fluid Mech.* 123, 379–398 (experiment, $St\approx0.14$); Sohankar, Norberg and Davidson (1998), *Int. J. Numer. Meth. Fluids* 26 ($St=0.146$, $C_D=1.48$); Sen, Mittal and Biswas (2011), *Int. J. Numer. Meth. Fluids* 67, 1160–1174 ($St=0.145$, $C_D=1.53$) | values carried over from earlier versions of this case, not read again from the papers |
 
-`python -m assets.statistics` prints the run's values and whether they fall inside this range.
+`python -m postprocessing.statistics` prints the run's values and whether they fall inside this range.
 
 ## Run
 
@@ -30,7 +30,7 @@ Run commands from this directory. The case runs on one CPU core in about half an
 
 ```bash
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.

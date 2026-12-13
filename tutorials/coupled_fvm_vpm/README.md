@@ -15,5 +15,5 @@ crosses its boundary is described in [docs/coupling.md](../../docs/coupling.md).
 | [07 swimming fish](07_swimming_fish/README.md) | tethered fish-like body with a carangiform travelling wave, 3D wake | 300 | deforming mesh | Borazjani and Sotiropoulos (2008) |
 
 Each case folder holds `setup.py` (the case definition), `allrun.sh`, `allclean.sh`, a README with
-the parameters, the run commands and the results, and `assets/` with the geometry, reference data
-and ParaView state. Run output goes to `solution/` and `samples/` inside the case folder.
+the parameters, the run commands and the results, `geometry/`, `reference_data/`,
+`postprocessing/` (validation, ParaView state, video render) and `media/`. Run output goes to `solution/` and `samples/` inside the case folder.

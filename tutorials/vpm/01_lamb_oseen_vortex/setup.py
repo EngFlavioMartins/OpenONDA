@@ -7,7 +7,7 @@ Examples (from this case directory)::
     python setup.py merging gbd
 
 Independent RWM ensembles use
-``python -m assets.rwm_ensemble CASE``.
+``python -m rwm_ensemble CASE``.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import numpy as np
 
 import openonda.vpm as vpm
 
-from assets.initial_conditions import TriangularPrismDistribution, VortexFilament
+from initial_conditions import TriangularPrismDistribution, VortexFilament
 
 
 # Physics (Lamb--Oseen benchmark)

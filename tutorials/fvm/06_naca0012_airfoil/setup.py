@@ -14,8 +14,8 @@ from pathlib import Path
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 
-from assets.generate_surface import create_airfoil_surface
-from assets.surface_pressure import write_surface_cp
+from geometry.generate_surface import create_airfoil_surface
+from postprocessing.surface_pressure import write_surface_cp
 
 # Case definition
 
@@ -37,7 +37,7 @@ MAX_TIME_STEP_SIZE = 4 * TIME_STEP_SIZE  # upper bound on the adapted time step 
 OUTPUT_INTERVAL_TIME = 5.0  # save a snapshot every this many seconds
 ORTHOGONAL_CORRECTORS = 1
 DOMAIN = (-5.0, 15.0, -5.0, 5.0, -0.25, 0.25)  # the meshed slab; one cell of SPAN is kept
-AIRFOIL_STL = Path(__file__).resolve().parent / "assets" / "airfoil.stl"
+AIRFOIL_STL = Path(__file__).resolve().parent / "geometry" / "airfoil.stl"
 
 
 def create_fvm_mesh() -> msh.ExtrudedCartesianMesher:

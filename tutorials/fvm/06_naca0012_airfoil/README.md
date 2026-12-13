@@ -22,7 +22,7 @@ Run commands from this directory. The mesh takes a few minutes and the run about
 
 ```bash
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.

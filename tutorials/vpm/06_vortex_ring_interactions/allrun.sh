@@ -14,4 +14,4 @@ python setup.py collision_les_cusp
 python setup.py collision_dns
 python setup.py leapfrog_les_cusp
 python setup.py leapfrog_dns
-assets/analyse.sh
+postprocessing/analyse.sh

@@ -3,7 +3,7 @@
 
 The rotor, operating point, wake lattice, closure, spin-up, run length and wake samples are
 those of the coupled rotor, ``tutorials/coupled_fvm_vpm/06_rotor_flow``, so the two flows can
-be compared directly: here the blades are lifting surfaces (assets/blade.py) and there they are
+be compared directly: here the blades are lifting surfaces (geometry/blade.py) and there they are
 resolved by the FVM in a turning box. There is no nacelle here.
 
 Usage:
@@ -102,7 +102,7 @@ def samplers():
 
 
 def build_case(end_time: float = END_TIME, compute_device: str = "auto") -> vpm.VPMCase:
-    blade_file = CASE_DIR / "assets" / "blade.json"
+    blade_file = CASE_DIR / "geometry" / "blade.json"
     rotor_motion = vpm.RotatingMotion(
         angular_speed=-ANGULAR_VELOCITY, rotation_axis=(1.0, 0.0, 0.0), acceleration_time=SPIN_UP,
     )

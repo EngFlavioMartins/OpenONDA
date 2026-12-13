@@ -28,7 +28,7 @@ import numpy as np
 
 import openonda.vpm as vpm
 
-from assets.generate_surface import create_delta_wing, save_surface
+from geometry.generate_surface import create_delta_wing, save_surface
 
 CASE_DIR = Path(__file__).resolve().parent
 CASES = {"single": None, "in_phase": 0.0, "anti_phase": np.pi}
@@ -91,7 +91,7 @@ def pitch_velocity(phase: float):
 
 
 def write_surface() -> Path:
-    surface_file = CASE_DIR / "assets" / "wing_surface.json"
+    surface_file = CASE_DIR / "geometry" / "wing_surface.json"
     save_surface(
         create_delta_wing(
             root_chord=CHORD, tip_chord=CHORD, half_span=HALF_SPAN, sweep_angle_degrees=0.0,

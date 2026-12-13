@@ -4,7 +4,7 @@ The Cartesian mesher builds a three-dimensional mesh around a body read from an 
 
 | Quantity | Value |
 | --- | --- |
-| Body | `assets/object.stl`, a $0.5\times1.0\times0.5$ m block centred at the origin |
+| Body | `geometry/object.stl`, a $0.5\times1.0\times0.5$ m block centred at the origin |
 | Domain | $-2\le x\le3$, $-1.5\le y\le1.5$, $-1\le z\le1$ m |
 | Density; viscosity | 1 kg/m³; 0.01 m²/s |
 | Inlet velocity | $(1,0,0)$ m/s |
@@ -17,7 +17,7 @@ The Cartesian mesher builds a three-dimensional mesh around a body read from an 
 
 The inlet fixes the velocity, the outlet holds $p/\rho=0$, the four side faces are slip walls and the body is no-slip. The flow starts from the inlet velocity everywhere. Twenty steps show that the mesh and the boundaries work; they are far too short for a developed wake.
 
-To mesh another body, replace `assets/object.stl` with a closed STL in metres, keep the patch name `body`, and size the domain and refinement box around it.
+To mesh another body, replace `geometry/object.stl` with a closed STL in metres, keep the patch name `body`, and size the domain and refinement box around it.
 
 ## Run
 
@@ -25,7 +25,7 @@ Run commands from this directory. The case runs on one CPU core in under a minut
 
 ```bash
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.

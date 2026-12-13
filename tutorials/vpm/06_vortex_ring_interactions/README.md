@@ -31,7 +31,7 @@ A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\
 
 ## Energy budget
 
-`assets/energy_transfer.py` splits the change of the energy spectrum of the particle field,
+`postprocessing/energy_transfer.py` splits the change of the energy spectrum of the particle field,
 
 $$
 \frac{\mathrm{d}E(k)}{\mathrm{d}t}=T(k)-D_\mathrm{mol}(k)-D_\mathrm{sgs}(k)-D_\mathrm{num}(k).
@@ -43,7 +43,7 @@ $$
 
 Each term is a shell density in $k$; its integral over $k$ is the total rate.
 
-`assets/summary.py` collects the numbers below in [summary.json](figures/auxiliary/summary.json).
+`postprocessing/summary.py` collects the numbers below in [summary.json](media/summary.json).
 
 ## Run
 
@@ -51,12 +51,12 @@ Run commands from this directory.
 
 ```bash
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
 The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs the four cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. `./allcontinue.sh` resumes the saved backups. Both end with `assets/analyse.sh`, which computes the spectra (`samples/<case>/spectra.csv`), the energy budget per wavenumber (`energy_transfer.csv`) and the velocity-gradient invariants (`gradient_invariants.npz`) from the backups, collects the numbers below, and renders the particles. The ParaView state shows the four runs side by side, coloured by vorticity, beside their energy histories.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs the four cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. `./allcontinue.sh` resumes the saved backups. Both end with `postprocessing/analyse.sh`, which computes the spectra (`samples/<case>/spectra.csv`), the energy budget per wavenumber (`energy_transfer.csv`) and the velocity-gradient invariants (`gradient_invariants.npz`) from the backups, collects the numbers below, and renders the particles. The ParaView state shows the four runs side by side, coloured by vorticity, beside their energy histories.
 
 ## Results
 
@@ -90,11 +90,11 @@ The joint PDFs of the velocity-gradient invariants show the same split. In the c
 
 In the renders the colliding rings stay smooth up to $t=6$. By $t=7$ the stretched ring of the DNS and the cusp run has broken into bulges. In the leapfrogging pair the DNS and the cusp run shed strands into the wake by $t=12$ and break down by $t=16.5$.
 
-![Collision](figures/collision_scenes.png)
+![Collision](media/collision_scenes.png)
 
-![Leapfrogging](figures/leapfrog_scenes.png)
+![Leapfrogging](media/leapfrog_scenes.png)
 
-`assets/collision.gif` and `assets/leapfrog.gif` show the two runs side by side.
+`media/collision.gif` and `media/leapfrog.gif` show the two runs side by side.
 
 ### Recommendation
 

@@ -48,7 +48,7 @@ The tutorials are ready-to-run cases in the repository:
 ```bash
 cd tutorials/fvm/01_taylor_green
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
 This case follows viscous decay of a periodic vortex. Cases need not live

@@ -9,7 +9,7 @@ A rectangular flat plate has chord 1 and span 10. Two families of cases are run:
     inclined at the angle of attack.
 
 Each case is named ``exp_<mode>_aoa<NN>`` and writes its sampled forces, bound and
-wake strength and bound-point velocities to ``samples/<case>/``. ``assets/render_flat_plate_animation.py``
+wake strength and bound-point velocities to ``samples/<case>/``. ``postprocessing/render_flat_plate_animation.py``
 renders the animation of the moving plate at 12 degrees.
 
 To change the stretching formulation, set the induction's `stretching_scheme` to
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import openonda.vpm as vpm
 
-from assets.generate_surface import (
+from geometry.generate_surface import (
     create_flat_plate,
     save_surface,
 )
@@ -86,7 +86,7 @@ def run(mode: str, angle_of_attack: float) -> None:
         motion = vpm.StaticMotion()
         geometry_angle = 0.0
 
-    surface_dir = TUTORIAL_DIR / "assets" / "surfaces"
+    surface_dir = TUTORIAL_DIR / "geometry" / "surfaces"
     surface_file = surface_dir / f"{name}.json"
     save_surface(
         create_flat_plate(

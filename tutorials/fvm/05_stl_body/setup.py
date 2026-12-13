@@ -2,7 +2,7 @@
 """STL-to-Cartesian FVM tutorial to copy and run.
 
 Run ``python setup.py`` from this directory. Through the ordinary public API it builds
-the mesh, writes ``assets/stl_body_mesh.npz`` and its ``.vtu`` view, and advances
+the mesh, writes ``mesh/stl_body_mesh.npz`` and its ``.vtu`` view, and advances
 the short inlet/wall flow case for twenty steps.
 """
 
@@ -15,7 +15,7 @@ import openonda.fvm.mesher as msh
 
 
 CASE_DIR = Path(__file__).resolve().parent
-OBJECT_STL = CASE_DIR / "assets" / "object.stl"
+OBJECT_STL = CASE_DIR / "geometry" / "object.stl"
 
 
 def create_mesher() -> msh.CartesianMesher:

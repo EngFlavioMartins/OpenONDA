@@ -13,8 +13,8 @@ from pathlib import Path
 
 import openonda.fvm as fvm
 
-from assets.mesh_plate import flat_plate_mesh
-from assets.profiles import write_profiles
+from geometry.mesh_plate import flat_plate_mesh
+from postprocessing.profiles import write_profiles
 
 # Case definition
 

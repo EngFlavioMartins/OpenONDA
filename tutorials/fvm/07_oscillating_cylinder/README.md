@@ -22,13 +22,13 @@ Run commands from this directory. The case runs on one CPU core in about an hour
 
 ```bash
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
 `./allrun.sh` stops if `solution/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes from the latest backup.
 
 ## Results
 
-`samples/forces_history.csv` holds the forces every second step. The coefficients use the frontal area $D\times$ `DEPTH`, and they include the force needed to accelerate the fluid that moves with the cylinder. The ParaView state shows the vorticity beside the drag and lift histories. `python -m assets.statistics` prints the mean drag, the r.m.s. lift and the lift frequency over the second half of the run: the lift oscillates at the forcing frequency (ratio 1.000) with a fixed phase to the motion, and the drag at twice that frequency, with mean $C_D=1.54$ and r.m.s. $C_L=0.28$.
+`samples/forces_history.csv` holds the forces every second step. The coefficients use the frontal area $D\times$ `DEPTH`, and they include the force needed to accelerate the fluid that moves with the cylinder. The ParaView state shows the vorticity beside the drag and lift histories. `python -m postprocessing.statistics` prints the mean drag, the r.m.s. lift and the lift frequency over the second half of the run: the lift oscillates at the forcing frequency (ratio 1.000) with a fixed phase to the motion, and the drag at twice that frequency, with mean $C_D=1.54$ and r.m.s. $C_L=0.28$.
 
 Change `FREQUENCY_RATIO` to move the forcing away from the natural frequency and find where the wake stops following the cylinder. Refine the grid and the time step together before you quote the coefficients.

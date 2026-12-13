@@ -11,13 +11,13 @@ if [ -n "$(find -L solution samples -mindepth 1 -maxdepth 1 2> /dev/null)" ]; th
 fi
 
 python setup.py dipole cs
-python -m assets.rwm_ensemble dipole --number-of-realizations 28
+python -m rwm_ensemble dipole --number-of-realizations 28
 python setup.py dipole dvh
 python setup.py dipole gbd
 python setup.py merging cs
-python -m assets.rwm_ensemble merging --number-of-realizations 14
+python -m rwm_ensemble merging --number-of-realizations 14
 python setup.py merging dvh
 python setup.py merging gbd
 # Ensemble mean of the RWM realizations, then the vortex centres, radii and plane fields in samples/
-python -m assets.postprocess --aggregate-rwm
-python -m assets.postprocess --extract-fields
+python -m postprocessing.postprocess --aggregate-rwm
+python -m postprocessing.postprocess --extract-fields

@@ -22,7 +22,7 @@ import numpy as np
 
 import openonda.vpm as vpm
 
-from assets.generate_blade import create_rotor_blade, save_blade
+from geometry.generate_blade import create_rotor_blade, save_blade
 
 
 CASE_NAME = "quadcopter"
@@ -61,8 +61,8 @@ TUTORIAL_DIR = Path(__file__).resolve().parent
 
 
 def run(end_time: float = END_TIME) -> None:
-    counterclockwise_file = TUTORIAL_DIR / "assets" / "blade_ccw.json"
-    clockwise_file = TUTORIAL_DIR / "assets" / "blade_cw.json"
+    counterclockwise_file = TUTORIAL_DIR / "geometry" / "blade_ccw.json"
+    clockwise_file = TUTORIAL_DIR / "geometry" / "blade_cw.json"
     blade_parameters = {
         "R_hub": HUB_RADIUS,
         "R_tip": TIP_RADIUS,

@@ -27,10 +27,10 @@ Run commands from this directory. The particles run on a GPU (CUDA, Vulkan or Me
 
 ```bash
 ./allrun.sh
-paraview --state=assets/paraview_state.py
+paraview --state=postprocessing/paraview_state.py
 ```
 
-`./allrun.sh` runs `single`, `in_phase` and `anti_phase`; it stops if `solution/` or `samples/` already holds a run (delete it with `./allclean.sh --all`). `./allcontinue.sh` resumes the saved backups. For one run, use `python setup.py in_phase`; `--end-time 2.5` runs two cycles as a test. `python -m assets.render_heaving_wings_animation` renders `assets/heaving_wings.gif` from the `in_phase` run.
+`./allrun.sh` runs `single`, `in_phase` and `anti_phase`; it stops if `solution/` or `samples/` already holds a run (delete it with `./allclean.sh --all`). `./allcontinue.sh` resumes the saved backups. For one run, use `python setup.py in_phase`; `--end-time 2.5` runs two cycles as a test. `python -m postprocessing.render_heaving_wings_animation` renders `media/heaving_wings.gif` from the `in_phase` run.
 
 ## Results
 

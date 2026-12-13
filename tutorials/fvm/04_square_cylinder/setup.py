@@ -2,7 +2,7 @@
 """Von Karman vortex street behind a square cylinder at Re = 100 (FVM).
 
 The quasi-two-dimensional body-fitted case is compared with published values,
-St = 0.140-0.146 and mean Cd = 1.48-1.53 (assets/references/square_cylinder_re100.csv).
+St = 0.140-0.146 and mean Cd = 1.48-1.53 (reference_data/square_cylinder_re100.csv).
 
 Run with ``python setup.py``.
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import openonda.fvm as fvm
 
-from assets.mesh_square import square_cylinder_mesh
+from geometry.mesh_square import square_cylinder_mesh
 
 # Case definition
 

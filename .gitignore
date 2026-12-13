@@ -104,7 +104,7 @@ log.*
 *.obj
 
 # Fixed geometry inputs required by the native tutorials
-!tutorials/fvm/05_stl_body/assets/object.stl
+!tutorials/fvm/05_stl_body/geometry/object.stl
 !tutorials/coupled_fvm_vpm/02_cube_flow/geometry/cube.stl
 !tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/geometry/cube.stl
 !tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/geometry/cylinder_long.stl
@@ -119,10 +119,8 @@ log.*
 *.csv
 
 # The validation data of every case: published values and digitised reference curves in its
-# reference_data/ (or assets/), named and attributed in its README
+# reference_data/, named and attributed in its README
 !tutorials/**/reference_data/*.csv
-!tutorials/**/assets/references/*.csv
-!tutorials/**/assets/published_values.csv
 
 # VPM JSON outputs
 vpm*.json

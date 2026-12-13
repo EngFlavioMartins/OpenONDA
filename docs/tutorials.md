@@ -19,13 +19,11 @@ case/
 └── README.md       the physics, the parameters and what to look for
 ```
 
-The coupled cases use this layout; the VPM and FVM tutorials still keep these files in `assets/`.
-
 `setup.py` begins with the physical inputs in SI units: lengths in m, velocities in m/s, kinematic viscosity in m²/s, times in s. Below them, one function builds the solver configuration, and the last lines run it. To make your own variant, copy the directory and edit the constants:
 
 ```bash
 cp -r tutorials/vpm/02_flat_plate ~/plate && cd ~/plate
-./allrun.sh && paraview --state=assets/paraview_state.py
+./allrun.sh && paraview --state=postprocessing/paraview_state.py
 ```
 
 When checking convergence, refine the spacing and the time step together. Results go to `solution/` and `samples/`; see [saved results](solution_layout.md), [continuation](continuation.md) and [visualization](visualization.md).

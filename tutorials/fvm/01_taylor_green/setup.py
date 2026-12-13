@@ -15,7 +15,7 @@ import numpy as np
 import openonda.fvm as fvm
 from openonda.fvm.mesher import box_mesh_3d
 
-from assets.decay_errors import flow_integrals, history_row
+from postprocessing.decay_errors import flow_integrals, history_row
 
 
 CASE_DIR = Path(__file__).resolve().parent

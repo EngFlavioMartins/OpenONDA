@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import openonda.vpm as vpm
 
-from assets.initial_conditions import ToroidalDistribution, VortexRing, WidnallDisturbance
-from assets.ring_diagnostics import AzimuthalModeSampler, RingDiagnosticsSampler
+from initial_conditions import ToroidalDistribution, VortexRing, WidnallDisturbance
+from postprocessing.ring_diagnostics import AzimuthalModeSampler, RingDiagnosticsSampler
 
 
 # Rings: R_0 = 1 m and Gamma_0 = 1 m^2/s, so t Gamma_0 / R_0^2 is the time in s
