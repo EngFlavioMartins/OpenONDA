@@ -180,7 +180,7 @@ def build_case(
         domain=msh.BoxDomain(
             bounds=(*fvm_domain_bounds, -slab_half_depth, slab_half_depth), patches=patches
         ),
-        surfaces=(msh.STLSurface(CASE_DIR / "assets/cylinder_long.stl", patch="cylinder"),),
+        surfaces=(msh.STLSurface(CASE_DIR / "geometry/cylinder_long.stl", patch="cylinder"),),
         max_cell_size=cell_size,
         cell_size_anchor=cell_size,
         patch_refinements=(msh.PatchRefinement("cylinder", cell_size),),

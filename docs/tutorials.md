@@ -19,7 +19,7 @@ case/
 └── README.md       the physics, the parameters and what to look for
 ```
 
-The coupled cases 02 to 06 use this layout; case 01 and the VPM and FVM tutorials still keep these files in `assets/`.
+The coupled cases use this layout; the VPM and FVM tutorials still keep these files in `assets/`.
 
 `setup.py` begins with the physical inputs in SI units: lengths in m, velocities in m/s, kinematic viscosity in m²/s, times in s. Below them, one function builds the solver configuration, and the last lines run it. To make your own variant, copy the directory and edit the constants:
 

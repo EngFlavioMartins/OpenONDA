@@ -99,7 +99,7 @@ def build_case(
     mesh = msh.ExtrudedCartesianMesher(
         source=msh.CartesianMesher(
             domain=msh.BoxDomain(bounds=(*DOMAIN, -slab, slab), patches=patches),
-            surfaces=(msh.STLSurface(CASE_DIR / "assets/cylinder_long.stl", patch="cylinder"),),
+            surfaces=(msh.STLSurface(CASE_DIR / "geometry/cylinder_long.stl", patch="cylinder"),),
             max_cell_size=BACKGROUND * cell_size,
             refinements=(
                 msh.BoxRefinement("coupledDomain", (*fine_box, -slab, slab), request),

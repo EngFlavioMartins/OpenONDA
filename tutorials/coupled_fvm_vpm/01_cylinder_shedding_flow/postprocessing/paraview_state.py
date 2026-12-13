@@ -18,7 +18,7 @@ try:
 except NameError:  # pasted into the Python shell: run it from the case directory
     CASE_DIR = Path.cwd()
 
-missing = [name for name in ("assets/cylinder_long.stl", "solution/fvm.pvd", "solution/vpm.pvd") if not (CASE_DIR / name).is_file()]
+missing = [name for name in ("geometry/cylinder_long.stl", "solution/fvm.pvd", "solution/vpm.pvd") if not (CASE_DIR / name).is_file()]
 if missing:
     raise FileNotFoundError(f"Run ./allrun.sh first, {CASE_DIR} has no {', '.join(missing)}")
 
@@ -58,7 +58,7 @@ SetActiveView(renderView1)
 
 # create a new 'STL Reader'
 cylinder_longstl = STLReader(
-    registrationName="cylinder_long.stl", FileNames=[str(CASE_DIR / "assets" / "cylinder_long.stl")]
+    registrationName="cylinder_long.stl", FileNames=[str(CASE_DIR / "geometry" / "cylinder_long.stl")]
 )
 
 # create a new 'PVD Reader'

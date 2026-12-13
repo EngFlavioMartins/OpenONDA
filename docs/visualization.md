@@ -6,7 +6,7 @@ Each tutorial opens its results in ParaView with a ready-made state:
 paraview --state=postprocessing/paraview_state.py
 ```
 
-Case 01 and the VPM tutorials keep the state in `assets/` instead of `postprocessing/`.
+The VPM and FVM tutorials keep the state in `assets/` instead of `postprocessing/`.
 
 The state loads the fields of `solution/` and, where the loads matter, plots the force history of `samples/` in charts beside them: each curve is drawn whole in grey and in colour up to the time shown. A case with several runs opens the most recent one; set `RUN` at the top of the state, or the environment variable `OPENONDA_RUN`, to pick another. `pvpython postprocessing/paraview_state.py --last --screenshot view.png` writes the last state as an image. Without a display, run it with EGL (`VTK_DEFAULT_OPENGL_WINDOW=vtkEGLRenderWindow`); ParaView's software renderer (OSMesa) can crash while saving a layout that holds charts. The layout is shared by all tutorials in `tutorials/paraview_case.py`. It reads the files relative to the case, so it works from any directory and on any machine. Perceptually uniform colour maps for ParaView are in `docs/assets/scientific_colour_maps/`.
 
@@ -38,7 +38,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 
 | Video | Case | Script |
 | --- | --- | --- |
-| `cylinder_shedding.mp4` | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `assets/render_cylinder_animation.py` |
+| `cylinder_shedding.mp4` | [Coupled cylinder](../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | `postprocessing/render_cylinder_animation.py` |
 | `cube_flow.mp4` | [Coupled cube](../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `postprocessing/render_cube_flow_animation.py` |
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `postprocessing/render_wing_flow_animation.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../tutorials/vpm/02_flat_plate/README.md) | `assets/render_flat_plate_animation.py` |
