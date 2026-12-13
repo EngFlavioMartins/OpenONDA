@@ -20,7 +20,7 @@ The defaults of `setup.py` are the baseline of the study.
 | Reynolds number | 150 | `--reynolds-number` |
 | Cell and particle spacing | $h=0.04D$ | `--cell-size` |
 | FVM step; coupling interval | 0.008 s, scaled with $h$; 0.04 s ($N=5$) | `--fvm-substeps` |
-| Coupling iterations | at most 6, to the tolerance $10^{-5}$ from a linear first estimate | `--coupling-iterations`, `--coupling-tolerance` |
+| Coupling iterations | at most 6, to the tolerance $10^{-5}$ from a linear first estimate | in `setup.py` |
 | Upstream face | $2.4D$ | `--box-margin` |
 | Side faces | $2.4D$ | `--box-side` |
 | Downstream face $x_+$ | $4.4D$ | `--box-downstream` |

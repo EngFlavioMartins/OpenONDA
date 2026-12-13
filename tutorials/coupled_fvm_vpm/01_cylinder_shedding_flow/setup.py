@@ -65,10 +65,7 @@ MOMENT_CORRECTION_FRACTION = 0.08  # largest moment correction, fraction of tran
 MISMATCH_LIMIT = 0.1
 END_TIME = 60.0  # s, statistics from 30 s
 
-# Solver options of the sensitivity study
-VPM_INTEGRATORS = {"rk2": vpm.RK2, "ssprk3": vpm.SSPRK3, "rk4": vpm.RK4}
-VPM_INTEGRATOR = "rk2"
-FVM_OUTER_CORRECTORS = 2
+FVM_OUTER_CORRECTORS = 2  # PIMPLE outer correctors per FVM step
 
 # Output
 FORCE_INTERVAL = 0.04  # s
@@ -103,21 +100,10 @@ def build_case(
     end_time=END_TIME,
     fvm_time_step=FVM_TIME_STEP,
     particle_spacing=CELL_SIZE,
-    coupling_iterations=COUPLING_ITERATIONS,
-    coupling_tolerance=COUPLING_TOLERANCE,
-    first_estimate=FIRST_ESTIMATE,
     reynolds_number=REYNOLDS_NUMBER,
     cell_size=CELL_SIZE,
     box_downstream=BOX_MARGIN + 2.0,
     interface_cell_size=CELL_SIZE,
-    blend_start=BLEND_START,
-    blend_end=BLEND_END,
-    transfer_removal_threshold=TRANSFER_REMOVAL_THRESHOLD,
-    moment_correction_fraction=MOMENT_CORRECTION_FRACTION,
-    vpm_integrator=VPM_INTEGRATOR,
-    vorticity_floor=VORTICITY_FLOOR,
-    max_courant=None,
-    fvm_outer_correctors=FVM_OUTER_CORRECTORS,
     directory=CASE_DIR,
     box_side=None,
     band_blending_weight=BAND_BLENDING_WEIGHT,
@@ -127,7 +113,6 @@ def build_case(
 ):
     """Return the FVM case, the particle case and the coupling settings, written to ``directory``.
 
-    With ``max_courant`` the FVM step adapts, and ``fvm_time_step`` is its largest value.
     ``box_side`` sets the side faces apart from the upstream face, which stays at ``box_margin``.
     A positive ``inflow_ramp`` raises the freestream from INFLOW_RAMP_START of its value over that
     time [s], for boxes whose boundary the impulsively started flow would cross too strongly.
@@ -218,20 +203,13 @@ def build_case(
         directory=directory,
         numerics=fvm.Numerics(
             time_step_size=fvm_time_step,
-            time_step_control=(
-                None
-                if max_courant is None
-                else fvm.MaximumCourantTimeStep(
-                    maximum=max_courant, maximum_time_step_size=fvm_time_step
-                )
-            ),
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
             schemes=fvm.DiscretizationConfig(time_scheme="backward"),
             linear=fvm.LinearSolverConfig(
                 pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
             ),
             pimple=fvm.PimpleConfig(
-                n_outer_correctors=fvm_outer_correctors,
+                n_outer_correctors=FVM_OUTER_CORRECTORS,
                 velocity_relaxation=0.7,
                 pressure_relaxation=0.3,
             ),
@@ -271,7 +249,7 @@ def build_case(
             time_step_size=coupling_time_step_size,
             compute_device=compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
-            integrator=VPM_INTEGRATORS[vpm_integrator](),
+            integrator=vpm.RK2(),
             # Full 3D induction of the particle layer and all its images in the span planes
             induction=vpm.SlipSlabInduction(vpm.FMMInduction(), z_min=-half_span, z_max=half_span),
             # Grid-based diffusion on the particle lattice
@@ -280,7 +258,7 @@ def build_case(
                 padding=max(5.0, diffusion_stages + 1.0),
                 kinematic_viscosity=kinematic_viscosity,
                 threshold_mode="absolute",
-                threshold=vorticity_floor * particle_spacing**3,
+                threshold=VORTICITY_FLOOR * particle_spacing**3,
                 core_radius_ratio=1.0,
                 # Off, as in the published results of this case; the default is on
                 solenoidal_projection=False,
@@ -333,14 +311,14 @@ def build_case(
         boundary_mismatch_rms_limit=mismatch_limit,
         band_blending_weight=band_blending_weight,
         band_inset_spacings=BAND_INSET * interface_cell_size / particle_spacing,
-        blend_start_depth=blend_start * interface_cell_size,
-        blend_end_depth=blend_end * interface_cell_size,
-        max_coupling_iterations=coupling_iterations,
-        normal_velocity_tolerance=coupling_tolerance,
-        normal_gradient_tolerance=coupling_tolerance,
-        boundary_data_extrapolation=first_estimate,
-        transfer_removal_threshold=transfer_removal_threshold,
-        max_moment_correction_fraction=moment_correction_fraction,
+        blend_start_depth=BLEND_START * interface_cell_size,
+        blend_end_depth=BLEND_END * interface_cell_size,
+        max_coupling_iterations=COUPLING_ITERATIONS,
+        normal_velocity_tolerance=COUPLING_TOLERANCE,
+        normal_gradient_tolerance=COUPLING_TOLERANCE,
+        boundary_data_extrapolation=FIRST_ESTIMATE,
+        transfer_removal_threshold=TRANSFER_REMOVAL_THRESHOLD,
+        max_moment_correction_fraction=MOMENT_CORRECTION_FRACTION,
         transfer_diagnostic_interval_steps=round(
             TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
         ),
@@ -408,81 +386,13 @@ if __name__ == "__main__":
         help="particle spacing and span [m]; the cell size by default",
     )
     parser.add_argument(
-        "--coupling-iterations",
-        type=int,
-        default=COUPLING_ITERATIONS,
-        help="most coupling iterations (FVM solves) per coupling interval",
-    )
-    parser.add_argument(
-        "--coupling-tolerance",
-        type=float,
-        default=COUPLING_TOLERANCE,
-        help="boundary-data tolerance, relative to U and U/h; 1e-30 forces every iteration",
-    )
-    parser.add_argument(
-        "--first-estimate",
-        choices=("linear", "constant"),
-        default=FIRST_ESTIMATE,
-        help="first estimate of the end-of-interval boundary data: extrapolated or the last value",
-    )
-    parser.add_argument(
         "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Reynolds number U D / nu"
-    )
-    parser.add_argument(
-        "--blend-start",
-        type=float,
-        default=BLEND_START,
-        help="zero-weight layer depth delta_0 below the transfer surface [interface cells]",
-    )
-    parser.add_argument(
-        "--blend-end",
-        type=float,
-        default=BLEND_END,
-        help="depth delta_1 at which the blending weight reaches one [interface cells]",
     )
     parser.add_argument(
         "--mismatch-limit",
         type=float,
         default=MISMATCH_LIMIT,
         help="rms FVM-particle velocity mismatch on one side that stops the run [U]",
-    )
-    # Transfer thresholds and corrections
-    parser.add_argument(
-        "--transfer-removal-threshold",
-        type=float,
-        default=TRANSFER_REMOVAL_THRESHOLD,
-        help="removal threshold tau_transfer of the replacement region [1/s]",
-    )
-    parser.add_argument(
-        "--moment-correction-fraction",
-        type=float,
-        default=MOMENT_CORRECTION_FRACTION,
-        help="largest moment correction as a fraction of the transferred strength, in (0, 1]",
-    )
-    # Particle solver
-    parser.add_argument(
-        "--vpm-integrator",
-        choices=sorted(VPM_INTEGRATORS),
-        default=VPM_INTEGRATOR,
-        help="particle time integrator",
-    )
-    parser.add_argument(
-        "--vorticity-floor",
-        type=float,
-        default=VORTICITY_FLOOR,
-        help="vorticity below which diffused particles are removed [1/s]",
-    )
-    # FVM solver
-    parser.add_argument(
-        "--max-courant",
-        type=float,
-        help="FVM Courant target; the FVM step then adapts below --fvm-time-step",
-    )
-    parser.add_argument(
-        "--fvm-outer-correctors",
-        type=int,
-        default=FVM_OUTER_CORRECTORS,
-        help="PIMPLE outer correctors per FVM step",
     )
     parser.add_argument(
         "--compute-device",
@@ -509,21 +419,10 @@ if __name__ == "__main__":
         arguments.end_time,
         fvm_time_step,
         particle_spacing,
-        arguments.coupling_iterations,
-        arguments.coupling_tolerance,
-        arguments.first_estimate,
         arguments.reynolds_number,
         arguments.cell_size,
         box_downstream,
         interface_cell_size,
-        arguments.blend_start,
-        arguments.blend_end,
-        arguments.transfer_removal_threshold,
-        arguments.moment_correction_fraction,
-        arguments.vpm_integrator,
-        arguments.vorticity_floor,
-        arguments.max_courant,
-        arguments.fvm_outer_correctors,
         CASE_DIR / "solution/study_2026-12" / arguments.name if arguments.name else CASE_DIR,
         arguments.box_side,
         arguments.band_blending,
