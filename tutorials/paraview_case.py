@@ -90,6 +90,8 @@ class Scene:
     camera_direction: tuple[float, float, float] = (0.0, 0.0, -1.0)
     camera_up: tuple[float, float, float] = (0.0, 1.0, 0.0)
     particle_size: float = 2.0
+    focus: tuple[float, float, float] | None = None  # centre of the view, default the data
+    zoom: float = 1.0  # > 1 moves the camera closer
 
 
 def run_folder(case_dir: Path, run: str | None) -> tuple[Path, Path]:
@@ -263,18 +265,44 @@ def _layout(render, chart_views, name, layout=None):
     return layout
 
 
-def finish(layout, render, refresh=None, size=(1600, 700)):
+def _history_end(charts, samples) -> float | None:
+    ends = [max(c) for chart in charts for c in _curves(chart, samples).values() if c]
+    return max(ends) if ends else None
+
+
+def _curves(chart, samples):
+    return read_curves({
+        "samples": str(samples),
+        "series": [
+            {"label": s.label, "file": s.file, "column": s.column, "scale": s.scale,
+             "match": list(s.match), "match_column": s.match_column}
+            for s in chart.series
+        ],
+    })
+
+
+def finish(layout, render, refresh=None, size=(1600, 700), history_end=None, scene=None):
     """Go to the first or (``--last``) the last saved time, set the colour and particle
     ranges there, frame the view, and with ``--screenshot FILE`` save the layout."""
     scene_time = GetAnimationScene()
     scene_time.UpdateAnimationUsingDataTimeSteps()
     times = list(scene_time.TimeKeeper.TimestepValues or [])
     if times:
-        scene_time.StartTime, scene_time.EndTime = times[0], times[-1]
-        scene_time.AnimationTime = times[-1] if "--last" in sys.argv else times[0]
+        # A run that saved few flow frames still shows its whole force history at the end.
+        end = max(times[-1], history_end) if history_end is not None else times[-1]
+        scene_time.StartTime, scene_time.EndTime = times[0], end
+        scene_time.AnimationTime = end if "--last" in sys.argv else times[0]
     if refresh is not None:
         refresh()
     render.ResetCamera(False)
+    if scene is not None:
+        camera = render.GetActiveCamera()
+        if scene.focus is not None:
+            shift = [f - c for f, c in zip(scene.focus, camera.GetFocalPoint(), strict=True)]
+            camera.SetFocalPoint(*scene.focus)
+            camera.SetPosition(*[p + d for p, d in zip(camera.GetPosition(), shift, strict=True)])
+        if scene.zoom != 1.0:
+            camera.Dolly(scene.zoom)
     layout.SetSize(*size)
     SetActiveView(render)
     if "--screenshot" in sys.argv:
@@ -352,6 +380,9 @@ def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
         bar.Orientation = "Horizontal"
         bar.WindowLocation = "Lower Right Corner"
         bar.TitleColor = bar.LabelColor = [0.1, 0.1, 0.1]
+        bar.TitleFontSize = bar.LabelFontSize = 10
+        bar.ScalarBarLength = 0.22
+        bar.ScalarBarThickness = 8
         bar.Visibility = 1
 
     def refresh():
@@ -388,7 +419,7 @@ def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
 
     chart_views = [chart_view(chart, samples) for chart in charts]
     layout = _layout(render, chart_views, case_dir.name)
-    finish(layout, render, refresh)
+    finish(layout, render, refresh, history_end=_history_end(charts, samples), scene=scene)
     return layout
 
 
@@ -396,4 +427,4 @@ def add_charts(layout, render, charts: list[Chart], samples: Path) -> None:
     """Put ``charts`` to the right of an existing single-view layout, stacked vertically,
     and honour ``--last`` and ``--screenshot`` as :func:`build` does."""
     _layout(render, [chart_view(chart, samples) for chart in charts], None, layout)
-    finish(layout, render)
+    finish(layout, render, history_end=_history_end(charts, samples))

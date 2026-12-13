@@ -18,7 +18,7 @@ RUN = None  # a folder of solution/, as named by the run
 
 build(
     STATE,
-    Scene(stls=['assets/airfoil.stl']),
+    Scene(stls=['assets/airfoil.stl'], focus=(1.5, 0.0, 0.0), zoom=5.0, colour_percentile=95.0),
     [
         Chart(
             'Force coefficients',

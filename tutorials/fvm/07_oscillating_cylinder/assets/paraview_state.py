@@ -18,7 +18,7 @@ RUN = None  # a folder of solution/, as named by the run
 
 build(
     STATE,
-    Scene(),
+    Scene(focus=(4.0, 0.0, 0.0), zoom=4.0, colour_percentile=95.0),
     [
         Chart(
             'Force coefficients',
