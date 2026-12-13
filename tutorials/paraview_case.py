@@ -23,11 +23,13 @@ from paraview.simple import (
     CellDatatoPointData,
     ColorBy,
     ConvertToPointCloud,
+    Delete,
     CreateLayout,
     CreateView,
     GetAnimationScene,
     GetColorTransferFunction,
     GetScalarBar,
+    MaskPoints,
     PVDReader,
     ProgrammableSource,
     SaveScreenshot,
@@ -70,15 +72,17 @@ class Chart:
 class Scene:
     """What the 3D view shows.
 
-    Particles weaker than ``particle_fraction`` of the strongest one at the time shown are
-    hidden (or below ``vorticity_floor``, when given). The colour scale runs from zero to
-    ``colour_fraction`` of the largest vorticity shown, unless ``vorticity_range`` fixes it.
+    Vorticity levels come from a random sample of the points at the time shown, so a few
+    extreme values near walls or in single particles do not set them. Particles below
+    ``particle_fraction`` of the particles' ``colour_percentile`` are hidden (or below
+    ``vorticity_floor``, when given). The colour scale runs from zero to the
+    ``colour_percentile`` of everything coloured, unless ``vorticity_range`` fixes it.
     ``slice_normal`` cuts the FVM field through the middle of its mesh, or through
     ``slice_origin``; None leaves the FVM field out."""
 
-    particle_fraction: float = 0.05
+    particle_fraction: float = 0.02
     vorticity_floor: float | None = None
-    colour_fraction: float = 0.15
+    colour_percentile: float = 99.0
     vorticity_range: tuple[float, float] | None = None
     slice_normal: tuple[float, float, float] | None = (0.0, 0.0, 1.0)
     slice_origin: tuple[float, float, float] | None = None
@@ -224,10 +228,22 @@ def _magnitude(source, name):
     return calculator
 
 
-def _largest(source) -> float:
-    source.UpdatePipeline(GetAnimationScene().TimeKeeper.Time)
-    array = source.PointData.GetArray("vorticity_magnitude")
-    return float(array.GetRange()[1]) if array is not None else 0.0
+def _sample(source, count=50_000):
+    """|vorticity| at up to ``count`` random points of ``source`` at the time shown."""
+    import numpy as np
+    from paraview import servermanager
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    mask = MaskPoints(Input=source)
+    mask.OnRatio = 1
+    mask.MaximumNumberofPoints = count
+    mask.RandomSampling = 1
+    mask.GenerateVertices = 0
+    mask.UpdatePipeline(GetAnimationScene().TimeKeeper.Time)
+    data = servermanager.Fetch(mask)
+    Delete(mask)
+    array = data.GetPointData().GetArray("vorticity_magnitude") if data is not None else None
+    return vtk_to_numpy(array) if array is not None else np.zeros(0)
 
 
 def _layout(render, chart_views, name, layout=None):
@@ -252,7 +268,10 @@ def finish(layout, render, refresh=None, size=(1600, 700)):
     ranges there, frame the view, and with ``--screenshot FILE`` save the layout."""
     scene_time = GetAnimationScene()
     scene_time.UpdateAnimationUsingDataTimeSteps()
-    scene_time.AnimationTime = scene_time.EndTime if "--last" in sys.argv else scene_time.StartTime
+    times = list(scene_time.TimeKeeper.TimestepValues or [])
+    if times:
+        scene_time.StartTime, scene_time.EndTime = times[0], times[-1]
+        scene_time.AnimationTime = times[-1] if "--last" in sys.argv else times[0]
     if refresh is not None:
         refresh()
     render.ResetCamera(False)
@@ -283,7 +302,7 @@ def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
         display.LookupTable = lut
 
     def plain(display, rgb):
-        ColorBy(display, None)
+        display.ColorArrayName = ["POINTS", ""]
         display.AmbientColor = display.DiffuseColor = list(rgb)
 
     if scene.slice_normal is not None:
@@ -328,7 +347,7 @@ def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
 
     if coloured:
         bar = GetScalarBar(lut, render)
-        bar.Title = "|ω| (1/s)"
+        bar.Title = "Vorticity magnitude (1/s)"
         bar.ComponentTitle = ""
         bar.Orientation = "Horizontal"
         bar.WindowLocation = "Lower Right Corner"
@@ -344,16 +363,28 @@ def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
                 reader.UpdatePipeline(time)
                 b = reader.GetDataInformation().GetBounds()
                 cut.SliceType.Origin = [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5])]
+        import numpy as np
+
+        samples = {id(source): _sample(source) for source in coloured}
+        level = {
+            key: float(np.percentile(values, scene.colour_percentile)) if values.size else 0.0
+            for key, values in samples.items()
+        }
         for strong, cloud in thresholds:
             floor = scene.vorticity_floor
             if floor is None:
-                floor = scene.particle_fraction * _largest(cloud)
+                floor = scene.particle_fraction * level[id(cloud)]
             strong.LowerThreshold = floor
         if scene.vorticity_range:
             lut.RescaleTransferFunction(*scene.vorticity_range)
         elif coloured:
-            largest = max(_largest(source) for source in coloured)
-            lut.RescaleTransferFunction(0.0, max(scene.colour_fraction * largest, 1e-12))
+            pooled = np.concatenate([v for v in samples.values() if v.size] or [np.zeros(1)])
+            top = float(np.percentile(pooled, scene.colour_percentile))
+            lut.RescaleTransferFunction(0.0, max(top, 1e-12))
+
+    render.CameraFocalPoint = [0.0, 0.0, 0.0]
+    render.CameraPosition = [-c for c in scene.camera_direction]
+    render.CameraViewUp = list(scene.camera_up)
 
     chart_views = [chart_view(chart, samples) for chart in charts]
     layout = _layout(render, chart_views, case_dir.name)
