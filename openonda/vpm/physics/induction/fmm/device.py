@@ -56,7 +56,11 @@ _MULTI_INDICES = (
 )
 _MOMENT_COUNT = len(_MULTI_INDICES)
 _LOCAL_COUNT = len(_MULTI_INDICES)
-_DERIVATIVE_ORDER = 2 * _EXPANSION_ORDER
+# The M2L keeps the terms with |alpha| + |beta| <= 4. Orders 5 and 6 changed no
+# velocity, gradient or stretching error at two digits (57k-particle block, leaf
+# sizes 8 and 32) and cost a quarter of the M2L time.
+_M2L_TOTAL_ORDER = 4
+_DERIVATIVE_ORDER = _M2L_TOTAL_ORDER
 _DERIVATIVE_INDICES = tuple(
     (a, b, total - a - b)
     for total in range(_DERIVATIVE_ORDER + 1)
@@ -64,12 +68,27 @@ _DERIVATIVE_INDICES = tuple(
     for b in range(total - a + 1)
 )
 _DERIVATIVE_COUNT = len(_DERIVATIVE_INDICES)
+_DERIVATIVE_POSITION = {alpha: index for index, alpha in enumerate(_DERIVATIVE_INDICES)}
+# M2L terms of each local coefficient beta: (moment index alpha, derivative index of
+# alpha + beta, (-1)**|alpha| / beta!), unrolled at compile time.
+_M2L_TERMS = tuple(
+    tuple(
+        (
+            alpha_index,
+            _DERIVATIVE_POSITION[tuple(a + b for a, b in zip(alpha, beta, strict=True))],
+            (-1.0) ** sum(alpha) / math.prod(math.factorial(value) for value in beta),
+        )
+        for alpha_index, alpha in enumerate(_MULTI_INDICES)
+        if sum(alpha) + sum(beta) <= _M2L_TOTAL_ORDER
+    )
+    for beta in _MULTI_INDICES
+)
 _MAX_DERIVATIVE_TERMS = 8
 _M2L_BATCH_SIZE = 32768
 # Image locals are optional execution scratch, unlike the physical-source
 # operator. Dense source/target overlap must use the established target walk,
 # not grow eight pair arrays until a small accelerator runs out of memory.
-_FMM_LEAF_CAPACITY = 32
+DEFAULT_LEAF_SIZE = 32
 _MAX_TREE_LEVELS = 96
 # Start each list at 16 pairs per particle, then grow from observed demand.
 # Overflowed final lists are never consumed by the field passes.
@@ -83,9 +102,14 @@ _CAPACITY_GROWTH = 1.25
 _MAX_PAIR_CAPACITY = (1 << 30) - 1  # A queued pair can produce two i32 entries.
 _MAX_LIST_GROWTH_RETRIES = 8
 _ONE_OVER_FOUR_PI = 0.07957747154594767
-_GEOMETRIC_SEPARATION_FACTOR = 3.0
+DEFAULT_SEPARATION_FACTOR = 3.0
 _VELOCITY_TAIL_RELATIVE_TOLERANCE = 1.0e-5
 _GRADIENT_TAIL_RELATIVE_TOLERANCE = 1.0e-5
+
+
+def _active_cell_fraction(leaf_size: int) -> float:
+    # About 2.3 active cells per leaf of particles; 0.25 covers the default leaf of 32.
+    return max(_ACTIVE_CELL_FRACTION, 3.0 / leaf_size)
 
 
 class _ListCapacities(NamedTuple):
@@ -253,6 +277,8 @@ class FMMDeviceWorkspace:
         gradient_tail_cutoff: float,
         max_evaluation_points: int,
         *,
+        leaf_size: int = DEFAULT_LEAF_SIZE,
+        separation_factor: float = DEFAULT_SEPARATION_FACTOR,
         _list_capacities: _ListCapacities | None = None,
         _active_cell_capacity: int | None = None,
     ) -> None:
@@ -274,6 +300,8 @@ class FMMDeviceWorkspace:
         max_evaluation_points : int
             Maximum arbitrary-target batch size. Larger queries are processed
             in consecutive batches without changing their results.
+        leaf_size, separation_factor : int, float
+            See :class:`FMMInduction`. Both are compiled into the kernels.
 
         Notes
         -----
@@ -283,6 +311,8 @@ class FMMDeviceWorkspace:
         """
         self.max_n_particles = int(max_n_particles)
         self.max_nodes = 2 * self.max_n_particles
+        self.leaf_size = int(leaf_size)
+        self.separation_factor = float(separation_factor)
         self.list_capacities = _normalize_list_capacities(
             _PAIR_CAPACITY_FACTOR * self.max_n_particles
             if _list_capacities is None
@@ -290,7 +320,7 @@ class FMMDeviceWorkspace:
         )
         self.max_m2l_pairs, self.max_near_pairs, self.max_queue_pairs = self.list_capacities
         self.max_active_cells = (
-            max(1, math.ceil(_ACTIVE_CELL_FRACTION * self.max_n_particles))
+            max(1, math.ceil(_active_cell_fraction(self.leaf_size) * self.max_n_particles))
             if _active_cell_capacity is None
             else int(_active_cell_capacity)
         )
@@ -334,14 +364,6 @@ class FMMDeviceWorkspace:
         self._coefficient_a = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
         self._coefficient_b = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
         self._coefficient_c = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
-        self._derivative_lookup = fields.scalar(
-            dtype=ti.i32,
-            shape=(
-                _DERIVATIVE_ORDER + 1,
-                _DERIVATIVE_ORDER + 1,
-                _DERIVATIVE_ORDER + 1,
-            ),
-        )
         self._derivative_term_count = fields.scalar(dtype=ti.i32, shape=_DERIVATIVE_COUNT)
         self._derivative_coefficient = fields.scalar(
             dtype=ti.f32,
@@ -389,8 +411,7 @@ class FMMDeviceWorkspace:
         self._coefficient_a.from_numpy(coefficient_array[:, 0])
         self._coefficient_b.from_numpy(coefficient_array[:, 1])
         self._coefficient_c.from_numpy(coefficient_array[:, 2])
-        lookup, term_count, coefficient, exponent, derivative_order = _translation_tables()
-        self._derivative_lookup.from_numpy(lookup)
+        _, term_count, coefficient, exponent, derivative_order = _translation_tables()
         self._derivative_term_count.from_numpy(term_count)
         self._derivative_coefficient.from_numpy(coefficient)
         self._derivative_exponent.from_numpy(exponent)
@@ -421,7 +442,7 @@ class FMMDeviceWorkspace:
     # misidentifies this bound helper as nested when its first statement is a
     # docstring, which prevents the enclosing kernels from compiling.
     # The polynomial is evaluated in the unit displacement and multiplied by
-    # r**-(k + 1) once: the largest power is r**-7, not r**-13, so f32 does not
+    # r**-(k + 1) once: the largest power is r**-5, not r**-9, so f32 does not
     # overflow for cell pairs closer than a millimetre. M2L pairs are well
     # separated, so the displacement is never zero.
     @ti.func
@@ -461,7 +482,7 @@ class FMMDeviceWorkspace:
             velocity_regularization_radius = self.velocity_tail_cutoff * pair_core_radius_bound
             gradient_regularization_radius = self.gradient_tail_cutoff * pair_core_radius_bound
             if (
-                distance > _GEOMETRIC_SEPARATION_FACTOR * cell_radius
+                distance > self.separation_factor * cell_radius
                 and distance > cell_radius + velocity_regularization_radius
                 and distance > cell_radius + gradient_regularization_radius
             ):
@@ -470,7 +491,7 @@ class FMMDeviceWorkspace:
 
     @ti.func
     def _is_fmm_leaf(self, node: ti.i32) -> ti.i32:
-        return 1 if self.tree.node_particle_count[node] <= _FMM_LEAF_CAPACITY else 0
+        return 1 if self.tree.node_particle_count[node] <= self.leaf_size else 0
 
     @ti.func
     def _is_active_cell(self, node: ti.i32) -> ti.i32:
@@ -765,38 +786,21 @@ class FMMDeviceWorkspace:
 
     @ti.kernel
     def _m2l_accumulate_pass(self, pair_start: ti.i32, batch_count: ti.i32):
-        """Contract p=3 source moments into p=3 target locals."""
+        """Contract p=3 source moments into p=3 target locals, to total order 4."""
         for local_pair in range(batch_count):
             pair = pair_start + local_pair
             target = self.m2l_target[pair]
             source = self.m2l_source[pair]
             source_base = self._expansion_slot[source] * _MOMENT_COUNT
             target_base = self._expansion_slot[target] * _LOCAL_COUNT
-            for beta_index in range(_LOCAL_COUNT):
-                beta_a = self._coefficient_a[beta_index]
-                beta_b = self._coefficient_b[beta_index]
-                beta_c = self._coefficient_c[beta_index]
+            for beta_index in ti.static(range(_LOCAL_COUNT)):
                 translated = ti.Vector([0.0, 0.0, 0.0])
-                for alpha_index in range(_MOMENT_COUNT):
-                    alpha_a = self._coefficient_a[alpha_index]
-                    alpha_b = self._coefficient_b[alpha_index]
-                    alpha_c = self._coefficient_c[alpha_index]
-                    derivative_index = self._derivative_lookup[
-                        alpha_a + beta_a,
-                        alpha_b + beta_b,
-                        alpha_c + beta_c,
-                    ]
-                    sign = 1.0
-                    if (alpha_a + alpha_b + alpha_c) % 2 == 1:
-                        sign = -1.0
+                for term in ti.static(_M2L_TERMS[beta_index]):
                     translated += (
-                        sign
-                        * self.multipole[source_base + alpha_index]
-                        * self._m2l_derivative[local_pair, derivative_index]
+                        term[2]
+                        * self._m2l_derivative[local_pair, term[1]]
+                        * self.multipole[source_base + term[0]]
                     )
-                translated /= (
-                    self._factorial(beta_a) * self._factorial(beta_b) * self._factorial(beta_c)
-                )
                 for component in ti.static(range(3)):
                     ti.atomic_add(
                         self.local[target_base + beta_index][component],
@@ -1267,9 +1271,11 @@ class FMMInduction:
     ``TreecodeInduction``, and exact regularized near interactions on the
     device, for the Gaussian and Winckelmans kernels only.
 
-    The expansion order (p=3) and the separation factor (a cell pair is
-    expanded when its centre distance exceeds three times the sum of the cell
-    radii) are fixed. Measured on CPU in f32 against float64 direct summation
+    The expansion order (p=3) is fixed and the M2L keeps terms to total order
+    4. By default a leaf holds at most 32 particles and a cell pair is expanded
+    when its centre distance exceeds three times the sum of the cell radii;
+    ``leaf_size`` and ``separation_factor`` change both. Measured at the
+    defaults on CPU in f32 against float64 direct summation
     on a 9,528-particle lattice vortex ring (ring radius R, Gaussian core of
     0.1 R, spacing h = 0.05 R, core radius 1.5 h), the relative L2 errors of
     the Gaussian kernel are 4.1e-4 for the velocity, 1.7e-3 for its gradient
@@ -1293,7 +1299,13 @@ class FMMInduction:
     supports_target_fields = True
     device_resident = True
 
-    def __init__(self, *, stretching_scheme: str = "transposed") -> None:
+    def __init__(
+        self,
+        *,
+        stretching_scheme: str = "transposed",
+        leaf_size: int = DEFAULT_LEAF_SIZE,
+        separation_factor: float = DEFAULT_SEPARATION_FACTOR,
+    ) -> None:
         """Create an unbound FMM evaluator.
 
         Parameters
@@ -1302,6 +1314,15 @@ class FMMInduction:
             Formulation that turns the computed velocity gradient into
             ``dGamma/dt``. It does not change hierarchy construction or
             induced velocity.
+        leaf_size : int, default=32
+            Most particles in a leaf cell.
+        separation_factor : float, default=3.0
+            A cell pair is expanded when its centre distance exceeds this
+            factor times the sum of the cell half-sizes; closer pairs are
+            summed exactly. Smaller leaves and a smaller factor trade accuracy
+            for speed. On a dense 57,344-particle block (CPU, f32), the relative
+            L2 gradient error and the time were 7.1e-3 and 1.0 for 32/3.0,
+            1.2e-2 and 0.6 for 8/3.0, 2.2e-2 and 0.35 for 16/2.0.
 
         Notes
         -----
@@ -1315,6 +1336,12 @@ class FMMInduction:
             If ``stretching_scheme`` is unsupported.
         """
         self.stretching_scheme = validate_stretching_scheme(stretching_scheme)
+        self.leaf_size = int(leaf_size)
+        self.separation_factor = float(separation_factor)
+        if self.leaf_size < 1:
+            raise ValueError(f"leaf_size must be at least 1; got {leaf_size!r}")
+        if self.separation_factor < 1.0:
+            raise ValueError(f"separation_factor must be at least 1; got {separation_factor!r}")
         self._stretching_mode = STRETCHING_MODES[self.stretching_scheme]
         self.method = "fmm"
         self.physics: PhysicsBase | None = None
@@ -1343,7 +1370,11 @@ class FMMInduction:
 
     def build(self) -> Self:
         """Return a fresh unbound FMM evaluator preserving the scheme."""
-        return type(self)(stretching_scheme=self.stretching_scheme)
+        return type(self)(
+            stretching_scheme=self.stretching_scheme,
+            leaf_size=self.leaf_size,
+            separation_factor=self.separation_factor,
+        )
 
     def bind(self, physics: "PhysicsBase", *, kernel: RadialVortexKernel | None = None) -> Self:
         """Bind and allocate the evaluator for one f32 physics workspace.
@@ -1398,6 +1429,8 @@ class FMMInduction:
             self._velocity_tail_cutoff,
             self._gradient_tail_cutoff,
             self._max_evaluation_points,
+            leaf_size=self.leaf_size,
+            separation_factor=self.separation_factor,
         )
         return self
 
@@ -1436,7 +1469,9 @@ class FMMInduction:
         pairs = _ListCapacities(
             *(max(_PAIR_CAPACITY_FACTOR * capacity, item) for item in current.list_capacities)
         )
-        active_cells = max(math.ceil(_ACTIVE_CELL_FRACTION * capacity), current.max_active_cells)
+        active_cells = max(
+            math.ceil(_active_cell_fraction(self.leaf_size) * capacity), current.max_active_cells
+        )
         self._replace_workspace(capacity, pairs, active_cells)
 
     def _replace_workspace(
@@ -1462,6 +1497,8 @@ class FMMInduction:
             self._velocity_tail_cutoff,
             self._gradient_tail_cutoff,
             self._max_evaluation_points,
+            leaf_size=self.leaf_size,
+            separation_factor=self.separation_factor,
             _list_capacities=pairs,
             _active_cell_capacity=active_cells,
         )
@@ -1560,7 +1597,7 @@ class FMMInduction:
         evaluation_capacity = min(evaluation_capacity, _TRAVERSAL_BATCH_SIZE)
         node_count = 2 * capacity
         pairs = _normalize_list_capacities(_PAIR_CAPACITY_FACTOR * capacity)
-        active_cells = max(1, math.ceil(_ACTIVE_CELL_FRACTION * capacity))
+        active_cells = max(1, math.ceil(_active_cell_fraction(self.leaf_size) * capacity))
         coefficient_bytes = active_cells * 3 * 4 * (_MOMENT_COUNT + _LOCAL_COUNT) + node_count * 4
         interaction_bytes = pairs.storage_bytes + 4  # Queue high-water counter.
         near_adjacency_bytes = node_count * 3 * 4

@@ -579,6 +579,12 @@ def _get_or_build_amg(
     np.random.seed(_AMG_BUILD_SEED)
     try:
         hierarchy = pyamg.smoothed_aggregation_solver(A)
+        # pyamg stores the coarse levels as 1x1-block BSR, whose Gauss-Seidel sweeps
+        # cost four times the CSR ones; same smoother, same iterations.
+        for level in hierarchy.levels:
+            level.A = level.A.tocsr()
+        smoother = ("gauss_seidel", {"sweep": "symmetric"})
+        pyamg.relaxation.smoothing.change_smoothers(hierarchy, smoother, smoother)
     finally:
         np.random.set_state(_rng_state)
     if workspace is not None:
