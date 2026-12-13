@@ -62,7 +62,7 @@ SLICE_WINDOW = (-1.8, 12.0, -2.0, 2.0)  # m, x and y bounds of the particle slic
 # shorten it; 980 frames over the run, 16 s of video at 60 frames per second. About 120 MB per
 # pair of frames, 120 GB over the run.
 FIELD_INTERVAL = 0.1  # s
-BACKUP_INTERVAL = 1.0  # s, coupled restart states
+BACKUP_INTERVAL = 5.0  # s, coupled restart states, about one per wall-clock hour
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 OFFAXIS_Y = 0.75 * CUBE_SIDE  # m
 PROFILE_SPACING = 2.0 * CELL_SIZE  # m

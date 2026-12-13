@@ -79,7 +79,7 @@ SLICE_INTERVAL = 0.2  # s, planar slices over the statistics window
 # pair of frames (2.4 million particles), 120 GB over the run.
 FIELD_INTERVAL = 0.08  # s
 FIELD_START = 0.0  # s
-BACKUP_INTERVAL = 0.48  # s, coupled restart states
+BACKUP_INTERVAL = 2.4  # s, coupled restart states, about one per wall-clock hour
 WAKE_STATIONS = (2.0, 5.0)  # m, inside the replacement region and in the particle wake
 PROFILE_SPACING = 2.0 * CELL_SIZE  # m
 TRANSFER_DIAGNOSTIC_INTERVAL_STEPS = 36  # accepted shared steps, 2.4 s at 0.067 s
