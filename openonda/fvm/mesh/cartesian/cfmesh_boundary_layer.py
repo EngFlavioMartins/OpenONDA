@@ -242,65 +242,46 @@ def _ordered_point_patch_ids(
     return tuple(patch_ids)
 
 
-def add_cfmesh_wrapper_layer(
-    mesh_data: MeshData, *, patch_groups: Sequence[Sequence[str]] = ()
-) -> None:
-    """Add cfMesh's default patch-wise boundary wrapper in place.
-
-    Patch keys merge transitively at concave multi-patch junctions, matching
-    ``boundaryLayers::findPatchesToBeTreatedTogether``, and within each of
-    ``patch_groups``, patches that form one wall.
-    """
-    source_points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
-    source_faces = [np.asarray(face, dtype=np.int32) for face in mesh_data["faces"]]
-    source_owners = np.asarray(mesh_data["owners"], dtype=np.int32)
-    source_neighbours = np.asarray(mesh_data["neighbours"], dtype=np.int32)
-    n_internal = int(mesh_data["n_interior_faces"])
-    n_core_cells = int(mesh_data["n_cells"])
-    patches = tuple(mesh_data["boundary"])
-
-    face_patch: dict[int, int] = {}
-    point_faces: dict[int, list[int]] = defaultdict(list)
-    point_patches: dict[int, set[int]] = defaultdict(set)
-    point_neighbours: dict[int, set[int]] = defaultdict(set)
-    edge_faces: dict[tuple[int, int], list[int]] = defaultdict(list)
-    for patch_id, patch in enumerate(patches):
-        start = int(patch["start_face"])
-        stop = start + int(patch["n_faces"])
-        for face_id in range(start, stop):
-            face_patch[face_id] = patch_id
-            face = source_faces[face_id]
-            for position, point_value in enumerate(face):
-                point_id = int(point_value)
-                previous = int(face[(position - 1) % len(face)])
-                following = int(face[(position + 1) % len(face)])
-                point_faces[point_id].append(face_id)
-                point_patches[point_id].add(patch_id)
-                point_neighbours[point_id].update((previous, following))
-                edge = (min(point_id, following), max(point_id, following))
-                if face_id not in edge_faces[edge]:
-                    edge_faces[edge].append(face_id)
-
-    open_edges = [edge for edge, attached in edge_faces.items() if len(attached) != 2]
-    if open_edges:
-        raise ValueError(
-            f"cfMesh wrapper requires a closed manifold boundary; edge {open_edges[0]}"
+def _wrapper_point_states(source_points, point_patches, point_keys, penetration, displaced_points):
+    """Return the wrapper points and the label of each subset state of every boundary point."""
+    all_points = [point.copy() for point in source_points]
+    state_id: dict[tuple[int, frozenset[int]], int] = {}
+    for point_id in sorted(point_patches):
+        keys = tuple(sorted(point_keys[point_id]))
+        full = frozenset(keys)
+        base = source_points[point_id]
+        full_position = base.copy()
+        for key in keys:
+            full_position += penetration[(point_id, key)]
+        all_points[point_id] = (
+            displaced_points[(point_id, keys[0])] if len(keys) == 1 else full_position
         )
+        state_id[(point_id, full)] = point_id
+        for subset in _proper_subsets(keys):
+            coordinate = base.copy()
+            for key in keys:
+                if key in subset:
+                    coordinate += penetration[(point_id, key)]
+            if len(subset) == 1:
+                coordinate = displaced_points[(point_id, next(iter(subset)))]
+            state_id[(point_id, subset)] = len(all_points)
+            all_points.append(coordinate)
+    points = np.ascontiguousarray(all_points, dtype=np.float64)
+    return state_id, points
 
-    patch_key, concave_patch_pairs = _cfmesh_patch_keys(
-        mesh_data,
-        source_points,
-        source_faces,
-        face_patch,
-        point_patches,
-        edge_faces,
-        patch_groups,
-    )
-    point_keys = {
-        point_id: {patch_key[patch_id] for patch_id in raw_patches}
-        for point_id, raw_patches in point_patches.items()
-    }
 
+def _wrapper_displacements(
+    source_points,
+    source_faces,
+    n_internal,
+    point_patches,
+    point_keys,
+    patch_key,
+    point_faces,
+    point_neighbours,
+    face_patch,
+):
+    """Return the displaced position and the displacement of each boundary point for each patch key."""
     face_normals: dict[int, np.ndarray] = {
         face_id: _face_area_vector(source_points[source_faces[face_id]])
         for face_id in range(n_internal, len(source_faces))
@@ -398,33 +379,177 @@ def add_cfmesh_wrapper_layer(
             displaced = point - max(distance, _VSMALL) * normal
             displaced_points[(point_id, key)] = displaced
             penetration[(point_id, key)] = displaced - point
+    return penetration, displaced_points
+
+
+def _boundary_topology(patches, source_faces):
+    """Return the patch of each boundary face and the faces, patches, neighbours and edges of each boundary point."""
+    face_patch: dict[int, int] = {}
+    point_faces: dict[int, list[int]] = defaultdict(list)
+    point_patches: dict[int, set[int]] = defaultdict(set)
+    point_neighbours: dict[int, set[int]] = defaultdict(set)
+    edge_faces: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for patch_id, patch in enumerate(patches):
+        start = int(patch["start_face"])
+        stop = start + int(patch["n_faces"])
+        for face_id in range(start, stop):
+            face_patch[face_id] = patch_id
+            face = source_faces[face_id]
+            for position, point_value in enumerate(face):
+                point_id = int(point_value)
+                previous = int(face[(position - 1) % len(face)])
+                following = int(face[(position + 1) % len(face)])
+                point_faces[point_id].append(face_id)
+                point_patches[point_id].add(patch_id)
+                point_neighbours[point_id].update((previous, following))
+                edge = (min(point_id, following), max(point_id, following))
+                if face_id not in edge_faces[edge]:
+                    edge_faces[edge].append(face_id)
+    return face_patch, point_faces, point_patches, point_neighbours, edge_faces
+
+
+def _wrapper_cell_references(
+    source_faces, points, source_owners, source_neighbours, n_core_cells, new_cells
+):
+    """Return one geometric reference point per core and wrapper cell."""
+    source_vertices, source_offsets = pack_face_nodes(source_faces)
+    cell_references, reference_counts = _core_cell_references(
+        points,
+        source_vertices,
+        source_offsets,
+        source_owners,
+        source_neighbours,
+        n_core_cells + len(new_cells),
+    )
+    for local_cell, entries in enumerate(new_cells):
+        unique_points = np.unique(np.concatenate([entry[0] for entry in entries]))
+        cell_id = n_core_cells + local_cell
+        cell_references[cell_id] = points[unique_points].mean(axis=0)
+        reference_counts[cell_id] = 1
+    if np.any(reference_counts == 0):
+        raise ValueError("cfMesh wrapper encountered a cell without a geometric reference")
+    cell_references /= reference_counts[:, None]
+    return cell_references
+
+
+def _wrapper_cell_face_order(
+    new_cells,
+    interface_cells,
+    source_faces,
+    combined_faces,
+    mesh_data,
+    n_core_cells,
+    source_owners,
+    n_internal,
+    source_neighbours,
+    internal_faces,
+):
+    """Return cfMesh's per-cell face order in combined face ids."""
+    new_cell_faces: list[np.ndarray] = []
+    for local_cell, entries in enumerate(new_cells):
+        if local_cell < len(interface_cells):
+            new_cell_faces.append(source_faces[interface_cells[local_cell][0]])
+        new_cell_faces.extend(face for face, _boundary_patch in entries)
+    width = max(
+        max(map(len, combined_faces), default=0),
+        max(map(len, source_faces), default=0),
+        max(map(len, new_cell_faces), default=0),
+    )
+    combined_keys = face_vertex_keys(combined_faces, width)
+
+    def combined_ids(faces: list[np.ndarray]) -> np.ndarray:
+        ids, matched = last_key_matches(combined_keys, face_vertex_keys(faces, width))
+        if not np.all(matched):
+            raise KeyError("A cfMesh wrapper cell face is missing from the combined faces")
+        return ids
+
+    source_order = mesh_data.get("_cfmesh_cell_face_order")
+    if source_order is None:
+        source_order = [[] for _cell in range(n_core_cells)]
+        for face_id, owner_value in enumerate(source_owners):
+            source_order[int(owner_value)].append(face_id)
+            if face_id < n_internal:
+                source_order[int(source_neighbours[face_id])].append(face_id)
+    cfmesh_cell_face_order = renumbered_rows(source_order, combined_ids(source_faces))
+    new_ids = combined_ids(new_cell_faces).tolist() if new_cell_faces else []
+    position = 0
+    for local_cell, entries in enumerate(new_cells):
+        first = position
+        position += int(local_cell < len(interface_cells))
+        entry_ids = new_ids[position : position + len(entries)]
+        position += len(entries)
+        cfmesh_cell_face_order.append(
+            [face_id for face_id in new_ids[first:position] if face_id < len(internal_faces)]
+        )
+        # Native replaceBoundary appends these in the new-boundary input
+        # order (cell construction order), not the later patch-grouped order.
+        cfmesh_cell_face_order[-1].extend(
+            face_id
+            for face_id, (_face, boundary_patch) in zip(entry_ids, entries, strict=True)
+            if boundary_patch is not None
+        )
+    return cfmesh_cell_face_order
+
+
+def add_cfmesh_wrapper_layer(
+    mesh_data: MeshData, *, patch_groups: Sequence[Sequence[str]] = ()
+) -> None:
+    """Add cfMesh's default patch-wise boundary wrapper in place.
+
+    Patch keys merge transitively at concave multi-patch junctions, matching
+    ``boundaryLayers::findPatchesToBeTreatedTogether``, and within each of
+    ``patch_groups``, patches that form one wall.
+    """
+    source_points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
+    source_faces = [np.asarray(face, dtype=np.int32) for face in mesh_data["faces"]]
+    source_owners = np.asarray(mesh_data["owners"], dtype=np.int32)
+    source_neighbours = np.asarray(mesh_data["neighbours"], dtype=np.int32)
+    n_internal = int(mesh_data["n_interior_faces"])
+    n_core_cells = int(mesh_data["n_cells"])
+    patches = tuple(mesh_data["boundary"])
+
+    face_patch, point_faces, point_patches, point_neighbours, edge_faces = _boundary_topology(
+        patches, source_faces
+    )
+
+    open_edges = [edge for edge, attached in edge_faces.items() if len(attached) != 2]
+    if open_edges:
+        raise ValueError(
+            f"cfMesh wrapper requires a closed manifold boundary; edge {open_edges[0]}"
+        )
+
+    patch_key, concave_patch_pairs = _cfmesh_patch_keys(
+        mesh_data,
+        source_points,
+        source_faces,
+        face_patch,
+        point_patches,
+        edge_faces,
+        patch_groups,
+    )
+    point_keys = {
+        point_id: {patch_key[patch_id] for patch_id in raw_patches}
+        for point_id, raw_patches in point_patches.items()
+    }
+
+    penetration, displaced_points = _wrapper_displacements(
+        source_points,
+        source_faces,
+        n_internal,
+        point_patches,
+        point_keys,
+        patch_key,
+        point_faces,
+        point_neighbours,
+        face_patch,
+    )
 
     # cfMesh stores the fully displaced position at the original point label;
     # every proper subset, including the unchanged surface position, gets a
     # new label. This is the 2^k vertex lattice at k-patch edges and corners.
-    all_points = [point.copy() for point in source_points]
-    state_id: dict[tuple[int, frozenset[int]], int] = {}
-    for point_id in sorted(point_patches):
-        keys = tuple(sorted(point_keys[point_id]))
-        full = frozenset(keys)
-        base = source_points[point_id]
-        full_position = base.copy()
-        for key in keys:
-            full_position += penetration[(point_id, key)]
-        all_points[point_id] = (
-            displaced_points[(point_id, keys[0])] if len(keys) == 1 else full_position
-        )
-        state_id[(point_id, full)] = point_id
-        for subset in _proper_subsets(keys):
-            coordinate = base.copy()
-            for key in keys:
-                if key in subset:
-                    coordinate += penetration[(point_id, key)]
-            if len(subset) == 1:
-                coordinate = displaced_points[(point_id, next(iter(subset)))]
-            state_id[(point_id, subset)] = len(all_points)
-            all_points.append(coordinate)
-    points = np.ascontiguousarray(all_points, dtype=np.float64)
+    state_id, points = _wrapper_point_states(
+        source_points, point_patches, point_keys, penetration, displaced_points
+    )
 
     def state(point_id: int, retained: Iterable[int]) -> int:
         return state_id[(point_id, frozenset(retained))]
@@ -564,23 +689,9 @@ def add_cfmesh_wrapper_layer(
             signature = tuple(sorted(map(int, face)))
             records[signature].append((face, cell_id, boundary_patch))
 
-    source_vertices, source_offsets = pack_face_nodes(source_faces)
-    cell_references, reference_counts = _core_cell_references(
-        points,
-        source_vertices,
-        source_offsets,
-        source_owners,
-        source_neighbours,
-        n_core_cells + len(new_cells),
+    cell_references = _wrapper_cell_references(
+        source_faces, points, source_owners, source_neighbours, n_core_cells, new_cells
     )
-    for local_cell, entries in enumerate(new_cells):
-        unique_points = np.unique(np.concatenate([entry[0] for entry in entries]))
-        cell_id = n_core_cells + local_cell
-        cell_references[cell_id] = points[unique_points].mean(axis=0)
-        reference_counts[cell_id] = 1
-    if np.any(reference_counts == 0):
-        raise ValueError("cfMesh wrapper encountered a cell without a geometric reference")
-    cell_references /= reference_counts[:, None]
 
     def orient(face: np.ndarray, owner: int, neighbour: int | None = None) -> np.ndarray:
         centre = points[face].mean(axis=0)
@@ -670,49 +781,18 @@ def add_cfmesh_wrapper_layer(
     old_sizes = mesh_data["cell_sizes"]
     source_ids = np.asarray(source_cell_for_new, dtype=np.int32)
     # Faces are found by vertex set, the last combined face of a set winning
-    new_cell_faces: list[np.ndarray] = []
-    for local_cell, entries in enumerate(new_cells):
-        if local_cell < len(interface_cells):
-            new_cell_faces.append(source_faces[interface_cells[local_cell][0]])
-        new_cell_faces.extend(face for face, _boundary_patch in entries)
-    width = max(
-        max(map(len, combined_faces), default=0),
-        max(map(len, source_faces), default=0),
-        max(map(len, new_cell_faces), default=0),
+    cfmesh_cell_face_order = _wrapper_cell_face_order(
+        new_cells,
+        interface_cells,
+        source_faces,
+        combined_faces,
+        mesh_data,
+        n_core_cells,
+        source_owners,
+        n_internal,
+        source_neighbours,
+        internal_faces,
     )
-    combined_keys = face_vertex_keys(combined_faces, width)
-
-    def combined_ids(faces: list[np.ndarray]) -> np.ndarray:
-        ids, matched = last_key_matches(combined_keys, face_vertex_keys(faces, width))
-        if not np.all(matched):
-            raise KeyError("A cfMesh wrapper cell face is missing from the combined faces")
-        return ids
-
-    source_order = mesh_data.get("_cfmesh_cell_face_order")
-    if source_order is None:
-        source_order = [[] for _cell in range(n_core_cells)]
-        for face_id, owner_value in enumerate(source_owners):
-            source_order[int(owner_value)].append(face_id)
-            if face_id < n_internal:
-                source_order[int(source_neighbours[face_id])].append(face_id)
-    cfmesh_cell_face_order = renumbered_rows(source_order, combined_ids(source_faces))
-    new_ids = combined_ids(new_cell_faces).tolist() if new_cell_faces else []
-    position = 0
-    for local_cell, entries in enumerate(new_cells):
-        first = position
-        position += int(local_cell < len(interface_cells))
-        entry_ids = new_ids[position : position + len(entries)]
-        position += len(entries)
-        cfmesh_cell_face_order.append(
-            [face_id for face_id in new_ids[first:position] if face_id < len(internal_faces)]
-        )
-        # Native replaceBoundary appends these in the new-boundary input
-        # order (cell construction order), not the later patch-grouped order.
-        cfmesh_cell_face_order[-1].extend(
-            face_id
-            for face_id, (_face, boundary_patch) in zip(entry_ids, entries, strict=True)
-            if boundary_patch is not None
-        )
     mesh_data.update(
         {
             "vertex_position": points,
