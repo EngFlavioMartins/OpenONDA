@@ -322,6 +322,122 @@ def assemble_diffusion_term_boundary_fixed_value(
     return result
 
 
+def _cyclic_diffusion_fluxes(
+    boundary: dict,
+    scalar_field: np.ndarray,
+    scalar_field_gradient: np.ndarray,
+    diffusivity: float | np.ndarray,
+    mesh_data: dict,
+    geo_data: dict,
+    flux_cf: np.ndarray,
+    flux_ff: np.ndarray,
+    flux_vf: np.ndarray,
+    flux_tf: np.ndarray | None,
+) -> None:
+    """Write the paired-owner diffusion fluxes of one cyclic patch in place."""
+    start = boundary["start_face"]
+    indices = np.arange(start, start + boundary["n_faces"])
+    owners_b = mesh_data["owners"][indices]
+    neighbours_b = mesh_data["boundary_neighbour_cell"][indices]
+    if np.any(neighbours_b < 0):
+        raise ValueError("Cyclic diffusion faces are missing paired owner cells")
+    sf = geo_data["face_area_vector"][indices]
+    cf_vector = geo_data["cell_connection_vector"][indices]
+    mag_cf = vector_magnitude(cf_vector)
+    e = cf_vector / mag_cf[:, None]
+    sf_dot_e = vector_dot(sf, e)
+    sf_dot_e = np.where(np.abs(sf_dot_e) < 1e-30, 1e-30, sf_dot_e)
+    ef_mag = vector_dot(sf, sf) / sf_dot_e
+    tf = sf - ef_mag[:, None] * e
+    weights = geo_data["face_interpolation_weight"][indices]
+    face_diffusivity = (
+        float(np.asarray(diffusivity).item())
+        if np.isscalar(diffusivity)
+        else weights * diffusivity[neighbours_b] + (1.0 - weights) * diffusivity[owners_b]
+    )
+    grad = scalar_field_gradient
+    grad_f = weights[:, None] * grad[neighbours_b] + (1.0 - weights[:, None]) * grad[owners_b]
+    coefficient = face_diffusivity * ef_mag / mag_cf
+    flux_cf[indices] = coefficient
+    flux_ff[indices] = -coefficient
+    flux_vf[indices] = -face_diffusivity * vector_dot(grad_f, tf)
+    if flux_tf is not None:
+        flux_tf[indices] = (
+            coefficient * scalar_field[owners_b]
+            - coefficient * scalar_field[neighbours_b]
+            + flux_vf[indices]
+        )
+
+
+def _mixed_velocity_diffusion_fluxes(
+    boundary: dict,
+    scalar_field: np.ndarray,
+    vector_field: np.ndarray | None,
+    component: int | None,
+    diffusivity: float | np.ndarray,
+    mesh_data: dict,
+    geo_data: dict,
+    flux_cf: np.ndarray,
+    flux_ff: np.ndarray,
+    flux_vf: np.ndarray,
+    flux_tf: np.ndarray | None,
+) -> None:
+    """Write the mixed normal-value, tangential-gradient velocity fluxes of one patch in place."""
+    if vector_field is None or component not in (0, 1, 2):
+        raise ValueError(
+            "mixed_velocity diffusion requires the full velocity field and a component index"
+        )
+    start = int(boundary["start_face"])
+    n_patch_faces = int(boundary["n_faces"])
+    indices = np.arange(start, start + n_patch_faces)
+    owners_b = mesh_data["owners"][indices]
+    sf = np.asarray(geo_data["face_area_vector"], dtype=np.float64)[indices]
+    area = np.linalg.norm(sf, axis=1)
+    if np.any(area <= 1.0e-14):
+        raise ValueError("Mixed diffusion boundary contains a degenerate face")
+    normals = sf / area[:, np.newaxis]
+    owner_to_face = np.asarray(geo_data["cell_connection_vector"], dtype=np.float64)[indices]
+    distance = np.einsum("ij,ij->i", owner_to_face, normals)
+    if np.any(distance <= 1.0e-14):
+        raise ValueError("Mixed diffusion boundary requires positive normal distance")
+
+    boundary_diffusivity = (
+        float(np.asarray(diffusivity).item())
+        if np.isscalar(diffusivity)
+        else np.asarray(diffusivity, dtype=np.float64)[owners_b]
+    )
+    diffusivity_area = boundary_diffusivity * area
+    coefficient = diffusivity_area / distance
+    n_i = normals[:, component]
+    owner_velocity = np.asarray(vector_field, dtype=np.float64)[owners_b]
+    owner_normal = np.einsum("ij,ij->i", owner_velocity, normals)
+    cross_normal = owner_normal - n_i * owner_velocity[:, component]
+    prescribed_normal = np.asarray(boundary["normal_velocity_field"], dtype=np.float64)
+    prescribed_gradient = np.asarray(
+        boundary["tangential_velocity_normal_gradient_field"], dtype=np.float64
+    )[:, component]
+
+    # F_i = D n_i (n*velocity_owner + n*J_owner r_t - velocity_normal)
+    #       - kinematic_viscosity A g_t,i. The owner-component
+    # part is implicit; cross-components remain explicit and converge
+    # through the existing PIMPLE outer iterations on non-axis-aligned
+    # interfaces.
+    flux_cf[indices] = coefficient * n_i * n_i
+    flux_ff[indices] = 0.0
+    flux_vf[indices] = (
+        coefficient * n_i * (cross_normal - prescribed_normal)
+        - diffusivity_area * prescribed_gradient
+    )
+    skew_increment = boundary_skew_velocity_increment(
+        vector_field, mesh_data, geo_data, indices, normals, owner_to_face
+    )
+    if skew_increment is not None:
+        normal_increment = np.einsum("ij,ij->i", skew_increment, normals)
+        flux_vf[indices] += coefficient * n_i * normal_increment
+    if flux_tf is not None:
+        flux_tf[indices] = flux_cf[indices] * scalar_field[owners_b] + flux_vf[indices]
+
+
 def assemble_diffusion_term(
     scalar_field: np.ndarray,
     scalar_field_gradient: np.ndarray,
@@ -446,40 +562,18 @@ def assemble_diffusion_term(
                 flux_tf[indices] = implicit * scalar_field[owners_b] + flux_vf[indices]
 
         elif strategy is BoundaryStrategy.CYCLIC:
-            start = boundary["start_face"]
-            indices = np.arange(start, start + boundary["n_faces"])
-            owners_b = mesh_data["owners"][indices]
-            neighbours_b = mesh_data["boundary_neighbour_cell"][indices]
-            if np.any(neighbours_b < 0):
-                raise ValueError("Cyclic diffusion faces are missing paired owner cells")
-            sf = geo_data["face_area_vector"][indices]
-            cf_vector = geo_data["cell_connection_vector"][indices]
-            mag_cf = vector_magnitude(cf_vector)
-            e = cf_vector / mag_cf[:, None]
-            sf_dot_e = vector_dot(sf, e)
-            sf_dot_e = np.where(np.abs(sf_dot_e) < 1e-30, 1e-30, sf_dot_e)
-            ef_mag = vector_dot(sf, sf) / sf_dot_e
-            tf = sf - ef_mag[:, None] * e
-            weights = geo_data["face_interpolation_weight"][indices]
-            face_diffusivity = (
-                float(np.asarray(diffusivity).item())
-                if np.isscalar(diffusivity)
-                else weights * diffusivity[neighbours_b] + (1.0 - weights) * diffusivity[owners_b]
+            _cyclic_diffusion_fluxes(
+                boundary,
+                scalar_field,
+                scalar_field_gradient,
+                diffusivity,
+                mesh_data,
+                geo_data,
+                flux_cf,
+                flux_ff,
+                flux_vf,
+                flux_tf,
             )
-            grad = scalar_field_gradient
-            grad_f = (
-                weights[:, None] * grad[neighbours_b] + (1.0 - weights[:, None]) * grad[owners_b]
-            )
-            coefficient = face_diffusivity * ef_mag / mag_cf
-            flux_cf[indices] = coefficient
-            flux_ff[indices] = -coefficient
-            flux_vf[indices] = -face_diffusivity * vector_dot(grad_f, tf)
-            if flux_tf is not None:
-                flux_tf[indices] = (
-                    coefficient * scalar_field[owners_b]
-                    - coefficient * scalar_field[neighbours_b]
-                    + flux_vf[indices]
-                )
 
         elif strategy is BoundaryStrategy.FIXED_VALUE:
             b_fluxes = assemble_diffusion_term_boundary_fixed_value(
@@ -532,62 +626,19 @@ def assemble_diffusion_term(
                 flux_tf[indices] = np.where(inflow, b_fluxes["flux_tf"], 0.0)
 
         elif strategy is BoundaryStrategy.MIXED_VELOCITY:
-            if vector_field is None or component not in (0, 1, 2):
-                raise ValueError(
-                    "mixed_velocity diffusion requires the full velocity "
-                    "field and a component index"
-                )
-            start = int(boundary["start_face"])
-            n_patch_faces = int(boundary["n_faces"])
-            indices = np.arange(start, start + n_patch_faces)
-            owners_b = mesh_data["owners"][indices]
-            sf = np.asarray(geo_data["face_area_vector"], dtype=np.float64)[indices]
-            area = np.linalg.norm(sf, axis=1)
-            if np.any(area <= 1.0e-14):
-                raise ValueError("Mixed diffusion boundary contains a degenerate face")
-            normals = sf / area[:, np.newaxis]
-            owner_to_face = np.asarray(geo_data["cell_connection_vector"], dtype=np.float64)[
-                indices
-            ]
-            distance = np.einsum("ij,ij->i", owner_to_face, normals)
-            if np.any(distance <= 1.0e-14):
-                raise ValueError("Mixed diffusion boundary requires positive normal distance")
-
-            boundary_diffusivity = (
-                float(np.asarray(diffusivity).item())
-                if np.isscalar(diffusivity)
-                else np.asarray(diffusivity, dtype=np.float64)[owners_b]
+            _mixed_velocity_diffusion_fluxes(
+                boundary,
+                scalar_field,
+                vector_field,
+                component,
+                diffusivity,
+                mesh_data,
+                geo_data,
+                flux_cf,
+                flux_ff,
+                flux_vf,
+                flux_tf,
             )
-            diffusivity_area = boundary_diffusivity * area
-            coefficient = diffusivity_area / distance
-            n_i = normals[:, component]
-            owner_velocity = np.asarray(vector_field, dtype=np.float64)[owners_b]
-            owner_normal = np.einsum("ij,ij->i", owner_velocity, normals)
-            cross_normal = owner_normal - n_i * owner_velocity[:, component]
-            prescribed_normal = np.asarray(boundary["normal_velocity_field"], dtype=np.float64)
-            prescribed_gradient = np.asarray(
-                boundary["tangential_velocity_normal_gradient_field"], dtype=np.float64
-            )[:, component]
-
-            # F_i = D n_i (n*velocity_owner + n*J_owner r_t - velocity_normal)
-            #       - kinematic_viscosity A g_t,i. The owner-component
-            # part is implicit; cross-components remain explicit and converge
-            # through the existing PIMPLE outer iterations on non-axis-aligned
-            # interfaces.
-            flux_cf[indices] = coefficient * n_i * n_i
-            flux_ff[indices] = 0.0
-            flux_vf[indices] = (
-                coefficient * n_i * (cross_normal - prescribed_normal)
-                - diffusivity_area * prescribed_gradient
-            )
-            skew_increment = boundary_skew_velocity_increment(
-                vector_field, mesh_data, geo_data, indices, normals, owner_to_face
-            )
-            if skew_increment is not None:
-                normal_increment = np.einsum("ij,ij->i", skew_increment, normals)
-                flux_vf[indices] += coefficient * n_i * normal_increment
-            if flux_tf is not None:
-                flux_tf[indices] = flux_cf[indices] * scalar_field[owners_b] + flux_vf[indices]
 
         elif strategy is BoundaryStrategy.ZERO_GRADIENT:
             # Zero gradient: no flux contribution

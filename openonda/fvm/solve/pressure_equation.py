@@ -832,6 +832,113 @@ def _constrain_all_neumann_pressure(
     return pressure_matrix, pressure_right_hand_side
 
 
+def _pressure_boundary_fluxes(
+    n_faces,
+    n_interior,
+    boundaries,
+    geo_data,
+    boundary_layout,
+    pressure_velocity_coefficient,
+    scalar_diagonal,
+    n_cells,
+    owners,
+    velocity_star,
+    kinematic_pressure_gradient,
+    kinematic_pressure,
+    face_conductance,
+    reuse_matrix,
+    flux_cf,
+    flux_ff,
+    flux_vf,
+    mesh_data,
+    velocity_h_over_a,
+    ddt_values,
+):
+    """Add the boundary-face contributions to the pressure-correction fluxes."""
+    n_boundary_faces = n_faces - n_interior
+    if n_boundary_faces > 0:
+        bc_codes, p_vals, bnd_face_idx = _build_boundary_face_arrays(
+            boundaries, n_interior, n_faces, geo_data, layout=boundary_layout
+        )
+
+        pressure_velocity_coefficient_components = (
+            (
+                pressure_velocity_coefficient,
+                pressure_velocity_coefficient,
+                pressure_velocity_coefficient,
+            )
+            if scalar_diagonal
+            else (
+                pressure_velocity_coefficient[:, 0],
+                pressure_velocity_coefficient[:, 1],
+                pressure_velocity_coefficient[:, 2],
+            )
+        )
+        cf_b, ff_b, vf_b = _process_boundary_faces_jit(
+            n_interior,
+            n_cells,
+            owners,
+            geo_data["face_area_vector"],
+            geo_data["cell_connection_vector"],
+            velocity_star,
+            *pressure_velocity_coefficient_components,
+            kinematic_pressure_gradient,
+            kinematic_pressure,
+            bc_codes,
+            p_vals,
+            bnd_face_idx,
+            face_conductance,
+        )
+        if not reuse_matrix:
+            assert flux_cf is not None and flux_ff is not None
+            flux_cf[bnd_face_idx] = cf_b
+            flux_ff[bnd_face_idx] = ff_b
+        flux_vf[bnd_face_idx] = vf_b
+
+        boundary_neighbour_cell = mesh_data["boundary_neighbour_cell"]
+        cyclic_faces = np.flatnonzero(boundary_neighbour_cell >= 0)
+        if cyclic_faces.size:
+            _cyclic_face_fluxes(
+                cyclic_faces,
+                owners,
+                boundary_neighbour_cell,
+                geo_data,
+                pressure_velocity_coefficient,
+                scalar_diagonal,
+                velocity_h_over_a,
+                kinematic_pressure,
+                kinematic_pressure_gradient,
+                face_conductance,
+                ddt_values,
+                flux_cf,
+                flux_ff,
+                flux_vf,
+                reuse_matrix,
+            )
+
+
+def _refresh_pressure_ghosts(
+    boundaries, geo_data, kinematic_pressure_gradient, kinematic_pressure, n_cells, mesh_data
+):
+    """Refresh the pressure ghost values and check that a frozen matrix still matches them."""
+    for boundary in boundaries:
+        if boundary.get("pressure_type") == "freestream":
+            boundary["_freestream_pressure_outflow"] = freestream_pressure_outflow(
+                boundary, geo_data
+            )
+    ghost_pressure_before = (
+        None if kinematic_pressure_gradient is None else kinematic_pressure[n_cells:].copy()
+    )
+    update_scalar_boundaries(
+        kinematic_pressure, mesh_data, boundaries, field_name="kinematic_pressure"
+    )
+    if ghost_pressure_before is not None and not np.array_equal(
+        ghost_pressure_before, kinematic_pressure[n_cells:]
+    ):
+        kinematic_pressure_gradient = None
+    return (kinematic_pressure_gradient,)
+
+
 def assemble_pressure_correction_equation_rhie_chow(
     velocity_star: np.ndarray,
     momentum_diagonal: np.ndarray,
@@ -935,21 +1042,9 @@ def assemble_pressure_correction_equation_rhie_chow(
     neighbours = mesh_data["neighbours"]
     _validate_reference_density(density)
 
-    for boundary in boundaries:
-        if boundary.get("pressure_type") == "freestream":
-            boundary["_freestream_pressure_outflow"] = freestream_pressure_outflow(
-                boundary, geo_data
-            )
-    ghost_pressure_before = (
-        None if kinematic_pressure_gradient is None else kinematic_pressure[n_cells:].copy()
+    (kinematic_pressure_gradient,) = _refresh_pressure_ghosts(
+        boundaries, geo_data, kinematic_pressure_gradient, kinematic_pressure, n_cells, mesh_data
     )
-    update_scalar_boundaries(
-        kinematic_pressure, mesh_data, boundaries, field_name="kinematic_pressure"
-    )
-    if ghost_pressure_before is not None and not np.array_equal(
-        ghost_pressure_before, kinematic_pressure[n_cells:]
-    ):
-        kinematic_pressure_gradient = None
 
     # 1. Compute pressure_velocity_coefficient and kinematic_pressure_gradient. The momentum diagonal is fixed for all
     # pressure/non-orthogonal corrections in one PIMPLE outer iteration, so
@@ -1062,66 +1157,28 @@ def assemble_pressure_correction_equation_rhie_chow(
     )
 
     # 3. Boundary Faces (Numba JIT)
-    n_boundary_faces = n_faces - n_interior
-    if n_boundary_faces > 0:
-        bc_codes, p_vals, bnd_face_idx = _build_boundary_face_arrays(
-            boundaries, n_interior, n_faces, geo_data, layout=boundary_layout
-        )
-
-        pressure_velocity_coefficient_components = (
-            (
-                pressure_velocity_coefficient,
-                pressure_velocity_coefficient,
-                pressure_velocity_coefficient,
-            )
-            if scalar_diagonal
-            else (
-                pressure_velocity_coefficient[:, 0],
-                pressure_velocity_coefficient[:, 1],
-                pressure_velocity_coefficient[:, 2],
-            )
-        )
-        cf_b, ff_b, vf_b = _process_boundary_faces_jit(
-            n_interior,
-            n_cells,
-            owners,
-            geo_data["face_area_vector"],
-            geo_data["cell_connection_vector"],
-            velocity_star,
-            *pressure_velocity_coefficient_components,
-            kinematic_pressure_gradient,
-            kinematic_pressure,
-            bc_codes,
-            p_vals,
-            bnd_face_idx,
-            face_conductance,
-        )
-        if not reuse_matrix:
-            assert flux_cf is not None and flux_ff is not None
-            flux_cf[bnd_face_idx] = cf_b
-            flux_ff[bnd_face_idx] = ff_b
-        flux_vf[bnd_face_idx] = vf_b
-
-        boundary_neighbour_cell = mesh_data["boundary_neighbour_cell"]
-        cyclic_faces = np.flatnonzero(boundary_neighbour_cell >= 0)
-        if cyclic_faces.size:
-            _cyclic_face_fluxes(
-                cyclic_faces,
-                owners,
-                boundary_neighbour_cell,
-                geo_data,
-                pressure_velocity_coefficient,
-                scalar_diagonal,
-                velocity_h_over_a,
-                kinematic_pressure,
-                kinematic_pressure_gradient,
-                face_conductance,
-                ddt_values,
-                flux_cf,
-                flux_ff,
-                flux_vf,
-                reuse_matrix,
-            )
+    _pressure_boundary_fluxes(
+        n_faces,
+        n_interior,
+        boundaries,
+        geo_data,
+        boundary_layout,
+        pressure_velocity_coefficient,
+        scalar_diagonal,
+        n_cells,
+        owners,
+        velocity_star,
+        kinematic_pressure_gradient,
+        kinematic_pressure,
+        face_conductance,
+        reuse_matrix,
+        flux_cf,
+        flux_ff,
+        flux_vf,
+        mesh_data,
+        velocity_h_over_a,
+        ddt_values,
+    )
 
     # 3b. An all-Neumann pressure problem is compatible only when the predicted
     # boundary flux balances, so that flux is balanced first (adjustPhi).  A
