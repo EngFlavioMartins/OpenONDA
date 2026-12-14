@@ -726,10 +726,58 @@ def remove_weak_strengths(
 
 
 @njit(cache=True)
+def _nearest_retained_node(alive, labels, use_labels, links, use_links):  # pragma: no cover
+    """Return the flat index of the retained node nearest to each node, or -1.
+
+    The distance is the number of lattice edges along a path that stays in the
+    component of the node and crosses no wall-crossing link. Among equidistant
+    retained nodes the first in lattice order is taken.
+    """
+    nx, ny, nz = alive.shape
+    nearest = np.full(nx * ny * nz, -1, dtype=np.int64)
+    queue = np.empty(nx * ny * nz, dtype=np.int64)
+    last = 0
+    for i in range(nx):
+        for j in range(ny):
+            for k in range(nz):
+                if alive[i, j, k] and not (use_labels and labels[i, j, k] < 0):
+                    node = (i * ny + j) * nz + k
+                    nearest[node] = node
+                    queue[last] = node
+                    last += 1
+    first = 0
+    while first < last:
+        node = queue[first]
+        first += 1
+        i, j, k = node // (ny * nz), (node // nz) % ny, node % nz
+        for axis in range(3):
+            for step in (1, -1):
+                ni = i + (step if axis == 0 else 0)
+                nj = j + (step if axis == 1 else 0)
+                nk = k + (step if axis == 2 else 0)
+                if ni < 0 or nj < 0 or nk < 0 or ni >= nx or nj >= ny or nk >= nz:
+                    continue
+                neighbour = (ni * ny + nj) * nz + nk
+                if nearest[neighbour] >= 0:
+                    continue
+                if use_labels and labels[i, j, k] != labels[ni, nj, nk]:
+                    continue
+                if use_links:
+                    # A link is stored on the lower node of its edge.
+                    edge = links[i, j, k] if step == 1 else links[ni, nj, nk]
+                    if edge & (1 << axis):
+                        continue
+                nearest[neighbour] = nearest[node]
+                queue[last] = neighbour
+                last += 1
+    return nearest
+
+
+@njit(cache=True)
 def _move_removed_strength(  # pragma: no cover - compiled
-    removed, output, alive, holds_strength, labels, use_labels, links, use_links
+    removed, output, alive, nearest, labels, use_labels, links, use_links
 ):
-    """Add each removed strength to the retained face neighbours it may reach, in equal shares."""
+    """Add each removed strength to its retained face neighbours in equal shares, or to ``nearest``."""
     nx, ny, nz = alive.shape
     size = (nx, ny, nz)
     neighbour = np.zeros((6, 3), dtype=np.int64)
@@ -785,9 +833,13 @@ def _move_removed_strength(  # pragma: no cover - compiled
                                 neighbour[item, 2],
                                 component,
                             ] += removed[i, j, k, component] / count
-                elif holds_strength[i, j, k]:
+                else:
+                    target = nearest[(i * ny + j) * nz + k]
+                    if target < 0:
+                        continue
+                    ni, nj, nk = target // (ny * nz), (target // nz) % ny, target % nz
                     for component in range(3):
-                        output[i, j, k, component] += removed[i, j, k, component]
+                        output[ni, nj, nk, component] += removed[i, j, k, component]
 
 
 def redistribute_removed_strength(
@@ -797,14 +849,19 @@ def redistribute_removed_strength(
     *,
     labels: np.ndarray | None = None,
     wall_crossing_links: np.ndarray | None = None,
+    near_wall: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Move the removed strength to retained face neighbours, never across a wall.
+    """Move the removed strength to retained nodes, never across a wall.
 
-    Neighbours belong to the same fluid-connected component and are not joined by
-    a wall-crossing link; the lattice edges are not periodic. A removed strength
-    with no such neighbour stays on its node when its component holds retained
-    strength, so the component keeps its total where the removal found it; a
-    component without retained strength is removed as a whole by the caller.
+    It goes in equal shares to the retained face neighbours, which belong to the
+    same fluid-connected component and are not joined by a wall-crossing link; the
+    lattice edges are not periodic. Without such a neighbour it goes to the nearest
+    retained node of its component, as in the GBD removal, so the component keeps
+    its total and no node below the removal threshold becomes a particle. The long
+    move stays on its side of the boundary of the ``near_wall`` nodes, so the flow
+    away from a wall adds no circulation to its vorticity layer; it crosses only
+    where its side holds no retained node. A component without retained strength is
+    removed as a whole by the caller.
     """
     removed = _vectors("removed_vortex_strength", removed_vortex_strength).reshape(*shape, 3)
     retained = _vectors("retained_vortex_strength", retained_vortex_strength)
@@ -817,29 +874,32 @@ def redistribute_removed_strength(
     alive = np.any(output != 0.0, axis=-1)
     # Dropping a strength without a neighbour would leave the moment correction to
     # restore the total as a smooth field over the whole component, wall layer included.
-    if labels is None:
-        holds_strength = np.full(shape, bool(np.any(alive)))
-        node_labels = np.zeros((1, 1, 1), dtype=np.int64)
-    else:
-        node_labels = np.ascontiguousarray(labels, dtype=np.int64)
-        labelled = node_labels >= 0
-        with_strength = np.zeros(max(int(node_labels.max()) + 1, 1), dtype=bool)
-        with_strength[node_labels[alive & labelled]] = True
-        holds_strength = labelled & with_strength[np.maximum(node_labels, 0)]
+    node_labels = (
+        np.zeros((1, 1, 1), dtype=np.int64)
+        if labels is None
+        else np.ascontiguousarray(labels, dtype=np.int64)
+    )
     links = (
         np.zeros((1, 1, 1), dtype=np.int64)
         if wall_crossing_links is None
         else np.ascontiguousarray(wall_crossing_links, dtype=np.int64)
     )
+    use_links = wall_crossing_links is not None
+    nearest = _nearest_retained_node(alive, node_labels, labels is not None, links, use_links)
+    if near_wall is not None:
+        sides = np.asarray(near_wall, dtype=np.int64).reshape(shape)
+        sides = np.where(node_labels < 0, -1, 2 * node_labels + sides)
+        same_side = _nearest_retained_node(alive, sides, True, links, use_links)
+        nearest = np.where(same_side >= 0, same_side, nearest)
     _move_removed_strength(
         np.ascontiguousarray(removed),
         output,
         alive,
-        holds_strength,
+        nearest,
         node_labels,
         labels is not None,
         links,
-        wall_crossing_links is not None,
+        use_links,
     )
     return output.reshape(-1, 3)
 
@@ -1107,6 +1167,7 @@ def transfer_on_lattice(
         lattice.shape,
         labels=labels,
         wall_crossing_links=lattice.wall_crossing_links,
+        near_wall=_near_wall_nodes(lattice),
     )
     redistributed[lattice.solid_interior] = 0.0
     wall_corrected = None
@@ -1425,6 +1486,13 @@ def check_dropped_particle_strength(fraction: float) -> None:
         )
 
 
+def _near_wall_nodes(lattice) -> np.ndarray | None:
+    """Return the nodes whose circulation the near-wall budget sums, or None without a wall."""
+    if lattice.wall_distance is None:
+        return None
+    return lattice.wall_distance < WALL_BUDGET_SPACINGS * lattice.particle_spacing
+
+
 def _fvm_budget(
     lattice,
     fvm_target,
@@ -1450,8 +1518,9 @@ def _fvm_budget(
     )
     zero = np.zeros(3, dtype=np.float64)
     wall_fvm, wall_emitted, ratio, wall_l1 = zero, zero, 1.0, 0.0
-    if lattice.wall_distance is not None:
-        near = region & (lattice.wall_distance < WALL_BUDGET_SPACINGS * lattice.particle_spacing)
+    near_wall = _near_wall_nodes(lattice)
+    if near_wall is not None:
+        near = region & near_wall
         wall_fvm = target[near].sum(axis=0)
         wall_emitted = emitted[near].sum(axis=0)
         squared = float(wall_fvm @ wall_fvm)

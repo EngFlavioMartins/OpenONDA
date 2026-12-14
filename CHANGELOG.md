@@ -28,6 +28,9 @@ listed at the top.
 
 ### Changed
 
+- The vorticity transfer moves a strength below the removal threshold to the nearest kept node
+  of its fluid region when it has no kept neighbour. It no longer fills the FVM box with nearly
+  empty particles, so a coupled run holds fewer particles. Backups resume unchanged.
 - `openonda.plotting`: `set_publication_style`, `fit_y_label_margins`, `validate_figure`,
   `BODY_FONT_SIZE_PT` and the colormaps `openonda_blue`, `openonda_amber` and `openonda_signed`
   replace the `thesis_*` names, which remain as aliases.
