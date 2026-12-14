@@ -85,13 +85,14 @@ PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
 # FVM-VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
-END_PERIODS = 20  # natural periods; the response grows over the first eight
+END_PERIODS = 16  # natural periods; the response grows over the first eight
 
 # Output, whole multiples of the 0.05 s coupling interval
 FORCE_INTERVAL = 0.05  # s, forces and cylinder motion, 120 per natural period
 PROFILE_INTERVAL = 0.15  # s, transverse wake profiles 2 D and 4 D behind the cylinder axis
-FIELD_INTERVAL = 0.2  # s, FVM and particle fields, 600 frames over 120 s
+FIELD_INTERVAL = 0.2  # s, FVM and particle fields, 480 frames over 96 s
 FULL_SPAN_FIELD_INTERVAL = 0.1  # s, 0.1 D/U, 60 frames per natural period
+FULL_SPAN_FIELD_START = 48.0  # s, fields of the full span over periods 8 to 16 only
 BACKUP_INTERVAL = 2.0  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.5  # s, particle integrals every ten coupling intervals
@@ -200,6 +201,7 @@ def build_case(
     half_span = 0.5 * span
     full = span != SPAN
     field_interval = FULL_SPAN_FIELD_INTERVAL if full else FIELD_INTERVAL
+    field_start = FULL_SPAN_FIELD_START if full else 0.0
     cell_size = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
     wall_cell_size = FULL_SPAN_WALL_CELL_SIZE if full else WALL_CELL_SIZE
     fvm_time_step = FULL_SPAN_FVM_TIME_STEP if full else FVM_TIME_STEP
@@ -284,7 +286,7 @@ def build_case(
         initial_conditions=fvm.InitialFields(velocity=START_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(field_interval),
+            schedule=fvm.EveryTime(field_interval, start_time=field_start),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -367,7 +369,7 @@ def build_case(
             max_n_particles=round(PARTICLE_LIMIT * max(1.0, span / SPAN)),
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(field_interval)),
+        output=vpm.Output(schedule=vpm.EveryTime(field_interval, start_time=field_start)),
         samplers=vpm.Samplers(
             (
                 # Transverse wake profiles at mid-span, fixed in the inertial frame behind the rest
@@ -425,7 +427,7 @@ def build_case(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--end-time", type=float, default=None, help="end time [s]; default 20 natural periods"
+        "--end-time", type=float, default=None, help="end time [s]; default 16 natural periods"
     )
     parser.add_argument(
         "--reduced-velocity",

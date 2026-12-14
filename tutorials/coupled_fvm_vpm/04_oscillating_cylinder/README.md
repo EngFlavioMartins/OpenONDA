@@ -14,7 +14,7 @@ A no-slip circular cylinder on equal springs in the streamwise and cross-flow di
 | Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0 | |
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n=\frac{1}{2\pi}\sqrt{k/m}$ | 6 | `--reduced-velocity` |
 | Span between free-slip planes | 2.04 m; 9.6 m for the span of Verma and De | `--span` |
-| End time; statistics | 20 natural periods (120 s); the last 12 periods | `--end-time` |
+| End time; statistics | 16 natural periods (96 s); the last 8 periods | `--end-time` |
 
 ## Geometry and mesh
 

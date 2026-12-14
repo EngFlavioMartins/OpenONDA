@@ -76,11 +76,11 @@ FVM_CORES = 4  # per domain
 FULL_SPAN_FVM_CORES = 48  # per domain; the domains are solved one after the other
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
-VPM_DOMAIN = (-4.0, 25.0, -5.0, 5.0)  # m, x and y bounds
+VPM_DOMAIN = (-4.0, 20.0, -5.0, 5.0)  # m, x and y bounds
 # Vorticity removal over two wake wavelengths (0.85 U times the shedding period of 5.2 s)
-OUTFLOW_FRINGE = 10.0  # m
+OUTFLOW_FRINGE = 5.0  # m
 CORE_RADIUS_RATIO = 1.05
-VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
+VORTICITY_FLOOR = 0.05  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
 
 # FVM-VPM transfer of each cylinder
@@ -92,16 +92,17 @@ COUPLING_TOLERANCE = 1.0e-5  # boundary velocity and tangential-gradient toleran
 FIRST_ESTIMATE = "linear"  # boundary data at the end of an interval
 TRANSFER_REMOVAL_THRESHOLD = 0.05  # 1/s, removal threshold of the replacement region
 MOMENT_CORRECTION_FRACTION = 0.08  # largest moment correction, fraction of transferred strength
-END_TIME = 110.4  # s, 21 shedding periods of 5.2 s; statistics over the last 12
+END_TIME = 88.32  # s, 17 shedding periods of 5.2 s; statistics over the last 10, from 36.48 s
 
 # Output, whole multiples of the 0.048 s coupling interval: forces every interval and wake lines
 # every third (108 and 36 per shedding period of 5.2 s), particle integrals every interval
 FORCE_INTERVAL = 0.048  # s
 PROFILE_INTERVAL = 0.144  # s, transverse lines 2 and 4 D behind each cylinder
 SLICE_INTERVAL = 0.48  # s, mid-span FVM slices for the contour plots
-FIELD_INTERVAL = 0.192  # s, FVM and particle fields, 575 frames over 110.4 s
+FIELD_INTERVAL = 0.192  # s, FVM and particle fields, 460 frames over 88.32 s
 FULL_SPAN_FIELD_INTERVAL = 0.096  # s, 0.1 D/U, 54 frames per shedding period
-BACKUP_INTERVAL = 1.92  # s, every tenth frame
+FULL_SPAN_FIELD_START = 36.48  # s, fields of the full span over the statistics window only
+BACKUP_INTERVAL = 0.96  # s, about one per wall-clock hour on the full span
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.48  # s, particle integrals every ten coupling intervals
 # Spanwise lines 2 and 4 D behind each cylinder, in a span that holds mode A: its wavelength and
@@ -181,6 +182,7 @@ def build_cylinder(
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     half_span = 0.5 * span
     field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
+    field_start = 0.0 if span == SPAN else FULL_SPAN_FIELD_START
     n_layers = layer_count(span)
 
     # FVM domain and transfer region, centred on this cylinder
@@ -292,7 +294,7 @@ def build_cylinder(
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(field_interval),
+            schedule=fvm.EveryTime(field_interval, start_time=field_start),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -340,6 +342,7 @@ def build_particles(
     coupling_time_step = fvm_substeps * fvm_time_step
     half_span = 0.5 * span
     field_interval = FIELD_INTERVAL if span == SPAN else FULL_SPAN_FIELD_INTERVAL
+    field_start = 0.0 if span == SPAN else FULL_SPAN_FIELD_START
     layer_count(span)
 
     # Diffusion stages for the particle spacing and time step
@@ -394,7 +397,7 @@ def build_particles(
             max_n_particles=round(PARTICLE_LIMIT * max(1.0, span / SPAN)),
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(field_interval)),
+        output=vpm.Output(schedule=vpm.EveryTime(field_interval, start_time=field_start)),
         samplers=vpm.Samplers(
             (
                 # Total strength, impulse, count and fringe removal every interval
