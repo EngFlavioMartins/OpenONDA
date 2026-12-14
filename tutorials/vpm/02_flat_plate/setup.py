@@ -86,6 +86,15 @@ def run(mode: str, angle_of_attack: float) -> None:
         motion = vpm.StaticMotion()
         geometry_angle = 0.0
 
+    # The diffusion lattice covers the plate (chord from x = 0, span across y = 0) and its
+    # whole wake: behind the moving plate, or downstream along the inclined wind
+    rise = FINAL_TRAVEL * CHORD * math.sin(math.radians(angle_of_attack))
+    if mode == "moving":
+        domain = (-FINAL_TRAVEL * CHORD - 1.5, 3.0, -0.65 * SPAN, 0.65 * SPAN, -3.0, 3.0)
+    else:
+        domain = (-2.0, FINAL_TRAVEL * CHORD + 2.5, -0.65 * SPAN, 0.65 * SPAN,
+                  min(rise, 0.0) - 2.5, max(rise, 0.0) + 2.5)
+
     surface_dir = TUTORIAL_DIR / "geometry" / "surfaces"
     surface_file = surface_dir / f"{name}.json"
     save_surface(
@@ -128,6 +137,8 @@ def run(mode: str, angle_of_attack: float) -> None:
             turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             freestream_velocity=freestream_velocity,
             induction=vpm.FMMInduction(),
+            stabilization=vpm.StabilizationConfig.bounded_domain(domain),
+            domain_bounds=domain,
             max_n_particles=2_000_000,
         ),
         run=vpm.RunPlan(end_time=n_steps * TIME_STEP_SIZE),

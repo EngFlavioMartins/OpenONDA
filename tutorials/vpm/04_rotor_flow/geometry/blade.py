@@ -86,8 +86,14 @@ def blade_surface():
             "n_chordwise_panels": CHORDWISE_PANELS,
             "n_spanwise_panels": 1,
         })
+    area = float(np.trapezoid(chord, radii))
+    # Reference values of one blade; moments refer to the rotor centre
+    refs = {"area": area, "chord": area / (TIP_RADIUS - ROOT_RADIUS),
+            "span": TIP_RADIUS - ROOT_RADIUS, "geometry_centre": [0.0, 0.0, 0.0],
+            "reference_point": [0.0, 0.0, 0.0]}
     return {"uid": "ntnu_bt_blade", "alpha_zero_lift_degrees": np.degrees(alpha_zero),
-            "wings": [{"uid": "ntnu_bt_blade_0", "symmetry": 0, "segments": segments}]}
+            "wings": [{"uid": "ntnu_bt_blade_0", "symmetry": 0, "segments": segments}],
+            "refs": refs}
 
 
 def main():
