@@ -451,6 +451,151 @@ def _apply_lattice_closures(
         )
 
 
+def _augment_moment_support(
+    lattice: "DiffusionLattice",
+    grid_np: np.ndarray,
+    vortex_strength_magnitude: np.ndarray,
+    ix: np.ndarray,
+    iy: np.ndarray,
+    iz: np.ndarray,
+    grid_min_np: np.ndarray,
+    particle_spacing: float,
+    cap: int,
+    correction_labels: np.ndarray | None,
+    wall_correction: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, bool]:
+    """Add removed nodes the moment basis needs and log how many were added.
+
+    Returns the retained indices, the added count and whether each group is corrected
+    on its own.
+    """
+    retained_before_support = len(ix)
+    ix, iy, iz, added, preserve_group_correction = augment_moment_correction_support(
+        grid_np,
+        vortex_strength_magnitude,
+        ix,
+        iy,
+        iz,
+        grid_min_np,
+        particle_spacing,
+        cap,
+        labels=correction_labels,
+        strict_labels=wall_correction,
+    )
+    if added:
+        lattice.logger.section(
+            "gaussian blob diffusion moment support",
+            ("nodes, threshold/cap result", f"{retained_before_support:,}"),
+            ("nodes, support added", f"{added:,}"),
+            ("nodes, final retained", f"{len(ix):,}"),
+            ("regeneration cap", f"{cap:,}"),
+        )
+    return ix, iy, iz, added, preserve_group_correction
+
+
+def _redistribute_or_retain_components(
+    lattice: "DiffusionLattice",
+    grid_np: np.ndarray,
+    vortex_strength_magnitude: np.ndarray,
+    ix: np.ndarray,
+    iy: np.ndarray,
+    iz: np.ndarray,
+    grid_min_np: np.ndarray,
+    particle_spacing: float,
+    cap: int,
+    threshold: float,
+    labels: np.ndarray | None,
+    wall_correction: bool,
+    correction_diagnostics: dict[str, bool | int | float],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, bool | int | float]]:
+    """Correct the moments of the removed strength, retaining any component that fails.
+
+    Returns the corrected retained strengths, the retained indices and the correction
+    diagnostics; the node counts in ``correction_diagnostics`` follow every retention.
+    """
+    nonzero_node_count = int(correction_diagnostics["nonzero_node_count"])
+    support_augmented_node_count = int(correction_diagnostics["support_augmented_node_count"])
+    moment_diagnostics: dict[str, bool | int | float] = {}
+    while True:
+        try:
+            corrected_retained = redistribute_removed_moments(
+                grid_np,
+                vortex_strength_magnitude,
+                ix,
+                iy,
+                iz,
+                grid_min_np,
+                particle_spacing,
+                labels=labels,
+                diagnostics=moment_diagnostics,
+                strict_labels=wall_correction,
+                segments_cross_wall=lattice.wall.segments_cross_wall if wall_correction else None,
+            )
+            return corrected_retained, ix, iy, iz, moment_diagnostics
+        except GBDMomentCorrectionError as error:
+            # A geometrically complete basis can still misrepresent a
+            # small fluid component that lost most of its nodes. Keep that
+            # component above the regeneration threshold, its weaker nodes'
+            # strength moved onto the nearest kept node; never relax the
+            # moment or correction-fraction limits.
+            for failed_label in error.correction_labels:
+                ix, iy, iz, added = retain_diffused_component(
+                    grid_np,
+                    vortex_strength_magnitude,
+                    ix,
+                    iy,
+                    iz,
+                    cap,
+                    labels,
+                    failed_label,
+                    threshold,
+                )
+                support_augmented_node_count += added
+                correction_diagnostics.update(
+                    retained_node_count=int(len(ix)),
+                    removed_node_count=int(nonzero_node_count - len(ix)),
+                    support_augmented_node_count=int(support_augmented_node_count),
+                )
+                lattice.logger.section(
+                    "gaussian blob diffusion retained diffused component",
+                    ("component", str(failed_label)),
+                    ("diffused nodes retained", f"{added:,}"),
+                    ("nodes, final retained", f"{len(ix):,}"),
+                    ("regeneration cap", f"{cap:,}"),
+                )
+
+
+def _log_moment_correction(
+    lattice: "DiffusionLattice",
+    grid_np: np.ndarray,
+    raw_retained: np.ndarray,
+    corrected_retained: np.ndarray,
+    vortex_strength_total: float,
+) -> None:
+    """Log the correction strength and the net-strength residual before and after it."""
+    correction_l1 = float(
+        np.linalg.norm(corrected_retained.astype(np.float64) - raw_retained, axis=1).sum(
+            dtype=np.float64
+        )
+    )
+    complete_net = grid_np.sum(axis=(0, 1, 2), dtype=np.float64)
+    raw_net = raw_retained.sum(axis=0, dtype=np.float64)
+    corrected_net = corrected_retained.sum(axis=0, dtype=np.float64)
+    net_scale = vortex_strength_total + 1.0e-30
+    lattice.logger.section(
+        "gaussian blob diffusion moment correction",
+        ("correction strength fraction", f"{correction_l1 / net_scale:.6e}"),
+        (
+            "net residual, before",
+            f"{np.linalg.norm(raw_net - complete_net) / net_scale:.6e}",
+        ),
+        (
+            "net residual, after",
+            f"{np.linalg.norm(corrected_net - complete_net) / net_scale:.6e}",
+        ),
+    )
+
+
 def gbd_diffusion(
     lattice: "DiffusionLattice",
     particles: "Particles",
@@ -648,33 +793,21 @@ def gbd_diffusion(
                 vortex_strength_magnitude, group_winner_grid
             )
         if len(ix) < nonzero_node_count:
-            retained_before_support = len(ix)
-            (
-                ix,
-                iy,
-                iz,
-                support_augmented_node_count,
-                preserve_group_correction,
-            ) = augment_moment_correction_support(
-                grid_np,
-                vortex_strength_magnitude,
-                ix,
-                iy,
-                iz,
-                grid_min_np,
-                particle_spacing,
-                cap,
-                labels=correction_labels,
-                strict_labels=wall_correction,
-            )
-            if support_augmented_node_count:
-                lattice.logger.section(
-                    "gaussian blob diffusion moment support",
-                    ("nodes, threshold/cap result", f"{retained_before_support:,}"),
-                    ("nodes, support added", f"{support_augmented_node_count:,}"),
-                    ("nodes, final retained", f"{len(ix):,}"),
-                    ("regeneration cap", f"{cap:,}"),
+            ix, iy, iz, support_augmented_node_count, preserve_group_correction = (
+                _augment_moment_support(
+                    lattice,
+                    grid_np,
+                    vortex_strength_magnitude,
+                    ix,
+                    iy,
+                    iz,
+                    grid_min_np,
+                    particle_spacing,
+                    cap,
+                    correction_labels,
+                    wall_correction,
                 )
+            )
         correction_diagnostics = empty_gbd_moment_correction()
         correction_diagnostics.update(
             nonzero_node_count=nonzero_node_count,
@@ -684,78 +817,27 @@ def gbd_diffusion(
         )
         lattice.last_gbd_moment_correction = correction_diagnostics
         if len(ix) < nonzero_node_count:
-            moment_diagnostics: dict[str, bool | int | float] = {}
-            active_correction_labels = correction_labels if preserve_group_correction else None
-            while True:
-                try:
-                    corrected_retained = redistribute_removed_moments(
-                        grid_np,
-                        vortex_strength_magnitude,
-                        ix,
-                        iy,
-                        iz,
-                        grid_min_np,
-                        particle_spacing,
-                        labels=active_correction_labels,
-                        diagnostics=moment_diagnostics,
-                        strict_labels=wall_correction,
-                        segments_cross_wall=lattice.wall.segments_cross_wall
-                        if wall_correction
-                        else None,
-                    )
-                    break
-                except GBDMomentCorrectionError as error:
-                    # A geometrically complete basis can still misrepresent a
-                    # small fluid component that lost most of its nodes. Keep that
-                    # component above the regeneration threshold, its weaker nodes'
-                    # strength moved onto the nearest kept node; never relax the
-                    # moment or correction-fraction limits.
-                    for failed_label in error.correction_labels:
-                        ix, iy, iz, added = retain_diffused_component(
-                            grid_np,
-                            vortex_strength_magnitude,
-                            ix,
-                            iy,
-                            iz,
-                            cap,
-                            active_correction_labels,
-                            failed_label,
-                            regenerated.threshold,
-                        )
-                        support_augmented_node_count += added
-                        correction_diagnostics.update(
-                            retained_node_count=int(len(ix)),
-                            removed_node_count=int(nonzero_node_count - len(ix)),
-                            support_augmented_node_count=int(support_augmented_node_count),
-                        )
-                        lattice.logger.section(
-                            "gaussian blob diffusion retained diffused component",
-                            ("component", str(failed_label)),
-                            ("diffused nodes retained", f"{added:,}"),
-                            ("nodes, final retained", f"{len(ix):,}"),
-                            ("regeneration cap", f"{cap:,}"),
-                        )
-            raw_retained = grid_np[ix, iy, iz].astype(np.float64)
-            correction_l1 = float(
-                np.linalg.norm(corrected_retained.astype(np.float64) - raw_retained, axis=1).sum(
-                    dtype=np.float64
-                )
+            corrected_retained, ix, iy, iz, moment_diagnostics = _redistribute_or_retain_components(
+                lattice,
+                grid_np,
+                vortex_strength_magnitude,
+                ix,
+                iy,
+                iz,
+                grid_min_np,
+                particle_spacing,
+                cap,
+                regenerated.threshold,
+                correction_labels if preserve_group_correction else None,
+                wall_correction,
+                correction_diagnostics,
             )
-            complete_net = grid_np.sum(axis=(0, 1, 2), dtype=np.float64)
-            raw_net = raw_retained.sum(axis=0, dtype=np.float64)
-            corrected_net = corrected_retained.sum(axis=0, dtype=np.float64)
-            net_scale = vortex_strength_total + 1.0e-30
-            lattice.logger.section(
-                "gaussian blob diffusion moment correction",
-                ("correction strength fraction", f"{correction_l1 / net_scale:.6e}"),
-                (
-                    "net residual, before",
-                    f"{np.linalg.norm(raw_net - complete_net) / net_scale:.6e}",
-                ),
-                (
-                    "net residual, after",
-                    f"{np.linalg.norm(corrected_net - complete_net) / net_scale:.6e}",
-                ),
+            _log_moment_correction(
+                lattice,
+                grid_np,
+                grid_np[ix, iy, iz].astype(np.float64),
+                corrected_retained,
+                vortex_strength_total,
             )
             grid_np[ix, iy, iz] = corrected_retained
             correction_diagnostics.update(moment_diagnostics)

@@ -1005,235 +1005,70 @@ class LatticeTransferResult:
         return len(self.position)
 
 
-def transfer_on_lattice(
-    positions: np.ndarray,
-    vortex_strength: np.ndarray,
+def _append_outer(
+    preserved_for_append: np.ndarray,
+    transfer_position: np.ndarray,
+    position: np.ndarray,
+    transfer_strength: np.ndarray,
+    tapered_strength: np.ndarray,
+    transfer_volume: np.ndarray,
     lattice: TransferLattice,
-    *,
-    fvm_target_strength_at_node: ArrayFunction,
-    particle_fluid_weight: ArrayFunction | None = None,
-    particle_in_solid: ArrayFunction | None = None,
-    strength_threshold: float = 0.0,
-    surface_strength_threshold: float | None = None,
-    core_radius_ratio: float = CORE_RADIUS_RATIO,
-    freestream_speed: float = 0.0,
-    time_step_size: float = 0.0,
-) -> LatticeTransferResult:
-    """Transfer the FVM vorticity on the lattice and keep the particles outside it.
+    transfer_radius: np.ndarray,
+    base_core_radius: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the transferred and then the kept outer particles.
 
-    The particles of the remeshing region are remeshed onto the lattice and
-    blended with the FVM circulation of each lattice cube
-    (:func:`blend_lattice_strength`): the replacement region holds the FVM
-    circulation exactly. Weak strengths are then removed, and the moment
-    correction restores the total strength and linear impulse that the removal
-    changed. Particles outside the remeshing region are
-    kept. The function does not modify its inputs; the caller supplies the FVM
-    target strengths through ``fvm_target_strength_at_node`` and may then
-    replace the particle arrays with the returned state in one step.
-    ``strength_threshold`` is the strength threshold ``h^3 tau_transfer`` of the
-    replacement region. ``surface_strength_threshold`` (``h^3 tau_VPM``) applies at
-    the transfer surface, and the threshold varies linearly with the blending
-    weight between the two; ``None`` uses one threshold everywhere.
+    The four arrays are positions, strengths, volumes and core radii.
     """
-    position_dtype = np.asarray(positions).dtype
-    position = _vectors("positions", positions)
-    strength = _vectors("vortex_strength", vortex_strength)
-    if len(position) != len(strength):
-        raise ValueError("positions and vortex_strength must have the same length")
-    spacing = lattice.particle_spacing
-    moment_correction = correct_vortex_moments
-    ratio = _positive_finite("core_radius_ratio", core_radius_ratio)
-    threshold = _nonnegative_finite("strength_threshold", strength_threshold)
-    surface_threshold = (
-        threshold
-        if surface_strength_threshold is None
-        else _nonnegative_finite("surface_strength_threshold", surface_strength_threshold)
-    )
-    if surface_threshold > threshold:
-        raise ValueError("surface_strength_threshold must not exceed strength_threshold")
-
-    count = len(position)
-    input_fluid = _evaluate_weight("particle_fluid_weight", particle_fluid_weight, position)
-    tapered_strength = strength * input_fluid[:, None]
-    deep_solid = (
-        np.zeros(count, dtype=bool)
-        if particle_in_solid is None
-        else np.asarray(particle_in_solid(position), dtype=bool).reshape(-1)
-    )
-    if deep_solid.shape != (count,):
-        raise ValueError(f"particle_in_solid returned {deep_solid.shape}, expected ({count},)")
-
-    valid = ~deep_solid
-    if lattice.slip_slab and np.any(
-        valid
-        & (
-            (position[:, 2] < lattice.transfer_region_bounds[4] - 1e-7)
-            | (position[:, 2] > lattice.transfer_region_bounds[5] + 1e-7)
-        )
-    ):
-        raise ValueError("a particle of the vorticity transfer lies outside the slip slab")
-    in_remeshing_region = valid & np.all(
-        (position >= lattice.remeshing_region_bounds[::2])
-        & (position <= lattice.remeshing_region_bounds[1::2]),
-        axis=1,
-    )
-    preserved_outer = valid & ~in_remeshing_region
-
-    vpm_lattice_strength = scatter_m4_prime_to_lattice(
-        position[in_remeshing_region],
-        tapered_strength[in_remeshing_region],
-        lattice,
-        position_dtype=position_dtype,
-    )
-    if lattice.slip_slab:
-        # The lattice holds the complete M4' support of each particle, so the
-        # physical deposits fix the field of every slab image.
-        vpm_lattice_strength = add_slab_images(
-            vpm_lattice_strength.reshape(*lattice.shape, 3),
-            lattice.origin[2],
-            lattice.particle_spacing,
-            lattice.transfer_region_bounds[4:6],
-        ).reshape(-1, 3)
-    vpm_lattice_strength *= lattice.fluid_weight[:, None]
-
-    raw_target = _vectors(
-        "fvm_target_strength_at_node",
-        fvm_target_strength_at_node(lattice.positions),
-    )
-    if len(raw_target) != len(lattice.positions):
-        raise ValueError("fvm_target_strength_at_node must return one vector per lattice node")
-    shell = lattice.shell
-    replacement = lattice.blending_weight >= 1.0
-    if shell is None:
-        excluded_target_l1 = float(
-            np.linalg.norm(raw_target * (1.0 - lattice.fluid_weight)[:, None], axis=1).sum()
-        )
-        fvm_target = raw_target * (lattice.fluid_weight * lattice.mesh_weight)[:, None]
-        # The fluid weight can be positive just inside the wall, but those nodes
-        # cannot hold particles.
-        output_weight = lattice.fluid_weight * ~lattice.solid_interior
-        budget_nodes = replacement & (output_weight > 0.0) & (lattice.mesh_weight > 0.0)
-    else:
-        # The Stokes integral over a wall-cut lattice cube already holds exactly the
-        # vorticity of its fluid part, so the whole target is kept. Part of the wall
-        # sheet falls on the shell -h < d < 0: it is moved onto a fluid node below,
-        # instead of being lost at every transfer.
-        # Nodes outside the FVM mesh have no FVM target and zero blending weight; they
-        # keep the strength of the particles that left the mesh.
-        output = (lattice.fluid_weight > 0.0) & (~lattice.solid_interior | shell)
-        target_nodes = output & (lattice.mesh_weight > 0.0)
-        excluded_target_l1 = float(np.linalg.norm(raw_target[~target_nodes], axis=1).sum())
-        fvm_target = raw_target * (lattice.mesh_weight * target_nodes)[:, None]
-        output_weight = output.astype(np.float64)
-        budget_nodes = replacement & target_nodes
-
-    base_core_radius = ratio * spacing
-    node_strength = blend_lattice_strength(
-        vpm_lattice_strength,
-        fvm_target,
-        lattice.blending_weight,
-        output_weight=output_weight,
-        physical=_slab_physical_nodes(lattice),
-    )
-    kept_l1, dropped_l1 = _zero_weight_strength_l1(lattice, vpm_lattice_strength, node_strength)
-    relocated_shell_l1 = 0.0
-    dropped_shell_l1 = 0.0
-    if shell is not None:
-        node_strength, relocated_shell_l1, dropped_shell_l1 = _move_shell_strength(
-            lattice, node_strength
-        )
-    elif lattice.wall_crossing_links is not None:
-        node_strength = node_strength.copy()
-        node_strength[lattice.solid_interior] = 0.0
-    node_moments = vortex_moments(lattice.positions, node_strength)
-    magnitude_before = np.linalg.norm(node_strength, axis=1)
-    labels = (
-        None
-        if lattice.wall_crossing_links is None
-        else connected_grid_components(
-            magnitude_before.reshape(lattice.shape),
-            np.zeros(lattice.shape, dtype=np.int8),
-            lattice.wall_crossing_links,
-        )
-    )
-    # The replacement region is regenerated from the FVM vorticity. At the transfer
-    # surface the particles evolve under the VPM alone, so the removal threshold
-    # falls to the GBD removal threshold there.
-    local_threshold = surface_threshold + (threshold - surface_threshold) * lattice.blending_weight
-    retained, removed = remove_weak_strengths(node_strength, local_threshold)
-    redistributed = redistribute_removed_strength(
-        removed,
-        retained,
-        lattice.shape,
-        labels=labels,
-        wall_crossing_links=lattice.wall_crossing_links,
-        near_wall=_near_wall_nodes(lattice),
-    )
-    redistributed[lattice.solid_interior] = 0.0
-    wall_corrected = None
-    fallback_count, fallback_l1 = 0, 0.0
-    # The moments the particles must hold: those of the node strengths, less the
-    # components that the removal takes as a whole.
-    held_moments = node_moments
-    if labels is not None:
-        redistributed, wall_corrected, fallback_count, fallback_l1, dropped = (
-            _correct_fluid_component_moments(
-                lattice, node_strength, redistributed, labels, moment_correction
+    if np.any(preserved_for_append):
+        output_position = np.vstack((transfer_position, position[preserved_for_append]))
+        output_strength = np.vstack((transfer_strength, tapered_strength[preserved_for_append]))
+        output_volume = np.concatenate(
+            (
+                transfer_volume,
+                np.full(
+                    np.count_nonzero(preserved_for_append),
+                    lattice.particle_volume,
+                    dtype=np.float64,
+                ),
             )
         )
-        held_moments = VortexMoments(
-            node_moments.total_vortex_strength - dropped.total_vortex_strength,
-            node_moments.linear_impulse - dropped.linear_impulse,
-            node_moments.angular_impulse - dropped.angular_impulse,
+        output_radius = np.concatenate(
+            (
+                transfer_radius,
+                np.full(
+                    np.count_nonzero(preserved_for_append),
+                    base_core_radius,
+                    dtype=np.float64,
+                ),
+            )
         )
-    keep = np.linalg.norm(redistributed, axis=1) > 0.0
-    removed_nodes = (magnitude_before > 0.0) & ~keep
-    active_l1 = float(magnitude_before[magnitude_before > 0.0].sum())
-    removed_l1 = float(magnitude_before[removed_nodes].sum())
+    else:
+        output_position = transfer_position
+        output_strength = transfer_strength
+        output_volume = transfer_volume
+        output_radius = transfer_radius
+    return output_position, output_strength, output_volume, output_radius
 
-    transfer_position = lattice.positions[keep]
-    raw_transfer_strength = redistributed[keep]
-    transfer_strength = raw_transfer_strength if wall_corrected is None else wall_corrected[keep]
-    transfer_volume = np.full(len(transfer_position), lattice.particle_volume, dtype=np.float64)
-    raw_moments = vortex_moments(transfer_position, raw_transfer_strength)
-    conservation_raw_mismatch = vortex_moment_residual(held_moments, raw_moments)
-    conservation_target_moments = held_moments
-    conservation_raw_moments = raw_moments
-    conservation_reference_strength_l1 = active_l1
-    if wall_corrected is None and len(transfer_position) > 1:
-        transfer_strength = moment_correction(
-            transfer_position,
-            raw_transfer_strength,
-            held_moments,
-            volumes=transfer_volume,
-        )
-    corrected_moments = vortex_moments(transfer_position, transfer_strength)
-    conservation_applied_correction = vortex_moment_residual(
-        raw_moments,
-        corrected_moments,
-    )
-    conservation_residual = vortex_moment_residual(held_moments, corrected_moments)
-    applied_particle_strength_fraction = float(
-        np.linalg.norm(transfer_strength - raw_transfer_strength, axis=1).sum(dtype=np.float64)
-        / (active_l1 + 1.0e-30)
-    )
 
-    budget = _fvm_budget(
-        lattice,
-        fvm_target,
-        keep,
-        transfer_strength,
-        budget_nodes,
-        relocated_shell_l1=relocated_shell_l1,
-        dropped_shell_l1=dropped_shell_l1,
-    )
+def _coalesce_outer(
+    preserved_outer: np.ndarray,
+    transfer_position: np.ndarray,
+    lattice: TransferLattice,
+    spacing: float,
+    position: np.ndarray,
+    keep: np.ndarray,
+    tapered_strength: np.ndarray,
+    conservation_target_moments: VortexMoments,
+    conservation_raw_moments: VortexMoments,
+    conservation_reference_strength_l1: float,
+    transfer_strength: np.ndarray,
+) -> tuple[np.ndarray, int, np.ndarray, VortexMoments, VortexMoments, float, np.ndarray]:
+    """Add the strength of kept outer particles that sit on a transferred node to that node.
 
-    transfer_radius = np.full(len(transfer_position), base_core_radius, dtype=np.float64)
-
-    # The M4' support extends beyond the remeshing region, so a support node can
-    # coincide with a kept particle outside it. Merge only those exact lattice
-    # coincidences after the moment correction; this keeps the edge of the
-    # remeshing region unchanged and avoids two particles at one node.
+    The M4' support reaches past the remeshing region, so a kept particle can coincide
+    with a transferred node; merging them avoids two particles at one node.
+    """
     preserved_for_append = preserved_outer.copy()
     coalesced_outer_count = 0
     coalesced_outer_input_indices = np.empty(0, dtype=np.int64)
@@ -1304,35 +1139,344 @@ def transfer_on_lattice(
                 preserved_for_append[collided_outer_index] = False
                 coalesced_outer_count = int(len(collided_outer_index))
                 coalesced_outer_input_indices = collided_outer_index
+    return (
+        preserved_for_append,
+        coalesced_outer_count,
+        coalesced_outer_input_indices,
+        conservation_target_moments,
+        conservation_raw_moments,
+        conservation_reference_strength_l1,
+        transfer_strength,
+    )
 
-    if np.any(preserved_for_append):
-        output_position = np.vstack((transfer_position, position[preserved_for_append]))
-        output_strength = np.vstack((transfer_strength, tapered_strength[preserved_for_append]))
-        output_volume = np.concatenate(
-            (
-                transfer_volume,
-                np.full(
-                    np.count_nonzero(preserved_for_append),
-                    lattice.particle_volume,
-                    dtype=np.float64,
-                ),
-            )
+
+def _fvm_target_on_lattice(
+    lattice: TransferLattice, shell: np.ndarray | None, raw_target: np.ndarray
+) -> tuple[float, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the FVM target on the lattice and its excluded L1, output weight and budget nodes."""
+    replacement = lattice.blending_weight >= 1.0
+    if shell is None:
+        excluded_target_l1 = float(
+            np.linalg.norm(raw_target * (1.0 - lattice.fluid_weight)[:, None], axis=1).sum()
         )
-        output_radius = np.concatenate(
-            (
-                transfer_radius,
-                np.full(
-                    np.count_nonzero(preserved_for_append),
-                    base_core_radius,
-                    dtype=np.float64,
-                ),
-            )
-        )
+        fvm_target = raw_target * (lattice.fluid_weight * lattice.mesh_weight)[:, None]
+        # The fluid weight can be positive just inside the wall, but those nodes
+        # cannot hold particles.
+        output_weight = lattice.fluid_weight * ~lattice.solid_interior
+        budget_nodes = replacement & (output_weight > 0.0) & (lattice.mesh_weight > 0.0)
     else:
-        output_position = transfer_position
-        output_strength = transfer_strength
-        output_volume = transfer_volume
-        output_radius = transfer_radius
+        # The Stokes integral over a wall-cut lattice cube already holds exactly the
+        # vorticity of its fluid part, so the whole target is kept. Part of the wall
+        # sheet falls on the shell -h < d < 0: it is moved onto a fluid node below,
+        # instead of being lost at every transfer.
+        # Nodes outside the FVM mesh have no FVM target and zero blending weight; they
+        # keep the strength of the particles that left the mesh.
+        output = (lattice.fluid_weight > 0.0) & (~lattice.solid_interior | shell)
+        target_nodes = output & (lattice.mesh_weight > 0.0)
+        excluded_target_l1 = float(np.linalg.norm(raw_target[~target_nodes], axis=1).sum())
+        fvm_target = raw_target * (lattice.mesh_weight * target_nodes)[:, None]
+        output_weight = output.astype(np.float64)
+        budget_nodes = replacement & target_nodes
+    return excluded_target_l1, fvm_target, output_weight, budget_nodes
+
+
+def _remove_weak_node_strength(
+    lattice: TransferLattice,
+    node_strength: np.ndarray,
+    surface_threshold: float,
+    threshold: float,
+    moment_correction: Callable[..., np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, int, float, VortexMoments]:
+    """Return the node strengths after weak-strength removal and the wall-component moment correction.
+
+    Also returns the moments the particles must hold, the wall-corrected strengths
+    (None without wall-crossing links), the fallback count and L1, and the node
+    magnitudes before removal."""
+    node_moments = vortex_moments(lattice.positions, node_strength)
+    magnitude_before = np.linalg.norm(node_strength, axis=1)
+    labels = (
+        None
+        if lattice.wall_crossing_links is None
+        else connected_grid_components(
+            magnitude_before.reshape(lattice.shape),
+            np.zeros(lattice.shape, dtype=np.int8),
+            lattice.wall_crossing_links,
+        )
+    )
+    # The replacement region is regenerated from the FVM vorticity. At the transfer
+    # surface the particles evolve under the VPM alone, so the removal threshold
+    # falls to the GBD removal threshold there.
+    local_threshold = surface_threshold + (threshold - surface_threshold) * lattice.blending_weight
+    retained, removed = remove_weak_strengths(node_strength, local_threshold)
+    redistributed = redistribute_removed_strength(
+        removed,
+        retained,
+        lattice.shape,
+        labels=labels,
+        wall_crossing_links=lattice.wall_crossing_links,
+        near_wall=_near_wall_nodes(lattice),
+    )
+    redistributed[lattice.solid_interior] = 0.0
+    wall_corrected = None
+    fallback_count, fallback_l1 = 0, 0.0
+    # The moments the particles must hold: those of the node strengths, less the
+    # components that the removal takes as a whole.
+    held_moments = node_moments
+    if labels is not None:
+        redistributed, wall_corrected, fallback_count, fallback_l1, dropped = (
+            _correct_fluid_component_moments(
+                lattice, node_strength, redistributed, labels, moment_correction
+            )
+        )
+        held_moments = VortexMoments(
+            node_moments.total_vortex_strength - dropped.total_vortex_strength,
+            node_moments.linear_impulse - dropped.linear_impulse,
+            node_moments.angular_impulse - dropped.angular_impulse,
+        )
+    return (
+        magnitude_before,
+        redistributed,
+        wall_corrected,
+        fallback_count,
+        fallback_l1,
+        held_moments,
+    )
+
+
+def _vpm_strength_on_lattice(
+    position: np.ndarray,
+    in_remeshing_region: np.ndarray,
+    tapered_strength: np.ndarray,
+    lattice: TransferLattice,
+    position_dtype: np.dtype,
+) -> np.ndarray:
+    """Return the remeshing-region particle strength on the nodes, times the fluid fraction."""
+    vpm_lattice_strength = scatter_m4_prime_to_lattice(
+        position[in_remeshing_region],
+        tapered_strength[in_remeshing_region],
+        lattice,
+        position_dtype=position_dtype,
+    )
+    if lattice.slip_slab:
+        # The lattice holds the complete M4' support of each particle, so the
+        # physical deposits fix the field of every slab image.
+        vpm_lattice_strength = add_slab_images(
+            vpm_lattice_strength.reshape(*lattice.shape, 3),
+            lattice.origin[2],
+            lattice.particle_spacing,
+            lattice.transfer_region_bounds[4:6],
+        ).reshape(-1, 3)
+    vpm_lattice_strength *= lattice.fluid_weight[:, None]
+    return (vpm_lattice_strength,)
+
+
+def _classify_particles(
+    position: np.ndarray,
+    particle_fluid_weight: ArrayFunction | None,
+    strength: np.ndarray,
+    particle_in_solid: ArrayFunction | None,
+    lattice: TransferLattice,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the fluid-tapered strengths and the deep-solid, valid, remeshed and outer masks."""
+    count = len(position)
+    input_fluid = _evaluate_weight("particle_fluid_weight", particle_fluid_weight, position)
+    tapered_strength = strength * input_fluid[:, None]
+    deep_solid = (
+        np.zeros(count, dtype=bool)
+        if particle_in_solid is None
+        else np.asarray(particle_in_solid(position), dtype=bool).reshape(-1)
+    )
+    if deep_solid.shape != (count,):
+        raise ValueError(f"particle_in_solid returned {deep_solid.shape}, expected ({count},)")
+
+    valid = ~deep_solid
+    if lattice.slip_slab and np.any(
+        valid
+        & (
+            (position[:, 2] < lattice.transfer_region_bounds[4] - 1e-7)
+            | (position[:, 2] > lattice.transfer_region_bounds[5] + 1e-7)
+        )
+    ):
+        raise ValueError("a particle of the vorticity transfer lies outside the slip slab")
+    in_remeshing_region = valid & np.all(
+        (position >= lattice.remeshing_region_bounds[::2])
+        & (position <= lattice.remeshing_region_bounds[1::2]),
+        axis=1,
+    )
+    preserved_outer = valid & ~in_remeshing_region
+    return tapered_strength, deep_solid, valid, in_remeshing_region, preserved_outer
+
+
+def transfer_on_lattice(
+    positions: np.ndarray,
+    vortex_strength: np.ndarray,
+    lattice: TransferLattice,
+    *,
+    fvm_target_strength_at_node: ArrayFunction,
+    particle_fluid_weight: ArrayFunction | None = None,
+    particle_in_solid: ArrayFunction | None = None,
+    strength_threshold: float = 0.0,
+    surface_strength_threshold: float | None = None,
+    core_radius_ratio: float = CORE_RADIUS_RATIO,
+    freestream_speed: float = 0.0,
+    time_step_size: float = 0.0,
+) -> LatticeTransferResult:
+    """Transfer the FVM vorticity on the lattice and keep the particles outside it.
+
+    The particles of the remeshing region are remeshed onto the lattice and
+    blended with the FVM circulation of each lattice cube
+    (:func:`blend_lattice_strength`): the replacement region holds the FVM
+    circulation exactly. Weak strengths are then removed, and the moment
+    correction restores the total strength and linear impulse that the removal
+    changed. Particles outside the remeshing region are
+    kept. The function does not modify its inputs; the caller supplies the FVM
+    target strengths through ``fvm_target_strength_at_node`` and may then
+    replace the particle arrays with the returned state in one step.
+    ``strength_threshold`` is the strength threshold ``h^3 tau_transfer`` of the
+    replacement region. ``surface_strength_threshold`` (``h^3 tau_VPM``) applies at
+    the transfer surface, and the threshold varies linearly with the blending
+    weight between the two; ``None`` uses one threshold everywhere.
+    """
+    position_dtype = np.asarray(positions).dtype
+    position = _vectors("positions", positions)
+    strength = _vectors("vortex_strength", vortex_strength)
+    if len(position) != len(strength):
+        raise ValueError("positions and vortex_strength must have the same length")
+    spacing = lattice.particle_spacing
+    moment_correction = correct_vortex_moments
+    ratio = _positive_finite("core_radius_ratio", core_radius_ratio)
+    threshold = _nonnegative_finite("strength_threshold", strength_threshold)
+    surface_threshold = (
+        threshold
+        if surface_strength_threshold is None
+        else _nonnegative_finite("surface_strength_threshold", surface_strength_threshold)
+    )
+    if surface_threshold > threshold:
+        raise ValueError("surface_strength_threshold must not exceed strength_threshold")
+
+    tapered_strength, deep_solid, valid, in_remeshing_region, preserved_outer = _classify_particles(
+        position, particle_fluid_weight, strength, particle_in_solid, lattice
+    )
+
+    (vpm_lattice_strength,) = _vpm_strength_on_lattice(
+        position, in_remeshing_region, tapered_strength, lattice, position_dtype
+    )
+
+    raw_target = _vectors(
+        "fvm_target_strength_at_node",
+        fvm_target_strength_at_node(lattice.positions),
+    )
+    if len(raw_target) != len(lattice.positions):
+        raise ValueError("fvm_target_strength_at_node must return one vector per lattice node")
+    shell = lattice.shell
+    excluded_target_l1, fvm_target, output_weight, budget_nodes = _fvm_target_on_lattice(
+        lattice, shell, raw_target
+    )
+
+    base_core_radius = ratio * spacing
+    node_strength = blend_lattice_strength(
+        vpm_lattice_strength,
+        fvm_target,
+        lattice.blending_weight,
+        output_weight=output_weight,
+        physical=_slab_physical_nodes(lattice),
+    )
+    kept_l1, dropped_l1 = _zero_weight_strength_l1(lattice, vpm_lattice_strength, node_strength)
+    relocated_shell_l1 = 0.0
+    dropped_shell_l1 = 0.0
+    if shell is not None:
+        node_strength, relocated_shell_l1, dropped_shell_l1 = _move_shell_strength(
+            lattice, node_strength
+        )
+    elif lattice.wall_crossing_links is not None:
+        node_strength = node_strength.copy()
+        node_strength[lattice.solid_interior] = 0.0
+    magnitude_before, redistributed, wall_corrected, fallback_count, fallback_l1, held_moments = (
+        _remove_weak_node_strength(
+            lattice, node_strength, surface_threshold, threshold, moment_correction
+        )
+    )
+    keep = np.linalg.norm(redistributed, axis=1) > 0.0
+    removed_nodes = (magnitude_before > 0.0) & ~keep
+    active_l1 = float(magnitude_before[magnitude_before > 0.0].sum())
+    removed_l1 = float(magnitude_before[removed_nodes].sum())
+
+    transfer_position = lattice.positions[keep]
+    raw_transfer_strength = redistributed[keep]
+    transfer_strength = raw_transfer_strength if wall_corrected is None else wall_corrected[keep]
+    transfer_volume = np.full(len(transfer_position), lattice.particle_volume, dtype=np.float64)
+    raw_moments = vortex_moments(transfer_position, raw_transfer_strength)
+    conservation_raw_mismatch = vortex_moment_residual(held_moments, raw_moments)
+    conservation_target_moments = held_moments
+    conservation_raw_moments = raw_moments
+    conservation_reference_strength_l1 = active_l1
+    if wall_corrected is None and len(transfer_position) > 1:
+        transfer_strength = moment_correction(
+            transfer_position,
+            raw_transfer_strength,
+            held_moments,
+            volumes=transfer_volume,
+        )
+    corrected_moments = vortex_moments(transfer_position, transfer_strength)
+    conservation_applied_correction = vortex_moment_residual(
+        raw_moments,
+        corrected_moments,
+    )
+    conservation_residual = vortex_moment_residual(held_moments, corrected_moments)
+    applied_particle_strength_fraction = float(
+        np.linalg.norm(transfer_strength - raw_transfer_strength, axis=1).sum(dtype=np.float64)
+        / (active_l1 + 1.0e-30)
+    )
+
+    budget = _fvm_budget(
+        lattice,
+        fvm_target,
+        keep,
+        transfer_strength,
+        budget_nodes,
+        relocated_shell_l1=relocated_shell_l1,
+        dropped_shell_l1=dropped_shell_l1,
+    )
+
+    transfer_radius = np.full(len(transfer_position), base_core_radius, dtype=np.float64)
+
+    # The M4' support extends beyond the remeshing region, so a support node can
+    # coincide with a kept particle outside it. Merge only those exact lattice
+    # coincidences after the moment correction; this keeps the edge of the
+    # remeshing region unchanged and avoids two particles at one node.
+    (
+        preserved_for_append,
+        coalesced_outer_count,
+        coalesced_outer_input_indices,
+        conservation_target_moments,
+        conservation_raw_moments,
+        conservation_reference_strength_l1,
+        transfer_strength,
+    ) = _coalesce_outer(
+        preserved_outer,
+        transfer_position,
+        lattice,
+        spacing,
+        position,
+        keep,
+        tapered_strength,
+        conservation_target_moments,
+        conservation_raw_moments,
+        conservation_reference_strength_l1,
+        transfer_strength,
+    )
+
+    output_position, output_strength, output_volume, output_radius = _append_outer(
+        preserved_for_append,
+        transfer_position,
+        position,
+        transfer_strength,
+        tapered_strength,
+        transfer_volume,
+        lattice,
+        transfer_radius,
+        base_core_radius,
+    )
 
     final_transfer_count = len(transfer_position)
     final_outer_count = int(np.count_nonzero(preserved_for_append))

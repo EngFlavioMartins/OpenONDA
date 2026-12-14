@@ -18,6 +18,8 @@ from openonda.coupler.geometry import SolidBoundary, TriangulatedWall
 from openonda.coupler.interpolation import FVMVelocityInterpolator
 from openonda.coupler.reporting import format_coupler_log
 from openonda.coupler.transfer_lattice import (
+    FVMBudget,
+    LatticeTransferResult,
     TransferLattice,
     VortexMoments,
     build_transfer_lattice,
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
     from openonda.coupler.domain import CoupledDomain
     from openonda.fvm import FVMSolver
     from openonda.vpm import VPMSolver
+    from openonda.vpm.particles.container import Particles
 
 logger = logging.getLogger("openonda.coupler")
 
@@ -343,140 +346,110 @@ def _rows_near_lattice(
     return np.flatnonzero(np.all(inside, axis=1))
 
 
-def transfer_vorticity_to_particles(
-    vpm,
-    *,
-    lattice: TransferLattice,
-    fvm_target_strength_at_node: Callable[[np.ndarray], np.ndarray],
-    particle_fluid_weight: Callable[[np.ndarray], np.ndarray] | None,
-    particle_in_solid: Callable[[np.ndarray], np.ndarray] | None,
-    strength_threshold: float,
+def _kept_particle_fields(
+    n_after: int,
+    dtype: np.dtype,
+    kept: np.ndarray,
+    particles: Particles,
     core_radius_ratio: float,
-    kinematic_viscosity: float,
-    freestream_speed: float,
-    time_step_size: float,
-    max_moment_correction_fraction: float | None = None,
-    surface_strength_threshold: float | None = None,
-    frame: MeshFrame | None = None,
-    circulation_budget_limit: float | None = None,
-    wall_circulation_ratio_bounds: tuple[float, float] | None = None,
-) -> TransferResult:
-    """Transfer the FVM vorticity to the particles of a GBD particle set in one step.
+    lattice: TransferLattice,
+    core_radius: np.ndarray,
+    particle_volume: np.ndarray,
+    transfer_output_count: int,
+    returned: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the output eddy viscosity, group and zone; fill the kept radii and volumes.
 
-    :func:`transfer_on_lattice` builds the new particle state; it is checked for
-    capacity, for conservation of the total strength and linear impulse in
-    storage precision, against the FVM circulation budget of the replacement
-    region and next to the walls (``circulation_budget_limit`` and
-    ``wall_circulation_ratio_bounds``, see :func:`check_fvm_budget`) and for the
-    particle strength of the zero-weight nodes
-    (:func:`check_dropped_particle_strength`) before it replaces the VPM
-    particles. ``frame`` of a mesh that moves in the particle frame transfers in
-    body coordinates, where the lattice and the walls are fixed: the particles
-    within the frame bounds of the lattice are turned and moved to body
-    coordinates and back, and all others keep their stored state. ``None``
-    transfers in the VPM coordinates. The net strengths of the injected, the
-    replaced and all particles are in the axes of the particle frame, the FVM
-    budget in body coordinates.
+    The kept outer particles must hold the lattice core radius and volume, since the
+    GBD set has one of each.
     """
-    if vpm.viscous_scheme != "gbd":
-        raise ValueError("the vorticity transfer requires the GBD viscous scheme")
-    viscosity = float(kinematic_viscosity)
-    if not np.isfinite(viscosity) or viscosity < 0.0:
-        raise ValueError("kinematic_viscosity must be finite and non-negative")
-    if max_moment_correction_fraction is not None and (
-        not np.isfinite(max_moment_correction_fraction)
-        or not 0.0 < max_moment_correction_fraction <= 1.0
-    ):
-        raise ValueError("max_moment_correction_fraction must lie in (0, 1]")
+    eddy_viscosity = np.zeros(n_after, dtype=dtype)
+    group_id = np.zeros(n_after, dtype=np.int32)
+    zone_id = np.zeros(n_after, dtype=np.int32)
+    if len(kept):
+        for name, existing, lattice_value, written in (
+            (
+                "core radius",
+                particles.core_radius_cpu(),
+                float(core_radius_ratio) * lattice.particle_spacing,
+                core_radius,
+            ),
+            (
+                "particle volume",
+                particles.particle_volume_cpu(),
+                lattice.particle_volume,
+                particle_volume,
+            ),
+        ):
+            stored = np.asarray(existing).reshape(-1)[kept]
+            expected = float(np.asarray(lattice_value, dtype=dtype))
+            deviation = float(np.max(np.abs(stored.astype(np.float64) - expected) / expected))
+            if deviation > 64.0 * float(np.finfo(dtype).eps):
+                raise RuntimeError(
+                    f"the {name} of the kept outer-wake particles differs from the transfer "
+                    f"lattice value by up to {deviation:.3e} (relative); the vorticity transfer "
+                    "needs one GBD particle set"
+                )
+            written[transfer_output_count:][~returned] = stored[~returned]
+        kept_rows = slice(transfer_output_count, n_after)
+        eddy_viscosity[kept_rows] = np.asarray(particles.eddy_viscosity_cpu()).reshape(-1)[kept]
+        group_id[kept_rows] = np.asarray(particles.group_id_cpu()).reshape(-1)[kept]
+        zone_id[kept_rows] = np.asarray(particles.zone_id_cpu()).reshape(-1)[kept]
+    return eddy_viscosity, group_id, zone_id
 
-    particles = vpm.particles
-    n_before = int(particles.n_particles_total)
-    # The storage precision distinguishes node roundoff from particles that are
-    # off the lattice and need the fluid-side M4' stencil.
-    stored_position = np.asarray(particles.position_cpu()).reshape(-1, 3)
-    stored_strength = np.asarray(particles.vortex_strength_cpu(), dtype=np.float64).reshape(-1, 3)
-    if len(stored_position) != n_before or len(stored_strength) != n_before:
-        raise RuntimeError("VPM particle arrays do not match the active particle count")
-    if not np.all(np.isfinite(stored_position)) or not np.all(np.isfinite(stored_strength)):
-        raise RuntimeError("VPM particle state contains non-finite values")
-    # The transfer reads every particle in the VPM coordinates or, for a mesh that
-    # moves in the particle frame, those near its lattice in body coordinates.
-    if frame is None:
-        rows = np.arange(n_before)
-        existing_position, existing_strength = stored_position, stored_strength
-    else:
-        rows = _rows_near_lattice(stored_position, lattice, frame)
-        existing_position = frame.to_body(stored_position[rows])
-        existing_strength = frame.vectors_to_body(stored_strength[rows])
 
-    result = transfer_on_lattice(
-        existing_position,
-        existing_strength,
-        lattice,
-        fvm_target_strength_at_node=fvm_target_strength_at_node,
-        particle_fluid_weight=particle_fluid_weight,
-        particle_in_solid=particle_in_solid,
-        strength_threshold=strength_threshold,
-        surface_strength_threshold=surface_strength_threshold,
-        core_radius_ratio=core_radius_ratio,
-        freestream_speed=freestream_speed,
-        time_step_size=time_step_size,
-    )
-    if result.transfer_cfl > 1.0:
-        raise RuntimeError(
-            f"the free stream carries particles {result.transfer_cfl:.3g} remeshing-region "
-            "extensions in one coupling interval (transfer CFL U dt / L_remesh above 1); "
-            "particles would leave the remeshing region between two transfers"
-        )
-    check_dropped_particle_strength(result.dropped_particle_vortex_strength_fraction)
-    budget = result.fvm_budget
-    if budget is not None:
-        check_fvm_budget(
-            budget,
-            relative_limit=circulation_budget_limit,
-            wall_ratio_bounds=wall_circulation_ratio_bounds,
-        )
-    n_after = result.particle_count + n_before - len(rows)
-    if n_after > int(particles.capacity):
-        raise RuntimeError(
-            f"the vorticity transfer produced {n_after:,} particles, exceeding "
-            f"the VPM capacity {int(particles.capacity):,}"
-        )
+def _removed_input_rows(
+    rows: np.ndarray,
+    particle_in_solid: Callable[[np.ndarray], np.ndarray] | None,
+    existing_position: np.ndarray,
+    lattice: TransferLattice,
+    result: LatticeTransferResult,
+) -> np.ndarray:
+    """Return which transfer input particles the output replaces.
 
-    dtype = np.dtype(vpm.np_dtype)
-    transfer_output_count = min(int(result.transfer_output_count), result.particle_count)
-    transfer_position = np.ascontiguousarray(result.position[:transfer_output_count], dtype=dtype)
-    transfer_strength = np.ascontiguousarray(
-        result.vortex_strength[:transfer_output_count], dtype=dtype
-    )
-    target_moments = result.conservation_target_moments
-    raw_moments = result.conservation_raw_moments
-    if target_moments is None or raw_moments is None:
-        raise RuntimeError("the vorticity transfer returned no reference moments")
-    reductions = _reduce_transfer_particles(
-        transfer_position,
-        transfer_strength,
-        result.vortex_strength[:transfer_output_count],
-    )
-    applied_moments = reductions.transfer_moments
-    raw_conservation = vortex_moment_residual(target_moments, raw_moments)
-    applied_conservation = vortex_moment_residual(raw_moments, applied_moments)
-    conservation = vortex_moment_residual(target_moments, applied_moments)
-    moment_correction_fraction = float(
-        result.conservation_applied_particle_strength_fraction
-        + reductions.cast_correction_l1 / (result.conservation_reference_strength_l1 + 1.0e-30)
-    )
-    if not np.isfinite(moment_correction_fraction):
-        raise RuntimeError("the vorticity transfer produced a non-finite moment correction")
-    if (
-        max_moment_correction_fraction is not None
-        and moment_correction_fraction > max_moment_correction_fraction
-    ):
-        raise RuntimeError(
-            "the moment correction of the vorticity transfer exceeds its limit: "
-            f"fraction={moment_correction_fraction:.6e}, "
-            f"limit={max_moment_correction_fraction:.6e}"
+    These are the particles in the remeshing region or in a solid, and those merged
+    into a node.
+    """
+    removed_rows = np.ones(len(rows), dtype=bool)
+    if len(rows):
+        valid = np.ones(len(rows), dtype=bool)
+        if particle_in_solid is not None:
+            solid_mask = np.asarray(
+                particle_in_solid(existing_position),
+                dtype=bool,
+            ).reshape(-1)
+            if len(solid_mask) != len(rows):
+                raise RuntimeError("particle_in_solid must return one value per existing particle")
+            valid &= ~solid_mask
+        preserved = valid & ~np.all(
+            (existing_position >= lattice.remeshing_region_bounds[::2])
+            & (existing_position <= lattice.remeshing_region_bounds[1::2]),
+            axis=1,
         )
+        removed_rows = ~preserved
+    coalesced_input = np.asarray(
+        result.coalesced_outer_input_indices,
+        dtype=np.int64,
+    ).reshape(-1)
+    if len(coalesced_input):
+        if np.any((coalesced_input < 0) | (coalesced_input >= len(rows))):
+            raise RuntimeError("the vorticity transfer returned an invalid merged-particle index")
+        removed_rows[coalesced_input] = True
+    return removed_rows
+
+
+def _check_storage_conservation(
+    dtype: np.dtype,
+    result: LatticeTransferResult,
+    strength_threshold: float,
+    reductions: _TransferParticleReductions,
+    lattice: TransferLattice,
+    conservation: dict[str, float],
+) -> tuple[float, float]:
+    """Return the storage round-off tolerances of total strength and linear impulse.
+
+    Raises if the stored transfer particles miss either by more than its tolerance.
+    """
     storage_epsilon = float(np.finfo(dtype).eps)
     # Strengths below the strength threshold are unresolved; this floor keeps a
     # round-off field, such as a uniform free stream, from tightening the check.
@@ -505,46 +478,110 @@ def transfer_vorticity_to_particles(
             f"error={impulse_error:.6e}, "
             f"tolerance={transfer_linear_impulse_tolerance:.6e}"
         )
+    return transfer_vortex_strength_tolerance, transfer_linear_impulse_tolerance
 
-    # Check the complete particle count before changing the VPM, so a wrong
-    # result leaves the previous particle state untouched.
-    removed_rows = np.ones(len(rows), dtype=bool)
-    if len(rows):
-        valid = np.ones(len(rows), dtype=bool)
-        if particle_in_solid is not None:
-            solid_mask = np.asarray(
-                particle_in_solid(existing_position),
-                dtype=bool,
-            ).reshape(-1)
-            if len(solid_mask) != len(rows):
-                raise RuntimeError("particle_in_solid must return one value per existing particle")
-            valid &= ~solid_mask
-        preserved = valid & ~np.all(
-            (existing_position >= lattice.remeshing_region_bounds[::2])
-            & (existing_position <= lattice.remeshing_region_bounds[1::2]),
-            axis=1,
+
+def _transfer_moments(
+    result: LatticeTransferResult,
+    transfer_position: np.ndarray,
+    transfer_strength: np.ndarray,
+    transfer_output_count: int,
+    max_moment_correction_fraction: float | None,
+) -> tuple[
+    _TransferParticleReductions, dict[str, float], dict[str, float], dict[str, float], float
+]:
+    """Return the reductions, raw, applied and total moment residuals and correction fraction.
+
+    Raises if the correction fraction is not finite or exceeds its limit.
+    """
+    target_moments = result.conservation_target_moments
+    raw_moments = result.conservation_raw_moments
+    if target_moments is None or raw_moments is None:
+        raise RuntimeError("the vorticity transfer returned no reference moments")
+    reductions = _reduce_transfer_particles(
+        transfer_position,
+        transfer_strength,
+        result.vortex_strength[:transfer_output_count],
+    )
+    applied_moments = reductions.transfer_moments
+    raw_conservation = vortex_moment_residual(target_moments, raw_moments)
+    applied_conservation = vortex_moment_residual(raw_moments, applied_moments)
+    conservation = vortex_moment_residual(target_moments, applied_moments)
+    moment_correction_fraction = float(
+        result.conservation_applied_particle_strength_fraction
+        + reductions.cast_correction_l1 / (result.conservation_reference_strength_l1 + 1.0e-30)
+    )
+    if not np.isfinite(moment_correction_fraction):
+        raise RuntimeError("the vorticity transfer produced a non-finite moment correction")
+    if (
+        max_moment_correction_fraction is not None
+        and moment_correction_fraction > max_moment_correction_fraction
+    ):
+        raise RuntimeError(
+            "the moment correction of the vorticity transfer exceeds its limit: "
+            f"fraction={moment_correction_fraction:.6e}, "
+            f"limit={max_moment_correction_fraction:.6e}"
         )
-        removed_rows = ~preserved
-    coalesced_input = np.asarray(
-        result.coalesced_outer_input_indices,
-        dtype=np.int64,
-    ).reshape(-1)
-    if len(coalesced_input):
-        if np.any((coalesced_input < 0) | (coalesced_input >= len(rows))):
-            raise RuntimeError("the vorticity transfer returned an invalid merged-particle index")
-        removed_rows[coalesced_input] = True
-    removed_mask = np.zeros(n_before, dtype=bool)
-    removed_mask[rows[removed_rows]] = True
-    removed_count = int(np.count_nonzero(removed_mask))
-    if n_before - removed_count + transfer_output_count != n_after:
-        raise RuntimeError("the vorticity transfer returned an inconsistent particle count")
-    replaced_strength = stored_strength[removed_mask]
-    input_net = stored_strength.sum(axis=0, dtype=np.float64)
+    return (
+        reductions,
+        raw_conservation,
+        applied_conservation,
+        conservation,
+        moment_correction_fraction,
+    )
 
-    # The particles outside the remeshing region are kept in their input order: those the
-    # transfer read come back from it, the others keep their stored state. The GBD set holds
-    # one core radius and one particle volume, so theirs must already equal the transfer's;
-    # all keep their eddy viscosity, group and zone.
+
+def _stored_particle_set(
+    vpm: VPMSolver, kinematic_viscosity: float, max_moment_correction_fraction: float | None
+) -> tuple[float, Particles, int, np.ndarray, np.ndarray]:
+    """Return the viscosity, particle container, count, and stored positions and strengths.
+
+    Raises if the viscous scheme, viscosity or correction limit is not valid.
+    """
+    if vpm.viscous_scheme != "gbd":
+        raise ValueError("the vorticity transfer requires the GBD viscous scheme")
+    viscosity = float(kinematic_viscosity)
+    if not np.isfinite(viscosity) or viscosity < 0.0:
+        raise ValueError("kinematic_viscosity must be finite and non-negative")
+    if max_moment_correction_fraction is not None and (
+        not np.isfinite(max_moment_correction_fraction)
+        or not 0.0 < max_moment_correction_fraction <= 1.0
+    ):
+        raise ValueError("max_moment_correction_fraction must lie in (0, 1]")
+
+    particles = vpm.particles
+    n_before = int(particles.n_particles_total)
+    # The storage precision distinguishes node roundoff from particles that are
+    # off the lattice and need the fluid-side M4' stencil.
+    stored_position = np.asarray(particles.position_cpu()).reshape(-1, 3)
+    stored_strength = np.asarray(particles.vortex_strength_cpu(), dtype=np.float64).reshape(-1, 3)
+    if len(stored_position) != n_before or len(stored_strength) != n_before:
+        raise RuntimeError("VPM particle arrays do not match the active particle count")
+    if not np.all(np.isfinite(stored_position)) or not np.all(np.isfinite(stored_strength)):
+        raise RuntimeError("VPM particle state contains non-finite values")
+    return viscosity, particles, n_before, stored_position, stored_strength
+
+
+def _output_particles(
+    removed_mask: np.ndarray,
+    n_before: int,
+    rows: np.ndarray,
+    result: LatticeTransferResult,
+    dtype: np.dtype,
+    frame: MeshFrame | None,
+    n_after: int,
+    transfer_output_count: int,
+    transfer_position: np.ndarray,
+    transfer_strength: np.ndarray,
+    stored_position: np.ndarray,
+    stored_strength: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the kept rows, the returned mask and the output particle arrays.
+
+    The output holds the transferred particles, then the kept ones in input order.
+    Kept particles that the transfer read come back from it, in the particle frame;
+    the others keep their stored state.
+    """
     kept = np.flatnonzero(~removed_mask)
     returned = np.zeros(n_before, dtype=bool)
     returned[rows[np.asarray(result.preserved_outer_input_indices, dtype=np.int64)]] = True
@@ -581,38 +618,172 @@ def transfer_vorticity_to_particles(
     ):
         written[:transfer_output_count] = values[:transfer_output_count]
         written[transfer_output_count:][returned] = values[transfer_output_count:]
-    eddy_viscosity = np.zeros(n_after, dtype=dtype)
-    group_id = np.zeros(n_after, dtype=np.int32)
-    zone_id = np.zeros(n_after, dtype=np.int32)
-    if len(kept):
-        for name, existing, lattice_value, written in (
-            (
-                "core radius",
-                particles.core_radius_cpu(),
-                float(core_radius_ratio) * lattice.particle_spacing,
-                core_radius,
-            ),
-            (
-                "particle volume",
-                particles.particle_volume_cpu(),
-                lattice.particle_volume,
-                particle_volume,
-            ),
-        ):
-            stored = np.asarray(existing).reshape(-1)[kept]
-            expected = float(np.asarray(lattice_value, dtype=dtype))
-            deviation = float(np.max(np.abs(stored.astype(np.float64) - expected) / expected))
-            if deviation > 64.0 * float(np.finfo(dtype).eps):
-                raise RuntimeError(
-                    f"the {name} of the kept outer-wake particles differs from the transfer "
-                    f"lattice value by up to {deviation:.3e} (relative); the vorticity transfer "
-                    "needs one GBD particle set"
-                )
-            written[transfer_output_count:][~returned] = stored[~returned]
-        kept_rows = slice(transfer_output_count, n_after)
-        eddy_viscosity[kept_rows] = np.asarray(particles.eddy_viscosity_cpu()).reshape(-1)[kept]
-        group_id[kept_rows] = np.asarray(particles.group_id_cpu()).reshape(-1)[kept]
-        zone_id[kept_rows] = np.asarray(particles.zone_id_cpu()).reshape(-1)[kept]
+    return kept, returned, position, vortex_strength, core_radius, particle_volume
+
+
+def _checked_output_count(
+    result: LatticeTransferResult,
+    circulation_budget_limit: float | None,
+    wall_circulation_ratio_bounds: tuple[float, float] | None,
+    n_before: int,
+    rows: np.ndarray,
+    particles: Particles,
+) -> tuple[FVMBudget | None, int]:
+    """Return the FVM budget and the particle count after the transfer.
+
+    Raises if the transfer Courant number, dropped strength, FVM budget or particle
+    capacity is out of bounds.
+    """
+    if result.transfer_cfl > 1.0:
+        raise RuntimeError(
+            f"the free stream carries particles {result.transfer_cfl:.3g} remeshing-region "
+            "extensions in one coupling interval (transfer CFL U dt / L_remesh above 1); "
+            "particles would leave the remeshing region between two transfers"
+        )
+    check_dropped_particle_strength(result.dropped_particle_vortex_strength_fraction)
+    budget = result.fvm_budget
+    if budget is not None:
+        check_fvm_budget(
+            budget,
+            relative_limit=circulation_budget_limit,
+            wall_ratio_bounds=wall_circulation_ratio_bounds,
+        )
+    n_after = result.particle_count + n_before - len(rows)
+    if n_after > int(particles.capacity):
+        raise RuntimeError(
+            f"the vorticity transfer produced {n_after:,} particles, exceeding "
+            f"the VPM capacity {int(particles.capacity):,}"
+        )
+    return budget, n_after
+
+
+def transfer_vorticity_to_particles(
+    vpm,
+    *,
+    lattice: TransferLattice,
+    fvm_target_strength_at_node: Callable[[np.ndarray], np.ndarray],
+    particle_fluid_weight: Callable[[np.ndarray], np.ndarray] | None,
+    particle_in_solid: Callable[[np.ndarray], np.ndarray] | None,
+    strength_threshold: float,
+    core_radius_ratio: float,
+    kinematic_viscosity: float,
+    freestream_speed: float,
+    time_step_size: float,
+    max_moment_correction_fraction: float | None = None,
+    surface_strength_threshold: float | None = None,
+    frame: MeshFrame | None = None,
+    circulation_budget_limit: float | None = None,
+    wall_circulation_ratio_bounds: tuple[float, float] | None = None,
+) -> TransferResult:
+    """Transfer the FVM vorticity to the particles of a GBD particle set in one step.
+
+    :func:`transfer_on_lattice` builds the new particle state; it is checked for
+    capacity, for conservation of the total strength and linear impulse in
+    storage precision, against the FVM circulation budget of the replacement
+    region and next to the walls (``circulation_budget_limit`` and
+    ``wall_circulation_ratio_bounds``, see :func:`check_fvm_budget`) and for the
+    particle strength of the zero-weight nodes
+    (:func:`check_dropped_particle_strength`) before it replaces the VPM
+    particles. ``frame`` of a mesh that moves in the particle frame transfers in
+    body coordinates, where the lattice and the walls are fixed: the particles
+    within the frame bounds of the lattice are turned and moved to body
+    coordinates and back, and all others keep their stored state. ``None``
+    transfers in the VPM coordinates. The net strengths of the injected, the
+    replaced and all particles are in the axes of the particle frame, the FVM
+    budget in body coordinates.
+    """
+    viscosity, particles, n_before, stored_position, stored_strength = _stored_particle_set(
+        vpm, kinematic_viscosity, max_moment_correction_fraction
+    )
+    # The transfer reads every particle in the VPM coordinates or, for a mesh that
+    # moves in the particle frame, those near its lattice in body coordinates.
+    if frame is None:
+        rows = np.arange(n_before)
+        existing_position, existing_strength = stored_position, stored_strength
+    else:
+        rows = _rows_near_lattice(stored_position, lattice, frame)
+        existing_position = frame.to_body(stored_position[rows])
+        existing_strength = frame.vectors_to_body(stored_strength[rows])
+
+    result = transfer_on_lattice(
+        existing_position,
+        existing_strength,
+        lattice,
+        fvm_target_strength_at_node=fvm_target_strength_at_node,
+        particle_fluid_weight=particle_fluid_weight,
+        particle_in_solid=particle_in_solid,
+        strength_threshold=strength_threshold,
+        surface_strength_threshold=surface_strength_threshold,
+        core_radius_ratio=core_radius_ratio,
+        freestream_speed=freestream_speed,
+        time_step_size=time_step_size,
+    )
+    budget, n_after = _checked_output_count(
+        result, circulation_budget_limit, wall_circulation_ratio_bounds, n_before, rows, particles
+    )
+
+    dtype = np.dtype(vpm.np_dtype)
+    transfer_output_count = min(int(result.transfer_output_count), result.particle_count)
+    transfer_position = np.ascontiguousarray(result.position[:transfer_output_count], dtype=dtype)
+    transfer_strength = np.ascontiguousarray(
+        result.vortex_strength[:transfer_output_count], dtype=dtype
+    )
+    reductions, raw_conservation, applied_conservation, conservation, moment_correction_fraction = (
+        _transfer_moments(
+            result,
+            transfer_position,
+            transfer_strength,
+            transfer_output_count,
+            max_moment_correction_fraction,
+        )
+    )
+    transfer_vortex_strength_tolerance, transfer_linear_impulse_tolerance = (
+        _check_storage_conservation(
+            dtype, result, strength_threshold, reductions, lattice, conservation
+        )
+    )
+
+    # Check the complete particle count before changing the VPM, so a wrong
+    # result leaves the previous particle state untouched.
+    removed_rows = _removed_input_rows(rows, particle_in_solid, existing_position, lattice, result)
+    removed_mask = np.zeros(n_before, dtype=bool)
+    removed_mask[rows[removed_rows]] = True
+    removed_count = int(np.count_nonzero(removed_mask))
+    if n_before - removed_count + transfer_output_count != n_after:
+        raise RuntimeError("the vorticity transfer returned an inconsistent particle count")
+    replaced_strength = stored_strength[removed_mask]
+    input_net = stored_strength.sum(axis=0, dtype=np.float64)
+
+    # The particles outside the remeshing region are kept in their input order: those the
+    # transfer read come back from it, the others keep their stored state. The GBD set holds
+    # one core radius and one particle volume, so theirs must already equal the transfer's;
+    # all keep their eddy viscosity, group and zone.
+    kept, returned, position, vortex_strength, core_radius, particle_volume = _output_particles(
+        removed_mask,
+        n_before,
+        rows,
+        result,
+        dtype,
+        frame,
+        n_after,
+        transfer_output_count,
+        transfer_position,
+        transfer_strength,
+        stored_position,
+        stored_strength,
+    )
+    eddy_viscosity, group_id, zone_id = _kept_particle_fields(
+        n_after,
+        dtype,
+        kept,
+        particles,
+        core_radius_ratio,
+        lattice,
+        core_radius,
+        particle_volume,
+        transfer_output_count,
+        returned,
+    )
     output_net, output_l1, maximum_strength = _particle_set_strength(vortex_strength)
     injected_net = reductions.transfer_moments.total_vortex_strength
     if frame is not None:
@@ -1189,6 +1360,93 @@ class VorticityTransfer:
             wall_triangles = frame.to_body(frame.to_frame(wall_triangles))
         self._wall_triangles = wall_triangles
 
+    def _lattice_plane_rows(self) -> list[log_style.Row]:
+        """Return the log rows of the streamwise planes that bound the transfer zones."""
+        if self._transfer_lattice is None:
+            return []
+        geometry_rows: list[log_style.Row] = []
+        velocity = np.asarray(self.config.freestream_velocity, dtype=np.float64)
+        streamwise_axis = int(np.argmax(np.abs(velocity)))
+        downstream_is_maximum = velocity[streamwise_axis] >= 0.0
+        axis_name = "xyz"[streamwise_axis]
+        lattice = self._transfer_lattice
+        planes = lattice.origin[streamwise_axis] + self.particle_spacing * np.arange(
+            lattice.shape[streamwise_axis]
+        )
+        blend_weight_grid = lattice.blending_weight.reshape(lattice.shape)
+        plane_blend_weight = np.max(
+            np.moveaxis(blend_weight_grid, streamwise_axis, 0).reshape(len(planes), -1),
+            axis=1,
+        )
+        fvm_transfer_planes = planes[plane_blend_weight > 0.0]
+        face_index = 2 * streamwise_axis + int(downstream_is_maximum)
+        face = self._transfer_region_bounds[face_index]
+        remeshing_edge = lattice.remeshing_region_bounds[face_index]
+        beyond_face = planes > face if downstream_is_maximum else planes < face
+        inside_remeshing = (
+            planes <= remeshing_edge if downstream_is_maximum else planes >= remeshing_edge
+        )
+        beyond_remeshing = ~inside_remeshing
+        support_edge = remeshing_edge + (
+            2.0 * self.particle_spacing if downstream_is_maximum else -2.0 * self.particle_spacing
+        )
+        inside_m4_support = (
+            planes <= support_edge if downstream_is_maximum else planes >= support_edge
+        )
+
+        def downstream_extreme(values: np.ndarray) -> float:
+            return float(values.max() if downstream_is_maximum else values.min())
+
+        def upstream_extreme(values: np.ndarray) -> float:
+            return float(values.min() if downstream_is_maximum else values.max())
+
+        fluid_cell_coordinate = self._cell_centre[self._fvm_transfer_cell_mask, streamwise_axis]
+        geometry_rows.extend(
+            (
+                (
+                    f"last FVM cell centre, {axis_name}",
+                    f"{downstream_extreme(fluid_cell_coordinate):.6f}",
+                    "m",
+                ),
+                (
+                    f"transfer surface, {axis_name}",
+                    f"{face:.6f}",
+                    "m",
+                ),
+                (
+                    f"last plane with FVM vorticity, {axis_name}",
+                    f"{downstream_extreme(fvm_transfer_planes):.6f}",
+                    "m",
+                ),
+                (
+                    f"first plane of the inset band, {axis_name}",
+                    f"{upstream_extreme(planes[beyond_face]):.6f}",
+                    "m",
+                ),
+                (
+                    f"last plane of the remeshing region, {axis_name}",
+                    f"{downstream_extreme(planes[inside_remeshing]):.6f}",
+                    "m",
+                ),
+                (
+                    f"first plane of the kept particles, {axis_name}",
+                    f"{upstream_extreme(planes[beyond_remeshing]):.6f}",
+                    "m",
+                ),
+                (
+                    f"last plane of the M4' support, {axis_name}",
+                    f"{downstream_extreme(planes[inside_m4_support]):.6f}",
+                    "m",
+                ),
+                (
+                    f"last transfer-lattice plane, {axis_name}",
+                    f"{downstream_extreme(planes):.6f}",
+                    "m",
+                ),
+            )
+        )
+        return geometry_rows
+
     def build(self, fvm: FVMSolver, lattice_anchor: np.ndarray | None, *, log: bool = True) -> None:
         """Build the transfer lattice, the interpolation stencils and the solid masks.
 
@@ -1323,92 +1581,7 @@ class VorticityTransfer:
             lattice_count = (
                 len(self._transfer_lattice.positions) if self._transfer_lattice is not None else 0
             )
-            geometry_rows: list[log_style.Row] = []
-            if self._transfer_lattice is not None:
-                velocity = np.asarray(self.config.freestream_velocity, dtype=np.float64)
-                streamwise_axis = int(np.argmax(np.abs(velocity)))
-                downstream_is_maximum = velocity[streamwise_axis] >= 0.0
-                axis_name = "xyz"[streamwise_axis]
-                lattice = self._transfer_lattice
-                planes = lattice.origin[streamwise_axis] + self.particle_spacing * np.arange(
-                    lattice.shape[streamwise_axis]
-                )
-                blend_weight_grid = lattice.blending_weight.reshape(lattice.shape)
-                plane_blend_weight = np.max(
-                    np.moveaxis(blend_weight_grid, streamwise_axis, 0).reshape(len(planes), -1),
-                    axis=1,
-                )
-                fvm_transfer_planes = planes[plane_blend_weight > 0.0]
-                face_index = 2 * streamwise_axis + int(downstream_is_maximum)
-                face = self._transfer_region_bounds[face_index]
-                remeshing_edge = lattice.remeshing_region_bounds[face_index]
-                beyond_face = planes > face if downstream_is_maximum else planes < face
-                inside_remeshing = (
-                    planes <= remeshing_edge if downstream_is_maximum else planes >= remeshing_edge
-                )
-                beyond_remeshing = ~inside_remeshing
-                support_edge = remeshing_edge + (
-                    2.0 * self.particle_spacing
-                    if downstream_is_maximum
-                    else -2.0 * self.particle_spacing
-                )
-                inside_m4_support = (
-                    planes <= support_edge if downstream_is_maximum else planes >= support_edge
-                )
-
-                def downstream_extreme(values: np.ndarray) -> float:
-                    return float(values.max() if downstream_is_maximum else values.min())
-
-                def upstream_extreme(values: np.ndarray) -> float:
-                    return float(values.min() if downstream_is_maximum else values.max())
-
-                fluid_cell_coordinate = self._cell_centre[
-                    self._fvm_transfer_cell_mask, streamwise_axis
-                ]
-                geometry_rows.extend(
-                    (
-                        (
-                            f"last FVM cell centre, {axis_name}",
-                            f"{downstream_extreme(fluid_cell_coordinate):.6f}",
-                            "m",
-                        ),
-                        (
-                            f"transfer surface, {axis_name}",
-                            f"{face:.6f}",
-                            "m",
-                        ),
-                        (
-                            f"last plane with FVM vorticity, {axis_name}",
-                            f"{downstream_extreme(fvm_transfer_planes):.6f}",
-                            "m",
-                        ),
-                        (
-                            f"first plane of the inset band, {axis_name}",
-                            f"{upstream_extreme(planes[beyond_face]):.6f}",
-                            "m",
-                        ),
-                        (
-                            f"last plane of the remeshing region, {axis_name}",
-                            f"{downstream_extreme(planes[inside_remeshing]):.6f}",
-                            "m",
-                        ),
-                        (
-                            f"first plane of the kept particles, {axis_name}",
-                            f"{upstream_extreme(planes[beyond_remeshing]):.6f}",
-                            "m",
-                        ),
-                        (
-                            f"last plane of the M4' support, {axis_name}",
-                            f"{downstream_extreme(planes[inside_m4_support]):.6f}",
-                            "m",
-                        ),
-                        (
-                            f"last transfer-lattice plane, {axis_name}",
-                            f"{downstream_extreme(planes):.6f}",
-                            "m",
-                        ),
-                    )
-                )
+            geometry_rows = self._lattice_plane_rows()
             if not log:
                 return
             logger.info(
