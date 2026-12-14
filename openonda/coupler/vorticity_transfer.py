@@ -1500,8 +1500,14 @@ class VorticityTransfer:
                         raise RuntimeError(
                             "the FVM target strength needs more than one slab reflection"
                         )
+                # The weight is one from one particle spacing off the wall, so the
+                # points beyond it need no distance.
                 wall_weight = (
-                    _smoothstep(self._signed_solid_distance(query), 0.0, self.particle_spacing)
+                    _smoothstep(
+                        self.solid_boundary.signed_distance_near(query, self.particle_spacing),
+                        0.0,
+                        self.particle_spacing,
+                    )
                     if has_solid
                     else np.ones(len(query))
                 )
