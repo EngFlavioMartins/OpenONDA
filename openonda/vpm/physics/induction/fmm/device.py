@@ -266,30 +266,30 @@ class FMMDeviceWorkspace:
     ) -> None:
         """Allocate fixed-capacity f32 storage for one device FMM evaluator.
 
-               Parameters
-               ----------
-               max_n_particles : int
-                   Maximum active source/target count. Device fields are allocated
-                   for this capacity, so increasing it changes memory use.
-               radial_factors : callable
-                   Taichi function of ``(r/sigma, sigma, with_gradient)`` returning
-                   the finite induced velocity and Jacobian factors in m^-3 and m^-5.
-               kernel_name : str
-                   Radial-kernel name used by the shared LBVH target traversal.
-               velocity_tail_cutoff, gradient_tail_cutoff : float
-                   Dimensionless tail thresholds used when deciding whether a cell
-                   interaction is admissible for velocity and gradient evaluation.
-               max_evaluation_points : int
-                   Maximum arbitrary-target batch size. Larger queries are processed
-        in consecutive batches without changing their results.
-               leaf_size, separation_factor : int, float
-                   See :class:`FMMInduction`. Both are compiled into the kernels.
+        Parameters
+        ----------
+        max_n_particles : int
+            Maximum active source/target count. Device fields are allocated
+            for this capacity, so increasing it changes memory use.
+        radial_factors : callable
+            Taichi function of ``(r/sigma, sigma, with_gradient)`` returning
+            the finite induced velocity and Jacobian factors in m^-3 and m^-5.
+        kernel_name : str
+            Radial-kernel name used by the shared LBVH target traversal.
+        velocity_tail_cutoff, gradient_tail_cutoff : float
+            Dimensionless tail thresholds used when deciding whether a cell
+            interaction is admissible for velocity and gradient evaluation.
+        max_evaluation_points : int
+            Maximum arbitrary-target batch size. Larger queries are processed
+            in consecutive batches without changing their results.
+        leaf_size, separation_factor : int, float
+            See :class:`FMMInduction`. Both are compiled into the kernels.
 
-               Notes
-               -----
-               Allocation has a device-side memory cost and is not thread-safe. All
-               numerical fields use ``ti.f32``; the caller must reuse this workspace
-               only with a compatible fixed-capacity evaluator.
+        Notes
+        -----
+        Allocation has a device-side memory cost and is not thread-safe. All
+        numerical fields use ``ti.f32``; the caller must reuse this workspace
+        only with a compatible fixed-capacity evaluator.
         """
         self.max_n_particles = int(max_n_particles)
         self.max_nodes = 2 * self.max_n_particles
