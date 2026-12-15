@@ -53,13 +53,13 @@ DOMAIN_REQUESTED = (-10.24, 30.72, -12.8, 12.8, -12.8, 12.8)  # m, moved onto th
 
 # Mesh refinement from the wing into the wake
 CELL_SIZE = _cell_size_option(0.03)  # m, as the coupled case; --cell-size 0.04 is the 25-cell grid
-# The round trailing edge in cells of half the wing cell size, so its 20 mm base spans a cell
-TRAILING_EDGE_BOX = (0.32, 0.52, -0.16, 0.04, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
-# Its corners with the flat tip caps in cells of a quarter of the wing cell size: in half-size
-# cells one wall face there spans the trailing edge and leaves its cell centre inside the wing
+# The wing surface has cells of CELL_SIZE / 2; the first 20 % and the last 10 % of the chord have
+# cells of CELL_SIZE / 4, and so do the corners of the trailing edge with the flat tip caps
+LEADING_EDGE_BOX = (-0.52, -0.29, 0.0, 0.17, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
+TRAILING_EDGE_BOX = (0.39, 0.52, -0.13, 0.0, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
 TIP_CORNER = (0.38, 0.47, -0.11, -0.02)  # m, x and y bounds around the round trailing edge
 TIP_CORNER_SPAN = (0.5 * SPAN - 2 * CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, |z| bounds
-NEAR_BODY = _on_lattice((-1.6, 2.72, -1.28, 1.24, -3.6, 3.6), CELL_SIZE)  # m, wing cells
+NEAR_BODY = _on_lattice((-1.6, 2.72, -1.28, 1.24, -3.6, 3.6), CELL_SIZE)  # m, cells of CELL_SIZE
 NEAR_WAKE = _on_lattice((-2.0, 6.0, -1.84, 1.84, -4.0, 4.0), CELL_SIZE)  # m, cells of 2 CELL_SIZE
 WAKE = _on_lattice((-2.4, 14.0, -3.2, 3.2, -4.8, 4.8), CELL_SIZE)  # m, cells of 4 CELL_SIZE
 BACKGROUND = 16  # background cells in units of CELL_SIZE
@@ -103,7 +103,8 @@ MESH = msh.CartesianMesher(
     max_cell_size=BACKGROUND * CELL_SIZE,
     cell_size_anchor=0.25 * CELL_SIZE,
     refinements=(
-        msh.BoxRefinement("trailingEdge", TRAILING_EDGE_BOX, 0.5 * CELL_SIZE),
+        msh.BoxRefinement("trailingEdge", TRAILING_EDGE_BOX, 0.25 * CELL_SIZE),
+        msh.BoxRefinement("leadingEdge", LEADING_EDGE_BOX, 0.25 * CELL_SIZE),
         *(
             msh.BoxRefinement(f"tipCorner{side}", (*TIP_CORNER, *bounds), 0.25 * CELL_SIZE)
             for side, bounds in (
@@ -115,7 +116,7 @@ MESH = msh.CartesianMesher(
         msh.BoxRefinement("nearWake", NEAR_WAKE, 2 * CELL_SIZE),
         msh.BoxRefinement("wake", WAKE, 4 * CELL_SIZE),
     ),
-    patch_refinements=(msh.PatchRefinement("wing", CELL_SIZE),),
+    patch_refinements=(msh.PatchRefinement("wing", 0.5 * CELL_SIZE),),
 )
 
 
@@ -243,7 +244,7 @@ if __name__ == "__main__":
         "--cell-size",
         type=float,
         default=CELL_SIZE,
-        help="cell size at the wing [m]; 0.03 (default) or 0.04",
+        help="cell size around the wing [m]; 0.03 (default) or 0.04",
     )
     parser.add_argument("--cores", type=int, default=CORES, help="MPI ranks")
     arguments = parser.parse_args()

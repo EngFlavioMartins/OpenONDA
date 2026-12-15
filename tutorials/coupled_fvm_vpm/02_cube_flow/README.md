@@ -47,7 +47,7 @@ paraview --state=postprocessing/paraview_state.py
 
 ## Results
 
-`python -m postprocessing.validate` compares the run with the reference `reference_flow/samples/grid_h0045_dt0.02`, which has the cells and the FVM step of the coupled box. It writes `analysis/comparison_summary.csv`: mean drag, rms side force and lift of both runs and their differences, the rms velocity mismatch on each FVM face, the FVM budget error, the near-wall circulation ratio and the wall time per flow time.
+`python -m postprocessing.validate` compares the run with the reference `reference_flow/samples/grid_h0045_dt0.02`, which has the FVM step of the coupled run and its cells away from the cube; the reference refines the cells at the wall to $h/8$. It writes `analysis/comparison_summary.csv`: mean drag, rms side force and lift of both runs and their differences, the rms velocity mismatch on each FVM face, the FVM budget error, the near-wall circulation ratio and the wall time per flow time.
 
 The slip walls of the reference domain speed up the stream at the cube. The comparison divides the reference forces by $(U'/U)^2$ and its Strouhal number by $U'/U$, with Maskell's wake-blockage factor $(U'/U)^2 = 1 + 2.5\,C_D S/C$ ($S$ the frontal area, $C$ the cross-section between the walls): $U'/U = 1.008$, forces $-1.6$ %. The mean streamwise velocity beside the cube ($y=\pm2$ m) is 0.7 to 0.9 % higher in the reference, which confirms the size of the correction.
 

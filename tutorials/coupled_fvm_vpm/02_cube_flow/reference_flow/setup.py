@@ -33,7 +33,8 @@ DISTURBANCE_AXIS = (0.0, -1.0, 2.0)
 DOMAIN = (-6.48, 12.96, -6.48, 6.48, -6.48, 6.48)
 BACKGROUND_CELL_SIZE_RATIO = 8.0
 WAKE_CELL_SIZE_RATIO = 2.0
-NEAR_BODY = (-1.8, 4.3, -1.8, 1.8, -1.8, 1.8)  # m, finest spacing
+WALL_CELL_SIZE_RATIO = 1.0 / 8.0  # 0.0056 m at h = 0.045 m: the front-edge layer is about 0.03 m thick
+NEAR_BODY = (-1.8, 4.3, -1.8, 1.8, -1.8, 1.8)  # m, cells of h away from the wall
 WAKE = (-2.0, 12.0, -2.0, 2.0, -2.0, 2.0)  # m, wake refinement
 
 # Time integration and output
@@ -78,12 +79,12 @@ def create_solver(name: str, h: float, time_step: float | None = None) -> fvm.FV
         ),
         surfaces=(msh.STLSurface(CASE_DIR / "geometry/cube.stl", patch="cube"),),
         max_cell_size=BACKGROUND_CELL_SIZE_RATIO * h,
-        cell_size_anchor=h,
+        cell_size_anchor=WALL_CELL_SIZE_RATIO * h,
         refinements=(
             msh.BoxRefinement("nearBody", NEAR_BODY, h),
             msh.BoxRefinement("wake", WAKE, WAKE_CELL_SIZE_RATIO * h),
         ),
-        patch_refinements=(msh.PatchRefinement("cube", h),),
+        patch_refinements=(msh.PatchRefinement("cube", WALL_CELL_SIZE_RATIO * h),),
     )
     sample_profiles = fvm.EveryTime(PROFILE_SAMPLE_INTERVAL)
     samplers = (
