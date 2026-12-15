@@ -75,14 +75,17 @@ FULL_SPAN_FVM_SUBSTEPS = 20  # coupling interval 0.05 s, as the short span
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
-# Memory for the field of the images: 4 GiB leaves room for a second case on a 32 GB GPU. With
-# 14 GiB a grown wake stays in one FFT block, which is faster; a restart may change it.
+# Memory for the field of the images; a restart may change it
 IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
     max_scratch_bytes=4 * 1024**3, max_plan_bytes=1024**3, max_total_bytes=5 * 1024**3
 )
+# Larger for the 9.6 m span, so that the grown wake needs fewer FFT blocks
+FULL_SPAN_IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
+    max_scratch_bytes=14 * 1024**3, max_plan_bytes=2 * 1024**3, max_total_bytes=15 * 1024**3
+)
 # Vorticity removal over 1.7 wake wavelengths (U T_n = 7 D) before the downstream boundary
 OUTFLOW_FRINGE = 12.0  # m
-VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
+VORTICITY_FLOOR = 0.03  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_000_000
 FULL_SPAN_PARTICLE_LIMIT = 5_000_000  # the GPU memory of the particles is reserved at the start
@@ -181,9 +184,7 @@ def initial_velocity(position, span=SPAN):
     return velocity
 
 
-def build_case(
-    end_time=None, compute_device="auto", reduced_velocity=REDUCED_VELOCITY, span=SPAN
-):
+def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VELOCITY, span=SPAN):
     """Return the FVM case, the particle case and the coupling settings.
 
     A span other than SPAN writes to ``span_<span>D/``, a reduced velocity other than
@@ -351,7 +352,9 @@ def build_case(
                 vpm.FMMInduction(),
                 z_min=-half_span,
                 z_max=half_span,
-                gaussian_mesh_settings=IMAGE_FIELD_MEMORY,
+                gaussian_mesh_settings=(
+                    IMAGE_FIELD_MEMORY if span == SPAN else FULL_SPAN_IMAGE_FIELD_MEMORY
+                ),
             ),
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=cell_size,
