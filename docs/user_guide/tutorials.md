@@ -61,6 +61,8 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Cube wake](../../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | Separated flow at $Re=1000$ | Three-dimensional coupling, LES in both solvers |
 | [NACA 4412 wing](../../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | Finite cambered wing at $10^\circ$ and $Re=1000$ | An analytical STL body, incidence from the freestream direction, trailing vortices through an outflow fringe, wind-axis forces |
 | [Elastically mounted cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | Three-dimensional vortex-induced vibration across the stream at $Re=1000$ | A body driven by the fluid force, a moving FVM domain, particles in the moving frame, a ramped start, LES in both solvers |
+| [Vibrating tandem cylinders](../../tutorials/coupled_fvm_vpm/05_vibrating_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=300$, the downstream one on a spring | Two FVM domains sharing one particle wake, one of them driven by the fluid force |
+| [Revolving wing](../../tutorials/coupled_fvm_vpm/06_revolving_wing/README.md) | A flat plate at $45^\circ$ and $Re=1500$ starting from rest in still fluid | One rotating FVM box, no freestream, a spin-up defined in the case |
 
 Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. The later cases are compared with published simulations, listed in their `reference_data/published_values.csv`.
 

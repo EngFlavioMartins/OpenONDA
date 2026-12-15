@@ -8,6 +8,8 @@ The coupled solver splits the flow where each method is strongest. The finite-vo
 | [Cube](../../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | Separated three-dimensional flow at $Re=1000$ with LES in both solvers. |
 | [NACA 4412 wing](../../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | A finite cambered wing with capped tips at $10^\circ$ and $Re=1000$, meshed body-fitted from an analytical STL, with LES in both solvers. |
 | [Oscillating cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | A cylinder on a spring across the stream, vortex-induced vibration at $Re=1000$; the FVM domain moves with it. |
+| [Vibrating tandem cylinders](../../tutorials/coupled_fvm_vpm/05_vibrating_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=300$, the downstream one on a spring in the wake of the other; each has its own FVM domain and both share one particle wake. |
+| [Revolving wing](../../tutorials/coupled_fvm_vpm/06_revolving_wing/README.md) | A flat plate at $45^\circ$ and $Re=1500$ that starts to revolve in still fluid, in an FVM domain that turns with it. |
 
 Cases 01 to 03 have an FVM-only `reference_flow` that solves the same problem on a large domain; the later cases are compared with published data. Read the [FVM](fvm.md) and [VPM](vpm.md) guides first.
 

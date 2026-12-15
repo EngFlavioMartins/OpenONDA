@@ -446,7 +446,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--span",
         type=float,
-        default=SPAN / DIAMETER,
+        default=FULL_SPAN / DIAMETER,
         help=f"span between the slip planes [D], a whole number of cells; {FULL_SPAN:g} is the"
         " span of Zhao et al.",
     )

@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Coupled FVM-VPM flow past a wing that starts to revolve in still fluid, at Re = 1500.
+
+A flat plate of aspect ratio 3 at an angle of attack of 45 degrees revolves about a vertical axis,
+the wing of the simulations and experiments of Chen, Wu and Cheng (2020), Aerosp. Sci. Technol. 97,
+105589. Its angular speed grows linearly from rest over a travel of ``--acceleration-distance``
+chords at the radius of gyration, then stays constant. The FVM box and its mesh turn with the wing;
+the vortex particles carry the starting vortex, the tip vortex and the wake in the inertial frame.
+Both solvers are LES: the FVM with the WALE model, the particles with the spectral eddy viscosity
+of the Kraichnan cusp.
+"""
+
+import argparse
+from dataclasses import dataclass, replace
+import math
+from pathlib import Path
+
+import numpy as np
+
+import openonda.coupler as coupler
+import openonda.fvm as fvm
+import openonda.fvm.mesher as msh
+import openonda.vpm as vpm
+
+from geometry.wing_surface import wing_corners, write_wing_stl
+
+CASE_DIR = Path(__file__).resolve().parent
+
+# Wing of Chen et al. (2020), in chords
+CHORD = 1.0  # m
+SPAN = 3.0  # m
+ROOT_RADIUS = 0.9  # m, root cut-off from the axis of revolution
+THICKNESS = 0.03  # m
+ANGLE_OF_ATTACK = 45.0  # degrees
+# Radius of gyration, sqrt(integral of r^2 dr / b) = 2.551 c
+GYRATION_RADIUS = math.sqrt(((ROOT_RADIUS + SPAN) ** 3 - ROOT_RADIUS**3) / (3.0 * SPAN))  # m
+
+# Flow: the reference speed is that of the radius of gyration at constant revolution
+REFERENCE_SPEED = 1.0  # m/s
+REYNOLDS_NUMBER = 1500.0  # at the radius of gyration, on the chord
+DENSITY = 1.0  # kg/m^3
+KINEMATIC_VISCOSITY = REFERENCE_SPEED * CHORD / REYNOLDS_NUMBER  # m^2/s
+ANGULAR_SPEED = REFERENCE_SPEED / GYRATION_RADIUS  # rad/s
+STILL_FLUID = (0.0, 0.0, 0.0)  # m/s
+ACCELERATION_DISTANCE = 1.0  # chords of travel at the radius of gyration until constant speed
+TRAVEL = 6.0  # chords of travel at the radius of gyration, 135 degrees: the wing stays off its wake
+
+# Resolution: the particle spacing equals the cell size on the coupling faces
+CELL_SIZE = 0.06  # m
+WING_CELL_SIZE = 0.0075  # m, three octree levels finer: four cells across the plate and 17 across
+#                          the boundary layer 5 c / sqrt(Re)
+VORTEX_CELL_SIZE = 0.03  # m, over the leading-edge vortex and the near tip vortex
+VORTEX_MARGINS = ((0.24, 0.24), (0.60, 0.18), (0.18, 0.60))  # m, round the wing in x, y and z
+
+# FVM box in the frame of the wing at rest: each face lies the transfer layout (inset and blend)
+# plus a clearance outside the wing, the largest behind the trailing edge and above the suction side
+TRANSFER_LAYOUT = 14.75  # particle spacings from the outer FVM boundary to the replacement region
+CLEARANCE = ((0.42, 0.42), (0.96, 0.36), (0.36, 0.66))  # m, below and above the wing in x, y and z
+
+FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.5 at the tip speed of 1.53 m/s
+FVM_SUBSTEPS = 8  # per particle step: coupling interval 0.02 s, in which the tip moves 0.5 h
+FVM_OUTER_CORRECTORS = 3  # converge the steps of the turning mesh
+FVM_CORES = 24
+
+# Particles in the inertial frame; the domain holds the turning box at every angle
+VPM_DOMAIN = (-6.6, 6.6, -6.6, 6.6, -4.2, 3.0)  # m
+VORTICITY_FLOOR = 0.03  # 1/s, remove weak diffused particles
+CORE_RADIUS_RATIO = 1.05
+PARTICLE_LIMIT = 4_000_000
+
+# Output, whole multiples of the 0.02 s coupling interval
+FORCE_INTERVAL = 0.02  # s
+FIELD_INTERVAL = 0.1  # s, FVM and particle fields
+BACKUP_INTERVAL = 0.5  # s
+INTEGRALS_INTERVAL = 0.1  # s, particle integrals
+
+
+@dataclass(frozen=True)
+class LinearSpinUp(fvm.RotatingMotion):
+    """A revolution whose angular speed grows linearly from rest over ``acceleration_time``."""
+
+    def get_angular_velocity(self, time):
+        speed = self.angular_speed * min(max(time / self.acceleration_time, 0.0), 1.0)
+        return speed * np.asarray(self.rotation_axis, dtype=np.float64)
+
+    def rotation_angle(self, time):
+        ramp = min(max(time, 0.0), self.acceleration_time)
+        after = max(time - self.acceleration_time, 0.0)
+        return self.angular_speed * (0.5 * ramp**2 / self.acceleration_time + after)
+
+
+def acceleration_time(acceleration_distance):
+    """Duration of the linear spin-up over ``acceleration_distance`` chords of travel [s]."""
+    return 2.0 * acceleration_distance * CHORD / REFERENCE_SPEED
+
+
+def default_end_time(acceleration_distance=ACCELERATION_DISTANCE):
+    """Time at which the wing has travelled TRAVEL chords at the radius of gyration [s]."""
+    return (TRAVEL + acceleration_distance) * CHORD / REFERENCE_SPEED
+
+
+def wing_bounds():
+    """Lower and upper corner of the wing at rest."""
+    corners = wing_corners(CHORD, SPAN, ROOT_RADIUS, THICKNESS, ANGLE_OF_ATTACK).reshape(-1, 3)
+    return corners.min(axis=0), corners.max(axis=0)
+
+
+def padded_bounds(margins, cell):
+    """Box round the wing at rest, widened by ``margins`` and put on the lattice of ``cell``."""
+    lower, upper = wing_bounds()
+    margins = np.asarray(margins)
+    lower = np.floor((lower - margins[:, 0]) / cell + 1.0e-9) * cell
+    upper = np.ceil((upper + margins[:, 1]) / cell - 1.0e-9) * cell
+    return tuple(float(value) for pair in zip(lower, upper, strict=True) for value in pair)
+
+
+def box_bounds():
+    """The FVM box in the frame of the wing at rest."""
+    return padded_bounds(np.asarray(CLEARANCE) + TRANSFER_LAYOUT * CELL_SIZE, CELL_SIZE)
+
+
+def build_case(end_time=None, compute_device="auto", acceleration_distance=ACCELERATION_DISTANCE):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    The output goes to ``acceleration_<distance>c/``.
+    """
+    if end_time is None:
+        end_time = default_end_time(acceleration_distance)
+    variant = f"acceleration_{acceleration_distance:g}c"
+    interval = FVM_SUBSTEPS * FVM_TIME_STEP
+    wing = msh.STLSurface(
+        write_wing_stl(
+            CASE_DIR / "geometry/wing.stl", CHORD, SPAN, ROOT_RADIUS, THICKNESS, ANGLE_OF_ATTACK
+        ),
+        patch="wing",
+    )
+    mesh = msh.CartesianMesher(
+        domain=msh.BoxDomain(
+            bounds=box_bounds(), patches=msh.BoxPatches.coupled("numericalBoundary")
+        ),
+        surfaces=(wing,),
+        max_cell_size=CELL_SIZE,
+        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
+        cell_size_anchor=WING_CELL_SIZE,
+        refinements=(
+            msh.BoxRefinement(
+                "vortex", padded_bounds(VORTEX_MARGINS, VORTEX_CELL_SIZE), VORTEX_CELL_SIZE
+            ),
+        ),
+        patch_refinements=(msh.PatchRefinement("wing", WING_CELL_SIZE),),
+    )
+    flow = fvm.FVMCase(
+        name="coupled_revolving_wing",
+        directory=CASE_DIR,
+        variant=variant,
+        numerics=fvm.Numerics(
+            time_step_size=FVM_TIME_STEP,
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
+            schemes=fvm.DiscretizationConfig(
+                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+            ),
+            linear=fvm.LinearSolverConfig(
+                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+            ),
+            pimple=fvm.PimpleConfig(
+                n_outer_correctors=FVM_OUTER_CORRECTORS,
+                velocity_relaxation=0.7,
+                pressure_relaxation=0.3,
+            ),
+            turbulence=fvm.TurbulenceConfig.wale(),
+            execution=fvm.ComputeConfig(operator_backend="numba"),
+        ),
+        initial_conditions=fvm.InitialFields(velocity=STILL_FLUID),
+        run=fvm.RunPlan(end_time=end_time),
+        output=fvm.Output(
+            schedule=fvm.EveryTime(FIELD_INTERVAL), compression="lz4", ghost_layers=0
+        ),
+        samplers=fvm.Samplers(
+            (
+                # Force on the wing and its moment about the axis of revolution
+                fvm.ForceSampler(
+                    patch_names=["wing"],
+                    reference_velocity=REFERENCE_SPEED,
+                    reference_area=CHORD * SPAN,
+                    reference_length=CHORD,
+                    moment_centre=(0.0, 0.0, 0.0),
+                    schedule=fvm.EveryTime(FORCE_INTERVAL),
+                ),
+                fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVAL)),
+            )
+        ),
+        logging=fvm.LoggingConfig(console=False),
+        mesh=mesh,
+        boundaries=(
+            # Particles supply the normal velocity and the normal derivative of tangential velocity
+            fvm.BoundaryConfig(
+                name="numericalBoundary",
+                velocity_value=STILL_FLUID,
+                pressure_type="fixed_flux_pressure",
+            ),
+            # A wall on the turning mesh turns with it
+            fvm.BoundaryConfig.wall("wing"),
+        ),
+        # About +z: the wing on the +x side moves towards +y, leading edge first
+        mesh_motion=fvm.MeshMotion(
+            LinearSpinUp(
+                angular_speed=ANGULAR_SPEED,
+                rotation_axis=(0.0, 0.0, 1.0),
+                acceleration_time=acceleration_time(acceleration_distance),
+            )
+        ),
+        cores=FVM_CORES,
+    )
+    particles = vpm.VPMCase(
+        name="coupled_revolving_wing",
+        directory=CASE_DIR,
+        variant=variant,
+        numerics=vpm.Numerics(
+            time_step_size=interval,
+            compute_device=compute_device,
+            freestream_velocity=STILL_FLUID,
+            integrator=vpm.RK2(),
+            induction=vpm.FMMInduction(),
+            viscous=vpm.ViscousConfig.gbd(
+                particle_spacing=CELL_SIZE,
+                padding=5.0,
+                kinematic_viscosity=KINEMATIC_VISCOSITY,
+                threshold_mode="absolute",
+                threshold=VORTICITY_FLOOR * CELL_SIZE**3,
+                core_radius_ratio=CORE_RADIUS_RATIO,
+                # Removes the divergent part that remeshing leaves in the lattice vorticity
+                solenoidal_projection=True,
+            ),
+            # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
+            stabilization=vpm.StabilizationConfig.bounded_domain(VPM_DOMAIN),
+            domain_bounds=VPM_DOMAIN,
+            max_n_particles=PARTICLE_LIMIT,
+        ),
+        run=vpm.RunPlan(end_time=end_time),
+        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
+        samplers=vpm.Samplers(
+            (vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL)),)
+        ),
+        logging=vpm.LoggingConfig(console=False),
+    )
+    coupling = coupler.CouplerConfig(
+        freestream_velocity=STILL_FLUID,
+        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
+    )
+    return flow, particles, coupling
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--end-time", type=float, default=None, help="end time [s]; default 6 chords of travel"
+    )
+    parser.add_argument(
+        "--acceleration-distance",
+        type=float,
+        default=ACCELERATION_DISTANCE,
+        help="travel at the radius of gyration until constant speed [c]; 0.25, 0.5, 1 or 2 in the paper",
+    )
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
+    parser.add_argument(
+        "--compute-device",
+        default="auto",
+        choices=("auto", "cpu", "cuda", "vulkan"),
+        help="particle solver device; auto takes the GPU when there is one",
+    )
+    arguments = parser.parse_args()
+    flow, particles, coupling = build_case(
+        arguments.end_time, arguments.compute_device, arguments.acceleration_distance
+    )
+    flow = replace(flow, cores=arguments.cores)
+    with coupler.CoupledSolver(flow, particles, coupling) as solver:
+        solver.run(start_from="latest")

@@ -13,7 +13,7 @@ A no-slip circular cylinder on a spring across the stream vibrates freely in a u
 | Reynolds number $U_\infty D/\nu$ | 1000 | |
 | Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0 | |
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n=\frac{1}{2\pi}\sqrt{k/m}$ | 7, in the middle of the lower branch | `--reduced-velocity` |
-| Span between free-slip planes | 2.04 m; 9.6 m, the span of Zhao et al. | `--span` |
+| Span between free-slip planes | 9.6 m, the span of Zhao et al.; 2.04 m for short tests | `--span` |
 | End time; statistics | 16 natural periods (112 s); the last 8 periods | `--end-time` |
 
 ## Geometry and mesh
@@ -39,12 +39,12 @@ The FVM mesh and the particle frame translate with the cylinder ([moving bodies]
 From this directory:
 
 ```bash
-./allrun.sh                       # 2.04 m span, 8 FVM ranks
-python setup.py --span 9.6        # 9.6 m span, 24 FVM ranks
+./allrun.sh                       # 9.6 m span, 24 FVM ranks
+python setup.py --span 2.04       # short test span, 8 FVM ranks
 python -m postprocessing.validate
 ```
 
-`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` resumes the latest coupled backup. `--reduced-velocity` runs another $U_r$ into `solution/ur_<U_r>/`, and `--span 9.6` into `solution/span_9.6D/`. `python setup.py --end-time 0.5 --compute-device cpu` runs a short check on the CPU. The 9.6 m span holds about 3.3 M particles and needs a GPU of 32 GB or more. `--cores` sets the FVM ranks.
+`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` resumes the latest coupled backup. `--reduced-velocity` runs another $U_r$ into `ur_<U_r>/` below that. The 9.6 m span writes to `solution/span_9.6D/` and `samples/span_9.6D/`, the 2.04 m span to `solution/` and `samples/`. `python setup.py --span 2.04 --end-time 0.5 --compute-device cpu` runs a short check on the CPU. The 9.6 m span holds about 3.3 M particles and needs a GPU of 32 GB or more. `--cores` sets the FVM ranks.
 
 ## Results
 

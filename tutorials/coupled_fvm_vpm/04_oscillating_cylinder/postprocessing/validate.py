@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare the cross-flow response with Zhao et al. (2014).
 
-Reads samples/forces_history.csv and samples/motion_history.csv, finds the cycles of the cross-flow
+Reads forces_history.csv and motion_history.csv of samples/<run>/, finds the cycles of the cross-flow
 displacement from its up-crossings, and over the last cycles after the start-up (at most twelve)
 gives the mean amplitude of the cycles A_y, f_y/f_n and the rms lift against their table 1 and
 figure 13, the largest amplitude against Mishra et al. (2024), whose cylinder is slightly heavier,
@@ -10,7 +10,7 @@ that drives the structure. Runs while the case is writing, so the comparison can
 the run goes; the numbers settle once the response is periodic.
 
 Usage, from the case directory:
-    python -m postprocessing.validate [--case-dir DIR] [--start-periods N]
+    python -m postprocessing.validate [--case-dir DIR] [--run span_9.6D] [--start-periods N]
 """
 
 import argparse
@@ -52,8 +52,9 @@ def main():
     parser.add_argument(
         "--start-periods", type=float, default=4.0, help="natural periods left out as start-up"
     )
+    parser.add_argument("--run", default="span_9.6D", help="folder of samples/")
     arguments = parser.parse_args()
-    samples = arguments.case_dir / "samples"
+    samples = arguments.case_dir / "samples" / arguments.run
     forces, motion = read(samples / "forces_history.csv"), read(samples / "motion_history.csv")
     t, y = motion["time"], motion["displacement_y"] / DIAMETER
     print(f"record to t = {t[-1]:.2f} s = {t[-1] / NATURAL_PERIOD:.1f} natural periods")

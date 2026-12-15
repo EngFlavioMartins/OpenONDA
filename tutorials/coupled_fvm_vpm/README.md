@@ -10,6 +10,8 @@ crosses its boundary is described in [docs/coupling.md](../../docs/theory/coupli
 | [02 cube](02_cube_flow/README.md) | separated wake of a cube, LES | 1000 | fixed | body-fitted FVM grid study |
 | [03 NACA 4412 wing](03_naca4412_flow/README.md) | finite wing at 10 degrees, tip vortices | 1000 | fixed | FVM-only reference flow |
 | [04 oscillating cylinder](04_oscillating_cylinder/README.md) | cylinder on a spring across the stream, 3D wake | 1000 | flow-induced vibration | Zhao et al. (2014) |
+| [05 vibrating tandem cylinders](05_vibrating_tandem_cylinders/README.md) | two cylinders 5 D apart, 3D wakes | 300 | flow-induced vibration of the downstream one, two FVM domains | Carmo et al. (2011) |
+| [06 revolving wing](06_revolving_wing/README.md) | flat plate at 45 degrees starting to revolve in still fluid | 1500 | rotating mesh | Chen et al. (2020) |
 | [07 swimming fish](07_swimming_fish/README.md) | tethered fish-like body with a carangiform travelling wave, 3D wake | 300 | deforming mesh | Borazjani and Sotiropoulos (2008) |
 
 Each case folder holds `setup.py` (the case definition), `allrun.sh`, `allclean.sh`, a README with

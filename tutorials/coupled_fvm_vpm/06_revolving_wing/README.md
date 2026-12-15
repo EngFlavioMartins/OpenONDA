@@ -1,0 +1,53 @@
+# Wing that starts to revolve in still fluid
+
+## Problem
+
+A flat plate at an angle of attack of 45° starts from rest and revolves about a vertical axis in still fluid, the motion of an insect wing between two strokes. A leading-edge vortex forms, stays attached and holds the lift. The geometry, motion and Reynolds number are those of Chen, Wu and Cheng (2020), who report the lift from simulations and from a robotic wing in oil. The FVM box turns with the wing; the particles carry the starting vortex, the tip vortex and the wake in the inertial frame. Both solvers are large-eddy simulations.
+
+## Parameters
+
+| Quantity | Value | Option |
+| --- | --- | --- |
+| Chord $c$; span $b$; thickness | 1 m; 3 m; 0.03 m | |
+| Root cut-off; radius of gyration $R_g$ | 0.9 m; 2.551 m | |
+| Angle of attack | 45° | |
+| Speed $U=\Omega_0R_g$; Reynolds number $Uc/\nu$ | 1 m/s; 1500 | |
+| Travel $\lambda_a$ at $R_g$ with constant angular acceleration | $1c$ | `--acceleration-distance` |
+| Travel at the end | $6c$ at $R_g$, 135° of revolution, at 7 s | `--end-time` |
+
+## Geometry and mesh
+
+`geometry/wing_surface.py` writes the plate: its span along $x$, its leading edge on the radial line through the axis, as in figure 1 of the paper. The octree mesh has cells of 0.06 m at the coupling faces, 0.03 m over the leading-edge and tip vortices, and 0.0075 m on the wing: four cells across its thickness and 17 across a boundary layer of $5c/\sqrt{Re}=0.13c$. The box spans $[-0.42,5.22]\times[-2.58,1.26]\times[-1.98,1.56]$ m about the wing at rest. The particle spacing is 0.06 m and the particle domain $[-6.6,6.6]^2\times[-4.2,3]$ m holds the box at every angle.
+
+## Boundary and initial conditions
+
+The wing is a no-slip wall that turns with the mesh, and the fluid starts at rest. On the outer FVM faces the particles supply the normal velocity and the normal gradient of tangential velocity ([mixed boundary condition](../../../docs/theory/coupling.md#boundary-conditions)).
+
+## Models and numerics
+
+The FVM uses PIMPLE with three outer correctors, the WALE model and a step of 0.0025 s; the coupling interval is 0.02 s, eight FVM steps, in which the tip moves half a particle spacing. The particles use the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)) and a divergence-free projection before each regeneration. The angular speed grows linearly from rest over $2\lambda_ac/U$ (`LinearSpinUp` in `setup.py`).
+
+## Run
+
+From this directory:
+
+```bash
+./allrun.sh                                    # acceleration over one chord, 24 FVM ranks
+python setup.py --acceleration-distance 0.5    # a steeper start
+python -m postprocessing.validate
+```
+
+A run writes to `solution/acceleration_1c/` and `samples/acceleration_1c/`. `./allcontinue.sh` resumes the latest coupled backup.
+
+## Results
+
+`python -m postprocessing.validate` compares the lift coefficient $C_L=2F_z/(\rho U^2bc)$ against the travel at $R_g$ with the finest mesh of Chen et al. (figure 2) and, at constant speed, with the 3σ band of their experiment (figure 7c). [`reference_data/`](reference_data/README.md) describes the readings.
+
+## Limits
+
+- The published lift bends between 0.9 and 1.1 chords of travel, which suggests that their speed ramp is rounded at its end; here the ramp ends abruptly, so compare the added-mass peak near one chord with care.
+- The experiment ran in a tank 20 chords wide; the particles describe an unbounded fluid.
+
+## References
+
+- Chen, Wu and Cheng (2020). Leading-edge vortex formation and transient lift generation on a revolving wing at low Reynolds number. Aerosp. Sci. Technol. 97, 105589. [doi:10.1016/j.ast.2019.105589](https://doi.org/10.1016/j.ast.2019.105589).

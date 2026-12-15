@@ -21,11 +21,11 @@ build(
     Scene(),
     [
         Chart(
-            'Force coefficients',
-            'Coefficient',
+            "Force coefficients",
+            "Coefficient",
             [
-                Series('C_D', 'forces_history.csv', 'drag_coefficient', match=('cylinder',)),
-                Series('C_L', 'forces_history.csv', 'lift_coefficient', match=('cylinder',)),
+                Series("C_D", "forces_history.csv", "drag_coefficient", match=("cylinder",)),
+                Series("C_L", "forces_history.csv", "lift_coefficient", match=("cylinder",)),
             ],
         ),
     ],
