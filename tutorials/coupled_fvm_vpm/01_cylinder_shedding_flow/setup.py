@@ -6,8 +6,8 @@ one periodic cell across the span. A single layer of three-dimensional vortex
 particles carries the outer wake between free-slip planes one particle spacing
 apart; with all its images in those planes it induces the planar flow. The span
 follows the particle spacing, so the FVM cell and the particle layer share it.
-The FVM uses the equilibrium Smagorinsky model, the particles the spectral eddy
-viscosity of the Kraichnan cusp.
+The FVM uses the WALE model, the particles the spectral eddy viscosity of the
+Kraichnan cusp; ``--closure dns`` switches both off.
 """
 
 import argparse
@@ -110,12 +110,14 @@ def build_case(
     inflow_ramp=0.0,
     compute_device="auto",
     mismatch_limit=MISMATCH_LIMIT,
+    closure="wale",
 ):
     """Return the FVM case, the particle case and the coupling settings, written to ``directory``.
 
     ``box_side`` sets the side faces apart from the upstream face, which stays at ``box_margin``.
     A positive ``inflow_ramp`` raises the freestream from INFLOW_RAMP_START of its value over that
     time [s], for boxes whose boundary the impulsively started flow would cross too strongly.
+    ``closure`` is "wale" (WALE in the FVM, spectral cusp on the particles) or "dns" (no model in either).
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
 
@@ -213,7 +215,9 @@ def build_case(
                 velocity_relaxation=0.7,
                 pressure_relaxation=0.3,
             ),
-            turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
+            turbulence=(
+                fvm.TurbulenceConfig.wale() if closure == "wale" else fvm.TurbulenceConfig.dns()
+            ),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=start_velocity),
@@ -263,7 +267,11 @@ def build_case(
                 # Off, as in the published results of this case; the default is on
                 solenoidal_projection=False,
             ),
-            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
+            turbulence=(
+                vpm.TurbulenceConfig.spectral_cusp()
+                if closure == "wale"
+                else vpm.TurbulenceConfig.dns()
+            ),
             stabilization=vpm.StabilizationConfig.bounded_domain(
                 (*VPM_DOMAIN, -half_span, half_span),
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
@@ -401,6 +409,12 @@ if __name__ == "__main__":
         help="particle solver device; auto takes the GPU when there is one",
     )
     parser.add_argument(
+        "--closure",
+        default="wale",
+        choices=("wale", "dns"),
+        help="wale: WALE in the FVM and the spectral cusp on the particles; dns: no model in either",
+    )
+    parser.add_argument(
         "--name", help="run of the study: solution/study_2026-12/<name>; this directory by default"
     )
     arguments = parser.parse_args()
@@ -429,6 +443,7 @@ if __name__ == "__main__":
         arguments.inflow_ramp,
         arguments.compute_device,
         arguments.mismatch_limit,
+        arguments.closure,
     )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup

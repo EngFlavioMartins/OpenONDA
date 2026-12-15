@@ -1,6 +1,6 @@
 # Cylinder FVM references
 
-This FVM-only case provides the reference for the [coupled cylinder](../README.md). Geometry, freestream, viscosity, startup field, LES model (equilibrium Smagorinsky) and force normalization match the coupled case.
+This FVM-only case provides the reference for the [coupled cylinder](../README.md). Geometry, freestream, viscosity, startup field, LES model (WALE) and force normalization match the coupled case.
 
 | Quantity | Value |
 | --- | --- |
@@ -21,4 +21,4 @@ Run commands from this directory.
 ./allrun.sh
 ```
 
-`./allcontinue.sh` resumes the latest accepted backup. Each case writes force coefficients, wake profiles and centreline samples to `samples/<name>/`.
+`./allcontinue.sh` resumes the latest accepted backup. `--closure dns` runs the same flow without an LES model, as in the coupled case. Each case writes force coefficients, wake profiles and centreline samples to `samples/<name>/`.

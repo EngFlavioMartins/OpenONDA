@@ -31,7 +31,7 @@ The wing is a no-slip wall. On the outer FVM faces the particles supply the norm
 
 ## Models and numerics
 
-The FVM uses PIMPLE with a Courant target of 0.9 (about 0.0037 s, set by the 0.01 m cells) and a first step of 0.0035 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)).
+The FVM uses PIMPLE with the WALE LES model, a Courant target of 0.9 (about 0.0037 s, set by the 0.01 m cells) and a first step of 0.0035 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)).
 
 The coupling interval is 0.08 s or 0.04 s (0.067 s on average, about 18 FVM steps), shorter only where the particle CFL number would pass 0.9: the coupling error falls as the interval grows up to that limit. The 0.04 s intervals come from the profile and slice times, which match those of the reference. Every interval equals the sum of its FVM steps, so output times are fixed in physical time.
 

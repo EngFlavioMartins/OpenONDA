@@ -30,7 +30,7 @@ The flow starts from the freestream plus a small compact vortex half a side behi
 
 ## Models and numerics
 
-The FVM uses PIMPLE with the equilibrium Smagorinsky LES model, a Courant number of 0.9 and a step of at most 0.02 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.1 s (5 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the transfer tolerances are met, at most 6 times; 2 or 3 iterations are usual.
+The FVM uses PIMPLE with the WALE LES model, a Courant number of 0.9 and a step of at most 0.02 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.1 s (5 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the transfer tolerances are met, at most 6 times; 2 or 3 iterations are usual.
 
 ## Run
 

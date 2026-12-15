@@ -2,9 +2,9 @@
 """Coupled LES FVM-VPM flow past a cube at Re = 1000.
 
 The FVM resolves the no-slip cube and its near wake on a body-fitted Cartesian
-mesh; vortex particles carry the outer wake. The FVM uses the equilibrium
-Smagorinsky model, the particles the spectral eddy viscosity of the Kraichnan cusp. A vortex behind the cube breaks the
-symmetry of the impulsively started flow so that the wake sheds.
+mesh; vortex particles carry the outer wake. The FVM uses the
+WALE model, the particles the spectral eddy viscosity of the Kraichnan cusp. A vortex
+behind the cube breaks the symmetry of the impulsively started flow so that the wake sheds.
 """
 
 import argparse
@@ -119,7 +119,7 @@ FVM_CASE = fvm.FVMCase(
             velocity_relaxation=0.7,
             pressure_relaxation=0.3,
         ),
-        turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
+        turbulence=fvm.TurbulenceConfig.wale(),
         execution=fvm.ComputeConfig(operator_backend="numba"),
     ),
     initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),

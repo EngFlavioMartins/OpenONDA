@@ -209,7 +209,7 @@ CASE = fvm.FVMCase(
             velocity_relaxation=0.7,
             pressure_relaxation=0.3,
         ),
-        turbulence=fvm.TurbulenceConfig.smagorinsky(),
+        turbulence=fvm.TurbulenceConfig.wale(),
         execution=fvm.ComputeConfig(operator_backend="numba"),
     ),
     initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),

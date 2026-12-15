@@ -1,6 +1,6 @@
 # Cube FVM reference at $Re=1000$
 
-This body-fitted grid study supplies the reference for the [coupled cube](../README.md). The no-slip cube, freestream and equilibrium Smagorinsky LES closure match the coupled case.
+This body-fitted grid study supplies the reference for the [coupled cube](../README.md). The no-slip cube, freestream and WALE LES closure match the coupled case.
 
 The domain is $[-6.48,12.96]\times[-6.48,6.48]^2$ m. The mesh uses the requested spacing $h$ over the coupled FVM region, then coarsens downstream and away from the cube. Time stepping limits the Courant number to 0.5.
 

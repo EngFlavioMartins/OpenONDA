@@ -3,7 +3,7 @@
 
 The FVM resolves the no-slip wing, its tips and its near wake on a body-fitted
 Cartesian mesh; vortex particles carry the trailing vortices and the outer
-wake. The FVM uses the Smagorinsky model, the particles the spectral eddy viscosity
+wake. The FVM uses the WALE model, the particles the spectral eddy viscosity
 of the Kraichnan cusp. The freestream runs along
 x and the wing is pitched nose-up about its mid-chord, so the stream crosses the
 outer FVM faces normally or not at all.
@@ -164,7 +164,7 @@ FVM_CASE = fvm.FVMCase(
             velocity_relaxation=0.7,
             pressure_relaxation=0.3,
         ),
-        turbulence=fvm.TurbulenceConfig.smagorinsky(),
+        turbulence=fvm.TurbulenceConfig.wale(),
         execution=fvm.ComputeConfig(operator_backend="numba"),
     ),
     initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),

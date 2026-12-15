@@ -146,9 +146,7 @@ def create_solver(name: str, h: float, time_step: float | None = None) -> fvm.FV
             pressure_relaxation=0.3,
         ),
         execution=fvm.ComputeConfig(operator_backend="numba"),
-        turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(
-            subgrid_kinetic_energy_coefficient=0.094, subgrid_dissipation_coefficient=1.048
-        ),
+        turbulence=fvm.TurbulenceConfig.wale(),
     )
     case = fvm.FVMCase(
         name=name,

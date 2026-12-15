@@ -28,6 +28,8 @@ listed at the top.
 
 ### Changed
 
+- The coupled cylinder, cube and wing tutorials and their reference flows use the WALE model in
+  the FVM. The cylinder and its reference take `--closure dns` for a run without an LES model.
 - The vorticity transfer moves a strength below the removal threshold to the nearest kept node
   of its fluid region when it has no kept neighbour. It no longer fills the FVM box with nearly
   empty particles, so a coupled run holds fewer particles. Backups resume unchanged.

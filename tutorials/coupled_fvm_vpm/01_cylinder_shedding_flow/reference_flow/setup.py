@@ -2,8 +2,8 @@
 """Body-fitted FVM reference for the coupled cylinder flow at Re = 150.
 
 One periodic cell spans the cylinder. Distant slip walls and inlet approximate
-the unbounded stream that the coupled case models. The equilibrium Smagorinsky
-model is that of the coupled FVM.
+the unbounded stream that the coupled case models. The WALE model is that of the
+coupled FVM; ``--closure dns`` switches it off.
 """
 
 import argparse
@@ -70,10 +70,12 @@ def build_case(
     cell_size=CELL_SIZE,
     fine_box_margin=FINE_BOX_MARGIN,
     end_time=END_TIME,
+    closure="wale",
 ) -> fvm.FVMCase:
     """Return the FVM case of the cylinder flow, written under ``solution/<name>``.
 
     Cells of ``cell_size`` fill the coupled FVM domain of the box margin ``fine_box_margin``.
+    ``closure`` is "wale" or "dns" (no model), as in the coupled case.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
     half_span = 0.5 * SPAN
@@ -154,7 +156,9 @@ def build_case(
         pimple=fvm.PimpleConfig(
             n_outer_correctors=2, velocity_relaxation=0.7, pressure_relaxation=0.3
         ),
-        turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
+        turbulence=(
+            fvm.TurbulenceConfig.wale() if closure == "wale" else fvm.TurbulenceConfig.dns()
+        ),
         execution=fvm.ComputeConfig(operator_backend="numba"),
     )
     return fvm.FVMCase(
@@ -202,6 +206,12 @@ if __name__ == "__main__":
         help="box margin of the coupled FVM domain that the cells of --cell-size fill [D]",
     )
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
+    parser.add_argument(
+        "--closure",
+        default="wale",
+        choices=("wale", "dns"),
+        help="LES model: wale, or dns for none",
+    )
     arguments = parser.parse_args()
 
     case = build_case(
@@ -210,6 +220,7 @@ if __name__ == "__main__":
         arguments.cell_size,
         arguments.fine_box_margin,
         arguments.end_time,
+        arguments.closure,
     )
     with fvm.FVMSolver(case) as solver:
         cell_centres = solver.geo_data["cell_centre"][: solver.mesh_data["n_cells"]]
