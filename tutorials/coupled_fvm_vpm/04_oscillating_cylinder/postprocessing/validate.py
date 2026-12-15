@@ -5,7 +5,8 @@ Reads samples/forces_history.csv and samples/motion_history.csv, finds the cycle
 displacement from its up-crossings, and over the last cycles after the start-up (at most twelve)
 gives the mean amplitude of the cycles A_y, f_y/f_n and the rms lift against their table 1 and
 figure 13, the largest amplitude against Mishra et al. (2024), whose cylinder is slightly heavier,
-and the mean drag for context. Runs while the case is writing, so the comparison can be followed as
+and the mean drag for context. The lift phase and the energy balance of the cycles check the load
+that drives the structure. Runs while the case is writing, so the comparison can be followed as
 the run goes; the numbers settle once the response is periodic.
 
 Usage, from the case directory:
@@ -18,9 +19,13 @@ from pathlib import Path
 
 import numpy as np
 
+from postprocessing.energy import cycle_energy, lift_phase
+
 CASE_DIR = Path(__file__).resolve().parents[1]
 NATURAL_PERIOD = 7.0  # s, U_r D / U
 DIAMETER = 1.0  # m
+MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L)
+DAMPING_RATIO = 0.0
 WINDOW_CYCLES = 12
 
 
@@ -33,12 +38,16 @@ def published():
 
 def read(path):
     data = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
-    _, keep = np.unique(data["time"][::-1], return_index=True)  # a time written again: the later row
+    _, keep = np.unique(
+        data["time"][::-1], return_index=True
+    )  # a time written again: the later row
     return data[len(data) - 1 - keep]
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR)
     parser.add_argument(
         "--start-periods", type=float, default=4.0, help="natural periods left out as start-up"
@@ -78,9 +87,21 @@ def main():
     for name, value in ours.items():
         if name in reference_values:
             reference, source = reference_values[name]
-            print(f"{name:10s} {value:9.4f} {reference:12.4f} {100.0 * (value / reference - 1.0):+10.1f}%  {source}")
+            print(
+                f"{name:10s} {value:9.4f} {reference:12.4f} {100.0 * (value / reference - 1.0):+10.1f}%  {source}"
+            )
         else:
             print(f"{name:10s} {value:9.4f} {'':>12s} {'(context)':>11s}")
+
+    # Without damping a periodic response needs a lift in phase or antiphase with the displacement
+    lift_at_motion = np.interp(t[inside], forces["time"], forces["lift_coefficient"])
+    phase = lift_phase(t[inside], y[inside], lift_at_motion, 1.0 / float(np.mean(np.diff(edges))))
+    energy = cycle_energy(motion, forces, edges, NATURAL_PERIOD, MASS_RATIO, DAMPING_RATIO)
+    print(f"lift leads the displacement by {phase:.1f} deg")
+    print(
+        f"per cycle, in stored energies: work of the lift {energy[:, 0].mean():+.4f}, "
+        f"largest residual {np.abs(energy[:, 1]).max():.4f}"
+    )
 
 
 if __name__ == "__main__":
