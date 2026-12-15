@@ -10,5 +10,5 @@ if [ -n "$(find -L solution samples -mindepth 1 -maxdepth 1 2> /dev/null)" ]; th
     exit 1
 fi
 
-# Simulate the cylinder of Verma and De (2022) from t = 0.
+# Simulate the vibrating cylinder from t = 0.
 python setup.py "$@"

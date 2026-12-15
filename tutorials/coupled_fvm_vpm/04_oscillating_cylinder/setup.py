@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Coupled FVM-VPM flow past an elastically mounted circular cylinder with two degrees of freedom.
+"""Coupled FVM-VPM flow past an elastically mounted circular cylinder free across the stream.
 
-The cylinder of the three-dimensional simulations of Verma and De (2022) rides on equal
-springs in the streamwise and cross-flow directions, without damping, at Re = 1000: a
-span of the long cylinder between two free-slip planes, as their free-slip spanwise ends.
-The fluid force on the wall drives the motion. The FVM box and its body-fitted mesh
-translate with the cylinder; the vortex particles of the outer wake are solved in the
-frame translating with the box, where the stream is U - V(t). Both solvers are LES: the
-FVM with the equilibrium Smagorinsky model, the particles with the spectral eddy
-viscosity of the Kraichnan cusp. The default span is 2.04 D; ``--span 9.6`` runs the 9.6 D
-span of Verma and De and writes to ``span_9.6D/``.
+The cylinder of the three-dimensional simulations of Zhao et al. (2014) rides on a spring
+across the stream, without damping, at Re = 1000: a span of the long cylinder between two
+free-slip planes, as their spanwise ends. The fluid force on the wall drives the motion.
+The FVM box and its body-fitted mesh translate with the cylinder; the vortex particles of
+the outer wake are solved in the frame translating with the box, where the stream is
+U - V(t). Both solvers are LES: the FVM with the WALE model, the particles with the
+spectral eddy viscosity of the Kraichnan cusp. The default span is 2.04 D; ``--span 9.6``
+runs the 9.6 D span of Zhao et al. and writes to ``span_9.6D/``.
 """
 
 import argparse
@@ -36,15 +35,15 @@ REYNOLDS_NUMBER = 1000.0
 START_VELOCITY = (0.3, 0.0, 0.0)  # m/s
 RAMP_TIME = 6.0  # s
 
-# Structure of Verma and De (2022), Phys. Fluids 34, 103616: equal springs in x and y, no
+# Structure of Zhao et al. (2014), J. Fluids Struct. 50, 292-311: a spring across the stream, no
 # damping, reduced velocity U_r = U / (f_n D) with the natural frequency in vacuum
-MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L), their table II
+MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L)
 DAMPING_RATIO = 0.0  # b / (2 sqrt(k m))
-REDUCED_VELOCITY = 6.0  # U_r
+REDUCED_VELOCITY = 7.0  # U_r, in the middle of the lower branch
 
 # Span between the free-slip planes
 SPAN = 2.04  # m, 34 cells
-FULL_SPAN = 9.6  # m, 160 cells: the span of Verma and De (2022), also between free-slip planes
+FULL_SPAN = 9.6  # m, 160 cells: the span of Zhao et al. (2014), also between free-slip planes
 
 # Start-up vortex behind the cylinder: it breaks the wake symmetry, and its spanwise modulation
 # seeds the three-dimensional instability (modes A and B where the span holds them).
@@ -56,35 +55,37 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 
 # FVM mesh and near wake
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
-WALL_CELL_SIZE = 0.015  # m, two octree levels finer, about seven cells across the separating layer
+WALL_CELL_SIZE = 0.015  # m, two octree levels finer, seven cells across the separating layer
 # FVM box placement (docs/user_guide/coupling.md, rule 3): the replacement region ends 3.8 D behind
 # the axis, past the recirculation region; the lateral faces lie where the wake fluctuation in the
 # moving box stays below 0.2 U.
 BOX_UPSTREAM = 1.6  # D
 BOX_SIDE = 3.0  # D, to each side
-BOX_DOWNSTREAM = 4.64  # D; the mesher puts the faces at -1.65 and 4.71 m, on the lattice of the full span
+BOX_DOWNSTREAM = 4.64  # D; the mesher puts the faces at -1.65 and 4.71 m
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 FULL_SPAN_FVM_CORES = 24
-# The full span keeps the interface and particle spacing of the short span and halves its wall cells.
+# The full span keeps the cell and particle spacing of the short span and halves its wall cells.
 FULL_SPAN_CELL_SIZE = 0.06  # m
-FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m, three octree levels finer, about 14 cells across the separating layer
-FULL_SPAN_FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.8 at the speed of the moving cylinder
+FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m, three levels finer, 14 cells across the separating layer
+FULL_SPAN_FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.8 on the moving cylinder
 FULL_SPAN_FVM_SUBSTEPS = 20  # coupling interval 0.05 s, as the short span
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
-# Memory for the field of the images, 14 GiB on the GPU: a grown wake stays in one FFT block
+# Memory for the field of the images: 4 GiB leaves room for a second case on a 32 GB GPU. With
+# 14 GiB a grown wake stays in one FFT block, which is faster; a restart may change it.
 IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
-    max_scratch_bytes=14 * 1024**3, max_plan_bytes=2 * 1024**3, max_total_bytes=15 * 1024**3
+    max_scratch_bytes=4 * 1024**3, max_plan_bytes=1024**3, max_total_bytes=5 * 1024**3
 )
-# Vorticity removal over two wake wavelengths (U T_n = 6 D) before the downstream boundary
+# Vorticity removal over 1.7 wake wavelengths (U T_n = 7 D) before the downstream boundary
 OUTFLOW_FRINGE = 12.0  # m
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
-PARTICLE_LIMIT = 2_000_000  # for SPAN; a longer span scales it with its length
+PARTICLE_LIMIT = 2_000_000
+FULL_SPAN_PARTICLE_LIMIT = 5_000_000  # the GPU memory of the particles is reserved at the start
 
 # FVM-VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
@@ -92,11 +93,11 @@ FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
 END_PERIODS = 16  # natural periods; the response grows over the first eight
 
 # Output, whole multiples of the 0.05 s coupling interval
-FORCE_INTERVAL = 0.05  # s, forces and cylinder motion, 120 per natural period
+FORCE_INTERVAL = 0.05  # s, forces and cylinder motion, 140 per natural period
 PROFILE_INTERVAL = 0.15  # s, transverse wake profiles 2 D and 4 D behind the cylinder axis
-FIELD_INTERVAL = 0.2  # s, FVM and particle fields, 480 frames over 96 s
-FULL_SPAN_FIELD_INTERVAL = 0.1  # s, 0.1 D/U, 60 frames per natural period
-FULL_SPAN_FIELD_START = 48.0  # s, fields of the full span over periods 8 to 16 only
+FIELD_INTERVAL = 0.2  # s, FVM and particle fields, 560 frames over 112 s
+FULL_SPAN_FIELD_INTERVAL = 0.1  # s, 0.1 D/U, 70 frames per natural period
+FULL_SPAN_FIELD_START = 56.0  # s, fields of the full span over periods 8 to 16 only
 BACKUP_INTERVAL = 2.0  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.5  # s, particle integrals every ten coupling intervals
@@ -156,9 +157,6 @@ def structure(span, reduced_velocity=REDUCED_VELOCITY, mass_ratio=MASS_RATIO):
     stiffness = (2.0 * math.pi * natural_frequency) ** 2 * mass
     damping = 2.0 * DAMPING_RATIO * math.sqrt(stiffness * mass)
     return mass, stiffness, damping
-
-
-
 
 
 def initial_velocity(position, span=SPAN):
@@ -284,7 +282,7 @@ def build_case(
                 velocity_relaxation=0.7,
                 pressure_relaxation=0.3,
             ),
-            turbulence=fvm.TurbulenceConfig.equilibrium_smagorinsky(),
+            turbulence=fvm.TurbulenceConfig.wale(),
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=START_VELOCITY),
@@ -323,13 +321,13 @@ def build_case(
             # A wall on the moving mesh moves with it
             fvm.BoundaryConfig.wall("cylinder"),
         ),
-        # The whole FVM box rides on the springs of the cylinder
+        # The whole FVM box rides on the spring of the cylinder, across the stream only
         mesh_motion=fvm.MeshMotion(
             fvm.ElasticMount(
                 mass=mass,
                 stiffness=stiffness,
                 damping=damping,
-                directions=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+                directions=((0.0, 1.0, 0.0),),
                 patch_names=("cylinder",),
                 # The ideal added mass: the staggered fluid force of a body this light
                 # diverges without it
@@ -373,7 +371,7 @@ def build_case(
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
             ),
             domain_bounds=(*VPM_DOMAIN, -half_span, half_span),
-            max_n_particles=round(PARTICLE_LIMIT * max(1.0, span / SPAN)),
+            max_n_particles=PARTICLE_LIMIT if span == SPAN else FULL_SPAN_PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time),
         output=vpm.Output(schedule=vpm.EveryTime(field_interval, start_time=field_start)),
@@ -406,7 +404,7 @@ def build_case(
                 ),
                 # Particle invariants after every coupling interval
                 vpm.FlowIntegralsSampler(
-                    **({} if span == SPAN else {"schedule": vpm.EveryTime(FULL_SPAN_INTEGRALS_INTERVAL)})
+                    **({"schedule": vpm.EveryTime(FULL_SPAN_INTEGRALS_INTERVAL)} if full else {})
                 ),
             )
         ),
@@ -447,7 +445,7 @@ if __name__ == "__main__":
         type=float,
         default=SPAN / DIAMETER,
         help=f"span between the slip planes [D], a whole number of cells; {FULL_SPAN:g} is the"
-        " span of Verma and De",
+        " span of Zhao et al.",
     )
     parser.add_argument(
         "--cores",
