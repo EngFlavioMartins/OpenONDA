@@ -28,12 +28,14 @@ from scipy import ndimage, signal, stats
 from scipy.special import expi
 
 from setup import (
+    ALL_VISCOUS_SCHEMES,
     BETA_RMAX,
     CIRCULATION_REYNOLDS_NUMBER,
     FIELD_SPACING,
     GAUSSIAN_CORE_RADIUS,
     SEPARATION,
     TOTAL_TIME,
+    case_label,
 )
 from postprocessing.output_files import (
     read_csv_table,
@@ -63,10 +65,11 @@ FIGURES_DIR = SCRIPT_DIR / "figures"
 SAMPLES_DIR = SCRIPT_DIR / "samples"
 SOLUTION_DIR = SCRIPT_DIR / "solution"
 REF_DIR = SCRIPT_DIR / "reference_data"
-SCHEMES = ("cs", "rwm", "dvh", "gbd")
+SCHEMES = tuple(case_label(scheme) for scheme in ALL_VISCOUS_SCHEMES)
 CASES = ("dipole", "merging")
 REFERENCE_CIRCULATION = 1.0
 REYNOLDS_NUMBER = CIRCULATION_REYNOLDS_NUMBER
+RWM_MEMBER_RE = re.compile("_rwm_h\\d{3}_\\d+$")
 VTS_STEP_RE = re.compile("_(\\d+)\\.vts$")
 FIELD_CSV_COLUMNS = [
     "time",
@@ -102,13 +105,12 @@ def unwrap_pair_orientation(angle_radians: np.ndarray) -> np.ndarray:
 
 
 def _flatten_solver_metadata(metadata: dict) -> dict:
-    """Read the current record and derive this column's physical length scales."""
+    """Read the current record and derive the physical length scales of the pair."""
     configuration = metadata["configuration"]
     numerics, state = configuration["numerics"], metadata["state"]
     conditions = configuration["initial_conditions"]
     first = conditions[0]
     distribution = first["distribution"]
-    bounds = distribution["bounds"]
     centres = np.asarray([condition["centre"] for condition in conditions])
     spacing = distribution["spacing"]
     gaussian_core = first["vortex_core_radius"]
@@ -124,8 +126,8 @@ def _flatten_solver_metadata(metadata: dict) -> dict:
         "completed_steps": state["step"],
         "final_time": state["time"],
         "integrator": numerics["integrator"]["name"],
-        "induction_backend": numerics["induction"]["method"],
-        "stretching_scheme": numerics["induction"]["stretching_scheme"],
+        "induction_backend": numerics["induction"]["base"]["method"],
+        "stretching_scheme": numerics["induction"]["base"]["stretching_scheme"],
         "turbulence_model": numerics["turbulence"]["model"],
         "viscous_scheme": numerics["viscous"]["scheme"],
         "particle_kernel": numerics["particle_kernel"],
@@ -138,7 +140,7 @@ def _flatten_solver_metadata(metadata: dict) -> dict:
         "core_radius": gaussian_core,
         "velocity_peak_radius": BETA_RMAX * float(gaussian_core),
         "kinematic_viscosity": first["kinematic_viscosity"],
-        "column_half_length": 0.5 * (float(bounds[2][1]) - float(bounds[2][0])),
+        "slab_width": first["represented_length"],
         "circulations": [condition["circulation"] for condition in conditions],
         "vortex_separation": float(np.linalg.norm(centres[0] - centres[1]))
         if len(centres) > 1
@@ -156,15 +158,15 @@ def _metadata(path: Path) -> dict:
         solution = requested.parent.parent / "solution"
         name = requested.name
         native = (
-            next(solution.glob(f"{name}_*/vpm_metadata.json"))
-            if name.endswith("_rwm")
+            next(solution.glob(f"{name}_[0-9]*/vpm_metadata.json"))
+            if "_rwm_" in name and not RWM_MEMBER_RE.search(name)
             else solution / name / "vpm_metadata.json"
         )
     return _flatten_solver_metadata(read_json(native))
 
 
 def read_solver_metadata(samples_dir: Path, prefix: str = "dipole") -> dict:
-    return _metadata(samples_dir / f"{prefix}_cs")
+    return _metadata(samples_dir / f"{prefix}_{case_label('cs')}")
 
 
 def resolve_runtime_physics(samples_dir: Path, prefix: str = "dipole") -> dict[str, float | None]:
@@ -178,7 +180,7 @@ def resolve_runtime_physics(samples_dir: Path, prefix: str = "dipole") -> dict[s
         "velocity_peak_radius0": float(metadata["velocity_peak_radius"]),
         "circulation": abs(float(metadata["circulations"][0])),
         "vortex_separation": metadata["vortex_separation"],
-        "column_length": 2 * float(metadata["column_half_length"]),
+        "slab_width": float(metadata["slab_width"]),
     }
 
 
@@ -669,7 +671,7 @@ def extract_field_diagnostics(samples_dir: Path, case: str | None = None) -> Non
         }
     for case_name, vts in sorted(cases.items()):
         physics, scheme = case_name.split("_", 1)
-        if scheme == "rwm":
+        if scheme.startswith("rwm"):
             continue
         timeline = pvd_time_map(samples_dir, physics, scheme)
         rows = []
@@ -713,26 +715,17 @@ REFERENCE_FINAL_VISCOUS_TIME = 0.04744
 REFERENCE_VISCOUS_TIME_PER_SECOND = REFERENCE_FINAL_VISCOUS_TIME / REFERENCE_FINAL_TIME_SECONDS
 
 
-def viscous_filament_velocity(
+def viscous_vortex_velocity(
     time: np.ndarray,
     circulation: float,
     separation: float,
     kinematic_viscosity: float,
     vortex_age: float,
-    column_length: float,
-    sample_plane_fraction: float = 0.25,
 ) -> np.ndarray:
-    """Translation speed induced by one finite Lamb--Oseen filament."""
-    time = np.asarray(time, dtype=float)
-    sample_z = sample_plane_fraction * column_length
-    lower = -0.5 * column_length - sample_z
-    upper = 0.5 * column_length - sample_z
-    endpoint_factor = upper / np.sqrt(separation**2 + upper**2) - lower / np.sqrt(
-        separation**2 + lower**2
-    )
-    diffusion_time = vortex_age + time
+    """Translation speed that one infinite Lamb--Oseen vortex induces on the other."""
+    diffusion_time = vortex_age + np.asarray(time, dtype=float)
     core_factor = 1.0 - np.exp(-(separation**2) / (4.0 * kinematic_viscosity * diffusion_time))
-    return circulation * endpoint_factor * core_factor / (4.0 * np.pi * separation)
+    return circulation * core_factor / (2.0 * np.pi * separation)
 
 
 def theoretical_dipole_trajectory(
@@ -741,30 +734,23 @@ def theoretical_dipole_trajectory(
     separation: float,
     kinematic_viscosity: float,
     vortex_age: float,
-    column_length: float,
-    sample_plane_fraction: float = 0.25,
 ) -> np.ndarray:
-    """Analytical fixed-spacing finite-filament dipole trajectory."""
+    """Analytical fixed-spacing trajectory of the planar dipole."""
     time = np.asarray(time, dtype=float)
-    endpoint_speed = viscous_filament_velocity(
-        np.zeros(1),
-        circulation,
-        separation,
-        kinematic_viscosity,
-        vortex_age,
-        column_length,
-        sample_plane_fraction,
-    )[0]
     inverse_diffusion_time = separation**2 / (4.0 * kinematic_viscosity)
 
     def antiderivative(value: np.ndarray) -> np.ndarray:
         argument = -inverse_diffusion_time / value
         return value * np.exp(argument) + inverse_diffusion_time * expi(argument)
 
-    return endpoint_speed * (
-        time
-        - antiderivative(time + vortex_age)
-        + antiderivative(np.asarray(vortex_age, dtype=float))
+    return (
+        circulation
+        / (2.0 * np.pi * separation)
+        * (
+            time
+            - antiderivative(time + vortex_age)
+            + antiderivative(np.asarray(vortex_age, dtype=float))
+        )
     )
 
 
@@ -814,7 +800,7 @@ def extract_merging_timeseries(
         .to_numpy(bool),
         "orientation_anisotropy": data["orientation_anisotropy"].to_numpy(float),
     }
-    if scheme == "rwm":
+    if scheme.startswith("rwm"):
         theta_half_width = 0.5 * np.degrees(
             data["angle_radians_ci_upper"].to_numpy(float)
             - data["angle_radians_ci_lower"].to_numpy(float)
@@ -827,7 +813,7 @@ def extract_merging_timeseries(
         ):
             for bound in ("lower", "upper"):
                 output[f"{key}_ci_{bound}"] = transform(data[f"{base}_ci_{bound}"].to_numpy(float))
-    if scheme == "rwm":
+    if scheme.startswith("rwm"):
         theta_half_width = 0.5 * (output["theta_ci_upper"] - output["theta_ci_lower"])
         theta_reliable = np.isfinite(theta_half_width) & (theta_half_width <= 45.0)
         core_half_width = 0.5 * (
@@ -939,8 +925,8 @@ def discover_members(solution_root: Path, samples_root: Path, case_name: str) ->
 
 
 def _template_grid(samples_root: Path, physics: str, metadata: dict) -> dict:
-    folder = Path(samples_root) / f"{physics}_cs"
-    candidates = sorted(folder.glob(f"{physics}_cs_zq_*.vts"))
+    name = f"{physics}_{case_label('cs')}"
+    candidates = sorted((Path(samples_root) / name).glob(f"{name}_zq_*.vts"))
     return read_surface_field(candidates[0])
 
 
@@ -999,8 +985,8 @@ def _biot_savart_velocity(
     return (velocity_x, velocity_y)
 
 
-def project_backup(path: Path, template: dict, column_length: float) -> tuple[dict, dict]:
-    """Return the column-projected 2-D field represented by one backup."""
+def project_backup(path: Path, template: dict, slab_width: float) -> tuple[dict, dict]:
+    """Return the 2-D field represented by one backup of the planar layer."""
     state = particle_state(path)
     position, strength, core_radius = (
         state[name] for name in ("position", "vortex_strength", "core_radius")
@@ -1010,7 +996,7 @@ def project_backup(path: Path, template: dict, column_length: float) -> tuple[di
     y = template["y"]
     dx = float(np.median(np.diff(x[:, 0])))
     dy = float(np.median(np.diff(y[0, :])))
-    circulation = strength[:, 2] / column_length
+    circulation = strength[:, 2] / slab_width
     positive = np.clip(circulation, 0.0, None)
     negative = np.clip(circulation, None, 0.0)
     deposited_positive, _ = _deposit_circulation_cic(x, y, position, positive)
@@ -1244,7 +1230,14 @@ def _aggregate_flow_integrals(members: list[Member], output: Path, multiplier: f
         pd.DataFrame(read_csv_table(member.samples_dir / "flow_integrals.csv"))
         for member in members
     ]
-    clock, stacks = table_ensemble(frames)
+    # The strain increments are undefined at the initial state, before the first step
+    undefined = {
+        name
+        for frame in frames
+        for name in frame.select_dtypes("number")
+        if not np.isfinite(frame[name]).all()
+    }
+    clock, stacks = table_ensemble([frame.drop(columns=undefined) for frame in frames])
     result_columns = {column: clock[column].to_numpy() for column in clock.columns}
     for column, values in stacks.items():
         mean, standard_error = mean_standard_error(values)
@@ -1257,12 +1250,11 @@ def _aggregate_flow_integrals(members: list[Member], output: Path, multiplier: f
 
 
 def aggregate_case(solution_root: Path, samples_root: Path, physics: str) -> dict:
-    case_name = f"{physics}_rwm"
+    case_name = f"{physics}_{case_label('rwm')}"
     members = discover_members(solution_root, samples_root, case_name)
     metadata0 = members[0].metadata
     template = _template_grid(samples_root, physics, metadata0)
-    column_length = 2.0 * float(metadata0["column_half_length"])
-    sample_z = 0.25 * column_length
+    slab_width = float(metadata0["slab_width"])
     n_members = len(members)
     multiplier = float(stats.t.ppf(0.5 + 0.5 * CONFIDENCE_LEVEL, n_members - 1))
     loo_multiplier = float(stats.t.ppf(0.5 + 0.5 * CONFIDENCE_LEVEL, n_members - 2))
@@ -1278,7 +1270,7 @@ def aggregate_case(solution_root: Path, samples_root: Path, physics: str) -> dic
         member_fields = []
         projection_qa = []
         for member in members:
-            field, qa = project_backup(member.backups[step], template, column_length)
+            field, qa = project_backup(member.backups[step], template, slab_width)
             member_fields.append(field)
             projection_qa.append(qa)
         aggregate, convergence = _stack_mean_field(member_fields, multiplier)
@@ -1301,7 +1293,7 @@ def aggregate_case(solution_root: Path, samples_root: Path, physics: str) -> dic
             }
         )
         output_vts = output_dir / f"{case_name}_zq_{step:06d}.vts"
-        _write_vts(output_vts, aggregate, sample_z)
+        _write_vts(output_vts, aggregate, 0.0)
         pvd_entries.append((step, aggregate["time"]))
         print(
             f"  [RWM] {case_name}: step {step:06d}, t={aggregate['time']:.4g}, relative MCSE(omega)={convergence['relative_standard_error_l2_vorticity']:.3%}"

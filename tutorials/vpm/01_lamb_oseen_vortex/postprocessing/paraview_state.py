@@ -14,24 +14,24 @@ except NameError:  # pasted into the Python shell: run it from the case folder
 sys.path.insert(0, str(STATE.parents[3]))
 from paraview_case import Chart, Scene, Series, build  # noqa: E402
 
-RUN = 'merging_gbd'  # a folder of solution/, as named by the run
+RUN = "merging_gbd_cusp_h060"  # a folder of solution/, as named by the run
 
 build(
     STATE,
     Scene(slice_normal=None),
     [
         Chart(
-            'Kinetic energy',
-            'Kinetic energy',
+            "Kinetic energy",
+            "Kinetic energy",
             [
-                Series('E', 'flow_integrals.csv', 'total_kinetic_energy'),
+                Series("E", "flow_integrals.csv", "total_kinetic_energy"),
             ],
         ),
         Chart(
-            'Enstrophy',
-            'Enstrophy',
+            "Enstrophy",
+            "Enstrophy",
             [
-                Series('Enstrophy', 'flow_integrals.csv', 'total_enstrophy'),
+                Series("Enstrophy", "flow_integrals.csv", "total_enstrophy"),
             ],
         ),
     ],

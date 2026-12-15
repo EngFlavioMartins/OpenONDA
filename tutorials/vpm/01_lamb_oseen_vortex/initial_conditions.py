@@ -22,6 +22,8 @@ def centred_coordinates(lower, upper, spacing):
 class TriangularPrismDistribution:
     """Triangular lattice in the x-y plane, extruded along z with the same spacing.
 
+    Equal z bounds give one layer.
+
     Each particle volume is the triangular cell area ``sqrt(3) * h**2 / 2``
     times the axial spacing ``h``.
     """
@@ -61,7 +63,7 @@ class VortexFilament:
 
     Particles weaker than ``tail_minimum_relative_strength`` times the peak are
     dropped; the remaining strengths are rescaled so the column of length
-    ``represented_length`` carries ``circulation`` per unit length.
+    ``represented_length`` (the slab width of a planar flow) carries ``circulation`` per unit length.
     """
 
     def __init__(
