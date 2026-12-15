@@ -190,6 +190,7 @@ if __name__ == "__main__":
     parser.add_argument("--max-particles", type=int, default=MAX_N_PARTICLES)
     parser.add_argument("--end-time", type=float)
     parser.add_argument("--integrals-interval", type=float, default=BACKUP_INTERVAL)
+    parser.add_argument("--backup-interval", type=float, default=BACKUP_INTERVAL)
     parser.add_argument("--no-projection", action="store_true")
     parser.add_argument("--tag", default="")
     arguments = parser.parse_args()
@@ -197,6 +198,7 @@ if __name__ == "__main__":
     DISTURBANCE_BAND_AMPLITUDE = arguments.band_amplitude
     MAX_N_PARTICLES = arguments.max_particles
     INTEGRALS_INTERVAL = arguments.integrals_interval
+    BACKUP_INTERVAL = arguments.backup_interval
     SOLENOIDAL_PROJECTION = not arguments.no_projection
     TAG = arguments.tag
     if arguments.end_time is not None:
