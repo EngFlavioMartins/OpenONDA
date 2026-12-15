@@ -760,13 +760,28 @@ def reference_speed(coupler, face_velocity: np.ndarray) -> float:
     speed of the particle velocity on the outer FVM boundary, both in the mesh
     frame, so the value is the same for a body moving through still fluid and
     for the fixed body in a stream, and a ramped or zero free stream still has
-    the scale of the flow through the boundary. ``face_velocity`` is inertial,
-    as the FVM boundary data are.
+    the scale of the flow through the boundary. On a rotating mesh the free-stream
+    speed relative to the mesh is its RMS over the outer faces, which also gives a
+    body that starts from rest in still fluid a scale before any wake reaches the
+    boundary. ``face_velocity`` is inertial, as the FVM boundary data are.
     """
     frame_velocity = coupler.absolute_freestream_velocity - coupler.freestream_velocity
     face = np.asarray(face_velocity, dtype=np.float64).reshape(-1, 3) - frame_velocity
     rms = float(np.sqrt(np.mean(np.einsum("ij,ij->i", face, face)))) if len(face) else 0.0
-    return max(float(np.linalg.norm(coupler.freestream_velocity)), rms, np.finfo(np.float64).tiny)
+    return max(_relative_freestream_speed(coupler), rms, np.finfo(np.float64).tiny)
+
+
+def _relative_freestream_speed(coupler) -> float:
+    """Return the RMS free-stream speed relative to the outer faces of the moving mesh in m/s."""
+    stream = np.asarray(coupler.freestream_velocity, dtype=np.float64)
+    frame = getattr(coupler, "frame", None)
+    if frame is None or not frame.rotates:
+        return float(np.linalg.norm(stream))
+    # The end of the interval: every rank knows it, and a body starting from rest moves there
+    angular_velocity = frame.angular_velocity(coupler.coupling_time(coupler.step + 1))
+    arm = frame.vectors_from_body(coupler.face_centre_body - frame.centre)
+    relative = stream - np.cross(angular_velocity, arm)
+    return float(np.sqrt(np.mean(np.einsum("ij,ij->i", relative, relative))))
 
 
 def _record_root_boundary_data(

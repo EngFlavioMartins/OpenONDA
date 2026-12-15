@@ -98,6 +98,11 @@ class MeshFrame:
         """Rotation from body axes to the frame (inertial) axes."""
         return np.array(self._pose(pose).rotation, dtype=np.float64)
 
+    @property
+    def centre(self) -> np.ndarray:
+        """Rotation centre in m at its start position."""
+        return self._centre
+
     def mesh_velocity(self, time: float) -> np.ndarray:
         """Velocity of the rotation centre in m/s at ``time``."""
         if self._motion is None:
