@@ -23,7 +23,7 @@ Lengths are in units of $R_0=1$ m and $\Gamma_0=1$ m²/s, so $t\Gamma_0/R_0^2$ i
 | Disturbance of each centreline | 48 modes, radial and axial, random phases: $0.005R_0$ up to $m=8$, $0.005R_0(8/m)^2$ above | same |
 | Spacing $h$; core $\sigma/h$ | $R_0/40$; 1.05 | same |
 | Step $\Delta t$; end | 0.0125 s; 15 s | 0.02 s; 20 s |
-| Domain | $3\times6.5\times6.5\,R_0^3$ | $7\times4.5\times4.5\,R_0^3$, moving with the pair at $0.26\,\Gamma_0/R_0$ |
+| Domain | $5\times15\times15\,R_0^3$ | $10\times7\times7\,R_0^3$, moving with the pair at $0.26\,\Gamma_0/R_0$ |
 
 ## Geometry and mesh
 

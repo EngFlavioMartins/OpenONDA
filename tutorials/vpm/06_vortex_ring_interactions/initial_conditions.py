@@ -22,7 +22,9 @@ class WidnallDisturbance:
     every mode bends the centreline by about the same curvature. ``direction``
     is ``"radial"``, ``"axial"`` or ``"both"``; with ``"both"`` the axial
     displacement draws its phases from ``seed + 1``, so the two directions are
-    independent.
+    independent. ``band_modes=(first, last)`` adds the amplitude
+    ``band_amplitude * R`` to every mode of that band, on top of the roll-off
+    spectrum, to seed the Widnall instability without folding the centreline.
     """
 
     def __init__(
@@ -35,6 +37,8 @@ class WidnallDisturbance:
         rolloff_mode=None,
         seed=42,
         direction="radial",
+        band_modes=None,
+        band_amplitude=0.0,
     ):
         self.amplitude = amplitude
         self.mode = mode
@@ -43,6 +47,8 @@ class WidnallDisturbance:
         self.rolloff_mode = number_of_modes if rolloff_mode is None else rolloff_mode
         self.seed = seed
         self.direction = direction
+        self.band_modes = band_modes
+        self.band_amplitude = band_amplitude
 
     def displacement(self, azimuth, ring_radius, *, axial=False):
         """Return the displacement and its azimuthal derivative, both in m."""
@@ -58,6 +64,8 @@ class WidnallDisturbance:
         slope = np.zeros_like(azimuth, dtype=float)
         for mode in range(1, self.number_of_modes + 1):
             weight = min(1.0, (self.rolloff_mode / mode) ** 2)
+            if self.band_modes is not None and self.band_modes[0] <= mode <= self.band_modes[1]:
+                weight += self.band_amplitude / self.amplitude
             argument = mode * azimuth + phases[mode - 1]
             shape += weight * np.cos(argument)
             slope -= weight * mode * np.sin(argument)

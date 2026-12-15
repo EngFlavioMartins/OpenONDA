@@ -30,6 +30,10 @@ CORE_RADIUS = 0.1  # [m], Gaussian e-folding radius a_0 of every ring
 DISTURBANCE_AMPLITUDE = 0.005  # relative to R_0, per mode up to DISTURBANCE_ROLLOFF_MODE
 DISTURBANCE_MODES = 48
 DISTURBANCE_ROLLOFF_MODE = 8
+# Extra amplitude on the modes around the Widnall band, relative to R_0 per mode; 0 keeps the
+# spectrum above. 0.0007 keeps the centreline curvature radius above 1.6 a_0, 0.0015 above 1.2 a_0.
+DISTURBANCE_BAND_AMPLITUDE = 0.0
+DISTURBANCE_BAND_MODES = (18, 26)
 
 # Particles: the particle numerics of the coupled FVM-VPM cases
 PARTICLE_SPACING = 0.025  # [m], h = R_0 / 40
@@ -41,14 +45,14 @@ DIVERGENCE_LIMIT = 0.5  # |div w| / |grad w|, weighted by |w|: O(1) once vortex 
 
 # Head-on collision: opposite rings 2.5 R_0 apart meet at x = 0 and stretch radially
 COLLISION_SEPARATION = 2.5  # [m]
-COLLISION_DOMAIN = (-1.5, 1.5, -3.25, 3.25, -3.25, 3.25)  # [m]
+COLLISION_DOMAIN = (-2.5, 2.5, -7.5, 7.5, -7.5, 7.5)  # [m]; the rings reach r = 4 at t = 8
 COLLISION_TIME_STEP = 0.0125  # [s]; stretched cores reach about 3 times their initial vorticity
 COLLISION_END_TIME = 15.0  # [s]
 
 # Leapfrogging: equal rings R_0 apart, followed by a frame moving with the pair
 LEAPFROG_SEPARATION = 1.0  # [m]
 LEAPFROG_FRAME_SPEED = 0.26  # [m/s], mean speed of the pair; the free stream is its opposite
-LEAPFROG_DOMAIN = (-4.0, 3.0, -2.25, 2.25, -2.25, 2.25)  # [m]
+LEAPFROG_DOMAIN = (-4.0, 6.0, -3.5, 3.5, -3.5, 3.5)  # [m]; the front ring is at x = 2.2 at t = 16
 LEAPFROG_FRINGE = 1.0  # [m], strengths fade out before the upstream face x = -4 m
 LEAPFROG_TIME_STEP = 0.02  # [s]
 LEAPFROG_END_TIME = 20.0  # [s]
@@ -56,6 +60,9 @@ LEAPFROG_END_TIME = 20.0  # [s]
 # Output
 SAMPLE_STEPS = 10
 BACKUP_INTERVAL = 0.5  # [s], also the flow integrals, which the backups need anyway
+INTEGRALS_INTERVAL = BACKUP_INTERVAL
+TAG = ""  # suffix of the output folders
+SOLENOIDAL_PROJECTION = True  # False only for the stress test that shows what the projection prevents
 
 TUTORIAL_DIR = Path(__file__).parent
 MODELS = ("dns", "les_cusp")
@@ -71,6 +78,8 @@ def vortex_ring(x, circulation, group):
         rolloff_mode=DISTURBANCE_ROLLOFF_MODE,
         seed=2 * group + 7,
         direction="both",
+        band_modes=DISTURBANCE_BAND_MODES if DISTURBANCE_BAND_AMPLITUDE > 0.0 else None,
+        band_amplitude=DISTURBANCE_BAND_AMPLITUDE,
     )
     particle_core_radius = CORE_RADIUS_RATIO * PARTICLE_SPACING
     tube_radius = np.sqrt(CORE_RADIUS**2 - particle_core_radius**2) * np.sqrt(
@@ -126,9 +135,9 @@ def build_case(name):
         "les_cusp": vpm.TurbulenceConfig.spectral_cusp(),
     }[model]
     return vpm.VPMCase(
-        name=name,
+        name=name + TAG,
         directory=TUTORIAL_DIR,
-        variant=name,
+        variant=name + TAG,
         initial_conditions=rings,
         numerics=vpm.Numerics(
             time_step_size=time_step,
@@ -145,7 +154,7 @@ def build_case(name):
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * PARTICLE_SPACING**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
-                solenoidal_projection=True,
+                solenoidal_projection=SOLENOIDAL_PROJECTION,
             ),
             turbulence=turbulence,
             stabilization=stabilization,
@@ -163,7 +172,7 @@ def build_case(name):
         run=vpm.RunPlan(end_time=end_time, state_limit_action="stop"),
         samplers=vpm.Samplers(
             samples=(
-                vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(BACKUP_INTERVAL)),
+                vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL)),
                 RingDiagnosticsSampler(schedule=vpm.EverySteps(SAMPLE_STEPS)),
                 AzimuthalModeSampler(schedule=vpm.EverySteps(SAMPLE_STEPS)),
             ),
@@ -175,4 +184,21 @@ def build_case(name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", nargs="?", default="collision_les_cusp", choices=CASES)
-    vpm.VPMSolver(build_case(parser.parse_args().case)).run()
+    # Study options; the defaults are the tutorial runs
+    parser.add_argument("--spacing", type=float, default=PARTICLE_SPACING)
+    parser.add_argument("--band-amplitude", type=float, default=DISTURBANCE_BAND_AMPLITUDE)
+    parser.add_argument("--max-particles", type=int, default=MAX_N_PARTICLES)
+    parser.add_argument("--end-time", type=float)
+    parser.add_argument("--integrals-interval", type=float, default=BACKUP_INTERVAL)
+    parser.add_argument("--no-projection", action="store_true")
+    parser.add_argument("--tag", default="")
+    arguments = parser.parse_args()
+    PARTICLE_SPACING = arguments.spacing
+    DISTURBANCE_BAND_AMPLITUDE = arguments.band_amplitude
+    MAX_N_PARTICLES = arguments.max_particles
+    INTEGRALS_INTERVAL = arguments.integrals_interval
+    SOLENOIDAL_PROJECTION = not arguments.no_projection
+    TAG = arguments.tag
+    if arguments.end_time is not None:
+        COLLISION_END_TIME = LEAPFROG_END_TIME = arguments.end_time
+    vpm.VPMSolver(build_case(arguments.case)).run()
