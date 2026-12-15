@@ -60,11 +60,9 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Cylinder wake](../../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | Laminar shedding at $Re=150$ | Coupling setup, planar flow with one particle layer, outflow fringes, a sensitivity study |
 | [Cube wake](../../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | Separated flow at $Re=1000$ | Three-dimensional coupling, LES in both solvers |
 | [NACA 4412 wing](../../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | Finite cambered wing at $10^\circ$ and $Re=1000$ | An analytical STL body, incidence from the freestream direction, trailing vortices through an outflow fringe, wind-axis forces |
-| [Elastically mounted cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | Three-dimensional vortex-induced vibration with two degrees of freedom at $Re=1000$ | A body driven by the fluid force, a moving FVM domain, particles in the moving frame, a ramped start, LES in both solvers |
-| [Tandem cylinders](../../tutorials/coupled_fvm_vpm/05_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, three-dimensional | Two FVM domains sharing one particle wake, optionally one of them heaving |
-| [Wind turbine](../../tutorials/coupled_fvm_vpm/06_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$, $Re_c\approx10^5$ at the tip | One FVM box turning with three meshed blades, blade surfaces lofted from a published planform and airfoil, power, thrust and wake traverses against wind-tunnel measurements |
+| [Elastically mounted cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | Three-dimensional vortex-induced vibration across the stream at $Re=1000$ | A body driven by the fluid force, a moving FVM domain, particles in the moving frame, a ramped start, LES in both solvers |
 
-Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. Cases 04 and 05 are compared with published simulations and the wind turbine, case 06, with wind-tunnel measurements, each listed in its `reference_data/published_values.csv`.
+Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. The later cases are compared with published simulations, listed in their `reference_data/published_values.csv`.
 
 ## Variants
 

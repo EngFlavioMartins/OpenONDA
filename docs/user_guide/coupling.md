@@ -75,7 +75,7 @@ Read forces and profiles together with `solution/coupler_diagnostics.jsonl`, whi
 
 ## Several FVM domains
 
-Several bodies, each in its own FVM domain, share one particle set and one coupling clock: pass a sequence of FVM cases and a sequence of `CouplerConfig`, one per domain, as the [tandem cylinders](../../tutorials/coupled_fvm_vpm/05_tandem_cylinders/README.md) do:
+Several bodies, each in its own FVM domain, share one particle set and one coupling clock: pass a sequence of FVM cases and a sequence of `CouplerConfig`, one per domain:
 
 ```python
 with coupler.CoupledSolver((UPSTREAM, DOWNSTREAM), VPM_CASE, (config_a, config_b)) as solver:

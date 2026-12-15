@@ -7,11 +7,9 @@ The coupled solver splits the flow where each method is strongest. The finite-vo
 | [Cylinder](../../tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/README.md) | Laminar planar shedding at $Re=150$; one FVM cell and one particle layer across the span. Includes a parameter sensitivity study. |
 | [Cube](../../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | Separated three-dimensional flow at $Re=1000$ with LES in both solvers. |
 | [NACA 4412 wing](../../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | A finite cambered wing with capped tips at $10^\circ$ and $Re=1000$, meshed body-fitted from an analytical STL, with LES in both solvers. |
-| [Oscillating cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | A cylinder on springs in $x$ and $y$, vortex-induced vibration at $Re=6400$ and 8300 (points B1 and B2 of Martins and Avila 2019); the FVM domain moves with it. |
-| [Tandem cylinders](../../tutorials/coupled_fvm_vpm/05_tandem_cylinders/README.md) | Two cylinders 5 D apart at $Re=500$, each in its own FVM domain, sharing one particle wake. |
-| [Wind turbine](../../tutorials/coupled_fvm_vpm/06_rotor_flow/README.md) | The NTNU Blind Test model turbine (D = 0.894 m, three S826 blades) at $\lambda=6$: meshed blades in one rotating FVM box, the wake carried by the particles to 6 D, LES in both solvers. |
+| [Oscillating cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) | A cylinder on a spring across the stream, vortex-induced vibration at $Re=1000$; the FVM domain moves with it. |
 
-Cases 01 to 03 have an FVM-only `reference_flow` that solves the same problem on a large domain; cases 04 to 07 are compared with published data. Read the [FVM](fvm.md) and [VPM](vpm.md) guides first.
+Cases 01 to 03 have an FVM-only `reference_flow` that solves the same problem on a large domain; the later cases are compared with published data. Read the [FVM](fvm.md) and [VPM](vpm.md) guides first.
 
 ## Adaptive time steps
 
