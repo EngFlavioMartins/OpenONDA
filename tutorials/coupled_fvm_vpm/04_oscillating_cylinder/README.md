@@ -18,9 +18,9 @@ A no-slip circular cylinder on equal springs in the streamwise and cross-flow di
 
 ## Geometry and mesh
 
-The mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers and 255,952 cells on the 2.04 m span, 160 layers and about 1.7 M cells on the 9.6 m span. The FVM box spans $[-1.6,3.2]\times[-3,3]$ D about the cylinder axis. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m about the box. Each mesh is built on the first run and stored in `mesh/`.
+The mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, cells of 0.06 m refined in two levels to 0.015 m at the wall, or three levels to 0.0075 m on the 9.6 m span, extruded across the span in layers of 0.06 m: 34 layers on the 2.04 m span, 160 layers and 1.96 M cells on the 9.6 m span. The FVM box spans $[-1.65,4.71]\times[-3,3]$ D about the cylinder axis. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m about the box. Each mesh is built on the first run and stored in `mesh/`.
 
-The box follows the [placement rules](../../../docs/user_guide/coupling.md#placement-rules): it starts 1.6 D ahead of the axis, and its replacement region ends 2.3 D behind the axis, past 1.14 recirculation lengths for recirculations up to 2 D. The side faces lie where the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$, at points fixed in the moving box, stays below $0.2U_\infty$.
+The box follows the [placement rules](../../../docs/user_guide/coupling.md#placement-rules): it starts 1.6 D ahead of the axis, and its replacement region ends 3.8 D behind the axis, past 1.14 recirculation lengths for recirculations up to 2 D. The side faces lie where the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$, at points fixed in the moving box, stays below $0.2U_\infty$.
 
 ## Boundary and initial conditions
 
@@ -30,9 +30,9 @@ The stream starts at $0.3U_\infty$ and reaches $U_\infty$ with a quintic ramp ov
 
 ## Models and numerics
 
-The FVM uses PIMPLE with three outer correctors, the equilibrium Smagorinsky model and a step of 0.005 s; the coupling interval is 0.05 s, ten FVM steps. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice ([LES](../../../docs/theory/vpm.md)); its amplitude follows the energy that reaches the lattice cut-off in the particle wake, with the FVM replacement region and the solid left out. Before each regeneration the diffusion lattice is projected onto its divergence-free part (`gbd(solenoidal_projection=True)`, [GBD](../../../docs/theory/vpm.md)), which keeps the divergence error of the particles bounded over the wake transition.
+The FVM uses PIMPLE with three outer correctors, the equilibrium Smagorinsky model and a step of 0.005 s, or 0.0025 s on the 9.6 m span; the coupling interval is 0.05 s, ten or twenty FVM steps. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice ([LES](../../../docs/theory/vpm.md)); its amplitude follows the energy that reaches the lattice cut-off in the particle wake, with the FVM replacement region and the solid left out. Before each regeneration the diffusion lattice is projected onto its divergence-free part (`gbd(solenoidal_projection=True)`, [GBD](../../../docs/theory/vpm.md)), which keeps the divergence error of the particles bounded over the wake transition.
 
-The FVM mesh and the particle frame translate with the cylinder ([moving bodies](../../../docs/theory/coupling.md#moving-bodies)). Along each direction the cylinder obeys $m\ddot{x}+kx=F$, with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/theory/fvm.md#moving-meshes)), 1200 steps per natural period. At $m^*=2$ the body is only twice as heavy as its added mass, so an explicit force diverges; the mount takes the ideal added mass $\rho\pi D^2L/4$ as `added_mass`, which moves the added-mass reaction to the implicit side.
+The FVM mesh and the particle frame translate with the cylinder ([moving bodies](../../../docs/theory/coupling.md#moving-bodies)). Along each direction the cylinder obeys $m\ddot{x}+kx=F$, with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/theory/fvm.md#moving-meshes)), 1200 or 2400 steps per natural period. At $m^*=2$ the body is only twice as heavy as its added mass, so an explicit force diverges; the mount takes the ideal added mass $\rho\pi D^2L/4$ as `added_mass`, which moves the added-mass reaction to the implicit side.
 
 ## Run
 
@@ -44,7 +44,7 @@ python setup.py --span 9.6        # the span of Verma and De, 24 FVM ranks
 python -m postprocessing.validate
 ```
 
-`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` resumes the latest coupled backup. `--reduced-velocity` runs another $U_r$ into `solution/ur_<U_r>/`, and `--span 9.6` into `solution/span_9.6D/`. `python setup.py --end-time 0.5 --compute-device cpu` runs a short check on the CPU. The 9.6 m span holds about 3.3 M particles and needs a GPU of 32 GB or more; it takes about 4.6 times the memory, time and disk of the short span. `--cores` sets the FVM ranks.
+`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` resumes the latest coupled backup. `--reduced-velocity` runs another $U_r$ into `solution/ur_<U_r>/`, and `--span 9.6` into `solution/span_9.6D/`. `python setup.py --end-time 0.5 --compute-device cpu` runs a short check on the CPU. The 9.6 m span holds about 3.3 M particles and needs a GPU of 32 GB or more. `--cores` sets the FVM ranks.
 
 ## Results
 

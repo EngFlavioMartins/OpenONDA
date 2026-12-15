@@ -77,6 +77,10 @@ FULL_SPAN_FVM_CORES = 48  # per domain; the domains are solved one after the oth
 
 # VPM: particles in the outer wake; the fringe starts 10 D behind the downstream cylinder
 VPM_DOMAIN = (-4.0, 20.0, -5.0, 5.0)  # m, x and y bounds
+# Memory for the field of the images, 14 GiB on the GPU: a grown wake stays in one FFT block
+IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
+    max_scratch_bytes=14 * 1024**3, max_plan_bytes=2 * 1024**3, max_total_bytes=15 * 1024**3
+)
 # Vorticity removal over two wake wavelengths (0.85 U times the shedding period of 5.2 s)
 OUTFLOW_FRINGE = 5.0  # m
 CORE_RADIUS_RATIO = 1.05
@@ -374,7 +378,10 @@ def build_particles(
             integrator=vpm.RK2(),
             # Full 3D induction of the particles and all their images in the span planes
             induction=vpm.SlipSlabInduction(
-                vpm.FMMInduction(), z_min=-half_span, z_max=half_span
+                vpm.FMMInduction(),
+                z_min=-half_span,
+                z_max=half_span,
+                gaussian_mesh_settings=IMAGE_FIELD_MEMORY,
             ),
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=cell_size,

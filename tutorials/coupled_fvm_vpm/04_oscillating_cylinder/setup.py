@@ -57,25 +57,29 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 # FVM mesh and near wake
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = 0.015  # m, two octree levels finer, about seven cells across the separating layer
-# FVM box placement (docs/user_guide/coupling.md, rule 3): the replacement region ends 2.3 D behind the axis, past
-# the recirculation region; the lateral faces lie where the wake fluctuation in the moving box
-# stays below 0.2 U.
+# FVM box placement (docs/user_guide/coupling.md, rule 3): the replacement region ends 3.8 D behind
+# the axis, past the recirculation region; the lateral faces lie where the wake fluctuation in the
+# moving box stays below 0.2 U.
 BOX_UPSTREAM = 1.6  # D
 BOX_SIDE = 3.0  # D, to each side
-BOX_DOWNSTREAM = 3.2  # D
+BOX_DOWNSTREAM = 4.64  # D; the mesher puts the faces at -1.65 and 4.71 m, on the lattice of the full span
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 FULL_SPAN_FVM_CORES = 24
-# The full span keeps the grid of the short span: about 3.3 M particles and 1.7 M FVM cells.
+# The full span keeps the interface and particle spacing of the short span and halves its wall cells.
 FULL_SPAN_CELL_SIZE = 0.06  # m
-FULL_SPAN_WALL_CELL_SIZE = 0.015  # m
-FULL_SPAN_FVM_TIME_STEP = 0.005  # s
-FULL_SPAN_FVM_SUBSTEPS = 10  # coupling interval 0.05 s, as the short span
+FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m, three octree levels finer, about 14 cells across the separating layer
+FULL_SPAN_FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.8 at the speed of the moving cylinder
+FULL_SPAN_FVM_SUBSTEPS = 20  # coupling interval 0.05 s, as the short span
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
+# Memory for the field of the images, 14 GiB on the GPU: a grown wake stays in one FFT block
+IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
+    max_scratch_bytes=14 * 1024**3, max_plan_bytes=2 * 1024**3, max_total_bytes=15 * 1024**3
+)
 # Vorticity removal over two wake wavelengths (U T_n = 6 D) before the downstream boundary
 OUTFLOW_FRINGE = 12.0  # m
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
@@ -346,7 +350,10 @@ def build_case(
             integrator=vpm.RK2(),
             # Full 3D induction of the particles and all their images in the span planes
             induction=vpm.SlipSlabInduction(
-                vpm.FMMInduction(), z_min=-half_span, z_max=half_span
+                vpm.FMMInduction(),
+                z_min=-half_span,
+                z_max=half_span,
+                gaussian_mesh_settings=IMAGE_FIELD_MEMORY,
             ),
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=cell_size,
