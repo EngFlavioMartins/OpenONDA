@@ -7,6 +7,7 @@ from setup import (
     RWM_ENSEMBLE_SIZE,
     SAMPLE_INTERVAL_TIME,
     TIME_STEP_SIZE,
+    case_label,
     run_case,
 )
 
@@ -29,7 +30,7 @@ def run_ensemble(
     """Advance independent random walks of the same initial vortex field."""
     for realization in range(first_realization, number_of_realizations):
         random_seed = first_random_seed + realization
-        name = f"{case}_rwm_{realization:03d}"
+        name = f"{case}_{case_label('rwm')}_{realization:03d}"
         print(
             f"[RWM] {case} | realization {realization + 1}/{number_of_realizations} | seed={random_seed}",
             flush=True,
