@@ -62,8 +62,9 @@ CELL_SIZE = _cell_size_option(0.03)  # m, 33 cells per chord; --cell-size 0.04 i
 # Wing, tips and near wake; the box faces lie on the lattice of the cell size, so its cells
 # lie on those of the reference mesh of the same cell size
 FVM_DOMAIN_BOUNDS = _on_lattice((-1.6, 2.56, -1.32, 1.24, -3.6, 3.6), CELL_SIZE)  # m
-# The round trailing edge in cells of half the wing cell size, so its 20 mm base spans a cell
-TRAILING_EDGE_BOX = (0.32, 0.52, -0.16, 0.04, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
+# The nose and the last 10 % of the chord in cells of a quarter of the interface cell size
+LEADING_EDGE_BOX = (-0.52, -0.29, 0.0, 0.17, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, first 20 % of the chord
+TRAILING_EDGE_BOX = (0.39, 0.52, -0.13, 0.0, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
 # Its corners with the flat tip caps in cells of a quarter of the wing cell size: in half-size
 # cells one wall face there spans the trailing edge and leaves its cell centre inside the wing
 TIP_CORNER = (0.38, 0.47, -0.11, -0.02)  # m, x and y bounds around the round trailing edge
@@ -122,8 +123,10 @@ FVM_MESH = msh.CartesianMesher(
     surfaces=(msh.STLSurface(WING_STL, patch="wing"),),
     max_cell_size=CELL_SIZE,
     cell_size_anchor=0.25 * CELL_SIZE,
+    patch_refinements=(msh.PatchRefinement("wing", 0.5 * CELL_SIZE),),
     refinements=(
-        msh.BoxRefinement("trailingEdge", TRAILING_EDGE_BOX, 0.5 * CELL_SIZE),
+        msh.BoxRefinement("trailingEdge", TRAILING_EDGE_BOX, 0.25 * CELL_SIZE),
+        msh.BoxRefinement("leadingEdge", LEADING_EDGE_BOX, 0.25 * CELL_SIZE),
         *(
             msh.BoxRefinement(f"tipCorner{side}", (*TIP_CORNER, *bounds), 0.25 * CELL_SIZE)
             for side, bounds in (
@@ -257,8 +260,7 @@ VPM_CASE = vpm.VPMCase(
             threshold_mode="absolute",
             threshold=VORTICITY_FLOOR * CELL_SIZE**3,
             core_radius_ratio=CORE_RADIUS_RATIO,
-            # Off, as in the published results of this case; the default is on
-            solenoidal_projection=False,
+            solenoidal_projection=True,
             # The 20 mm trailing edge is thinner than the 0.04 m lattice: particles at it can
             # have no bounded moment-conserving wall stencil. They keep their strength; the run
             # stops if they carry more than 1 % of the total in one step (first run: t = 0.16 s).

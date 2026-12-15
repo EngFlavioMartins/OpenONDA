@@ -2,7 +2,7 @@
 """Coupled cube flow against the FVM-only reference: forces, errors, interface measures and cost.
 
 Reads the coupled run in solution/ and samples/ and the FVM-only reference
-reference_flow/{samples,solution}/grid_h0045_dt0.02 (same cells and FVM step as the coupled box),
+reference_flow/{samples,solution}/grid_h0045_dt0.0025 (same cells and FVM step as the coupled box),
 prints the statistics, their errors, the interface measures and the cost, and writes them to
 analysis/comparison_summary.csv.
 
@@ -22,7 +22,7 @@ import numpy as np
 
 CASE_DIR = Path(__file__).absolute().parents[1]
 OUTPUT_DIR = CASE_DIR / "analysis"
-REFERENCE_NAME = "grid_h0045_dt0.02"
+REFERENCE_NAME = "grid_h0045_dt0.0025"
 REFERENCE_SAMPLES = CASE_DIR / "reference_flow/samples" / REFERENCE_NAME
 REFERENCE_SOLUTION = CASE_DIR / "reference_flow/solution" / REFERENCE_NAME
 REFERENCE_RANKS = 4  # MPI processes of the reference run

@@ -2,7 +2,7 @@
 
 This body-fitted grid study supplies the reference for the [coupled cube](../README.md). The no-slip cube, freestream and WALE LES closure match the coupled case.
 
-The domain is $[-6.48,12.96]\times[-6.48,6.48]^2$ m. The mesh uses the requested spacing $h$ over the region around the cube and its near wake, then coarsens downstream and outward. On all faces of the cube the cells are $h/8$, finer than the cells of $h$ at the wall of the coupled case: 0.0056 m at $h=0.045$ m, because the layer at the front edges is only about 0.03 m thick. The grid at $h=0.045$ m has about 1.75 million cells (an estimate; the mesher prints the exact number). Time stepping limits the Courant number to 0.5.
+The domain is $[-6.48,12.96]\times[-6.48,6.48]^2$ m. The mesh uses the requested spacing $h$ over the region around the cube and its near wake, then coarsens downstream and outward. On all faces of the cube the cells are $h/8$, as in the coupled case: 0.0056 m at $h=0.045$ m, because the layer at the front edges is only about 0.03 m thick. The grid at $h=0.045$ m has about 1.75 million cells (an estimate; the mesher prints the exact number). Time stepping limits the Courant number to 0.5.
 
 ## Run
 
@@ -20,6 +20,12 @@ The launcher runs three grid levels:
 | `grid_h00675` | 0.0675 m | 0.0084 m |
 | `grid_h0045` | 0.045 m | 0.0056 m |
 
-Use `python setup.py --name grid_h0045 -h 0.045` for one grid.
+Use `python setup.py --name grid_h0045 -h 0.045` for one grid. The run that `validate.py` compares with the coupled case has the fixed step and the end time of that case:
+
+```bash
+python setup.py --name grid_h0045_dt0.0025 -h 0.045 --time-step 0.0025 --end-time 50
+```
+
+`--time-step` fixes the step instead of the Courant number and leaves the run out of the grid study. `--end-time` sets the end of the run; the default is 98 s.
 
 Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `python -m postprocessing.validate` in the case folder compares the completed reference with the coupled solution; `python -m postprocessing.postprocess_grid_study` here gives the force statistics and grid-convergence estimates.

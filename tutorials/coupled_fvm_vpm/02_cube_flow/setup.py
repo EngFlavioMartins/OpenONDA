@@ -36,10 +36,10 @@ DISTURBANCE_AXIS = (0.0, -1.0, 2.0)
 
 # FVM mesh and particle spacing
 CELL_SIZE = 0.045  # m
+WALL_CELL_SIZE = CELL_SIZE / 8  # m, 0.0056: the front-edge layer is about 0.03 m thick
 BOX_MARGIN = 1.8  # m, clearance around the cube and separated shear layers
 BOX_DOWNSTREAM = 5.05  # m, 1.5 formation lengths behind the cube; 3.6 m ended two runs (README)
-MAX_COURANT_NUMBER = 0.9  # the FVM step adapts to this Courant number
-FVM_MAX_TIME_STEP = 0.02  # s, also the first step
+FVM_MAX_TIME_STEP = 0.0025  # s, fixed; Courant number about 0.9 at 2 U in the wall cells
 FVM_CORES = 8
 
 # VPM: particles in the outer wake
@@ -47,22 +47,20 @@ VPM_DOMAIN = (-4.5, 18.0, -3.0, 3.0, -3.0, 3.0)  # m
 OUTFLOW_FRINGE = 6.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles (cylinder study: 1e-3 moved the forces, 1e-2 did not)
 CORE_RADIUS_RATIO = 1.05
-PARTICLE_LIMIT = 2_000_000
+PARTICLE_LIMIT = 2_500_000
 
 # FVM-VPM transfer and run duration
-FVM_SUBSTEPS = 5  # FVM steps per particle step at the maximum interval
-END_TIME = 98.0  # s, 68 convective times of statistics after the transient of 30
+FVM_SUBSTEPS = 16  # FVM steps per particle step at the maximum interval
+END_TIME = 50.0  # s; the comparison takes its statistics from 30 s
 
 # Output
-FORCE_INTERVAL = 0.1  # s, the maximum coupling interval: outputs must not shorten the interval
+FORCE_INTERVAL = 0.04  # s, the maximum coupling interval: outputs must not shorten the interval
 PROFILE_INTERVAL = 0.2  # s, centreline and off-axis lines
 SLICE_INTERVAL = 1.0  # s, mid-plane slices, at the times of the reference slices
 SLICE_WINDOW = (-1.8, 12.0, -2.0, 2.0)  # m, x and y bounds of the particle slice
-# FVM and particle frames for the animations: one per coupling interval ceiling, so they do not
-# shorten it; 980 frames over the run, 16 s of video at 60 frames per second. About 120 MB per
-# pair of frames, 120 GB over the run.
-FIELD_INTERVAL = 0.1  # s
-BACKUP_INTERVAL = 5.0  # s, coupled restart states, about one per wall-clock hour
+# FVM and particle fields for the animations, a multiple of the coupling interval
+FIELD_INTERVAL = 0.4  # s
+BACKUP_INTERVAL = 4.0  # s, coupled restart states, about one per wall-clock hour
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 OFFAXIS_Y = 0.75 * CUBE_SIDE  # m
 PROFILE_SPACING = 2.0 * CELL_SIZE  # m
@@ -90,7 +88,8 @@ FVM_MESH = msh.CartesianMesher(
     ),
     surfaces=(msh.STLSurface(CASE_DIR / "geometry/cube.stl", patch="cube"),),
     max_cell_size=CELL_SIZE,
-    cell_size_anchor=CELL_SIZE,
+    cell_size_anchor=WALL_CELL_SIZE,
+    patch_refinements=(msh.PatchRefinement("cube", WALL_CELL_SIZE),),
 )
 
 FVM_CASE = fvm.FVMCase(
@@ -98,10 +97,6 @@ FVM_CASE = fvm.FVMCase(
     directory=CASE_DIR,
     numerics=fvm.Numerics(
         time_step_size=FVM_MAX_TIME_STEP,
-        time_step_control=fvm.MaximumCourantTimeStep(
-            maximum=MAX_COURANT_NUMBER,
-            maximum_time_step_size=FVM_MAX_TIME_STEP,
-        ),
         transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
         schemes=fvm.DiscretizationConfig(
             convection_scheme="linear_upwind",
@@ -190,8 +185,7 @@ VPM_CASE = vpm.VPMCase(
             threshold_mode="absolute",
             threshold=VORTICITY_FLOOR * CELL_SIZE**3,
             core_radius_ratio=CORE_RADIUS_RATIO,
-            # Off, as in the published results of this case; the default is on
-            solenoidal_projection=False,
+            solenoidal_projection=True,
         ),
         turbulence=vpm.TurbulenceConfig.spectral_cusp(),
         stabilization=vpm.StabilizationConfig.bounded_domain(

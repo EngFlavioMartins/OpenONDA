@@ -64,7 +64,9 @@ def initial_velocity(position):
     return np.asarray(VELOCITY) + swirl[:, None] * np.cross(axis, offset)
 
 
-def create_solver(name: str, h: float, time_step: float | None = None) -> fvm.FVMSolver:
+def create_solver(
+    name: str, h: float, time_step: float | None = None, end_time: float = END_TIME
+) -> fvm.FVMSolver:
     mesh = msh.CartesianMesher(
         domain=msh.BoxDomain(
             bounds=DOMAIN,
@@ -155,7 +157,7 @@ def create_solver(name: str, h: float, time_step: float | None = None) -> fvm.FV
         variant=name,
         numerics=numerics,
         initial_conditions=fvm.InitialFields(velocity=VELOCITY),
-        run=fvm.RunPlan(end_time=END_TIME),
+        run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(schedule=fvm.EveryTime(OUTPUT_INTERVAL)),
         samplers=fvm.Samplers(samplers),
         backup=fvm.Backup(schedule=fvm.EveryTime(BACKUP_INTERVAL)),
@@ -179,10 +181,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--name", default="grid_h0045")
     parser.add_argument("-h", type=float, default=0.045)
-    parser.add_argument("--time-step", type=float)
+    parser.add_argument(
+        "--time-step",
+        type=float,
+        help="fixed step [s], 0.0025 in the coupled case; by default the Courant number sets it",
+    )
+    parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
     arguments = parser.parse_args()
 
-    with create_solver(arguments.name, arguments.h, arguments.time_step) as solver:
+    with create_solver(
+        arguments.name, arguments.h, arguments.time_step, arguments.end_time
+    ) as solver:
         # The startup vortex behind the cube; a restart replaces it with the backup
         cell_centres = solver.geo_data["cell_centre"][: solver.mesh_data["n_cells"]]
         solver.set_initial_velocity(initial_velocity(cell_centres))

@@ -15,12 +15,12 @@ A uniform stream passes a no-slip unit cube. The FVM resolves separation from th
 | Cube side $D$; freestream $U_\infty$ | 1 m; 1 m/s in $+x$ |
 | Density; kinematic viscosity | 1 kg/m³; 0.001 m²/s |
 | Reynolds number $U_\infty D/\nu$ | 1000 |
-| Cell and particle spacing $h$ | 0.045 m |
-| End time; statistics | 98 s; $30\le t\le98$ s |
+| Cell and particle spacing $h$ | 0.045 m; cells of $h/8=0.0056$ m on the cube |
+| End time; statistics | 50 s; $30\le t\le50$ s |
 
 ## Geometry and mesh
 
-`geometry/cube.stl` defines the cube, centred at the origin. The [body-fitted Cartesian mesh](../../../docs/user_guide/fvm_cases.md#mesh-setup) fills the FVM box $[-1.8,5.05]\times[-1.8,1.8]^2$ m with cells of size $h$; it is built on the first run and stored in `mesh/`. The box ends 1.5 formation lengths behind the cube, so that the wake vortices are formed inside the FVM. The particle domain is $[-4.5,18]\times[-3,3]^2$ m with particles on a lattice of spacing $h$.
+`geometry/cube.stl` defines the cube, centred at the origin. The [body-fitted Cartesian mesh](../../../docs/user_guide/fvm_cases.md#mesh-setup) fills the FVM box $[-1.8,5.05]\times[-1.8,1.8]^2$ m with cells of size $h$, refined to $h/8$ on all faces of the cube (1,421,104 cells); it is built on the first run and stored in `mesh/`. The box ends 1.5 formation lengths behind the cube, so that the wake vortices are formed inside the FVM. The particle domain is $[-4.5,18]\times[-3,3]^2$ m with particles on a lattice of spacing $h$.
 
 ## Boundary and initial conditions
 
@@ -30,24 +30,24 @@ The flow starts from the freestream plus a small compact vortex half a side behi
 
 ## Models and numerics
 
-The FVM uses PIMPLE with the WALE LES model, a Courant number of 0.9 and a step of at most 0.02 s. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.1 s (5 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the transfer tolerances are met, at most 6 times; 2 or 3 iterations are usual.
+The FVM uses PIMPLE with the WALE LES model and a fixed step of 0.0025 s, which keeps the Courant number near 0.9 in the wall cells. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.04 s (16 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the transfer tolerances are met, at most 6 times; 2 or 3 iterations are usual.
 
 ## Run
 
 From this directory:
 
 ```bash
-(cd reference_flow && ./allrun.sh)
+(cd reference_flow && python setup.py --name grid_h0045_dt0.0025 -h 0.045 --time-step 0.0025 --end-time 50)
 ./allrun.sh --cores 8
 python -m postprocessing.validate
 paraview --state=postprocessing/paraview_state.py
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest coupled backup. `--end-time` shortens the run and `--compute-device cpu` keeps the particles off the GPU. The full run takes 25 to 35 h with 8 FVM ranks and one GPU.
+`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest coupled backup. `--end-time` shortens the run and `--compute-device cpu` keeps the particles off the GPU. The full run takes about four days with 10 FVM ranks and one GPU.
 
 ## Results
 
-`python -m postprocessing.validate` compares the run with the reference `reference_flow/samples/grid_h0045_dt0.02`, which has the FVM step of the coupled run and its cells away from the cube; the reference refines the cells at the wall to $h/8$. It writes `analysis/comparison_summary.csv`: mean drag, rms side force and lift of both runs and their differences, the rms velocity mismatch on each FVM face, the FVM budget error, the near-wall circulation ratio and the wall time per flow time.
+`python -m postprocessing.validate` compares the run with the reference `reference_flow/samples/grid_h0045_dt0.0025`, which has the wall cells, the cells around the cube and the FVM step of the coupled case. It writes `analysis/comparison_summary.csv`: mean drag, rms side force and lift of both runs and their differences, the rms velocity mismatch on each FVM face, the FVM budget error, the near-wall circulation ratio and the wall time per flow time.
 
 The slip walls of the reference domain speed up the stream at the cube. The comparison divides the reference forces by $(U'/U)^2$ and its Strouhal number by $U'/U$, with Maskell's wake-blockage factor $(U'/U)^2 = 1 + 2.5\,C_D S/C$ ($S$ the frontal area, $C$ the cross-section between the walls): $U'/U = 1.008$, forces $-1.6$ %. The mean streamwise velocity beside the cube ($y=\pm2$ m) is 0.7 to 0.9 % higher in the reference, which confirms the size of the correction.
 

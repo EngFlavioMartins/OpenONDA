@@ -30,8 +30,11 @@ listed at the top.
 
 - The coupled cylinder, cube and wing tutorials and their reference flows use the WALE model in
   the FVM. The cylinder and its reference take `--closure dns` for a run without an LES model.
-- The cube and wing reference flows refine the wall: cells of `h/8` on the cube, `h/2` on the
-  wing and `h/4` at its leading and trailing edges. Earlier reference meshes and runs differ.
+- The coupled cube and wing and their reference flows refine the wall: cells of `h/8` on the cube,
+  `h/2` on the wing and `h/4` at its leading and trailing edges. Earlier meshes and runs differ.
+- The coupled cube runs to 50 s with a fixed FVM step of 0.0025 s and a coupling interval of
+  0.04 s, and the coupled cube and wing use the solenoidal projection. The cube reference takes
+  `--end-time`.
 - The vorticity transfer moves a strength below the removal threshold to the nearest kept node
   of its fluid region when it has no kept neighbour. It no longer fills the FVM box with nearly
   empty particles, so a coupled run holds fewer particles. Backups resume unchanged.

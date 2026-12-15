@@ -9,7 +9,7 @@ This FVM-only case provides the reference for the [coupled wing](../README.md). 
 | Boundaries | Velocity inlet, zero-pressure outlet, freestream faces and slip spanwise faces |
 | Time step; end time | adaptive, Courant number 0.9 (0.008 s initial, 0.04 s ceiling), as the coupled FVM; 48 s |
 
-Around the wing and in the near wake both cases use cells of $h$ on one lattice. At the wall the reference is finer than the coupled case, which has cells of $h$ on the wing, $h/2$ around the trailing edge and $h/4$ at its corners with the tips. The reference has about 5.6 million cells at $h=0.03$ m (an estimate; the mesher prints the exact number).
+Around the wing both cases use cells of $h$ and the same refinement at the wall: the same surface cells, the same boxes at the leading and trailing edges and at the tips, on one lattice. The reference has about 5.6 million cells at $h=0.03$ m (an estimate; the mesher prints the exact number).
 
 ## Run
 
