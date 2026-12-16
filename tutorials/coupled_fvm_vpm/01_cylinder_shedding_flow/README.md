@@ -48,20 +48,20 @@ The mean drag, the Strouhal number and the rms lift are compared with the FVM-on
 
 | Series | Runs | What it measures |
 | --- | --- | --- |
-| X, downstream face | $x_+/L_f$ from 0.5 to 2.5 at $Re=100$, from 0.64 to 2.5 at $Re=300$ | whether the error depends on $x_+/L_f$ alone, so that one rule places the face for any wake |
+| X, downstream face | $x_+/L_r$ from 0.5 to 2.5 at $Re=100$, from 0.8 to 1.8 at $Re=150$, from 0.72 to 2.5 at $Re=300$ | whether the error depends on $x_+/L_r$ alone, so that one rule places the face for any wake |
 | L, side faces | $1.2D$, $1.6D$, $2.4D$, with the inflow ramped over 2 s | how close the side faces may come to the wake; the run at $2.4D$ isolates the ramp |
 | R, particles across a vortex core | $h=0.08$, 0.06, 0.03 $D$ | how fine the particles must be where the vortices leave the mesh; the FVM step, coupling interval and interface widths scale with $h$ |
 | T, transfer inset | band blending 0.3 from 3 cells | transfer close to the outer FVM boundary against the inset of 8.75 cells |
 | N, coupling interval | $N=1$, 6 | the two ends of the coupling interval |
 
-$L_f$ is the formation length: the distance from the cylinder centre to the last point on the wake centreline where the time-mean streamwise velocity changes from negative to positive, measured in the reference at the same Reynolds number from $tU_\infty/D=30$. The position of the largest rms streamwise velocity, the other usual definition, moves by up to $0.2D$ between references because the maximum is flat. The references give $L_f=2.03D$ at $Re=100$, $1.68D$ at 150 and $1.31D$ at 300.
+$L_r$ is the mean recirculation length: the distance from the cylinder centre to the last point on the wake centreline where the time-mean streamwise velocity changes from negative to positive, measured in the reference at the same Reynolds number from $tU_\infty/D=30$. The position of the largest rms streamwise velocity, the other usual definition, moves by up to $0.2D$ between references because the maximum is flat. The references give $L_r=1.96D$ at $Re=100$, $1.58D$ at 150 and $1.17D$ at 300.
 
 `postprocessing/paraview_state.py` opens the fields; `python -m postprocessing.render_cylinder_animation` redraws `media/cylinder_shedding.gif`.
 
 ## Limits
 
 - The flow is planar: one cell and one particle layer across the span. It resolves no spanwise instability.
-- The mesher needs 8 cells between the cylinder and the outer FVM boundary, so the X series cannot go below $x_+=0.82D$ ($0.63L_f$ at $Re=300$) at $h=0.04D$. The replacement region then ends 14.75 cells ($0.59D$) inside $x_+$.
+- The mesher needs 8 cells between the cylinder and the outer FVM boundary, so the X series cannot go below $x_+=0.82D$ ($0.70L_r$ at $Re=300$) at $h=0.04D$. The replacement region then ends 14.75 cells ($0.59D$) inside $x_+$.
 - With side faces at $1.2D$ the startup vortex exceeds the default mismatch limit in the first coupling passes; such runs need `--inflow-ramp` and `--mismatch-limit 0.3`.
 
 ## References

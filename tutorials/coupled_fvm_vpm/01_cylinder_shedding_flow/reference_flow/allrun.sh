@@ -14,6 +14,7 @@ fi
 # The references of the coupled study (allrun.sh one level up), on its cells and FVM step.
 for re in 100 150 300; do
     python setup.py --reynolds-number $re --name les_Re${re}_h0.04
+    python setup.py --reynolds-number $re --closure dns --name dns_Re${re}_h0.04
 done
 # The cell sizes of series R, with the FVM step refined with the cells
 for h in 0.08 0.06 0.03; do

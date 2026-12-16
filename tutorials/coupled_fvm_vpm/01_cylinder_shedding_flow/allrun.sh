@@ -27,11 +27,15 @@ run T3 --band-blending 0.3
 # N. FVM steps per coupling interval
 for n in 1 6; do run N$n --fvm-substeps $n; done
 
-# X. Downstream face against the formation length L_f of the reference: 2.03 D at Re = 100, 1.31 D at
-# Re = 300. The mesher needs x+ >= 0.82 D.
-for x in 1.00 1.52 2.04 3.04 5.08; do
-    run X${x}_Re100 --reynolds-number 100 --box-downstream $x --mismatch-limit 0.3
-done
-for x in 0.84 1.00 1.32 1.96 3.28; do
-    run X${x}_Re300 --reynolds-number 300 --box-downstream $x --mismatch-limit 0.3
-done
+# DNS. The same boxes without a closure at the three Reynolds numbers
+for re in 100 150 300; do run dns_Re$re --reynolds-number $re --closure dns; done
+
+# X. Downstream face at 0.5 to 2.5 mean recirculation lengths L_r of the reference: 1.96 D at Re = 100, 1.58 D
+# at Re = 150, 1.17 D at Re = 300. The mesher needs x+ >= 0.82 D. Faces up to 1 L_r take the ramp and the wider limit.
+near=(--inflow-ramp 2 --mismatch-limit 0.3)
+for x in 0.98 1.47 1.96; do run X${x}_Re100 --reynolds-number 100 --box-downstream $x "${near[@]}"; done
+for x in 2.94 4.90; do run X${x}_Re100 --reynolds-number 100 --box-downstream $x; done
+run X1.26_Re150 --box-downstream 1.26 "${near[@]}"
+for x in 1.89 2.83; do run X${x}_Re150 --box-downstream $x; done
+for x in 0.84 0.88 1.17; do run X${x}_Re300 --reynolds-number 300 --box-downstream $x "${near[@]}"; done
+for x in 1.75 2.92; do run X${x}_Re300 --reynolds-number 300 --box-downstream $x; done
