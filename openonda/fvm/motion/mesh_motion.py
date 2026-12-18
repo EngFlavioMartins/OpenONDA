@@ -137,9 +137,15 @@ class MeshMotion:
 
 
 def _motion_to_dict(motion: RigidMotion) -> dict[str, object]:
-    """Describe one rigid motion by class name and constructor fields."""
+    """Describe one rigid motion by class name and constructor fields.
+
+    A field with ``metadata={"restart": False}`` may change when a run is continued
+    and stays out of the description.
+    """
     data: dict[str, object] = {"type": type(motion).__name__}
     for item in fields(motion):
+        if item.metadata.get("restart") is False:
+            continue
         value = getattr(motion, item.name)
         if item.name == "components":
             value = [_motion_to_dict(component) for component in value]

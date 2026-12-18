@@ -11,7 +11,7 @@ A no-slip circular cylinder on a spring across the stream vibrates freely in a u
 | Diameter $D$; freestream $U_\infty$ | 1 m; 1 m/s in $+x$ | |
 | Density; kinematic viscosity | 1 kg/m³; $10^{-3}$ m²/s | |
 | Reynolds number $U_\infty D/\nu$ | 1000 | |
-| Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0 | |
+| Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0 | `--extra-damping START END RATIO` adds $\zeta$ between two times |
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n=\frac{1}{2\pi}\sqrt{k/m}$ | 7, in the middle of the lower branch | `--reduced-velocity` |
 | Span between free-slip planes | 9.6 m, the span of Zhao et al.; 2.04 m for short tests | `--span` |
 | End time; statistics | 16 natural periods (112 s); the last 8 periods | `--end-time` |

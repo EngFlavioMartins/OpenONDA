@@ -16,6 +16,9 @@ listed at the top.
   FVM step faster when the zone is a small part of the mesh.
 - On a deforming mesh the `power` column of `ForceSampler` is the power the fluid does on the
   wall, deformation included.
+- `fvm.ElasticMount(damping_schedule=[(start, end, ratio), ...])` adds damping ratio windows
+  to an elastic mount. The schedule is not part of the restart digest, so a continued run may
+  set or change it. Coupled tutorial `04_oscillating_cylinder` takes it as `--extra-damping`.
 - Coupled tutorial `07_swimming_fish`: a tethered fish-like body with carangiform kinematics at
   Re 300.
 

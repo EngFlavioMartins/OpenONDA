@@ -31,7 +31,7 @@ restart files save and restore.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -82,13 +82,21 @@ class ElasticMount(RigidMotion):
         per direction, which stabilises the staggered force of a light body
         (see the module notes); the ideal value of a circular cylinder is
         ``rho pi D^2 L / 4``. Zero integrates the plain staggered equation.
+    damping_schedule : sequence of (float, float, float), default=()
+        Extra damping in time windows, each entry ``(start, end, ratio)`` with
+        times in s and ``ratio`` the damping ratio ``b / (2 sqrt(k m))`` added
+        to every direction for ``start <= t < end``. Overlapping windows add.
+        The damping at the accepted time holds until the next accepted state.
+        The schedule is not part of the restart digest, so a run continued
+        from a backup may set or change it.
 
     Notes
     -----
     ``ElasticMount`` itself is a prescribed motion only in the trivial sense:
     its own velocity and increments give the free response from the initial
-    state without any fluid force. The FVM solver replaces it by a
-    :class:`MountedBody`, which carries the forced response.
+    state without any fluid force, with the constant ``damping``. The FVM
+    solver replaces it by a :class:`MountedBody`, which carries the forced
+    response.
     """
 
     mass: float
@@ -100,6 +108,9 @@ class ElasticMount(RigidMotion):
     initial_displacement: tuple[float, ...] | None = None
     initial_velocity: tuple[float, ...] | None = None
     added_mass: float | tuple[float, ...] = 0.0
+    damping_schedule: tuple[tuple[float, float, float], ...] = field(
+        default=(), metadata={"restart": False}
+    )
 
     def __post_init__(self) -> None:
         mass = float(self.mass)
@@ -126,6 +137,19 @@ class ElasticMount(RigidMotion):
         object.__setattr__(
             self, "added_mass", _per_direction("added_mass", self.added_mass, n, minimum=0.0)
         )
+        windows = tuple(tuple(float(value) for value in window) for window in self.damping_schedule)
+        if any(
+            len(window) != 3
+            or not all(math.isfinite(value) for value in window)
+            or window[0] >= window[1]
+            or window[2] < 0.0
+            for window in windows
+        ):
+            raise ValueError(
+                "ElasticMount.damping_schedule entries must be finite (start, end, ratio) "
+                "with start < end and ratio >= 0"
+            )
+        object.__setattr__(self, "damping_schedule", windows)
         if self.patch_names is not None:
             names = tuple(self.patch_names)
             if not names or not all(isinstance(name, str) and name for name in names):
@@ -161,6 +185,12 @@ class ElasticMount(RigidMotion):
         velocity = np.zeros(n) if self.initial_velocity is None else np.array(self.initial_velocity)
         return displacement, velocity
 
+    def damping_at(self, time: float) -> np.ndarray:
+        """Damping coefficient in N*s/m of each direction at ``time``, schedule included."""
+        ratio = sum(window[2] for window in self.damping_schedule if window[0] <= time < window[1])
+        critical = 2.0 * np.sqrt(np.array(self.stiffness) * self.mass)
+        return np.array(self.damping) + ratio * critical
+
     def response(
         self,
         elapsed: float,
@@ -168,6 +198,7 @@ class ElasticMount(RigidMotion):
         velocity: np.ndarray,
         force: np.ndarray,
         acceleration: np.ndarray | None = None,
+        damping: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Exact state after ``elapsed`` seconds under a constant generalized force.
 
@@ -175,8 +206,10 @@ class ElasticMount(RigidMotion):
         ``s = (x, v)``; its solution is ``exp(A t) s0 + A^-1 (exp(A t) - I) g``.
         With the accepted ``acceleration`` the mass is ``m + m_e`` and the force
         ``F + m_e a`` (module notes); without it the body has its own mass alone.
+        ``damping`` in N*s/m, one value per direction, defaults to the constant ``damping``.
         """
         n = self.n_degrees_of_freedom
+        damping = np.array(self.damping) if damping is None else damping
         if elapsed == 0.0:
             # The accepted state itself, bit for bit, as a restart needs it
             return np.array(displacement, dtype=np.float64), np.array(velocity, dtype=np.float64)
@@ -186,7 +219,7 @@ class ElasticMount(RigidMotion):
             added = 0.0 if acceleration is None else self.added_mass[i]
             mass = self.mass + added
             load = force[i] + (0.0 if acceleration is None else added * acceleration[i])
-            matrix = np.array([[0.0, 1.0], [-self.stiffness[i] / mass, -self.damping[i] / mass]])
+            matrix = np.array([[0.0, 1.0], [-self.stiffness[i] / mass, -damping[i] / mass]])
             transition = expm(matrix * float(elapsed))
             forcing = np.array([0.0, load / mass])
             state = transition @ np.array([displacement[i], velocity[i]]) + np.linalg.solve(
@@ -201,11 +234,11 @@ class ElasticMount(RigidMotion):
         velocity: np.ndarray,
         force: np.ndarray,
         acceleration: np.ndarray,
+        damping: np.ndarray | None = None,
     ) -> np.ndarray:
         """Body acceleration in m/s^2 on the trajectory of :meth:`response` at a state."""
-        stiffness, damping, added = (
-            np.array(value) for value in (self.stiffness, self.damping, self.added_mass)
-        )
+        stiffness, added = (np.array(value) for value in (self.stiffness, self.added_mass))
+        damping = np.array(self.damping) if damping is None else damping
         return (force + added * acceleration - damping * velocity - stiffness * displacement) / (
             self.mass + added
         )
@@ -260,7 +293,12 @@ class MountedBody(RigidMotion):
     def response(self, time: float) -> tuple[np.ndarray, np.ndarray]:
         """Generalized displacement and velocity at ``time`` from the accepted state."""
         return self.mount.response(
-            time - self.time, self.displacement, self.velocity, self.force, self.acceleration
+            time - self.time,
+            self.displacement,
+            self.velocity,
+            self.force,
+            self.acceleration,
+            self.mount.damping_at(self.time),
         )
 
     def get_velocity(self, time: float) -> np.ndarray:
@@ -291,7 +329,11 @@ class MountedBody(RigidMotion):
         )
         # The acceleration that ends the step, from the force that drove it
         self.acceleration = self.mount.acceleration(
-            self.displacement, self.velocity, self.force, self.acceleration
+            self.displacement,
+            self.velocity,
+            self.force,
+            self.acceleration,
+            self.mount.damping_at(self.time),
         )
         self.time = float(time)
         self.force = self._directions @ np.asarray(fluid_force, dtype=np.float64).reshape(3)

@@ -184,11 +184,19 @@ def initial_velocity(position, span=SPAN):
     return velocity
 
 
-def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VELOCITY, span=SPAN):
+def build_case(
+    end_time=None,
+    compute_device="auto",
+    reduced_velocity=REDUCED_VELOCITY,
+    span=SPAN,
+    damping_schedule=(),
+):
     """Return the FVM case, the particle case and the coupling settings.
 
     A span other than SPAN writes to ``span_<span>D/``, a reduced velocity other than
     REDUCED_VELOCITY to ``ur_<U_r>/`` (below the span folder when both).
+    ``damping_schedule`` holds ``(start, end, damping ratio)`` windows in s of extra damping
+    on the mount; it may change when a run is continued.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
@@ -333,6 +341,7 @@ def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VE
                 # The ideal added mass: the staggered fluid force of a body this light
                 # diverges without it
                 added_mass=DENSITY * math.pi * DIAMETER**2 / 4.0 * span,
+                damping_schedule=damping_schedule,
             )
         ),
         cores=FVM_CORES if span == SPAN else FULL_SPAN_FVM_CORES,
@@ -451,6 +460,16 @@ if __name__ == "__main__":
         " span of Zhao et al.",
     )
     parser.add_argument(
+        "--extra-damping",
+        type=float,
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("START", "END", "RATIO"),
+        help="extra damping ratio b / (2 sqrt(k m)) of the mount from START to END [s]; repeat"
+        " for more windows; may change when a run is continued",
+    )
+    parser.add_argument(
         "--cores",
         type=int,
         default=None,
@@ -465,7 +484,11 @@ if __name__ == "__main__":
     arguments = parser.parse_args()
     span = arguments.span * DIAMETER
     flow, particles, coupling = build_case(
-        arguments.end_time, arguments.compute_device, arguments.reduced_velocity, span
+        arguments.end_time,
+        arguments.compute_device,
+        arguments.reduced_velocity,
+        span,
+        tuple(tuple(window) for window in arguments.extra_damping),
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)
