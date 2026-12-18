@@ -17,6 +17,7 @@ The first case of ``docs/user_guide/fvm_cases.md`` gives the boundaries and nume
 
 from openonda.core.deformation import (
     DeformationMotion,
+    FlappingWingDeformation,
     FunctionDeformation,
     PulsatingDeformation,
     TravellingWaveDeformation,
@@ -85,6 +86,7 @@ __all__ = [
     "FVMCase",
     "FVMSolver",
     "FinalOnly",
+    "FlappingWingDeformation",
     "ForceSampler",
     "FunctionDeformation",
     "HeavingMotion",
