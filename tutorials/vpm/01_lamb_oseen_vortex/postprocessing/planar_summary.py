@@ -29,7 +29,7 @@ import pandas as pd
 from scipy import signal
 
 from postprocessing.output_files import read_pvd_frames, read_surface_frame, write_text
-from postprocessing.postprocess import RWM_MEMBER_RE, SAMPLES_DIR, _metadata
+from postprocessing.postprocess import RWM_MEMBER_RE, SAMPLES_DIR, SEPARATION, _metadata
 
 # Mean of ln(r) over a unit square centred on the origin: the self-cell of the stream function
 UNIT_SQUARE_MEAN_LOG = 0.5 * math.log(0.5) + 0.25 * math.pi - 1.5
@@ -79,7 +79,11 @@ def summarize_run(samples_dir: Path, name: str) -> dict:
     time = integrals["time"].to_numpy(float)
     circulation = integrals["net_vortex_strength_z"].to_numpy(float) / width
     impulse = integrals[["linear_impulse_x", "linear_impulse_y"]].to_numpy(float) / width
-    impulse_scale = 0.5 * abs(circulations[0]) * metadata["vortex_separation"]
+    # A single vortex has no partner: its impulse drift is scaled with the nominal pair separation
+    separation = (
+        SEPARATION if metadata["vortex_separation"] is None else metadata["vortex_separation"]
+    )
+    impulse_scale = 0.5 * abs(circulations[0]) * separation
     images_folder = Path(samples_dir) / f"{name}_000" if ensemble else folder
     images = pd.read_csv(images_folder / "slab_images.csv")
     summary = {
