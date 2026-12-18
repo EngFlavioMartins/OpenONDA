@@ -890,9 +890,15 @@ def _refresh_pressure_ghosts(
     update_scalar_boundaries(
         kinematic_pressure, mesh_data, boundaries, field_name="kinematic_pressure"
     )
-    if ghost_pressure_before is not None and not np.array_equal(
+    recompute_gradient = ghost_pressure_before is None or not np.array_equal(
         ghost_pressure_before, kinematic_pressure[n_cells:]
-    ):
+    )
+    parallel = mesh_data.get("_parallel_context")
+    if parallel is not None and parallel.is_partitioned:
+        # The gradient exchanges halos, so every rank reuses it or none does; a rank whose
+        # ghosts changed also changes the halo gradients of its neighbours.
+        recompute_gradient = parallel.global_max(1.0 if recompute_gradient else 0.0) > 0.0
+    if recompute_gradient:
         kinematic_pressure_gradient = None
     return (kinematic_pressure_gradient,)
 

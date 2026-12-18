@@ -324,6 +324,7 @@ class PIMPLESolver:
         if velocity_old is None or time_step_size is None:
             raise ValueError("PIMPLESolver.step requires velocity_old and time_step_size")
         n_elem = self.mesh_data["n_cells"]
+        parallel = self.params.get("_parallel_context")
         ghost_velocity_before = None if velocity_gradient is None else velocity[n_elem:].copy()
         prepare_freestream_boundaries(
             velocity,
@@ -334,11 +335,16 @@ class PIMPLESolver:
             self.boundaries,
             mesh_face_flux=mesh_face_flux,
         )
-        if ghost_velocity_before is not None and not np.array_equal(
+        recompute_gradient = ghost_velocity_before is None or not np.array_equal(
             ghost_velocity_before, velocity[n_elem:]
-        ):
-            velocity_gradient = None
+        )
         del ghost_velocity_before
+        if parallel is not None and parallel.is_partitioned:
+            # The gradient exchanges halos, so every rank reuses it or none does; a rank whose
+            # ghosts changed also changes the halo gradients of its neighbours.
+            recompute_gradient = parallel.global_max(1.0 if recompute_gradient else 0.0) > 0.0
+        if recompute_gradient:
+            velocity_gradient = None
         n_outer = int(self.params["n_outer_correctors"])
         n_corr = int(self.params["n_correctors"])
 
@@ -378,7 +384,6 @@ class PIMPLESolver:
         momentum_diagnostics = {}
         linear_results = []
         outer_diagnostics = []
-        parallel = self.params.get("_parallel_context")
         n_owned = parallel.n_owned if parallel is not None and parallel.is_partitioned else n_elem
 
         # Relaxation applies on every outer corrector except the last, as in OpenFOAM,

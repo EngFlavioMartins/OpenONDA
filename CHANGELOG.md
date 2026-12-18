@@ -54,3 +54,9 @@ listed at the top.
   between CUDA and host FFTs.
 - A resumed coupled run may change the coupling iteration tolerances.
 - A resumed VPM run may raise `max_n_particles`.
+
+### Fixed
+
+- A partitioned FVM run no longer hangs when the boundary ghost values change on only some of the
+  ranks, for example when a freestream or outlet face reverses its flux on one rank. All ranks now
+  decide together whether the velocity and pressure gradients of a step are recomputed.
