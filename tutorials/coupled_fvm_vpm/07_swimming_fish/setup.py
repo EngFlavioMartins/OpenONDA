@@ -41,31 +41,32 @@ STROUHAL_NUMBER = 1.08  # St = 2 f A_tail / U; self-propulsion at Re 300 in the 
 RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from zero
 
 # Mesh
-CELL_SIZE = 1.0 / 16.0  # m, at the coupling interface; also the particle spacing
-WALL_CELL_SIZE = 1.0 / 64.0  # m, two octree levels finer
-BOX_BOUNDS = (-1.5, 2.0, -1.25, 1.25, -1.25, 1.25)  # m, the FVM box around the body
-WAKE_CELL_SIZE = 1.0 / 32.0  # m, around the body and its near wake
-WAKE_BOUNDS = (-0.6, 1.75, -0.35, 0.35, -0.25, 0.25)  # m, the swept tail and the near wake
+CELL_SIZE = 1.0 / 48.0  # m, at the coupling interface; also the particle spacing
+WALL_CELL_SIZE = 1.0 / 192.0  # m, two octree levels finer: 18 cells across the boundary layer
+BOX_BOUNDS = (-0.95, 1.6, -0.65, 0.65, -0.65, 0.65)  # m, the FVM box around the body
+WAKE_CELL_SIZE = 1.0 / 96.0  # m, around the body and its near wake
+WAKE_BOUNDS = (-0.6, 1.4, -0.3, 0.3, -0.25, 0.25)  # m, the swept tail and the near wake
 RIGID_DISTANCE = 0.03  # m, cells this close to the body move with the wall
-BLEND_DISTANCE = 0.5  # m, the deformation fades to zero over this distance beyond
+BLEND_DISTANCE = 0.3  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
-WALL_COURANT_NUMBER = 0.6  # of the fastest wall point on the wall cell
-FVM_SUBSTEPS = 2  # per coupling interval: the tail moves about h/4 per interval
+WALL_COURANT_NUMBER = 0.35  # of the fastest wall point on the wall cell
+FVM_SUBSTEPS = 3  # per coupling interval: the tail moves up to h/4 per interval
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the deforming mesh
 FVM_CORES = 8
 
 # Particles
-VPM_DOMAIN = (-2.5, 10.0, -3.0, 3.0, -3.0, 3.0)  # m
-OUTFLOW_FRINGE = 3.0  # m, smooth vorticity removal near the downstream boundary
+VPM_DOMAIN = (-1.5, 8.5, -2.0, 2.0, -2.0, 2.0)  # m
+OUTFLOW_FRINGE = 2.5  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 3_000_000
 
 # Output
 END_PERIODS = 12  # tail-beat periods; the mean force uses the last six
-FORCES_PER_PERIOD = 40
-FRAMES_PER_PERIOD = 10
+FORCES_PER_PERIOD = 80
+FRAMES_PER_PERIOD = 40  # smooth video at 60 frames/s when a tail beat plays in 2/3 s
+FRAMES_FROM_PERIOD = 6  # frames of the last six tail beats only
 BACKUP_PERIODS = 1
 
 
@@ -114,6 +115,8 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
     def every_period_fraction(count):
         return max(1, round(intervals_per_period / count)) * coupling_time_step_size
 
+    frames_from = FRAMES_FROM_PERIOD * period
+
     mesh = msh.CartesianMesher(
         domain=msh.BoxDomain(
             bounds=BOX_BOUNDS, patches=msh.BoxPatches.coupled("numericalBoundary")
@@ -160,7 +163,7 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD)),
+            schedule=fvm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD), frames_from),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -231,7 +234,9 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD))),
+        output=vpm.Output(
+            schedule=vpm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD), frames_from)
+        ),
         samplers=vpm.Samplers(
             (
                 # Wake profile across the stream one body length behind the tail
@@ -272,6 +277,11 @@ if __name__ == "__main__":
         "--cores", type=int, default=None, help=f"MPI ranks of the FVM; default {FVM_CORES}"
     )
     parser.add_argument(
+        "--skip-motion-check",
+        action="store_true",
+        help="start without applying the body motion to the mesh first",
+    )
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
@@ -283,5 +293,8 @@ if __name__ == "__main__":
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)
+    if not arguments.skip_motion_check:
+        # The tail may travel a quarter of the interface spacing per coupling interval.
+        fvm.check_mesh_motion(flow, travel_limit=0.25 * CELL_SIZE / FVM_SUBSTEPS).raise_if_failed()
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")

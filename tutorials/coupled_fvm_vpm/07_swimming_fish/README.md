@@ -9,10 +9,10 @@ A fish-like body is held in a uniform stream at $\mathrm{Re}=300$ while its midl
 | Body | elliptic cross-sections under NACA four-digit profiles, largest width 0.12 L (along $y$) and height 0.2 L (along $z$) |
 | Kinematics | $h(\xi,t)=L\,a(\xi)\sin[2\pi(\xi L/\lambda-ft)]$ along $y$, $a=0.02-0.08\xi+0.16\xi^2$, $\lambda=0.95L$, tail amplitude 0.1 L |
 | Strouhal number | $\mathrm{St}=2fA_\mathrm{tail}/U=1.08$, $f=5.4$ Hz, St* of the reference at $\mathrm{Re}=300$ |
-| FVM domain | $[-1.5,2]\times[-1.25,1.25]^2$ m, deformation fading to zero between 0.03 m and 0.53 m from the wall |
-| Cell and particle spacing | $L/16$ at the interface, $L/32$ around the body and its near wake, $L/64$ at the wall; about 128,000 cells |
-| FVM step; coupling interval | 0.0021 s; 0.0042 s, two FVM steps, 44 intervals per tail beat |
-| Particle domain | $[-2.5,10]\times[-3,3]^2$ m, outflow fringe over the last 3 m |
+| FVM domain | $[-0.95,1.6]\times[-0.65,0.65]^2$ m, deformation fading to zero between 0.03 m and 0.33 m from the wall |
+| Cell and particle spacing | $L/48$ at the interface, $L/96$ around the body and its near wake, $L/192$ at the wall; about 1.07 million cells, 0.46 million of them in the deforming zone |
+| FVM step; coupling interval | 0.00041 s; 0.0012 s, three FVM steps, 149 intervals per tail beat |
+| Particle domain | $[-1.5,8.5]\times[-2,2]^2$ m, outflow fringe over the last 2.5 m |
 | End time; statistics window | 12 tail beats, 2.2 s; the last 6 |
 
 ## Physics and numerical model
@@ -21,7 +21,7 @@ The wall points follow the travelling wave exactly; the mesh points within 0.03 
 
 The particles see the deformed body as a solid that moves with the wave. The outer boundary data of the FVM carry the flow the moving wall induces in the box: the source and vortex sheets of the wall velocity over the wall triangles ([coupling with deforming walls](../../../docs/theory/coupling.md#deforming-walls)). The flow is laminar at this Reynolds number: neither solver uses a turbulence model, and the particles use grid-based diffusion with the solenoidal projection of the diffusion lattice.
 
-The near wake is refined to $L/32$ over $-0.6<x<1.75$ m, $|y|<0.35$ m, $|z|<0.25$ m, about six cells across the tail excursion: on $L/16$ cells the tail vortices lose most of their vorticity within $0.2L$ of the tail. The fastest wall point, the tail, sets the time step: its peak lateral speed $2\pi fA_\mathrm{tail}=3.4$ m/s with the stream gives a wall Courant number of 0.6 on the wall cell, and the tail travels about a quarter of the interface spacing per coupling interval.
+The wall cell of $L/192$ puts 18 cells across the laminar boundary layer from $x=0.1L$ behind the snout on, so the shear forces on the body are resolved. The near wake is refined to $L/96$ over $-0.6<x<1.4$ m, $|y|<0.3$ m, $|z|<0.25$ m, about twenty cells across the tail excursion, so the tail vortices keep their vorticity for several body lengths before the particles take over at $L/48$. The fastest wall point, the tail, sets the time step: its peak lateral speed $2\pi fA_\mathrm{tail}=3.4$ m/s with the stream gives a wall Courant number of 0.35 on the wall cell, the grid points move at most 0.46 of the smallest surrounding cell per step, and the tail travels less than a quarter of the interface spacing per coupling interval. The run starts with `openonda check-motion`, which applies the body motion to the mesh and stops the run when the mesh would break; `--skip-motion-check` leaves it out.
 
 ## Reference data
 
@@ -47,12 +47,12 @@ Run commands from this directory.
 | --- | --- |
 | `reference_data/borazjani_sotiropoulos_2008.csv` | The published values with their conditions, source and how they were read |
 
-A run writes `samples/forces_history.csv`, the pressure and viscous forces on the body and, in the `power` column, the power the fluid does on the deforming wall, 40 times per tail beat; `samples/vpm_transverse_x1.5L.csv`, particle velocity and vorticity on a lateral line one body length behind the tail; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields and the deformed wall (`solution/walls/`) are written 10 times per tail beat, with a coupled backup every tail beat.
+A run writes `samples/forces_history.csv`, the pressure and viscous forces on the body and, in the `power` column, the power the fluid does on the deforming wall, 80 times per tail beat; `samples/vpm_transverse_x1.5L.csv`, particle velocity and vorticity on a lateral line one body length behind the tail; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields and the deformed wall (`solution/walls/`) are written 40 times per tail beat over the last six tail beats, with a coupled backup every tail beat.
 
 ## Limits
 
 - The deformation must fade to zero before the coupling faces: the blending distance and the box leave at least the transfer inset and the blending depth of the coupling between the body and the box faces.
 - The tail may travel at most about a quarter of the interface spacing per coupling interval; a faster or larger undulation needs more coupling intervals per tail beat.
 - The body is tethered: the solver does not integrate the swimming speed of a free fish.
-- The particles carry the wake beyond the box at $L/16$, coarser than the near wake.
+- The particles carry the wake beyond the box at $L/48$, coarser than the near wake.
 - The analytic body has no caudal fin, so its St* and power differ from the mackerel of the reference.
