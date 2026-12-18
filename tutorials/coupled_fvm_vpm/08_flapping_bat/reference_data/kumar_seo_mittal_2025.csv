@@ -1,0 +1,13 @@
+quantity,value,unit,source,how_read
+root_chord,0.17,m,"Kumar, Seo and Mittal (2025), arXiv:2501.02034: wing model","read directly; Pteropus pumilus wing"
+span_per_wing,0.36,m,"Kumar, Seo and Mittal (2025): wing model","read directly"
+tip_excursion,0.18,m,"Kumar, Seo and Mittal (2025): flow conditions","read directly; peak-to-peak vertical travel of the tip"
+freestream_speed,3.71,m/s,"Kumar, Seo and Mittal (2025): flow conditions","read directly"
+strouhal_number,0.25,-,"Kumar, Seo and Mittal (2025): flow conditions","read directly; St = f H / U with the tip excursion H"
+reynolds_number_computed,1000,-,"Kumar, Seo and Mittal (2025): flow conditions","read directly; on the root chord, the flyer itself flies at about 63000"
+mean_lift_coefficient,1.30,-,"Kumar, Seo and Mittal (2025): force results","read directly; on rho U^2 A / 2 with the undeformed wing area A, whole cycle"
+mean_drag_coefficient,0.25,-,"Kumar, Seo and Mittal (2025): force results","read directly; whole cycle"
+downstroke_lift_coefficient,2.04,-,"Kumar, Seo and Mittal (2025): force results","read directly"
+downstroke_drag_coefficient,0.22,-,"Kumar, Seo and Mittal (2025): force results","read directly"
+upstroke_lift_coefficient,0.55,-,"Kumar, Seo and Mittal (2025): force results","read directly"
+upstroke_drag_coefficient,0.27,-,"Kumar, Seo and Mittal (2025): force results","read directly"
