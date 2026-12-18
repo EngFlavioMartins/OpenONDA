@@ -37,6 +37,7 @@ deformation must be periodic across them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -72,6 +73,40 @@ CELL_VOLUME_OLD = "_cell_volume_old"
 """``geo_data`` key of the cell volumes at the last accepted time, ``V^n``."""
 CELL_VOLUME_OLDER = "_cell_volume_older"
 """``geo_data`` key of the cell volumes one accepted step earlier, ``V^(n-1)``."""
+
+
+@dataclass(frozen=True)
+class DeformingZone:
+    """The part of a mesh the deformation changes, as index arrays of the local mesh.
+
+    Attributes
+    ----------
+    cells : ndarray
+        Cells bounded by a face with a moving point.
+    cell_faces : ndarray
+        Every face of those cells.
+    faces : ndarray
+        Faces with a moving point.
+    points : ndarray
+        Points with a non-zero blending weight.
+    face_nodes : ndarray, shape (n_faces, m)
+        Point indices of every face, padded with zeros.
+    face_node_counts : ndarray, shape (n_faces,)
+        Number of points of every face.
+    reference_volume : ndarray
+        Cell volumes in m^3 of the undeformed mesh.
+    wall_corners : ndarray, shape (n, 3)
+        Corners in m of the deforming wall triangles, in mesh coordinates.
+    """
+
+    cells: np.ndarray
+    cell_faces: np.ndarray
+    faces: np.ndarray
+    points: np.ndarray
+    face_nodes: np.ndarray
+    face_node_counts: np.ndarray
+    reference_volume: np.ndarray
+    wall_corners: np.ndarray
 
 
 @njit(cache=True, fastmath=False)
@@ -436,6 +471,8 @@ class DeformingMeshMotion(RigidMeshMotion):
     """
 
     carries_absolute_flux = True
+    enforce_quality = True
+    """Stop the run at a placement that folds a cell; a mesh check sets it to ``False``."""
 
     def __init__(self, motion: MeshMotion, solver: FVMSolver) -> None:
         if motion.deformation is None:
@@ -575,6 +612,19 @@ class DeformingMeshMotion(RigidMeshMotion):
         self._update_mesh_flux()
 
     # Geometry
+    def zone(self) -> DeformingZone:
+        """Return the cells, faces and points the deformation changes."""
+        return DeformingZone(
+            cells=self._zone_cells,
+            cell_faces=self._zone_cell_faces,
+            faces=self._zone_faces,
+            points=self._moving_points,
+            face_nodes=self._faces,
+            face_node_counts=self._counts,
+            reference_volume=self._reference_volume,
+            wall_corners=self._wall_triangles.reshape(-1, 3),
+        )
+
     def deformed_reference(self, time: float) -> np.ndarray:
         """Return the placed mesh points deformed to ``time``, before the rigid pose."""
         points = np.array(self._reference["vertex_position"])
@@ -830,6 +880,8 @@ class DeformingMeshMotion(RigidMeshMotion):
 
     def _check_quality(self) -> None:
         """Stop before a deformation folds a cell or a wall pyramid; collective."""
+        if not self.enforce_quality:
+            return
         geo_data = self._geo_data
         parallel = self._parallel
         n_owned = parallel.n_owned if parallel.is_partitioned else self._n_cells

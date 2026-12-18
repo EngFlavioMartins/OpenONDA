@@ -136,7 +136,23 @@ motion = fvm.MeshMotion(
 
 The geometry is recomputed from the moved points every step, in the deforming zone only: the faces with a moving point and the cells they bound; elsewhere the mesh keeps its placed geometry, moved rigidly with the pose. The least-squares gradient geometry is still recomputed over the whole mesh. The mesh flux of each face is the volume it sweeps as its points move on straight lines, combined with the coefficients of the time scheme (implicit Euler or BDF2), and the momentum time term uses the volume of each time level; the cell volume is that of the polyhedron bounded by the fan triangles of its faces. The swept fluxes of a cell then add up to its volume change to round-off (the space conservation law), and a uniform stream stays uniform on any deforming mesh. Wall faces move with the mean velocity of their points, with the normal component set to the swept flux, as OpenFOAM's `movingWallVelocity` does.
 
-Each placement checks the cells: a non-positive volume, a cell compressed below 10 % of its initial volume, an inverted face or a wall cell whose centre crossed its wall stops the run with a message. Widen `blend_distance` to several times the largest displacement. Restarts continue a deforming run bit for bit, and partitioned runs take the geometry of their halo cells from the owning ranks. Cyclic patches work when the deformation is periodic across them. Elastically mounted deforming bodies are not supported yet. The FVM–VPM coupler takes deforming walls; see [deforming walls](coupling.md#deforming-walls).
+Each placement checks the cells: a non-positive volume, a cell compressed below 10 % of its initial volume, an inverted face or a wall cell whose centre crossed its wall stops the run with a message. Widen `blend_distance` to several times the largest displacement.
+
+#### Checking a motion before a run
+
+`fvm.check_mesh_motion(case)` and `openonda check-motion <case folder>` apply the prescribed motion to the mesh of a case over the start-up ramp and one cycle, without solving the flow, and report the worst value of each measure with its time and place. The geometry comes from the code a run uses, so a motion that passes here places the mesh the run will see. The flow is not solved, so the check does not say whether the flow solver converges on the moved cells, only that they are valid and well shaped.
+
+| Measure | Soft limit (warning) | Hard limit (fail) |
+| --- | --- | --- |
+| Smallest cell volume over its initial volume | 0.3 | 0.1, the limit that stops a run |
+| Cells of volume $\le 0$, inverted interior faces, wall cells crossed by their centre | | any |
+| Largest non-orthogonality | 70° | 85° |
+| Largest skewness (OpenFOAM's `checkMesh` definition) | 3 | 4 |
+| Largest point travel per step over the smallest cell size around the point | 0.5 | 1 |
+| Residual of the discrete space conservation law in a cell, over $V/\Delta t$ | $10^{-10}$ | $10^{-6}$ |
+| Largest wall point travel per solver step | the coupling limit, when given | |
+
+The report also lists the largest volume growth, the same measures on the undeformed mesh, and their history over the samples. `MotionLimits` changes the limits, `travel_limit` (in m per solver step) sets the wall travel a coupled case allows, and `raise_if_failed()` stops a script on a failing verdict. The check runs serially in a scratch folder, keeps the mesh in `mesh/` as a run does, and stores its report beside it as `mesh/<name>_motion_check.json`; an unchanged mesh, motion and setting reuses the stored report. The command-line form takes `--set name=value` for the arguments of the case's `build_case` function, `--period`, `--samples`, `--json` and `--strict`. Restarts continue a deforming run bit for bit, and partitioned runs take the geometry of their halo cells from the owning ranks. Cyclic patches work when the deformation is periodic across them. Elastically mounted deforming bodies are not supported yet. The FVM–VPM coupler takes deforming walls; see [deforming walls](coupling.md#deforming-walls).
 
 ## Turbulence and LES
 

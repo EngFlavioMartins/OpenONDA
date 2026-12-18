@@ -61,7 +61,14 @@ from .diagnostics.fields import (
     compute_continuity_error,
 )
 from .grid_study import analyse_grid_study, update_grid_study
-from .motion import ElasticMount, MeshDeformation, MeshMotion
+from .motion import (
+    ElasticMount,
+    MeshDeformation,
+    MeshMotion,
+    MotionCheckReport,
+    MotionLimits,
+    check_mesh_motion,
+)
 from .sampling import ForceSampler, LineSampler, MotionSampler, SurfaceSampler, YPlusSampler
 
 __all__ = [
@@ -89,6 +96,8 @@ __all__ = [
     "MaximumCourantTimeStep",
     "MeshDeformation",
     "MeshMotion",
+    "MotionCheckReport",
+    "MotionLimits",
     "MotionSampler",
     "Numerics",
     "Output",
@@ -111,6 +120,7 @@ __all__ = [
     "VelocityRamp",
     "YPlusSampler",
     "analyse_grid_study",
+    "check_mesh_motion",
     "compute_continuity_error",
     "mesher",
     "update_grid_study",

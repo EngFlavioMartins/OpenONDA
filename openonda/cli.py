@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import importlib.util
+import json
 from pathlib import Path
 import pydoc
 import sys
@@ -35,7 +38,73 @@ def build_parser() -> argparse.ArgumentParser:
     api.add_argument("name", nargs="?", default="", help="for example: vpm.DirectInduction")
     api.set_defaults(handler=lambda arguments: _show_api(arguments.name))
 
+    motion = commands.add_parser(
+        "check-motion",
+        help="apply the mesh motion of a case over a cycle and report the mesh quality",
+    )
+    motion.add_argument("case", help="the case's setup.py, or the folder that holds it")
+    motion.add_argument(
+        "--builder", default="build_case", help="function of setup.py that returns the case"
+    )
+    motion.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="argument of the builder, a Python literal; repeat for several",
+    )
+    motion.add_argument("--period", type=float, help="cycle length in s; the motion's own period")
+    motion.add_argument("--samples", type=int, default=40, help="placements per cycle")
+    motion.add_argument("--travel-limit", type=float, help="largest wall travel in m per step")
+    motion.add_argument("--json", metavar="FILE", help="write the report and its history there")
+    motion.add_argument("--no-reuse", action="store_true", help="ignore a stored report")
+    motion.add_argument("--strict", action="store_true", help="exit with status 1 on a warning")
+    motion.set_defaults(handler=_check_motion)
+
     return parser
+
+
+def _load_flow_case(path: str, builder: str, settings: list[str]):
+    """Return the FVM case that ``builder`` of a case's setup.py builds."""
+    from openonda.fvm import FVMCase
+
+    script = Path(path).resolve()
+    script = script / "setup.py" if script.is_dir() else script
+    if not script.is_file():
+        raise ValueError(f"{script} does not exist")
+    arguments = {}
+    for item in settings:
+        name, separator, value = item.partition("=")
+        if not separator:
+            raise ValueError(f"--set expects NAME=VALUE, not {item!r}")
+        arguments[name] = ast.literal_eval(value)
+    sys.path.insert(0, str(script.parent))
+    spec = importlib.util.spec_from_file_location("openonda_case_setup", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not hasattr(module, builder):
+        raise ValueError(f"{script.name} has no function {builder!r}")
+    built = getattr(module, builder)(**arguments)
+    for item in built if isinstance(built, tuple) else (built,):
+        if isinstance(item, FVMCase):
+            return item
+    raise ValueError(f"{builder}() returned no FVMCase")
+
+
+def _check_motion(arguments: argparse.Namespace) -> int:
+    from openonda.fvm import check_mesh_motion
+
+    case = _load_flow_case(arguments.case, arguments.builder, arguments.set)
+    report = check_mesh_motion(
+        case,
+        period=arguments.period,
+        samples_per_period=arguments.samples,
+        travel_limit=arguments.travel_limit,
+        reuse=not arguments.no_reuse,
+    )
+    if arguments.json:
+        Path(arguments.json).write_text(json.dumps(report.to_dict(), indent=1))
+    return 1 if report.status == "fail" or (arguments.strict and report.status == "warn") else 0
 
 
 def _print_info() -> int:

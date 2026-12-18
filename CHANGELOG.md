@@ -21,6 +21,11 @@ listed at the top.
   set or change it. Coupled tutorial `04_oscillating_cylinder` takes it as `--extra-damping`.
 - Coupled tutorial `07_swimming_fish`: a tethered fish-like body with carangiform kinematics at
   Re 300.
+- `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
+  and deformation of a case to its mesh over a cycle without solving the flow, and report the
+  smallest cell volume, non-orthogonality, skewness, inverted faces, the space conservation
+  residual and the point travel per step, each with its worst time and place and a pass, warn
+  or fail verdict.
 
 ### Removed
 
