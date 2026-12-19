@@ -33,6 +33,33 @@ import numpy as np
 from ..fields.mixed_velocity_boundary import update_mixed_velocity_boundary
 
 
+def _face_rows(faces, ranges: list[tuple[int, int]]) -> np.ndarray:
+    """Return the vertex ids of the faces in ``ranges`` as rows padded with ``-1``.
+
+    ``faces`` is a two-dimensional array or a sequence of arrays of different lengths;
+    each range is ``(first face, end face)``.
+    """
+    blocks = []
+    for start, stop in ranges:
+        rows = faces[start:stop]
+        if isinstance(rows, np.ndarray) and rows.ndim == 2:
+            blocks.append(np.asarray(rows, dtype=np.int64))
+            continue
+        lengths = np.fromiter((len(row) for row in rows), dtype=np.int64, count=len(rows))
+        block = np.full((len(rows), int(lengths.max(initial=0))), -1, dtype=np.int64)
+        if len(rows):
+            block[np.arange(block.shape[1])[None, :] < lengths[:, None]] = np.concatenate(rows)
+        blocks.append(block)
+    width = max((block.shape[1] for block in blocks), default=0)
+    return np.concatenate(
+        [
+            np.pad(block, ((0, 0), (0, width - block.shape[1])), constant_values=-1)
+            for block in blocks
+        ]
+        or [np.empty((0, 0), dtype=np.int64)]
+    )
+
+
 def _fan_triangles(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
     """Return the centroid-fan triangles of polygons, shape ``(N, 3, 3)``.
 
@@ -301,15 +328,12 @@ class CouplerInterfaceMixin:
         """
         wall_names = {bc.name for bc in self._configuration.boundaries if bc.mesh_type == "wall"}
         vertices = np.asarray(self.mesh_data["vertex_position"], dtype=np.float64)
-        faces = self.mesh_data["faces"]
-        rows = [
-            np.asarray(faces[int(b["start_face"]) : int(b["start_face"]) + int(b["n_faces"])])
+        ranges = [
+            (int(b["start_face"]), int(b["start_face"]) + int(b["n_faces"]))
             for b in self.boundaries
             if b["name"] in wall_names
         ]
-        local = np.empty((0, 3, 3), dtype=np.float64)
-        if rows:
-            local = _fan_triangles(vertices, np.concatenate(rows).astype(np.int64))
+        local = _fan_triangles(vertices, _face_rows(self.mesh_data["faces"], ranges))
         parallel = self.parallel
         if not parallel.is_partitioned:
             return self._root_view(local, trailing_shape=(3, 3))

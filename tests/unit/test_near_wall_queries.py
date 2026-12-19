@@ -6,7 +6,7 @@ import numpy as np
 import pyvista
 
 from openonda.coupler.geometry import SolidBoundary, TriangulatedWall
-from openonda.fvm.coupling.coupler_interface import _fan_triangles
+from openonda.fvm.coupling.coupler_interface import _face_rows, _fan_triangles
 
 
 def test_near_distance_equals_the_distance_below_the_margin():
@@ -64,3 +64,17 @@ def test_centroid_fan_follows_the_polygon_order():
 
 def test_centroid_fan_without_polygons_is_empty():
     assert _fan_triangles(np.zeros((3, 3)), np.empty((0, 4), dtype=np.int64)).shape == (0, 3, 3)
+
+
+def test_face_rows_pad_faces_of_different_length():
+    faces = [
+        np.array([0, 1, 2, 3]),
+        np.array([1, 4, 2]),
+        np.array([4, 5, 6, 2, 1]),
+        np.array([7, 8, 9]),
+    ]
+    rows = _face_rows(faces, [(0, 2), (3, 4)])
+    assert rows.tolist() == [[0, 1, 2, 3], [1, 4, 2, -1], [7, 8, 9, -1]]
+    table = np.array([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], dtype=np.int32)
+    assert _face_rows(table, [(1, 3)]).tolist() == [[4, 5, 6, 7], [8, 9, 10, 11]]
+    assert _face_rows(table, []).shape[0] == 0
