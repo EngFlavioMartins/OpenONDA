@@ -43,6 +43,8 @@ Run commands from this directory.
 
 A run writes `samples/forces_history.csv`, the pressure and viscous forces on the body and, in the `power` column, the power the fluid does on the deforming wall; `samples/vpm_transverse_x1.5L.csv`, particle velocity and vorticity on a lateral line behind the tail; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields and the deformed wall (`solution/walls/`) are written 40 times per tail beat over the last six tail beats, with a coupled backup every tail beat.
 
+`python -m postprocessing.render_mesosaur_animation frames` and then `video` draw the deformed body and the wake as frames and a full-HD video, and `pack` keeps only the drawn vorticity discs so that the fields can stay on the machine that ran the case ([visualization guide](../../../docs/user_guide/visualization.md)).
+
 ## Limits
 
 - The body is tethered: the solver does not integrate the swimming speed of a free swimmer.

@@ -47,6 +47,8 @@ Run commands from this directory.
 
 A run writes `samples/forces_history.csv`, the pressure and viscous forces on the flyer and, in the `power` column, the power the fluid does on the moving wall, 96 times per wing beat; `samples/vpm_transverse_x3c.csv`, particle velocity and vorticity on a lateral line three chords behind the root chord; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields and the deformed wall (`solution/walls/`) are written 48 times per wing beat over the last four wing beats, with a coupled backup every wing beat.
 
+`python -m postprocessing.render_bat_animation frames` and then `video` draw the deformed body and the wake as frames and a full-HD video, and `pack` keeps only the drawn vorticity discs so that the fields can stay on the machine that ran the case ([visualization guide](../../../docs/user_guide/visualization.md)).
+
 ## Limits
 
 - The wings are rigid membranes with a prescribed motion: there is no fluid-structure coupling, so the membrane does not billow.

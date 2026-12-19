@@ -44,6 +44,9 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `heaving_wings.mp4` | [Two heaving wings](../../tutorials/vpm/03_heaving_wings/README.md) | `postprocessing/render_heaving_wings_animation.py` |
 | `rotor_flow.mp4` | [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | `postprocessing/render_rotor_wake_animation.py` |
 | `quadcopter_flow.mp4` | [Quadcopter in climb](../../tutorials/vpm/05_quadcopter/README.md) | `postprocessing/render_quadcopter_animation.py` |
+| `swimming_fish.mp4` | [Swimming fish](../../tutorials/coupled_fvm_vpm/07_swimming_fish/README.md) | `postprocessing/render_fish_animation.py` |
+| `flapping_bat.mp4` | [Flapping bat](../../tutorials/coupled_fvm_vpm/08_flapping_bat/README.md) | `postprocessing/render_bat_animation.py` |
+| `mesosaur_swimmer.mp4` | [Mesosaur swimmer](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) | `postprocessing/render_mesosaur_animation.py` |
 
 The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The cube video comes from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second).
 
@@ -54,3 +57,15 @@ python -m postprocessing.render_cube_flow_animation presentation --run solution/
 ```
 
 A frame takes 1 to 2 s on a GPU. Without one, Mesa's software renderer works (`LIBGL_ALWAYS_SOFTWARE=1`, and `__GLX_VENDOR_LIBRARY_NAME=mesa` beside an NVIDIA driver) at about 25 s per 960 × 540 frame.
+
+### Cases with a deforming body
+
+The scripts of the swimming fish, the flapping bat and the mesosaur share `openonda/flow_render.py`. A frame shows the body as a shaded solid from the deformed wall files (`solution/walls.pvd`), the vorticity of the FVM cells and of the particles outside the FVM box as discs, a vorticity scale and the force coefficients up to the current time. The camera turns slowly about the vertical axis through its focal point over the whole video. The scene of a case (FVM box, particle spacing, beat period, camera, colour range, force curves) is one `Scene` in its script. Each script has three steps, run from the case folder:
+
+```bash
+python -m postprocessing.render_fish_animation pack
+python -m postprocessing.render_fish_animation frames
+python -m postprocessing.render_fish_animation video
+```
+
+`pack` keeps the drawn discs of every saved state in `samples/flow_points/`, about 5 % of the fields, and takes one pass over them (`--worker K N` splits it between processes). `frames` reads that folder when it exists and the fields otherwise, and writes `solution/presentation_frames/frame_<state>.png`; with `pack` done, a frame renders from the packed discs and the wall file alone, so the view or the colour range can be tuned in a few seconds per frame. `--index 120 140` renders those states only, `--every 2` every second state, `--size 960 540` another size, and `--maximum`, `--cut`, `--opaque`, `--orbit` and `--wall-clearance` change the scene values. The vorticity of the wall-adjacent cells is far above that of the wake, so `wall_clearance` hides the discs closer than that distance to the body and leaves the body visible. `video` encodes the frames at the scene's rate (`--fps`, 30 by default) and interpolates between states with RIFE on `--interpolate`.
