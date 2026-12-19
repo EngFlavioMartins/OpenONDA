@@ -16,10 +16,8 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
-from numba import prange
 import numpy as np
 
-from openonda.core._numba import cacheable_njit as njit
 from openonda.core.parallel import collective_phase
 
 from .boundary import (
@@ -30,6 +28,7 @@ from .boundary import (
 )
 from .config import CouplerConfig
 from .frame import MeshFrame
+from .sheet_velocity import sheet_velocity
 
 if TYPE_CHECKING:
     from openonda.fvm import FVMCase, FVMSolver
@@ -59,35 +58,6 @@ def _rotate_tensors_to_body(tensors: np.ndarray, rotation: np.ndarray) -> np.nda
     left = (tensors.transpose(0, 2, 1).reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
     left = np.ascontiguousarray(left.transpose(0, 2, 1))
     return (left.reshape(3 * n, 3) @ rotation).reshape(n, 3, 3)
-
-
-@njit(cache=True, parallel=True)
-def _sheet_velocity(targets, centre, source, vortex, planar):
-    """Velocity in m/s at ``targets`` of source and vortex elements at ``centre``.
-
-    Point elements, kernel 1/(4 pi r^3), or with ``planar`` line elements along z,
-    kernel 1/(2 pi r^2) with the z offset dropped.
-    """
-    induced = np.zeros_like(targets)
-    for i in prange(targets.shape[0]):
-        u = 0.0
-        v = 0.0
-        w = 0.0
-        for j in range(centre.shape[0]):
-            dx = targets[i, 0] - centre[j, 0]
-            dy = targets[i, 1] - centre[j, 1]
-            dz = 0.0 if planar else targets[i, 2] - centre[j, 2]
-            r2 = dx * dx + dy * dy + dz * dz
-            kernel = 1.0 / (2.0 * np.pi * r2) if planar else 1.0 / (4.0 * np.pi * r2 * np.sqrt(r2))
-            q = kernel * source[j]
-            ox, oy, oz = vortex[j, 0], vortex[j, 1], vortex[j, 2]
-            u += q * dx + kernel * (oy * dz - oz * dy)
-            v += q * dy + kernel * (oz * dx - ox * dz)
-            w += q * dz + kernel * (ox * dy - oy * dx)
-        induced[i, 0] = u
-        induced[i, 1] = v
-        induced[i, 2] = w
-    return induced
 
 
 class CoupledDomain:
@@ -298,13 +268,7 @@ class CoupledDomain:
             span = motion.wall_span()
             source = source / span
             vortex = np.column_stack((np.zeros((len(vortex), 2)), vortex[:, 2] / span))
-        return _sheet_velocity(
-            targets,
-            np.ascontiguousarray(centre, dtype=np.float64),
-            np.ascontiguousarray(source, dtype=np.float64),
-            np.ascontiguousarray(vortex, dtype=np.float64),
-            planar,
-        )
+        return sheet_velocity(targets, centre, source, vortex, planar)
 
     def check_rigid_outer_boundary(self) -> None:
         """Stop a run whose deformation reaches the outer boundary (collective)."""

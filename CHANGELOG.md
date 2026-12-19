@@ -38,6 +38,10 @@ listed at the top.
 
 ### Changed
 
+- The flow that a deforming solid induces on the outer boundary of a coupled FVM domain is
+  summed over groups of wall triangles with their first moment, not over every triangle: a wall
+  of 250,000 triangles takes about one second per evaluation instead of several minutes, with a
+  velocity error below 1e-3 of the sheet velocity.
 - The coupled cylinder, cube and wing tutorials and their reference flows use the WALE model in
   the FVM. The cylinder and its reference take `--closure dns` for a run without an LES model.
 - The coupled cube and wing and their reference flows refine the wall: cells of `h/8` on the cube,
