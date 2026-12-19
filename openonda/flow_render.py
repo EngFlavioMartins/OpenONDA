@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FormatStrFormatter
 import numpy as np
 from PIL import Image
 
@@ -44,6 +45,7 @@ OVERRIDES = (
     "orbit",
     "wall_clearance",
     "disc_scale",
+    "peak_opacity",
 )  # Scene values set by --<name>
 TEXT_STYLE = {
     "font.family": "DejaVu Serif",
@@ -85,8 +87,8 @@ class Scene:
     """What a case shows and from where; lengths in m, times in s, vorticity in 1/s.
 
     The vorticity is drawn as discs of `disc_scale` times the local cell size for the FVM cells and
-    `spacing` for the particles outside `fvm_bounds`, transparent at or below `cut` and opaque
-    from `opaque`, coloured over [0, `maximum`] for the magnitude and over [-`maximum`,
+    `spacing` for the particles outside `fvm_bounds`, transparent at or below `cut` and at
+    `peak_opacity` from `opaque`, coloured over [0, `maximum`] for the magnitude and over [-`maximum`,
     `maximum`] for the signed `component` ("x", "y" or "z"). `view` is the camera of
     :func:`camera`; `orbit` degrees is the azimuth that the camera sweeps about the vertical
     axis through the focal point over all frames. Discs closer than `wall_clearance` to the body
@@ -106,7 +108,8 @@ class Scene:
     component: str | None = None
     orbit: float = 0.0
     wall_clearance: float = 0.0
-    disc_scale: float = 0.8  # disc radius over the cell size or the particle spacing
+    disc_scale: float = 1.2  # disc radius over the cell size or the particle spacing
+    peak_opacity: float = 0.8  # of a disc at or above `opaque`; below one the body shows through
     body_colour: str = "#d9c7a6"
     frames_per_second: int = 30
     size: tuple[int, int] = PRESENTATION_SIZE
@@ -197,7 +200,13 @@ def disc_cloud(fvm_data, particle_data, scene: Scene) -> DiscCloud:
     )
 
 
-def write_packed(cloud: DiscCloud, time: float, path) -> None:
+def packing_key(scene: Scene) -> str:
+    """The scene values that decide which discs are packed."""
+    bounds = ",".join(f"{value:g}" for value in scene.fvm_bounds)
+    return f"cut={scene.cut:g};component={scene.component or 'magnitude'};bounds={bounds}"
+
+
+def write_packed(cloud: DiscCloud, time: float, path, scene: Scene) -> None:
     """Write the discs of one state, lzma-compressed, as a point file."""
     import pyvista as pv
 
@@ -205,17 +214,20 @@ def write_packed(cloud: DiscCloud, time: float, path) -> None:
     mesh["vorticity"] = cloud.values.astype(np.float32)
     mesh["size"] = cloud.sizes.astype(np.float32)
     mesh.field_data["time"] = [time]
+    mesh.field_data["packing"] = [packing_key(scene)]
     path = Path(path)
     partial = path.with_suffix(".part.vtp")
     mesh.save(partial, binary=True, compression="lzma")
     partial.rename(path)
 
 
-def read_packed(path) -> DiscCloud:
-    """Read the discs of one state written by write_packed."""
+def read_packed(path, scene: Scene) -> DiscCloud:
+    """Read the discs of one state written by write_packed with the same cut, component and box."""
     import pyvista as pv
 
     mesh = pv.read(path)
+    if str(mesh.field_data["packing"][0]) != packing_key(scene):
+        raise ValueError(f"{path} was packed with other cut, component or FVM box: pack again")
     return DiscCloud(
         np.asarray(mesh.points, dtype=float),
         np.asarray(mesh["vorticity"], dtype=float),
@@ -242,7 +254,7 @@ def pack(solution, samples, scene: Scene, *, worker=(0, 1)) -> None:
             continue
         state = states[index]
         cloud = disc_cloud(pv.read(state.fvm), pv.read(state.vpm), scene)
-        write_packed(cloud, state.time, path)
+        write_packed(cloud, state.time, path, scene)
         print(f"  {path.name} t = {state.time:g}, {len(cloud.values)} discs", flush=True)
     files = [folder / f"points_{index:06d}.vtp" for index in range(len(states))]
     if all(path.exists() for path in files):
@@ -298,7 +310,9 @@ def disc_actor(cloud: DiscCloud, camera_position, scene: Scene):
     rgba = np.empty((len(values), 4), dtype=np.uint8)
     rgba[:, :3] = np.round(colormap((step + 0.5) / COLOUR_STEPS)[:, :3] * 255)
     rgba[:, 3] = np.round(
-        np.clip((np.abs(values) - scene.cut) / (scene.opaque - scene.cut), 0.0, 1.0) * 255
+        scene.peak_opacity
+        * np.clip((np.abs(values) - scene.cut) / (scene.opaque - scene.cut), 0.0, 1.0)
+        * 255
     )
     vertices = vtk.vtkPoints()
     vertices.SetData(numpy_to_vtk(np.ascontiguousarray(positions), deep=True))
@@ -380,13 +394,13 @@ def read_forces(path) -> dict[str, np.ndarray]:
     return {name: np.asarray(data[name]) for name in data.dtype.names if name != "patch"}
 
 
-def _force_limits(curves, periods) -> tuple[float, float]:
-    """Axis range of the curves after the first period, padded by a tenth."""
-    settled = periods >= 1.0 if periods[-1] > 1.0 else np.ones_like(periods, dtype=bool)
-    values = np.concatenate([curve[settled] for curve in curves])
+def _force_window(curves, periods) -> tuple[float, float, float, float]:
+    """Return the first period shown and the padded axis range of the curves from there."""
+    first = 1.0 if periods[-1] > 2.0 else periods[0]
+    values = np.concatenate([curve[periods >= first] for curve in curves])
     low, high = np.percentile(values, [0.5, 99.5])
     pad = 0.1 * (high - low) if high > low else 0.1
-    return low - pad, high + pad
+    return first, periods[-1], low - pad, high + pad
 
 
 def compose(image, time: float, forces, scene: Scene) -> Image.Image:
@@ -396,7 +410,7 @@ def compose(image, time: float, forces, scene: Scene) -> Image.Image:
     curves = [forces[force.column] / force.divisor for force in scene.forces]
     periods = forces["time"] / scene.period
     now = forces["time"] <= time + 1.0e-9 * max(1.0, abs(time))
-    low, high = _force_limits(curves, periods)
+    window = _force_window(curves, periods)
     with plt.rc_context({**TEXT_STYLE, "font.size": 22 * text}):
         figure = plt.figure(figsize=(width / height * 5.0, 5.0), dpi=height / 5.0)
         figure.patch.set_facecolor("black")
@@ -408,7 +422,7 @@ def compose(image, time: float, forces, scene: Scene) -> Image.Image:
             0.03, 0.865, rf"$t/T$ = {time / scene.period:.2f}", fontsize=24 * text, va="top"
         )
         _scale_bar(figure, scene, text)
-        _force_inset(figure, scene, (periods, now, curves, low, high), text)
+        _force_inset(figure, scene, (periods, now, curves, window), text)
         figure.canvas.draw()
         frame = Image.fromarray(np.asarray(figure.canvas.buffer_rgba())[..., :3].copy())
         plt.close(figure)
@@ -432,8 +446,8 @@ def _scale_bar(figure, scene: Scene, text: float) -> None:
 
 def _force_inset(figure, scene: Scene, history, text: float) -> None:
     """Draw the force coefficients over the tail or wing beats, up to the current time."""
-    periods, now, curves, low, high = history
-    inset = figure.add_axes((0.07, 0.11, 0.24, 0.17))
+    periods, now, curves, (first, last, low, high) = history
+    inset = figure.add_axes((0.085, 0.11, 0.23, 0.17))
     inset.set_facecolor("none")
     for force, curve in zip(scene.forces, curves, strict=True):
         inset.plot(periods, curve, color=force.colour, alpha=0.25, linewidth=1.5)
@@ -457,10 +471,11 @@ def _force_inset(figure, scene: Scene, history, text: float) -> None:
             color=force.colour,
             fontsize=22 * text,
         )
-    inset.set_xlim(periods[0], periods[-1])
+    inset.set_xlim(first, last)
     inset.set_ylim(low, high)
     inset.locator_params(axis="x", nbins=4)
     inset.locator_params(axis="y", nbins=3)
+    inset.yaxis.set_major_formatter(FormatStrFormatter("%.2g"))
     inset.set_xlabel(r"$t/T$", fontsize=22 * text)
     inset.tick_params(labelsize=20 * text)
     inset.spines[["top", "right"]].set_visible(False)
@@ -501,7 +516,7 @@ class Run:
         state = self.states[index]
         body = pv.read(state.walls)
         if self.packed is not None:
-            return read_packed(self.packed[index][1]), body
+            return read_packed(self.packed[index][1], self.scene), body
         return disc_cloud(pv.read(state.fvm), pv.read(state.vpm), self.scene), body
 
 

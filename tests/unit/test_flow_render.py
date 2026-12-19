@@ -105,11 +105,18 @@ def test_disc_cloud_signed_component_keeps_the_sign():
 
 def test_packed_discs_read_back(tmp_path):
     cloud = render.disc_cloud(_fvm_grid(), _particles(), _scene())
-    render.write_packed(cloud, 0.25, tmp_path / "points.vtp")
-    packed = render.read_packed(tmp_path / "points.vtp")
+    render.write_packed(cloud, 0.25, tmp_path / "points.vtp", _scene())
+    packed = render.read_packed(tmp_path / "points.vtp", _scene())
     assert np.array_equal(packed.positions, cloud.positions)
     assert np.allclose(packed.values, cloud.values)
     assert np.allclose(packed.sizes, cloud.sizes)
+
+
+def test_packed_discs_of_another_cut_are_refused(tmp_path):
+    cloud = render.disc_cloud(_fvm_grid(), _particles(), _scene())
+    render.write_packed(cloud, 0.25, tmp_path / "points.vtp", _scene())
+    with pytest.raises(ValueError, match="pack again"):
+        render.read_packed(tmp_path / "points.vtp", _scene(cut=2.0))
 
 
 def test_pack_lists_the_states_when_all_workers_are_done(tmp_path):
