@@ -54,6 +54,7 @@ RIGID_DISTANCE = 0.05  # m, cells this close to the body move with the wall
 BLEND_DISTANCE = 1.6  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
+CONVECTION_SCHEME = "linear_upwind"  # momentum convection scheme
 WALL_COURANT_NUMBER = 0.5  # of the fastest wall point on the wall cell
 TRAVEL_FRACTION = 0.25  # of the interface spacing that a wall point may move per interval
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the deforming mesh
@@ -118,7 +119,7 @@ def peak_wall_speed(kinematics, frequency):
     return max(float(np.linalg.norm(kinematics.velocity(points, t), axis=1).max()) for t in times)
 
 
-def build_case(end_time=None, compute_device="auto"):
+def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTION_SCHEME):
     """Return the FVM case, the particle case and the coupling settings."""
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
     frequency = wing_beat_frequency(STROUHAL_NUMBER)
@@ -162,7 +163,7 @@ def build_case(end_time=None, compute_device="auto"):
             time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
             schemes=fvm.DiscretizationConfig(
-                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+                convection_scheme=convection_scheme, gradient_scheme="gauss", time_scheme="backward"
             ),
             linear=fvm.LinearSolverConfig(
                 pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
@@ -282,6 +283,12 @@ if __name__ == "__main__":
         "--end-time", type=float, default=None, help=f"end time [s]; default {END_PERIODS} periods"
     )
     parser.add_argument(
+        "--convection-scheme",
+        default=CONVECTION_SCHEME,
+        choices=("linear_upwind", "lust", "limited_linear"),
+        help="convection scheme of the momentum equation",
+    )
+    parser.add_argument(
         "--cores", type=int, default=None, help=f"MPI ranks of the FVM; default {FVM_CORES}"
     )
     parser.add_argument(
@@ -297,7 +304,7 @@ if __name__ == "__main__":
     )
     arguments = parser.parse_args()
     flow, particles, coupling, fvm_substeps = build_case(
-        arguments.end_time, arguments.compute_device
+        arguments.end_time, arguments.compute_device, arguments.convection_scheme
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)

@@ -14,11 +14,13 @@ A no-slip circular cylinder on a spring across the stream vibrates freely in a u
 | Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0 | `--extra-damping START END RATIO` adds $\zeta$ between two times |
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n=\frac{1}{2\pi}\sqrt{k/m}$ | 7, in the middle of the lower branch | `--reduced-velocity` |
 | Span between free-slip planes | 9.6 m, the span of Zhao et al.; 2.04 m for short tests | `--span` |
+| Wall layer, the distance over which the wall cells are kept | none: the default shell of three cells | `--wall-layer` in $D$ |
+| Momentum convection scheme | `linear_upwind` | `--convection-scheme` (`lust`, `limited_linear`) |
 | End time; statistics | 16 natural periods (112 s); the last 8 periods | `--end-time` |
 
 ## Geometry and mesh
 
-The mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, cells of 0.06 m refined in two levels to 0.015 m at the wall, or three levels to 0.0075 m on the 9.6 m span, extruded across the span in layers of 0.06 m: 34 layers on the 2.04 m span, 160 layers and 1.96 M cells on the 9.6 m span. The FVM box spans $[-1.65,4.71]\times[-3,3]$ D about the cylinder axis. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m about the box. Each mesh is built on the first run and stored in `mesh/`.
+The mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, cells of 0.06 m refined in two levels to 0.015 m at the wall, or three levels to 0.0075 m on the 9.6 m span, extruded across the span in layers of 0.06 m: 34 layers on the 2.04 m span, 160 layers and 1.96 M cells on the 9.6 m span. The FVM box spans $[-1.65,4.71]\times[-3,3]$ D about the cylinder axis. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m about the box. Each mesh is built on the first run and stored in `mesh/`. `--wall-layer T` keeps the wall cells over $T\,D$ from the cylinder instead of the default shell of about three cells. The laminar boundary layer at $Re=1000$ is 0.04 $D$ thick at the stagnation point, 0.10 $D$ at 90 degrees and 0.14 $D$ at 135 degrees, so $T=0.15$ puts 5, 13 and 19 wall cells of 0.0075 m across it on the 9.6 m span. A run with a wall layer or another scheme writes to `layer_<T>D/` and `scheme_<name>/` below the span folder and builds its own mesh.
 
 The box follows the [placement rules](../../../docs/user_guide/coupling.md#placement-rules): it starts 1.6 D ahead of the axis, and its replacement region ends 3.8 D behind the axis, past 1.14 recirculation lengths for recirculations up to 2 D. The side faces lie where the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$, at points fixed in the moving box, stays below $0.2U_\infty$.
 

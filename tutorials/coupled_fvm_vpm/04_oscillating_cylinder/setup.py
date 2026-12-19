@@ -64,6 +64,7 @@ BOX_UPSTREAM = 1.6  # D
 BOX_SIDE = 3.0  # D, to each side
 BOX_DOWNSTREAM = 4.64  # D; the mesher puts the faces at -1.65 and 4.71 m
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
+CONVECTION_SCHEME = "linear_upwind"  # momentum convection scheme
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
@@ -186,19 +187,33 @@ def initial_velocity(position, span=SPAN):
     return velocity
 
 
+def mesh_name(span, wall_layer):
+    """Stored mesh of the cylinder; None selects the default one."""
+    parts = []
+    if span != SPAN:
+        parts.append(f"span{span / DIAMETER:g}D")
+    if wall_layer:
+        parts.append(f"layer{wall_layer:g}D")
+    return "_".join(["coupled_elastic_cylinder", *parts]) if parts else None
+
+
 def build_case(
     end_time=None,
     compute_device="auto",
     reduced_velocity=REDUCED_VELOCITY,
     span=SPAN,
     damping_schedule=(),
+    wall_layer=0.0,
+    convection_scheme=CONVECTION_SCHEME,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
-    A span other than SPAN writes to ``span_<span>D/``, a reduced velocity other than
-    REDUCED_VELOCITY to ``ur_<U_r>/`` (below the span folder when both).
+    A span other than SPAN writes to ``span_<span>D/``, a wall layer to ``layer_<wall_layer>D/``
+    and a reduced velocity other than REDUCED_VELOCITY to ``ur_<U_r>/`` (nested in that order).
     ``damping_schedule`` holds ``(start, end, damping ratio)`` windows in s of extra damping
-    on the mount; it may change when a run is continued.
+    on the mount; it may change when a run is continued. ``wall_layer`` [D] keeps the wall cell
+    size over that distance from the wall; 0 leaves the default shell of about three cells.
+    A convection scheme other than CONVECTION_SCHEME writes to ``scheme_<name>/``.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
@@ -207,6 +222,10 @@ def build_case(
     parts = []
     if span != SPAN:
         parts.append(f"span_{span / DIAMETER:g}D")
+    if wall_layer:
+        parts.append(f"layer_{wall_layer:g}D")
+    if convection_scheme != CONVECTION_SCHEME:
+        parts.append(f"scheme_{convection_scheme}")
     if reduced_velocity != REDUCED_VELOCITY:
         parts.append(f"ur_{reduced_velocity:g}")
     variant = "/".join(parts) or None
@@ -262,7 +281,9 @@ def build_case(
         max_cell_size=cell_size,
         # The exact lattice is anchored at the finest size; the interface keeps cell_size cells
         cell_size_anchor=wall_cell_size,
-        patch_refinements=(msh.PatchRefinement("cylinder", wall_cell_size),),
+        patch_refinements=(
+            msh.PatchRefinement("cylinder", wall_cell_size, thickness=wall_layer * DIAMETER),
+        ),
         surface_may_cross_domain_boundary=True,
     )
     mesh = msh.ExtrudedCartesianMesher(
@@ -277,13 +298,13 @@ def build_case(
         name="coupled_elastic_cylinder",
         directory=CASE_DIR,
         variant=variant,
-        # A longer span meshes differently: its own stored mesh
-        mesh_name=None if span == SPAN else f"coupled_elastic_cylinder_span{span / DIAMETER:g}D",
+        # A longer span or a wall layer meshes differently: its own stored mesh
+        mesh_name=mesh_name(span, wall_layer),
         numerics=fvm.Numerics(
             time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
             schemes=fvm.DiscretizationConfig(
-                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+                convection_scheme=convection_scheme, gradient_scheme="gauss", time_scheme="backward"
             ),
             linear=fvm.LinearSolverConfig(
                 pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
@@ -472,6 +493,19 @@ if __name__ == "__main__":
         " for more windows; may change when a run is continued",
     )
     parser.add_argument(
+        "--wall-layer",
+        type=float,
+        default=0.0,
+        help="thickness [D] over which the wall cell size is kept; 0 keeps the default shell of"
+        " about three cells, so the stored mesh and a restart stay as they are",
+    )
+    parser.add_argument(
+        "--convection-scheme",
+        default=CONVECTION_SCHEME,
+        choices=("linear_upwind", "lust", "limited_linear"),
+        help="convection scheme of the momentum equation; another scheme writes to its own folder",
+    )
+    parser.add_argument(
         "--cores",
         type=int,
         default=None,
@@ -491,6 +525,8 @@ if __name__ == "__main__":
         arguments.reduced_velocity,
         span,
         tuple(tuple(window) for window in arguments.extra_damping),
+        arguments.wall_layer,
+        arguments.convection_scheme,
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)

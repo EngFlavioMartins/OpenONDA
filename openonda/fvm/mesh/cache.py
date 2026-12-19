@@ -109,8 +109,13 @@ def _specification(mesher: CartesianMesher | ExtrudedCartesianMesher) -> dict[st
     data["surfaces"] = [
         {"sha256": surface.sha256, "patch": surface.patch} for surface in mesher.surfaces
     ]
-    for name in ("refinements", "patch_refinements"):
-        data[name] = [asdict(value) for value in getattr(mesher, name)]
+    data["refinements"] = [asdict(value) for value in mesher.refinements]
+    # A patch without a layer thickness keeps the specification, and so the stored mesh, it had
+    # before the option existed.
+    data["patch_refinements"] = [
+        {name: value for name, value in asdict(item).items() if name != "thickness" or value}
+        for item in mesher.patch_refinements
+    ]
     return data
 
 

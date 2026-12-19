@@ -937,7 +937,8 @@ def build_cfmesh_template(
     domain_lower = np.asarray(domain[::2], dtype=np.float64)
     domain_upper = np.asarray(domain[1::2], dtype=np.float64)
     surface_indices = tuple(SurfaceIndex.build(surface.triangles) for surface in surfaces)
-    local_indices: list[tuple[SurfaceIndex, int]] = []
+    patch_thickness = {request.patch: request.thickness for request in patch_refinements}
+    local_indices: list[tuple[SurfaceIndex, int, float]] = []
     if patch_levels:
         domain_triangles = _box_triangles(domain)
         for side, name in enumerate(domain_patch_names):
@@ -946,11 +947,12 @@ def build_cfmesh_template(
                     (
                         SurfaceIndex.build(domain_triangles[2 * side : 2 * side + 2]),
                         patch_levels[name],
+                        patch_thickness[name],
                     )
                 )
         for index, name in zip(surface_indices, surface_patch_names, strict=True):
             if name in patch_levels:
-                local_indices.append((index, patch_levels[name]))
+                local_indices.append((index, patch_levels[name], patch_thickness[name]))
 
     def intersects_input_surface(lower: np.ndarray, upper: np.ndarray) -> bool:
         if _box_surface_intersects_arrays(lower, upper, domain_lower, domain_upper):
@@ -980,8 +982,22 @@ def build_cfmesh_template(
         target_level = global_level
         if level >= global_level and intersects:
             target_level = boundary_level
-            for index, local_level in local_indices:
-                if local_level > target_level and index.box_intersects_surface(lower, upper):
+            for index, local_level, thickness in local_indices:
+                if (
+                    thickness == 0.0
+                    and local_level > target_level
+                    and index.box_intersects_surface(lower, upper)
+                ):
+                    target_level = local_level
+        if level >= global_level:
+            # A leaf within the layer thickness of the patch has the patch level, so the cells
+            # of the wall size fill the layer and the grading starts beyond it.
+            for index, local_level, thickness in local_indices:
+                if (
+                    thickness > 0.0
+                    and local_level > target_level
+                    and index.box_intersects_surface(lower - thickness, upper + thickness)
+                ):
                     target_level = local_level
         if level < target_level:
             child = width // 2
@@ -1085,6 +1101,9 @@ def build_cfmesh_template(
     mesh_data["mesh_generation"]["near_data_coarse_leaves_refined"] = near_data_refined
     mesh_data["mesh_generation"]["automatic_refinement"] = automatic_diagnostics
     mesh_data["mesh_generation"]["surface_patch_refinement_levels"] = dict(patch_levels)
+    mesh_data["mesh_generation"]["surface_patch_layer_thickness"] = {
+        name: thickness for name, thickness in patch_thickness.items() if thickness > 0.0
+    }
     return mesh_data
 
 

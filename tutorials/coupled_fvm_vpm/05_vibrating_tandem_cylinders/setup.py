@@ -153,10 +153,24 @@ def spanwise_modes(span):
     return tuple(max(1, round(2.0 * span / (length * DIAMETER))) for length in MODE_WAVELENGTHS)
 
 
-def run_variant(span, reduced_velocity):
-    """Output folder of a run: the reduced velocity, below the span folder of a span other than SPAN."""
+def run_variant(span, reduced_velocity, wall_layer=0.0):
+    """Output folder of a run: the reduced velocity, below the span folder of a span other than SPAN.
+
+    A wall layer adds ``layer_<thickness>D`` between the two.
+    """
     prefix = "" if span == SPAN else f"span_{span / DIAMETER:g}D/"
-    return f"{prefix}ur_{reduced_velocity:g}"
+    layer = f"layer_{wall_layer:g}D/" if wall_layer else ""
+    return f"{prefix}{layer}ur_{reduced_velocity:g}"
+
+
+def mesh_name(name, span, wall_layer):
+    """Stored mesh of a cylinder; None selects the default one."""
+    parts = []
+    if span != SPAN:
+        parts.append(f"span{span / DIAMETER:g}D")
+    if wall_layer:
+        parts.append(f"layer{wall_layer:g}D")
+    return "_".join([name, *parts]) if parts else None
 
 
 def initial_velocity(position, centre, span=SPAN):
@@ -189,8 +203,13 @@ def build_cylinder(
     reduced_velocity=REDUCED_VELOCITY,
     directory=CASE_DIR,
     span=SPAN,
+    wall_layer=0.0,
 ):
-    """Return the FVM case and the coupling settings of the cylinder at ``centre`` (x, y) in m."""
+    """Return the FVM case and the coupling settings of the cylinder at ``centre`` (x, y) in m.
+
+    ``wall_layer`` [D] keeps the wall cell size over that distance from the wall; 0 leaves the
+    default shell of about three cells.
+    """
     cell_size = CELL_SIZE
     coupling_time_step = FVM_SUBSTEPS * FVM_TIME_STEP
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
@@ -241,7 +260,9 @@ def build_cylinder(
         max_cell_size=cell_size,
         # The exact lattice is anchored at the finest size; the interface keeps cell_size cells
         cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("cylinder", WALL_CELL_SIZE),),
+        patch_refinements=(
+            msh.PatchRefinement("cylinder", WALL_CELL_SIZE, thickness=wall_layer * DIAMETER),
+        ),
         surface_may_cross_domain_boundary=True,
     )
     mesh = msh.ExtrudedCartesianMesher(
@@ -292,8 +313,8 @@ def build_cylinder(
         name=name,
         directory=directory,
         variant=f"{run_name}/{name}",
-        # A longer span meshes differently: its own stored mesh
-        mesh_name=None if span == SPAN else f"{name}_span{span / DIAMETER:g}D",
+        # A longer span or a wall layer meshes differently: its own stored mesh
+        mesh_name=mesh_name(name, span, wall_layer),
         numerics=fvm.Numerics(
             time_step_size=FVM_TIME_STEP,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
@@ -453,16 +474,25 @@ def build_particles(run_name, end_time, compute_device="auto", directory=CASE_DI
     )
 
 
-def build_case(end_time=None, compute_device="auto", reduced_velocity=REDUCED_VELOCITY, span=SPAN):
+def build_case(
+    end_time=None,
+    compute_device="auto",
+    reduced_velocity=REDUCED_VELOCITY,
+    span=SPAN,
+    wall_layer=0.0,
+):
     """Return the FVM cases and coupling settings of both cylinders and the particle case.
 
-    The output goes to ``ur_<U_r>``, below ``span_<span>D/`` for a span other than SPAN.
+    The output goes to ``ur_<U_r>``, below ``span_<span>D/`` for a span other than SPAN and
+    ``layer_<wall_layer>D/`` for a wall layer.
     """
     if end_time is None:
         end_time = default_end_time(reduced_velocity)
-    run_name = run_variant(span, reduced_velocity)
+    run_name = run_variant(span, reduced_velocity, wall_layer)
     domains = [
-        build_cylinder(name, centre, run_name, end_time, reduced_velocity, span=span)
+        build_cylinder(
+            name, centre, run_name, end_time, reduced_velocity, span=span, wall_layer=wall_layer
+        )
         for name, centre in CYLINDERS
     ]
     flows, couplings = zip(*domains, strict=True)
@@ -489,6 +519,13 @@ if __name__ == "__main__":
         " span of Carmo et al.",
     )
     parser.add_argument(
+        "--wall-layer",
+        type=float,
+        default=0.0,
+        help="thickness [D] over which the wall cell size is kept; 0 keeps the default shell of"
+        " about three cells, so the stored mesh and a restart stay as they are",
+    )
+    parser.add_argument(
         "--cores",
         type=int,
         default=None,
@@ -503,7 +540,11 @@ if __name__ == "__main__":
     arguments = parser.parse_args()
     span = arguments.span * DIAMETER
     flows, particles, couplings = build_case(
-        arguments.end_time, arguments.compute_device, arguments.reduced_velocity, span
+        arguments.end_time,
+        arguments.compute_device,
+        arguments.reduced_velocity,
+        span,
+        arguments.wall_layer,
     )
     if arguments.cores is not None:
         flows = tuple(replace(flow, cores=arguments.cores) for flow in flows)

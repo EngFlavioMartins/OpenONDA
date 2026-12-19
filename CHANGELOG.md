@@ -27,6 +27,13 @@ listed at the top.
   the body as a shaded solid from the wall files, the wake as vorticity discs, an orbiting camera
   and a force inset; `pack` keeps only the drawn discs. Scripts
   `render_fish_animation.py`, `render_bat_animation.py` and `render_mesosaur_animation.py`.
+- `PatchRefinement(..., thickness=t)` keeps the wall cell size over the distance `t` from the
+  surface, so a laminar boundary layer holds more than the 2 to 4 cells of the default shell.
+  Zero (the default) leaves meshes and their stored specification unchanged. Coupled tutorials
+  `04_oscillating_cylinder` and `05_vibrating_tandem_cylinders` take it as `--wall-layer`
+  (in diameters); a layer writes to its own folder and mesh.
+- Coupled tutorials `04_oscillating_cylinder` and `08_flapping_bat` take the momentum
+  convection scheme as `--convection-scheme`; the default stays `linear_upwind`.
 - `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
   and deformation of a case to its mesh over a cycle without solving the flow, and report the
   smallest cell volume, non-orthogonality, skewness, inverted faces, the space conservation

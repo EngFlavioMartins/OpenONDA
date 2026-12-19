@@ -13,11 +13,12 @@ Two circular cylinders of diameter $D$ have their centres $5D$ apart along a uni
 | Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0.007 | |
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n$ in vacuum | 6, the largest amplitude of the three-dimensional results | `--reduced-velocity` |
 | Span between free-slip planes | 12 m, the span of Carmo et al.; 2.04 m for short tests | `--span` |
+| Wall layer, the distance over which the wall cells are kept | none: the default shell of three cells | `--wall-layer` in $D$ |
 | End time; statistics | 14 natural periods (84 s); the whole cycles after period 8, at most the last 12 | `--end-time` |
 
 ## Geometry and mesh
 
-Each mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, with cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers, or 200 on the 12 m span. The wall shell is three cells of 0.015 m, then three of 0.03 m, then the interface cells, so the laminar boundary layer, 0.07 $D$ thick at the stagnation point and 0.18 $D$ on the sides, holds 4 cells there and 6 to 7 along the sides.
+Each mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, with cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers, or 200 on the 12 m span. The wall shell is three cells of 0.015 m, then three of 0.03 m, then the interface cells, so the laminar boundary layer, 0.07 $D$ thick at the stagnation point and 0.18 $D$ on the sides, holds 4 cells there and 6 to 7 along the sides. `--wall-layer 0.2` keeps the 0.015 m cells over 0.2 $D$ from the wall: the layer then holds 5, 11, 13 and 17 cells at 0, 45, 90 and 135 degrees from the stagnation point, and the section of the upstream cylinder grows from 6.2 k to 10.2 k cells (+64 %). A run with a wall layer writes to `layer_0.2D/` below the span folder and builds its own mesh.
 
 The upstream box spans $[-1.62,2.58]\times[-2.4,2.4]$ D about its cylinder and the downstream one $[-1.64,3.04]\times[-3.36,3.36]$ D; the downstream box is wider because it sweeps both wakes across its sides. The gap between them is 0.78 D. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m.
 

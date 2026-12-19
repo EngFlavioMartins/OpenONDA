@@ -41,7 +41,7 @@ Run commands from this directory.
 ./allrun.sh
 ```
 
-`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`. `python setup.py --end-time 0.5 --compute-device cpu --cores 1` runs a short check on the CPU; the particle solver otherwise takes the GPU. A second `python setup.py` resumes the latest accepted coupled backup. The run starts with `openonda check-motion`, which applies the wing motion to the mesh over a wing beat and stops the run when the mesh would break; `--skip-motion-check` leaves it out, and `openonda check-motion .` runs it alone.
+`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`. `python setup.py --end-time 0.5 --compute-device cpu --cores 1` runs a short check on the CPU; the particle solver otherwise takes the GPU. A second `python setup.py` resumes the latest accepted coupled backup. The run starts with `openonda check-motion`, which applies the wing motion to the mesh over a wing beat and stops the run when the mesh would break; `--skip-motion-check` leaves it out, and `openonda check-motion .` runs it alone. `--convection-scheme` selects the momentum convection scheme: `linear_upwind` by default, `lust` for a blend of 75 % central and 25 % linear upwind that damps a convected wave a quarter as much ([damping](../../../docs/theory/fvm.md)).
 
 ## Results
 

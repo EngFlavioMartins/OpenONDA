@@ -193,20 +193,35 @@ class PatchRefinement:
     power-of-two requests are exact. Final surface and wrapper geometry can
     differ from the nominal octree size.
 
+    By default only the leaves that touch the patch have ``cell_size``, and the
+    2:1 grading then doubles the cells away from the wall within a few cells.
+    ``thickness`` keeps ``cell_size`` over a layer of that distance from the
+    patch, so a boundary layer thinner than ``thickness`` holds
+    ``thickness / cell_size`` cells.
+
     Parameters
     ----------
     patch : str
         Exact case-sensitive name of an outer or embedded-surface patch.
     cell_size : float
         Positive requested maximum edge length in m.
+    thickness : float
+        Distance in m from the patch over which cells of ``cell_size`` are kept; 0 refines
+        only the leaves that touch the patch. A leaf is inside the layer when its box, grown
+        by ``thickness`` in every direction, touches the patch.
     """
 
     patch: str
     cell_size: float
+    thickness: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "patch", _nonempty(self.patch, "patch"))
         object.__setattr__(self, "cell_size", _finite_positive(self.cell_size, "cell_size"))
+        thickness = float(self.thickness)
+        if not math.isfinite(thickness) or thickness < 0.0:
+            raise ValueError("thickness must be finite and non-negative")
+        object.__setattr__(self, "thickness", thickness)
 
 
 @dataclass(frozen=True, slots=True)
