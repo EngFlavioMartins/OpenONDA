@@ -55,7 +55,8 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 
 # FVM mesh and near wake
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
-WALL_CELL_SIZE = 0.015  # m, two octree levels finer, seven cells across the separating layer
+# Two octree levels finer; the wall shell holds about five cells across the separating layer.
+WALL_CELL_SIZE = 0.015  # m
 # FVM box placement (docs/user_guide/coupling.md, rule 3): the replacement region ends 3.8 D behind
 # the axis, past the recirculation region; the lateral faces lie where the wake fluctuation in the
 # moving box stays below 0.2 U.
@@ -69,7 +70,8 @@ FVM_CORES = 8
 FULL_SPAN_FVM_CORES = 24
 # The full span keeps the cell and particle spacing of the short span and halves its wall cells.
 FULL_SPAN_CELL_SIZE = 0.06  # m
-FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m, three levels finer, 14 cells across the separating layer
+# Three levels finer; the wall shell holds about seven cells across the separating layer.
+FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m
 FULL_SPAN_FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.8 on the moving cylinder
 FULL_SPAN_FVM_SUBSTEPS = 20  # coupling interval 0.05 s, as the short span
 

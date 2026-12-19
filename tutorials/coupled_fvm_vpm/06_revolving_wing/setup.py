@@ -47,8 +47,8 @@ TRAVEL = 6.0  # chords of travel at the radius of gyration, 135 degrees: the win
 
 # Resolution: the particle spacing equals the cell size on the coupling faces
 CELL_SIZE = 0.06  # m
-WING_CELL_SIZE = 0.0075  # m, three octree levels finer: four cells across the plate and 17 across
-#                          the boundary layer 5 c / sqrt(Re)
+WING_CELL_SIZE = 0.0075  # m, three octree levels finer: four cells across the plate and about eight
+#                          across the boundary layer 5 c / sqrt(Re) (the wall shell grades 2:1)
 VORTEX_CELL_SIZE = 0.03  # m, over the leading-edge vortex and the near tip vortex
 VORTEX_MARGINS = ((0.24, 0.24), (0.60, 0.18), (0.18, 0.60))  # m, round the wing in x, y and z
 

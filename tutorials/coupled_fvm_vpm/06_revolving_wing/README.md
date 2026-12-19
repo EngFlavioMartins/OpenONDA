@@ -17,7 +17,7 @@ A flat plate at an angle of attack of 45° starts from rest and revolves about a
 
 ## Geometry and mesh
 
-`geometry/wing_surface.py` writes the plate: its span along $x$, its leading edge on the radial line through the axis, as in figure 1 of the paper. The octree mesh has cells of 0.06 m at the coupling faces, 0.03 m over the leading-edge and tip vortices, and 0.0075 m on the wing: four cells across its thickness and 17 across a boundary layer of $5c/\sqrt{Re}=0.13c$. The box spans $[-0.42,5.22]\times[-2.58,1.26]\times[-1.98,1.56]$ m about the wing at rest. The particle spacing is 0.06 m and the particle domain $[-6.6,6.6]^2\times[-4.2,3]$ m holds the box at every angle.
+`geometry/wing_surface.py` writes the plate: its span along $x$, its leading edge on the radial line through the axis, as in figure 1 of the paper. The octree mesh has cells of 0.06 m at the coupling faces, 0.03 m over the leading-edge and tip vortices, and 0.0075 m on the wing: four cells across its thickness and about eight across a boundary layer of $5c/\sqrt{Re}=0.13c$ (the wall shell grades 2:1: three cells of 0.0075 m, three of 0.015 m, then 0.03 m). The box spans $[-0.42,5.22]\times[-2.58,1.26]\times[-1.98,1.56]$ m about the wing at rest. The particle spacing is 0.06 m and the particle domain $[-6.6,6.6]^2\times[-4.2,3]$ m holds the box at every angle.
 
 ## Boundary and initial conditions
 

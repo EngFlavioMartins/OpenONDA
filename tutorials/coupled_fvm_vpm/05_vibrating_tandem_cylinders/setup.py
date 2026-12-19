@@ -63,7 +63,8 @@ MODE_WAVELENGTHS = (4.0, 1.0)  # D, of mode A and mode B behind a cylinder
 # FVM mesh and near wake of each cylinder
 CELL_SIZE = 0.06  # m, at the coupling interface and across the span; also the particle spacing
 WALL_CELL_SIZE = (
-    0.015  # m, two octree levels finer, about 19 cells across the boundary layer 5 D / sqrt(Re)
+    0.015  # m, two octree levels finer: the wall shell holds 4 cells across the boundary layer at
+    #      the stagnation point and 6 to 7 along the sides (thickness 0.07 to 0.18 D)
 )
 SLAB_HALF_DEPTH_CELLS = 6  # half depth of the meshing slab [cells]
 # FVM box of each cylinder, ahead of and behind its centre. Each replacement region ends about one

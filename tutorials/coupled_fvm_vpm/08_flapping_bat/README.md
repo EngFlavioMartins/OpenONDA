@@ -53,6 +53,6 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 
 - The wings are rigid membranes with a prescribed motion: there is no fluid-structure coupling, so the membrane does not billow.
 - The body is held in the stream: the solver does not integrate the flight of the flyer.
-- At the wall cell of $c/128$ the boundary layer spans about 14 cells at the root mid-chord and about 8 on the outer wing, less than the 18 cells the wall-resolved cases use; the forces are those of that resolution.
+- At the wall cell of $c/128$ the wall shell holds 6 to 10 cells across the laminar boundary layer at the root and 4 to 6 on the outer wing, fewer than the 18 cells the wall-resolved cases use; the forces are those of that resolution.
 - The deformation must fade to zero before the coupling faces, which makes the box large; a larger flap or fold needs a wider blending distance and a larger box.
 - The particles carry the wake beyond the box at $c/16$, coarser than the near wake.

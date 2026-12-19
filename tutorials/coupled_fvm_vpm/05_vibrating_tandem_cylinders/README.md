@@ -17,7 +17,7 @@ Two circular cylinders of diameter $D$ have their centres $5D$ apart along a uni
 
 ## Geometry and mesh
 
-Each mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, with cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers, or 200 on the 12 m span. The boundary layer, about $5D/\sqrt{Re}=0.29D$ thick, holds 19 wall cells.
+Each mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, with cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers, or 200 on the 12 m span. The wall shell is three cells of 0.015 m, then three of 0.03 m, then the interface cells, so the laminar boundary layer, 0.07 $D$ thick at the stagnation point and 0.18 $D$ on the sides, holds 4 cells there and 6 to 7 along the sides.
 
 The upstream box spans $[-1.62,2.58]\times[-2.4,2.4]$ D about its cylinder and the downstream one $[-1.64,3.04]\times[-3.36,3.36]$ D; the downstream box is wider because it sweeps both wakes across its sides. The gap between them is 0.78 D. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m.
 

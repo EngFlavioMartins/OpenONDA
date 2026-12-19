@@ -42,7 +42,8 @@ RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from
 
 # Mesh
 CELL_SIZE = 1.0 / 48.0  # m, at the coupling interface; also the particle spacing
-WALL_CELL_SIZE = 1.0 / 192.0  # m, two octree levels finer: 18 cells across the boundary layer
+# Two octree levels finer: 12, 17 and 25 cells across the laminar layer at 0.1, 0.3 and 0.6 L.
+WALL_CELL_SIZE = 1.0 / 192.0  # m
 BOX_BOUNDS = (-0.95, 1.6, -0.65, 0.65, -0.65, 0.65)  # m, the FVM box around the body
 WAKE_CELL_SIZE = 1.0 / 96.0  # m, around the body and its near wake
 WAKE_BOUNDS = (-0.6, 1.4, -0.3, 0.3, -0.25, 0.25)  # m, the swept tail and the near wake
