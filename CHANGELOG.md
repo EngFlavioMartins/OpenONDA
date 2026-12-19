@@ -25,7 +25,7 @@ listed at the top.
   fold towards it and twist, for flapping flyers on a deforming mesh.
 - `openonda.flow_render`: frames and a full-HD video of a coupled run with a deforming body, with
   the body as a shaded solid from the wall files, the wake as vorticity discs, an orbiting camera
-  and a force inset; `pack` keeps only the drawn discs (about 5 % of the fields). Scripts
+  and a force inset; `pack` keeps only the drawn discs. Scripts
   `render_fish_animation.py`, `render_bat_animation.py` and `render_mesosaur_animation.py`.
 - `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
   and deformation of a case to its mesh over a cycle without solving the flow, and report the

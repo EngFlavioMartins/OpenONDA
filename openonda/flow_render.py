@@ -9,7 +9,7 @@ describes its scene with :class:`Scene` and calls :func:`main`, which offers thr
     python -m postprocessing.render_<case>_animation frames
     python -m postprocessing.render_<case>_animation video
 
-``pack`` keeps, for every saved state, only the discs that are drawn (about 5 % of the fields) in
+``pack`` keeps, for every saved state, only the discs that are drawn (about 40 bytes each) in
 ``samples/flow_points/``, so that the frames can be rendered again, with another view or colour
 range, in seconds and on a machine that holds the packed folder, the wall files and the force
 history instead of the full fields.
@@ -26,7 +26,12 @@ from matplotlib.ticker import FormatStrFormatter
 import numpy as np
 from PIL import Image
 
-from .plotting import PRESENTATION_DIR, PRESENTATION_SIZE, write_presentation_video
+from .plotting import (
+    PRESENTATION_DIR,
+    PRESENTATION_SIZE,
+    PRESENTATION_TEXT_SCALE,
+    write_presentation_video,
+)
 
 PACKED_FOLDER = "flow_points"  # samples/<this>.pvd and samples/<this>/points_<state>.vtp
 FRAMES_FOLDER = "presentation_frames"  # solution/<this>/frame_<state>.png
@@ -44,6 +49,7 @@ OVERRIDES = (
     "opaque",
     "orbit",
     "wall_clearance",
+    "wall_fade",
     "disc_scale",
     "peak_opacity",
 )  # Scene values set by --<name>
@@ -108,6 +114,7 @@ class Scene:
     component: str | None = None
     orbit: float = 0.0
     wall_clearance: float = 0.0
+    wall_fade: float = 0.0  # m, the distance over which discs beyond the clearance fade in
     disc_scale: float = 1.2  # disc radius over the cell size or the particle spacing
     peak_opacity: float = 0.8  # of a disc at or above `opaque`; below one the body shows through
     body_colour: str = "#d9c7a6"
@@ -137,6 +144,7 @@ class DiscCloud:
     positions: np.ndarray
     values: np.ndarray
     sizes: np.ndarray
+    fade: np.ndarray | None = None  # opacity factor of each disc, one when None
 
 
 def collection(path) -> list[tuple[float, Path]]:
@@ -309,11 +317,12 @@ def disc_actor(cloud: DiscCloud, camera_position, scene: Scene):
     step = np.minimum(np.floor(position_on_scale * COLOUR_STEPS), COLOUR_STEPS - 1)
     rgba = np.empty((len(values), 4), dtype=np.uint8)
     rgba[:, :3] = np.round(colormap((step + 0.5) / COLOUR_STEPS)[:, :3] * 255)
-    rgba[:, 3] = np.round(
-        scene.peak_opacity
-        * np.clip((np.abs(values) - scene.cut) / (scene.opaque - scene.cut), 0.0, 1.0)
-        * 255
+    opacity = scene.peak_opacity * np.clip(
+        (np.abs(values) - scene.cut) / (scene.opaque - scene.cut), 0.0, 1.0
     )
+    if cloud.fade is not None:
+        opacity = opacity * cloud.fade[order]
+    rgba[:, 3] = np.round(opacity * 255)
     vertices = vtk.vtkPoints()
     vertices.SetData(numpy_to_vtk(np.ascontiguousarray(positions), deep=True))
     discs = vtk.vtkPolyData()
@@ -341,15 +350,19 @@ def disc_actor(cloud: DiscCloud, camera_position, scene: Scene):
     return actor
 
 
-def keep_clear_of_wall(cloud: DiscCloud, body, clearance: float) -> DiscCloud:
-    """Return the discs whose centres are at least `clearance` from the body's wall vertices."""
+def keep_clear_of_wall(cloud: DiscCloud, body, clearance: float, fade: float = 0.0) -> DiscCloud:
+    """Return the discs at least `clearance` [m] from the body's wall vertices.
+
+    Their opacity rises linearly from zero at `clearance` to full `fade` [m] further out.
+    """
     if clearance <= 0.0 or body.n_points == 0:
         return cloud
     from scipy.spatial import cKDTree
 
     distance, _ = cKDTree(np.asarray(body.points)).query(cloud.positions)
     kept = distance >= clearance
-    return DiscCloud(cloud.positions[kept], cloud.values[kept], cloud.sizes[kept])
+    factor = np.clip((distance[kept] - clearance) / fade, 0.0, 1.0) if fade > 0.0 else None
+    return DiscCloud(cloud.positions[kept], cloud.values[kept], cloud.sizes[kept], factor)
 
 
 def new_plotter(size):
@@ -366,7 +379,7 @@ def render_scene(plotter, cloud: DiscCloud, body, scene: Scene, azimuth: float):
     """Render the discs and the body from the scene's view turned by `azimuth`; return RGB."""
     view = camera(scene.view, azimuth)
     plotter.clear_actors()
-    cloud = keep_clear_of_wall(cloud, body, scene.wall_clearance)
+    cloud = keep_clear_of_wall(cloud, body, scene.wall_clearance, scene.wall_fade)
     plotter.add_actor(disc_actor(cloud, view["position"], scene))
     if body.n_points:
         plotter.add_mesh(
@@ -388,7 +401,9 @@ def render_scene(plotter, cloud: DiscCloud, body, scene: Scene, azimuth: float):
 
 def read_forces(path) -> dict[str, np.ndarray]:
     """Read samples/forces_history.csv; a time written again keeps its later row."""
-    data = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
+    data = np.atleast_1d(
+        np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
+    )
     _, keep = np.unique(data["time"][::-1], return_index=True)
     data = data[len(data) - 1 - keep]
     return {name: np.asarray(data[name]) for name in data.dtype.names if name != "patch"}
@@ -406,7 +421,7 @@ def _force_window(curves, periods) -> tuple[float, float, float, float]:
 def compose(image, time: float, forces, scene: Scene) -> Image.Image:
     """Add the title, the vorticity scale and the force history to a rendered frame."""
     width, height = scene.size
-    text = height / 1080.0
+    text = PRESENTATION_TEXT_SCALE
     curves = [forces[force.column] / force.divisor for force in scene.forces]
     periods = forces["time"] / scene.period
     now = forces["time"] <= time + 1.0e-9 * max(1.0, abs(time))
@@ -441,7 +456,7 @@ def _scale_bar(figure, scene: Scene, text: float) -> None:
     figure.colorbar(plt.cm.ScalarMappable(Normalize(*limits), colormap), cax=bar, ticks=ticks)
     bar.set_yticklabels([f"{tick:g}" for tick in ticks], fontsize=24 * text)
     bar.tick_params(direction="out", length=8 * text, width=1.5)
-    bar.set_title(label, fontsize=24 * text, pad=20 * text, x=0.2)
+    bar.set_title(label, fontsize=24 * text, pad=20 * text, loc="right")
 
 
 def _force_inset(figure, scene: Scene, history, text: float) -> None:
@@ -471,7 +486,7 @@ def _force_inset(figure, scene: Scene, history, text: float) -> None:
             color=force.colour,
             fontsize=22 * text,
         )
-    inset.set_xlim(first, last)
+    inset.set_xlim(first, max(last, first + 1.0e-9))
     inset.set_ylim(low, high)
     inset.locator_params(axis="x", nbins=4)
     inset.locator_params(axis="y", nbins=3)
