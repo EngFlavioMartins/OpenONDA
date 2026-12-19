@@ -33,10 +33,11 @@ SCENE = Scene(
         "view_angle": 25.0,
     },
     orbit=40.0,
-    wall_clearance=0.03,  # m
-    maximum=10.0,  # 1/s
-    cut=1.0,  # 1/s
-    opaque=5.0,  # 1/s
+    wall_clearance=0.08,  # m, hides the wall-layer discs
+    wall_fade=0.06,  # m
+    maximum=8.0,  # 1/s
+    cut=0.6,  # 1/s
+    opaque=3.0,  # 1/s
     forces=(Force("drag_coefficient", r"$C_x$", "#9bd75a"),),
 )
 

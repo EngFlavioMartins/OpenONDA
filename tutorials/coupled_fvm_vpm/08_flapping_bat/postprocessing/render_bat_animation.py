@@ -30,15 +30,16 @@ SCENE = Scene(
     period=PERIOD,
     view={
         "toward_camera": (0.45, -1.0, 0.45),
-        "focal_point": (5.0, 0.0, 0.0),
-        "distance": 18.0,
+        "focal_point": (6.5, 0.0, 0.0),
+        "distance": 22.0,
         "view_angle": 25.0,
     },
     orbit=30.0,
-    wall_clearance=0.06,  # m
+    wall_clearance=0.1,  # m, hides the wall-layer discs
+    wall_fade=0.1,  # m
     maximum=3.0,  # 1/s
     cut=0.4,  # 1/s
-    opaque=2.0,  # 1/s
+    opaque=1.5,  # 1/s
     body_colour="#a58461",
     forces=(
         Force("total_force_z", r"$C_L$", "#9bd75a", DYNAMIC_PRESSURE_AREA),
