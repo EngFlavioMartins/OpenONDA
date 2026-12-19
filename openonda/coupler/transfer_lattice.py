@@ -252,7 +252,7 @@ class TransferLattice:
     positions flattened in C order. mesh_weight, fluid_weight, blending_weight
     and solid_interior each have one entry per node. Each particle has volume h^3.
     With a solid boundary, ``wall_distance`` holds the signed node distance from the
-    wall (m, positive in the fluid) and ``shell_destination`` the moves of the
+    wall (m, positive in the fluid, +inf beyond ``WALL_BUDGET_SPACINGS`` spacings) and ``shell_destination`` the moves of the
     strength of the shell nodes ``-h < d < 0`` onto fluid nodes, as source rows,
     receiving rows and shares.
     The frozen dataclass prevents attribute reassignment but does not make its
@@ -421,7 +421,8 @@ def build_transfer_lattice(
     if solid_boundary is not None:
         wall_crossing_links = _wall_crossing_links(positions, shape, solid_interior, solid_boundary)
         wall_distance = np.asarray(
-            solid_boundary.signed_distance(positions), dtype=np.float64
+            solid_boundary.signed_distance_near(positions, WALL_BUDGET_SPACINGS * spacing),
+            dtype=np.float64,
         ).reshape(-1)
         receives = ~solid_interior & (fluid_weight > 0.0) & (mesh_weight > 0.0)
         shell_destination = _shell_destinations(

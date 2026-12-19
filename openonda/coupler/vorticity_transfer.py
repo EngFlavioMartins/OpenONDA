@@ -1188,11 +1188,11 @@ class VorticityTransfer:
             return self.solid_boundary.contains(query, include_boundary=include_boundary)
         return np.zeros(len(query), dtype=bool)
 
-    def _signed_solid_distance(self, points: np.ndarray) -> np.ndarray:
-        """Signed distance from the configured wall, positive in fluid."""
+    def _signed_solid_distance(self, points: np.ndarray, margin: float) -> np.ndarray:
+        """Signed distance in m from the configured wall where below ``margin``, +inf elsewhere."""
         query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         if self.solid_boundary is not None:
-            return self.solid_boundary.signed_distance(query)
+            return self.solid_boundary.signed_distance_near(query, margin)
         return np.full(len(query), np.inf, dtype=np.float64)
 
     def _face_cell_index(self, bounds: np.ndarray) -> dict[str, tuple[np.ndarray, np.ndarray]]:
@@ -1539,8 +1539,9 @@ class VorticityTransfer:
             has_solid = self.solid_boundary is not None
 
             def fluid_weight_at_node(points: np.ndarray) -> np.ndarray:
+                # The weight is one at d >= 0, so only points in the solid need their distance.
                 return _smoothstep(
-                    self._signed_solid_distance(points),
+                    self._signed_solid_distance(points, 0.0),
                     -self.particle_spacing,
                     0.0,
                 )

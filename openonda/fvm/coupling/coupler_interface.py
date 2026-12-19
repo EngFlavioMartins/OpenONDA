@@ -33,6 +33,34 @@ import numpy as np
 from ..fields.mixed_velocity_boundary import update_mixed_velocity_boundary
 
 
+def _fan_triangles(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Return the centroid-fan triangles of polygons, shape ``(N, 3, 3)``.
+
+    ``faces`` holds one polygon per row as vertex ids padded with ``-1``. Triangles
+    come in order of the polygons and of their edges, and those of zero area
+    are dropped.
+    """
+    valid = faces >= 0
+    faces = np.take_along_axis(faces, np.argsort(~valid, axis=1, kind="stable"), axis=1)
+    count = valid.sum(axis=1)
+    triangles, rows, edges = [], [], []
+    for size in np.unique(count[count >= 3]):
+        polygon_rows = np.flatnonzero(count == size)
+        polygon = vertices[faces[polygon_rows, :size]]
+        following = np.roll(polygon, -1, axis=1)
+        centre = polygon.mean(axis=1, keepdims=True)
+        area = np.cross(polygon - centre, following - centre)
+        row, edge = np.nonzero(np.linalg.norm(area, axis=2) > 0.0)
+        fan = np.stack((np.broadcast_to(centre, polygon.shape), polygon, following), axis=2)
+        triangles.append(fan[row, edge])
+        rows.append(polygon_rows[row])
+        edges.append(edge)
+    if not triangles:
+        return np.empty((0, 3, 3), dtype=np.float64)
+    order = np.lexsort((np.concatenate(edges), np.concatenate(rows)))
+    return np.concatenate(triangles)[order]
+
+
 class CouplerInterfaceMixin:
     """Field gathers and boundary setters of :class:`~openonda.fvm.FVMSolver`."""
 
@@ -273,22 +301,15 @@ class CouplerInterfaceMixin:
         """
         wall_names = {bc.name for bc in self._configuration.boundaries if bc.mesh_type == "wall"}
         vertices = np.asarray(self.mesh_data["vertex_position"], dtype=np.float64)
-        triangles = []
-        for boundary in self.boundaries:
-            if boundary["name"] not in wall_names:
-                continue
-            start = int(boundary["start_face"])
-            for face_id in range(start, start + int(boundary["n_faces"])):
-                nodes = np.asarray(self.mesh_data["faces"][face_id], dtype=np.int64)
-                polygon = vertices[nodes[nodes >= 0]]
-                centre = polygon.mean(axis=0)
-                for index in range(len(polygon)):
-                    triangle = np.array(
-                        [centre, polygon[index], polygon[(index + 1) % len(polygon)]]
-                    )
-                    if np.linalg.norm(np.cross(triangle[1] - centre, triangle[2] - centre)) > 0.0:
-                        triangles.append(triangle)
-        local = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
+        faces = self.mesh_data["faces"]
+        rows = [
+            np.asarray(faces[int(b["start_face"]) : int(b["start_face"]) + int(b["n_faces"])])
+            for b in self.boundaries
+            if b["name"] in wall_names
+        ]
+        local = np.empty((0, 3, 3), dtype=np.float64)
+        if rows:
+            local = _fan_triangles(vertices, np.concatenate(rows).astype(np.int64))
         parallel = self.parallel
         if not parallel.is_partitioned:
             return self._root_view(local, trailing_shape=(3, 3))

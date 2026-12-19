@@ -38,6 +38,9 @@ listed at the top.
 
 ### Changed
 
+- The coupler rebuilds the transfer lattice of a deforming wall each coupling interval with the
+  near-wall distance only, and reads the wall triangles of the mesh without a Python loop. For a
+  wing of 130,000 wall faces the rebuild takes under a minute instead of eleven.
 - The flow that a deforming solid induces on the outer boundary of a coupled FVM domain is
   summed over groups of wall triangles with their first moment, not over every triangle: a wall
   of 250,000 triangles takes about one second per evaluation instead of several minutes, with a
