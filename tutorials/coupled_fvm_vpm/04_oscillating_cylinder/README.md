@@ -58,6 +58,7 @@ A run writes `samples/forces_history.csv` (pressure and viscous forces, drag and
 
 - The side faces must stay out of the swept wake: in a box of $\pm2D$ the cylinder sweeps its wake across a side face, the fluctuation there reaches $0.45U_\infty$ and the run stops with a `BoundaryMismatchError`.
 - The 2.04 m span holds two wavelengths of mode B but fewer of the long mode-A wavelengths than the 9.6 m span.
+- The separated shear layers are about 2 cells thick and their Kelvin-Helmholtz waves 15 to 19 cells long at 0.06 m. There `linear_upwind` damps about as strongly as the viscosity, and `--convection-scheme lust` damps a quarter as much, which moves the vortex formation length and with it the phase of the lift.
 - The particle and interface spacing of 0.06 m makes this a coarse LES of a flow that Zhao et al. compute without a turbulence model, with elements of 0.1 D along the span and 0.002 D at the wall.
 
 ## References
