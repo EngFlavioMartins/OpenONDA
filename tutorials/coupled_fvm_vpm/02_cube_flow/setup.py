@@ -60,7 +60,7 @@ SLICE_INTERVAL = 1.0  # s, mid-plane slices, at the times of the reference slice
 SLICE_WINDOW = (-1.8, 12.0, -2.0, 2.0)  # m, x and y bounds of the particle slice
 # FVM and particle fields for the animations, a multiple of the coupling interval
 FIELD_INTERVAL = 0.4  # s
-BACKUP_INTERVAL = 4.0  # s, coupled restart states, about one per wall-clock hour
+BACKUP_INTERVAL = 1.0  # s, coupled restart states; a run writes none when it is stopped
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 OFFAXIS_Y = 0.75 * CUBE_SIDE  # m
 PROFILE_SPACING = 2.0 * CELL_SIZE  # m

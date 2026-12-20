@@ -81,7 +81,7 @@ OUTFLOW_FRINGE = 12.0  # m, smooth vorticity removal near the downstream boundar
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles (cylinder study: 1e-3 moved the forces, 1e-2 did not)
 CORE_RADIUS_RATIO = 1.05
 WALL_FALLBACK_LIMIT = 0.01  # largest strength fraction per step deposited without first moments
-PARTICLE_LIMIT = round(3_000_000 * (0.04 / CELL_SIZE) ** 3)  # 3 M at 0.04 m, 7.1 M at 0.03 m
+PARTICLE_LIMIT = round(4_000_000 * (0.04 / CELL_SIZE) ** 3)  # 9.5 M at 0.03 m, 1.8 times the expected peak
 
 # Time window
 STATISTICS_START = 12.0  # s, first slice output
@@ -97,7 +97,7 @@ SLICE_INTERVAL = 0.2  # s, planar slices over the statistics window
 # pair of frames (2.4 million particles), 120 GB over the run.
 FIELD_INTERVAL = 0.08  # s
 FIELD_START = 0.0  # s
-BACKUP_INTERVAL = 2.4  # s, coupled restart states, about one per wall-clock hour
+BACKUP_INTERVAL = 0.8  # s, coupled restart states; a run writes none when it is stopped
 WAKE_STATIONS = (2.0, 5.0)  # m, inside the replacement region and in the particle wake
 PROFILE_SPACING = 2.0 * CELL_SIZE  # m
 TRANSFER_DIAGNOSTIC_INTERVAL_STEPS = 36  # accepted shared steps, 2.4 s at 0.067 s

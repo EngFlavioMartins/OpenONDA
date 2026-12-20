@@ -92,7 +92,7 @@ OUTFLOW_FRINGE = 10.0  # m
 CORE_RADIUS_RATIO = 1.05
 VORTICITY_FLOOR = 0.03  # 1/s, remove weak diffused particles
 PARTICLE_LIMIT = 2_000_000
-FULL_SPAN_PARTICLE_LIMIT = 5_000_000  # the GPU memory of the particles is reserved at the start
+FULL_SPAN_PARTICLE_LIMIT = 8_000_000  # above the 6.9 M of a wake that fills the particle domain
 
 # FVM-VPM transfer of each cylinder
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
@@ -103,7 +103,7 @@ COUPLING_TOLERANCE = 1.0e-5  # boundary velocity and tangential-gradient toleran
 FIRST_ESTIMATE = "linear"  # boundary data at the end of an interval
 TRANSFER_REMOVAL_THRESHOLD = 0.05  # 1/s, removal threshold of the replacement region
 MOMENT_CORRECTION_FRACTION = 0.08  # largest moment correction, fraction of transferred strength
-END_PERIODS = 14  # natural periods of 6 s; statistics over the last 6
+END_PERIODS = 10  # natural periods of 6 s; statistics over the last 2
 
 # Output, whole multiples of the 0.018 s coupling interval
 FORCE_INTERVAL = 0.036  # s, forces and cylinder motion, 167 per natural period
@@ -111,8 +111,8 @@ PROFILE_INTERVAL = 0.144  # s, transverse lines 2 and 4 D behind each cylinder
 SLICE_INTERVAL = 0.468  # s, mid-span FVM slices for the contour plots
 FIELD_INTERVAL = 0.198  # s, FVM and particle fields, 30 frames per natural period
 FULL_SPAN_FIELD_INTERVAL = 0.108  # s, 56 frames per natural period
-FULL_SPAN_FIELD_START = 47.88  # s, fields of the full span over periods 8 to 14 only
-BACKUP_INTERVAL = 1.98  # s
+FULL_SPAN_FIELD_START = 47.88  # s, fields of the full span only from period 8
+BACKUP_INTERVAL = 0.54  # s, coupled restart states; a run writes none when it is stopped
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.34  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.468  # s, particle integrals
 
@@ -503,7 +503,7 @@ def build_case(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--end-time", type=float, default=None, help="end time [s]; default 14 natural periods"
+        "--end-time", type=float, default=None, help="end time [s]; default 10 natural periods"
     )
     parser.add_argument(
         "--reduced-velocity",

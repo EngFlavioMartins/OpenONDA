@@ -82,6 +82,10 @@ listed at the top.
   between CUDA and host FFTs.
 - A resumed coupled run may change the coupling iteration tolerances.
 - A resumed VPM run may raise `max_n_particles`.
+- The vibrating tandem cylinders run to 10 natural periods (60 s) instead of 14. Their full span
+  holds up to 8 million particles and the coupled wing up to 9.5 million.
+- The coupled cube, wing and vibrating tandem cylinders write coupled backups every 1.0, 0.8 and
+  0.54 s, so a stopped run repeats less.
 
 ### Fixed
 

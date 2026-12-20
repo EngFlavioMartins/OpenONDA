@@ -14,7 +14,7 @@ Two circular cylinders of diameter $D$ have their centres $5D$ apart along a uni
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n$ in vacuum | 6, the largest amplitude of the three-dimensional results | `--reduced-velocity` |
 | Span between free-slip planes | 12 m, the span of Carmo et al.; 2.04 m for short tests | `--span` |
 | Wall layer, the distance over which the wall cells are kept | none: the default shell of three cells | `--wall-layer` in $D$ |
-| End time; statistics | 14 natural periods (84 s); the whole cycles after period 8, at most the last 12 | `--end-time` |
+| End time; statistics | 10 natural periods (60 s); the whole cycles after period 8, at most the last 12 | `--end-time` |
 
 ## Geometry and mesh
 
