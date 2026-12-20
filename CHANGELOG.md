@@ -89,6 +89,9 @@ listed at the top.
 
 ### Fixed
 
+- The launchers of the coupled wing and its reference run the OpenONDA of the active environment
+  instead of a fixed solver folder that replaced `PYTHONPATH`.
+- `allcontinue.sh` of the cylinder reference also continues the runs without an LES closure.
 - A partitioned FVM run no longer hangs when the boundary ghost values change on only some of the
   ranks, for example when a freestream or outlet face reverses its flux on one rank. All ranks now
   decide together whether the velocity and pressure gradients of a step are recomputed.
