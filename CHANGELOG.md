@@ -99,3 +99,6 @@ listed at the top.
 - A partitioned FVM run no longer hangs when the boundary ghost values change on only some of the
   ranks, for example when a freestream or outlet face reverses its flux on one rank. All ranks now
   decide together whether the velocity and pressure gradients of a step are recomputed.
+- A moving or deforming wall that overtakes a particle moves it back to the face it came from. On a
+  body thinner than twice the travel of its walls in one coupling interval the particle was put on
+  the opposite face, and the particle step was retried with ever smaller steps.

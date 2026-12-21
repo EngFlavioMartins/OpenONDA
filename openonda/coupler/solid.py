@@ -20,19 +20,33 @@ class PlacedSolidBoundary:
         Mesh pose the walls take.
     time : float
         Time in s of ``pose``; it labels the geometry revision.
+    start_pose : RigidPose, optional
+        Mesh pose at the start of the interval that ends at ``pose``. With it a
+        particle that the wall overtakes goes back to the face it came from.
+    advance : callable, optional
+        Map of body points next to a deforming wall from the start of the
+        interval to its end.
+    travel : float, default=0
+        Largest travel in m of a wall point by the deformation over the interval.
     """
 
-    def __init__(self, boundary, frame, pose, time, correction_allowance=0.0):
+    def __init__(self, boundary, frame, pose, time, *, start_pose=None, advance=None, travel=0.0):
         self._boundary = boundary
         self._frame = frame
         self._pose = pose
-        # Travel of deforming walls over the interval, m: a particle the wall
-        # overtakes is moved by up to this much more than a quarter spacing.
-        self.correction_allowance = float(correction_allowance)
+        self._start_pose = start_pose
+        self._advance = advance
         self.revision = (boundary.revision, float(time))
         corners = np.array(np.meshgrid(*boundary.bounds.reshape(3, 2), indexing="ij"))
-        points = frame.from_body(corners.reshape(3, -1).T, pose)
+        corners = corners.reshape(3, -1).T
+        points = frame.from_body(corners, pose)
         self.bounds = np.ravel(np.column_stack((points.min(axis=0), points.max(axis=0))))
+        # Travel of the walls over the interval, m: a particle that the wall
+        # overtakes is moved by up to this much more than a quarter spacing.
+        self.correction_allowance = float(travel)
+        if start_pose is not None:
+            moved = points - frame.from_body(corners, start_pose)
+            self.correction_allowance += float(np.linalg.norm(moved, axis=1).max())
 
     def _to_body(self, points):
         return self._frame.to_body(np.asarray(points, dtype=np.float64).reshape(-1, 3), self._pose)
@@ -46,11 +60,29 @@ class PlacedSolidBoundary:
     def segments_cross_wall(self, starts, ends):
         return self._boundary.segments_cross_wall(self._to_body(starts), self._to_body(ends))
 
-    def constrain_motion(self, positions, spacing, *, starts=None, coordinate_scale=None):
-        """Project wall crossings in body coordinates, at the storage precision."""
+    def _carried(self, points):
+        """Body coordinates at the end of the interval of points that go along with the wall."""
+        body = self._frame.to_body(np.asarray(points, dtype=np.float64), self._start_pose)
+        return body if self._advance is None else self._advance(body)
+
+    def constrain_motion(
+        self, positions, spacing, *, starts=None, coordinate_scale=None, overtaken=False
+    ):
+        """Project wall crossings in body coordinates, at the storage precision.
+
+        ``overtaken`` marks positions of the start of the interval, which the
+        wall may have passed on its way to its pose: the path of each particle
+        relative to the wall then gives the face it goes back to.
+        """
         original = np.asarray(positions)
         body = self._to_body(original).astype(original.dtype)
-        body_starts = None if starts is None else self._to_body(starts)
+        if overtaken and self._start_pose is not None:
+            # Only a particle next to these walls can be overtaken by them
+            reached = self._boundary.near_surface(body, 0.25 * spacing + self.correction_allowance)
+            body_starts = body.astype(np.float64)
+            body_starts[reached] = self._carried(original[reached])
+        else:
+            body_starts = None if starts is None else self._to_body(starts)
         corrected, changed, _, maximum = self._boundary.constrain_motion(
             body,
             spacing,
@@ -109,15 +141,18 @@ class SolidBoundaryUnion:
             result |= boundary.segments_cross_wall(starts, ends)
         return result
 
-    def constrain_motion(self, positions, spacing, *, starts=None, coordinate_scale=None):
+    def constrain_motion(
+        self, positions, spacing, *, starts=None, coordinate_scale=None, overtaken=False
+    ):
         """Project the wall crossings of each domain in turn; their particles are distinct."""
         result = np.asarray(positions).copy()
         changed = np.zeros(len(result), dtype=bool)
         displacement = np.zeros((len(result), 3), dtype=np.float64)
         maximum = 0.0
         for boundary in self.boundaries:
+            moving = {"overtaken": overtaken} if isinstance(boundary, PlacedSolidBoundary) else {}
             corrected, moved, delta, largest = boundary.constrain_motion(
-                result, spacing, starts=starts, coordinate_scale=coordinate_scale
+                result, spacing, starts=starts, coordinate_scale=coordinate_scale, **moving
             )
             result[moved] = corrected[moved]
             displacement[np.flatnonzero(moved)] += delta
@@ -129,7 +164,9 @@ class SolidBoundaryUnion:
 class WallProjection:
     """Project Runge--Kutta stage positions and accepted positions back into the fluid.
 
-    The first Runge--Kutta stage supplies the start of each particle path.
+    The first Runge--Kutta stage supplies the start of each particle path. The
+    first stage of an interval holds the particles where they were before the
+    walls moved, so it also puts back those that a wall has overtaken.
     Diagnostic and backup evaluations have no stage index and never change it.
     The strengths are unchanged; the displacements ``delta_x_p`` and the resulting
     impulse changes are reported.
@@ -143,6 +180,8 @@ class WallProjection:
         self.revision = boundary.revision
         self._reference = None
         self._pending_logs = None
+        # Whether the walls have moved since the particles last met them
+        self._walls_moved = isinstance(boundary, (PlacedSolidBoundary, SolidBoundaryUnion))
 
     def begin_trial(self):
         """Hold the projection warnings until this Runge--Kutta step is accepted."""
@@ -152,9 +191,11 @@ class WallProjection:
         pending = self._pending_logs or []
         self._pending_logs = None
         self._reference = None
+        if accepted:
+            self._walls_moved = False
         return pending if accepted else []
 
-    def _project(self, position, strength, count, *, accepted, starts=None):
+    def _project(self, position, strength, count, *, accepted, starts=None, overtaken=False):
         if self.boundary.revision != self.revision:
             raise RuntimeError("Solid geometry changed after the GBD mask was built")
         positions = self.physics.download_vector_field(position, count)
@@ -176,6 +217,7 @@ class WallProjection:
             self.spacing,
             starts=None if starts is None else starts[rows],
             coordinate_scale=float(np.max(np.abs(positions), initial=0.0)),
+            **({"overtaken": True} if overtaken else {}),
         )
         if not np.any(changed_rows):
             return positions, False
@@ -226,6 +268,7 @@ class WallProjection:
             int(state.count),
             accepted=False,
             starts=starts,
+            overtaken=stage == 0 and self._walls_moved,
         )
         if stage == 0:
             self._reference = positions.copy()

@@ -826,13 +826,14 @@ class CoupledSolver:
             if boundary is None:
                 continue
             if domain.frame.moves or domain.deforming:
-                pose = domain._interval_pose if interval else domain.frame.pose_after(np.array([]))
-                allowance = 0.0
-                if domain.deforming and interval:
-                    boundary, allowance = domain.deformed_walls_at(time)
-                boundary = PlacedSolidBoundary(
-                    boundary, domain.frame, pose, time, correction_allowance=allowance
-                )
+                pose = domain.frame.pose_after(np.array([]))
+                moved = {}
+                if interval:
+                    moved["start_pose"] = pose
+                    if domain.deforming:
+                        boundary, moved["advance"], moved["travel"] = domain.deformed_walls_at(time)
+                    pose = domain._interval_pose
+                boundary = PlacedSolidBoundary(boundary, domain.frame, pose, time, **moved)
             placed.append(boundary)
         boundary = placed[0] if len(placed) == 1 else SolidBoundaryUnion(placed)
         vpm.physics.lattice.wall.configure_body_classifier(
