@@ -27,6 +27,10 @@ listed at the top.
   the body as a shaded solid from the wall files, the wake as vorticity discs, an orbiting camera
   and a force inset; `pack` keeps only the drawn discs. Scripts
   `render_fish_animation.py`, `render_bat_animation.py` and `render_mesosaur_animation.py`.
+- `openonda.flow_render` follows an FVM box that turns about the z axis (`Scene.box_angle`), reads
+  a run in its own folder of `solution/` (`Scene.variant`) and can show the forces from the start
+  of the run (`Scene.force_start`). The coupled revolving wing renders with
+  `render_wing_animation.py`.
 - `PatchRefinement(..., thickness=t)` keeps the wall cell size over the distance `t` from the
   surface, so a laminar boundary layer holds more than the 2 to 4 cells of the default shell.
   Zero (the default) leaves meshes and their stored specification unchanged. Coupled tutorials

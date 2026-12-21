@@ -98,6 +98,16 @@ def test_disc_cloud_keeps_cells_and_outside_particles_above_the_cut():
     assert np.allclose(cloud.sizes[on_particles], 0.5)
 
 
+def test_disc_cloud_follows_a_box_that_turns_about_z():
+    """The box turned by a quarter circle covers x from -4 to 0."""
+    scene = _scene(box_angle=lambda time: 0.5 * np.pi * time)
+    particles = _particles()
+    particles.points[0] = [-1.0, 1.0, 1.0]
+    cloud = render.disc_cloud(_fvm_grid(), particles, scene, 1.0)
+    on_particles = cloud.positions[np.isclose(cloud.sizes, 0.5)]
+    assert np.allclose(np.sort(on_particles[:, 0]), [2.0, 5.0, 6.0])
+
+
 def test_disc_cloud_signed_component_keeps_the_sign():
     cloud = render.disc_cloud(_fvm_grid(), _particles(), _scene(component="z"))
     assert sorted(cloud.values) == [-3.0, -2.0, 2.0, 2.5, 5.0]

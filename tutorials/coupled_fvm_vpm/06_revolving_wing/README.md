@@ -45,6 +45,8 @@ A run writes to `solution/acceleration_1c_rounded/` and `samples/acceleration_1c
 
 `python -m postprocessing.validate` compares the lift coefficient $C_L=2F_z/(\rho U^2bc)$ against the travel at $R_g$ with the finest mesh of Chen et al. (figure 2) and, at constant speed, with the 3σ band of their experiment (figure 7c). [`reference_data/`](reference_data/README.md) describes the readings.
 
+`python -m postprocessing.render_wing_animation frames` and then `video` draw the wing and its vortices as frames and a full-HD video at 45 frames per second, and `pack` keeps only the drawn vorticity discs, so that the frames can be drawn again without the fields.
+
 ## Limits
 
 - The paper states a constant acceleration followed by a constant speed and gives no fade-out, but its lift loses the added-mass part gradually between 0.9 and 1.1 chords of travel. The fade-out here is fitted to that part of the curve, so the lift peak near one chord is not an independent comparison; the lift before 0.9 and after 1.1 chords is.

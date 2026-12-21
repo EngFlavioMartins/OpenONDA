@@ -44,6 +44,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `heaving_wings.mp4` | [Two heaving wings](../../tutorials/vpm/03_heaving_wings/README.md) | `postprocessing/render_heaving_wings_animation.py` |
 | `rotor_flow.mp4` | [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | `postprocessing/render_rotor_wake_animation.py` |
 | `quadcopter_flow.mp4` | [Quadcopter in climb](../../tutorials/vpm/05_quadcopter/README.md) | `postprocessing/render_quadcopter_animation.py` |
+| `revolving_wing.mp4` | [Revolving wing](../../tutorials/coupled_fvm_vpm/06_revolving_wing/README.md) | `postprocessing/render_wing_animation.py` |
 | `swimming_fish.mp4` | [Swimming fish](../../tutorials/coupled_fvm_vpm/07_swimming_fish/README.md) | `postprocessing/render_fish_animation.py` |
 | `flapping_bat.mp4` | [Flapping bat](../../tutorials/coupled_fvm_vpm/08_flapping_bat/README.md) | `postprocessing/render_bat_animation.py` |
 | `mesosaur_swimmer.mp4` | [Mesosaur swimmer](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) | `postprocessing/render_mesosaur_animation.py` |

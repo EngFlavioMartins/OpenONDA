@@ -16,6 +16,7 @@ history instead of the full fields.
 """
 
 import argparse
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -98,7 +99,10 @@ class Scene:
     `maximum`] for the signed `component` ("x", "y" or "z"). `view` is the camera of
     :func:`camera`; `orbit` degrees is the azimuth that the camera sweeps about the vertical
     axis through the focal point over all frames. Discs closer than `wall_clearance` to the body
-    are not drawn, which leaves out the boundary layer when it hides the wake.
+    are not drawn, which leaves out the boundary layer when it hides the wake. `box_angle` gives the
+    angle in rad at a time by which an FVM box that turns about the z axis has left `fvm_bounds`.
+    `variant` is the folder of the run inside solution/ and samples/. The force inset leaves out the
+    start of the run before `force_start` periods.
     """
 
     name: str
@@ -112,6 +116,9 @@ class Scene:
     opaque: float
     forces: tuple[Force, ...]
     component: str | None = None
+    box_angle: Callable[[float], float] | None = None
+    variant: str = ""
+    force_start: float = 1.0
     orbit: float = 0.0
     wall_clearance: float = 0.0
     wall_fade: float = 0.0  # m, the distance over which discs beyond the clearance fade in
@@ -186,7 +193,16 @@ def _vorticity_value(vorticity, component):
     return vorticity[:, "xyz".index(component)]
 
 
-def disc_cloud(fvm_data, particle_data, scene: Scene) -> DiscCloud:
+def _outside_box(points, scene: Scene, time: float) -> np.ndarray:
+    """Whether each point lies outside the FVM box at `time`."""
+    if scene.box_angle is not None:
+        cosine, sine = np.cos(scene.box_angle(time)), np.sin(scene.box_angle(time))
+        points = points @ np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]])
+    bounds = np.asarray(scene.fvm_bounds, dtype=float)
+    return np.any((points < bounds[::2]) | (points > bounds[1::2]), axis=1)
+
+
+def disc_cloud(fvm_data, particle_data, scene: Scene, time: float = 0.0) -> DiscCloud:
     """Return the discs of the FVM cells and of the particles outside the FVM box above the cut."""
     cells = np.asarray(fvm_data.cell_data["vorticity"], dtype=float)
     cell_value = _vorticity_value(cells, scene.component)
@@ -195,12 +211,10 @@ def disc_cloud(fvm_data, particle_data, scene: Scene) -> DiscCloud:
     centres = np.asarray(fvm_data.cell_centers().points, dtype=float)
 
     particles = np.asarray(particle_data.points, dtype=float)
-    bounds = np.asarray(scene.fvm_bounds, dtype=float)
-    outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)
     particle_value = _vorticity_value(
         np.asarray(particle_data["vorticity"], dtype=float), scene.component
     )
-    kept = outside & (np.abs(particle_value) > scene.cut)
+    kept = _outside_box(particles, scene, time) & (np.abs(particle_value) > scene.cut)
     return DiscCloud(
         positions=np.vstack([centres[drawn], particles[kept]]),
         values=np.concatenate([cell_value[drawn], particle_value[kept]]),
@@ -261,7 +275,7 @@ def pack(solution, samples, scene: Scene, *, worker=(0, 1)) -> None:
         if path.exists():
             continue
         state = states[index]
-        cloud = disc_cloud(pv.read(state.fvm), pv.read(state.vpm), scene)
+        cloud = disc_cloud(pv.read(state.fvm), pv.read(state.vpm), scene, state.time)
         write_packed(cloud, state.time, path, scene)
         print(f"  {path.name} t = {state.time:g}, {len(cloud.values)} discs", flush=True)
     files = [folder / f"points_{index:06d}.vtp" for index in range(len(states))]
@@ -409,9 +423,9 @@ def read_forces(path) -> dict[str, np.ndarray]:
     return {name: np.asarray(data[name]) for name in data.dtype.names if name != "patch"}
 
 
-def _force_window(curves, periods) -> tuple[float, float, float, float]:
+def _force_window(curves, periods, start) -> tuple[float, float, float, float]:
     """Return the first period shown and the padded axis range of the curves from there."""
-    first = 1.0 if periods[-1] > 2.0 else periods[0]
+    first = start if periods[-1] > 2.0 * start else periods[0]
     values = np.concatenate([curve[periods >= first] for curve in curves])
     low, high = np.percentile(values, [0.5, 99.5])
     pad = 0.1 * (high - low) if high > low else 0.1
@@ -425,7 +439,7 @@ def compose(image, time: float, forces, scene: Scene) -> Image.Image:
     curves = [forces[force.column] / force.divisor for force in scene.forces]
     periods = forces["time"] / scene.period
     now = forces["time"] <= time + 1.0e-9 * max(1.0, abs(time))
-    window = _force_window(curves, periods)
+    window = _force_window(curves, periods, scene.force_start)
     with plt.rc_context({**TEXT_STYLE, "font.size": 22 * text}):
         figure = plt.figure(figsize=(width / height * 5.0, 5.0), dpi=height / 5.0)
         figure.patch.set_facecolor("black")
@@ -501,8 +515,8 @@ class Run:
 
     def __init__(self, scene: Scene, folder, frames=None):
         self.scene = scene
-        self.solution = Path(folder) / "solution"
-        self.samples = Path(folder) / "samples"
+        self.solution = Path(folder) / "solution" / scene.variant
+        self.samples = Path(folder) / "samples" / scene.variant
         self.frames = Path(frames) if frames else self.solution / FRAMES_FOLDER
         packed = self.samples / f"{PACKED_FOLDER}.pvd"
         self.packed = collection(packed) if packed.exists() else None
@@ -532,7 +546,7 @@ class Run:
         body = pv.read(state.walls)
         if self.packed is not None:
             return read_packed(self.packed[index][1], self.scene), body
-        return disc_cloud(pv.read(state.fvm), pv.read(state.vpm), self.scene), body
+        return disc_cloud(pv.read(state.fvm), pv.read(state.vpm), self.scene, state.time), body
 
 
 def render_frames(run: Run, indices, *, overwrite=False) -> list[Path]:
