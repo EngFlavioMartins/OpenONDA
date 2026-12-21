@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compare the lift of the revolving wing with Chen et al. (2020).
 
-Reads samples/acceleration_<distance>c/forces_history.csv and motion_history.csv, gives the lift
+Reads forces_history.csv and motion_history.csv of samples/acceleration_<distance>c_rounded/ (with
+--abrupt-ramp, of the folder without the suffix), gives the lift
 coefficient C_L = 2 F_z / (rho U^2 b c), U the speed of the radius of gyration, against the travel
 of that radius in chords, and compares the case that accelerates over one chord with the simulation
 on their finest mesh (figure 2) and, after the acceleration, with the band of their experiment
@@ -9,7 +10,7 @@ on their finest mesh (figure 2) and, after the acceleration, with the band of th
 is writing.
 
 Usage, from the case directory:
-    python -m postprocessing.validate [--case-dir DIR] [--acceleration-distance D]
+    python -m postprocessing.validate [--case-dir DIR] [--acceleration-distance D] [--abrupt-ramp]
 """
 
 import argparse
@@ -21,7 +22,8 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 REFERENCE = CASE_DIR / "reference_data"
 GYRATION_RADIUS = 2.5515  # chords
 STEADY_START = 1.2  # chords of travel: after the acceleration and its added-mass peak
-STATIONS = (0.5, 0.9, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0)  # chords of travel
+PEAK_RANGE = (0.5, 1.5)  # chords of travel, round the end of the acceleration
+STATIONS = (0.5, 0.9, 1.0, 1.1, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0)  # chords of travel
 
 
 def read(path):
@@ -37,9 +39,11 @@ def main():
     )
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR)
     parser.add_argument("--acceleration-distance", type=float, default=1.0, help="[c]")
+    parser.add_argument("--abrupt-ramp", action="store_true", help="a run of that option")
     arguments = parser.parse_args()
     distance = arguments.acceleration_distance
-    samples = arguments.case_dir / "samples" / f"acceleration_{distance:g}c"
+    folder = f"acceleration_{distance:g}c" + ("" if arguments.abrupt_ramp else "_rounded")
+    samples = arguments.case_dir / "samples" / folder
     forces, motion = read(samples / "forces_history.csv"), read(samples / "motion_history.csv")
     speed = motion["angular_velocity_z"] * GYRATION_RADIUS
     steps = 0.5 * (speed[1:] + speed[:-1]) * np.diff(motion["time"])
@@ -62,6 +66,13 @@ def main():
         print(line)
     if not compare or travel[-1] <= STEADY_START:
         return
+    for name, distances, values in (
+        ("coupled", travel, lift),
+        ("Chen CFD", reference["travel"], reference["lift_coefficient"]),
+    ):
+        near = (distances > PEAK_RANGE[0]) & (distances < min(PEAK_RANGE[1], travel[-1]))
+        peak = np.argmax(np.where(near, values, -np.inf))
+        print(f"peak at the end of the ramp, {name}: {values[peak]:.3f} at {distances[peak]:.2f} c")
     last = min(travel[-1], reference["travel"][-1])
     grid = np.arange(STEADY_START, last, 0.05)
     ours = np.interp(grid, travel, lift)

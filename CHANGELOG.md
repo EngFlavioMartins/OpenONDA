@@ -86,6 +86,10 @@ listed at the top.
   holds up to 8 million particles and the coupled wing up to 9.5 million.
 - The coupled cube, wing and vibrating tandem cylinders write coupled backups every 1.0, 0.8 and
   0.54 s, so a stopped run repeats less.
+- The coupled revolving wing fades its acceleration out over 0.2 s at the end of the ramp
+  (`--abrupt-ramp` ends it in one step), couples every 0.0125 s instead of 0.02 s so that no
+  particle is put on the opposite face of the plate, and saves fields every 0.025 s
+  (`--field-interval`). Runs with the fade-out write to `acceleration_<distance>c_rounded/`.
 
 ### Fixed
 

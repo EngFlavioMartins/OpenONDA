@@ -4,8 +4,9 @@
 A flat plate of aspect ratio 3 at an angle of attack of 45 degrees revolves about a vertical axis,
 the wing of the simulations and experiments of Chen, Wu and Cheng (2020), Aerosp. Sci. Technol. 97,
 105589. Its angular speed grows linearly from rest over a travel of ``--acceleration-distance``
-chords at the radius of gyration, then stays constant. The FVM box and its mesh turn with the wing;
-the vortex particles carry the starting vortex, the tip vortex and the wake in the inertial frame.
+chords at the radius of gyration, then stays constant; the acceleration fades out over a short time
+instead of ending in one step. The FVM box and its mesh turn with the wing; the vortex particles
+carry the starting vortex, the tip vortex and the wake in the inertial frame.
 Both solvers are LES: the FVM with the WALE model, the particles with the spectral eddy viscosity
 of the Kraichnan cusp.
 """
@@ -43,6 +44,9 @@ KINEMATIC_VISCOSITY = REFERENCE_SPEED * CHORD / REYNOLDS_NUMBER  # m^2/s
 ANGULAR_SPEED = REFERENCE_SPEED / GYRATION_RADIUS  # rad/s
 STILL_FLUID = (0.0, 0.0, 0.0)  # m/s
 ACCELERATION_DISTANCE = 1.0  # chords of travel at the radius of gyration until constant speed
+# Half the time over which the acceleration fades to zero, centred on the end of the ramp. Fitted to
+# the published lift, whose added-mass part fades between 0.9 and 1.1 chords of travel.
+RAMP_ROUNDING = 0.1  # s
 TRAVEL = 6.0  # chords of travel at the radius of gyration, 135 degrees: the wing stays off its wake
 
 # Resolution: the particle spacing equals the cell size on the coupling faces
@@ -58,7 +62,9 @@ TRANSFER_LAYOUT = 14.75  # particle spacings from the outer FVM boundary to the 
 CLEARANCE = ((0.42, 0.42), (0.96, 0.36), (0.36, 0.66))  # m, below and above the wing in x, y and z
 
 FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.5 at the tip speed of 1.53 m/s
-FVM_SUBSTEPS = 8  # per particle step: coupling interval 0.02 s, in which the tip moves 0.5 h
+# Per particle step: coupling interval 0.0125 s. The tip then moves 0.0135 m normal to the plate,
+# less than half its thickness, so a particle that it overtakes stays on its side of the plate.
+FVM_SUBSTEPS = 5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the turning mesh
 FVM_CORES = 24
 
@@ -66,32 +72,53 @@ FVM_CORES = 24
 VPM_DOMAIN = (-6.6, 6.6, -6.6, 6.6, -4.2, 3.0)  # m
 VORTICITY_FLOOR = 0.03  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
-PARTICLE_LIMIT = 4_000_000
+PARTICLE_LIMIT = 2_400_000  # a wake that fills the particle domain; GPU memory grows with it
 
-# Output, whole multiples of the 0.02 s coupling interval
-FORCE_INTERVAL = 0.02  # s
-FIELD_INTERVAL = 0.1  # s, FVM and particle fields
+# Output, whole multiples of the 0.0125 s coupling interval
+FORCE_INTERVAL = 0.0125  # s
+FIELD_INTERVAL = 0.025  # s, FVM and particle fields, 280 frames in 7 s
 BACKUP_INTERVAL = 0.5  # s
 INTEGRALS_INTERVAL = 0.1  # s, particle integrals
 
 
 @dataclass(frozen=True)
 class LinearSpinUp(fvm.RotatingMotion):
-    """A revolution whose angular speed grows linearly from rest over ``acceleration_time``."""
+    """A revolution whose angular speed grows linearly from rest over ``acceleration_time``.
+
+    The acceleration is constant until ``acceleration_time - rounding`` and falls linearly to zero
+    at ``acceleration_time + rounding`` (s); zero ends it in one step. The final speed is the same.
+    """
+
+    rounding: float = 0.0
+
+    def _phases(self, time):
+        """Time spent [s] at constant acceleration, in its fade-out and at constant speed."""
+        start = self.acceleration_time - self.rounding
+        ramp = min(max(time, 0.0), start)
+        fade = min(max(time - start, 0.0), 2.0 * self.rounding)
+        return ramp, fade, max(time - start - 2.0 * self.rounding, 0.0)
 
     def get_angular_velocity(self, time):
-        speed = self.angular_speed * min(max(time / self.acceleration_time, 0.0), 1.0)
+        ramp, fade, _ = self._phases(time)
+        lost = fade**2 / (4.0 * self.rounding) if fade else 0.0
+        speed = self.angular_speed * (ramp + fade - lost) / self.acceleration_time
         return speed * np.asarray(self.rotation_axis, dtype=np.float64)
 
     def rotation_angle(self, time):
-        ramp = min(max(time, 0.0), self.acceleration_time)
-        after = max(time - self.acceleration_time, 0.0)
-        return self.angular_speed * (0.5 * ramp**2 / self.acceleration_time + after)
+        ramp, fade, after = self._phases(time)
+        lost = fade**3 / (12.0 * self.rounding) if fade else 0.0
+        turned = 0.5 * ramp**2 + ramp * fade + 0.5 * fade**2 - lost
+        return self.angular_speed * (turned / self.acceleration_time + after)
 
 
 def acceleration_time(acceleration_distance):
     """Duration of the linear spin-up over ``acceleration_distance`` chords of travel [s]."""
     return 2.0 * acceleration_distance * CHORD / REFERENCE_SPEED
+
+
+def variant_name(acceleration_distance=ACCELERATION_DISTANCE, abrupt_ramp=False):
+    """Folder of a run in solution/ and samples/."""
+    return f"acceleration_{acceleration_distance:g}c" + ("" if abrupt_ramp else "_rounded")
 
 
 def default_end_time(acceleration_distance=ACCELERATION_DISTANCE):
@@ -119,14 +146,21 @@ def box_bounds():
     return padded_bounds(np.asarray(CLEARANCE) + TRANSFER_LAYOUT * CELL_SIZE, CELL_SIZE)
 
 
-def build_case(end_time=None, compute_device="auto", acceleration_distance=ACCELERATION_DISTANCE):
+def build_case(
+    end_time=None,
+    compute_device="auto",
+    acceleration_distance=ACCELERATION_DISTANCE,
+    abrupt_ramp=False,
+    field_interval=FIELD_INTERVAL,
+):
     """Return the FVM case, the particle case and the coupling settings.
 
-    The output goes to ``acceleration_<distance>c/``.
+    The output goes to ``acceleration_<distance>c_rounded/``, without the suffix for a ramp that
+    ends abruptly.
     """
     if end_time is None:
         end_time = default_end_time(acceleration_distance)
-    variant = f"acceleration_{acceleration_distance:g}c"
+    variant = variant_name(acceleration_distance, abrupt_ramp)
     interval = FVM_SUBSTEPS * FVM_TIME_STEP
     wing = msh.STLSurface(
         write_wing_stl(
@@ -173,7 +207,7 @@ def build_case(end_time=None, compute_device="auto", acceleration_distance=ACCEL
         initial_conditions=fvm.InitialFields(velocity=STILL_FLUID),
         run=fvm.RunPlan(end_time=end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(FIELD_INTERVAL), compression="lz4", ghost_layers=0
+            schedule=fvm.EveryTime(field_interval), compression="lz4", ghost_layers=0
         ),
         samplers=fvm.Samplers(
             (
@@ -207,6 +241,7 @@ def build_case(end_time=None, compute_device="auto", acceleration_distance=ACCEL
                 angular_speed=ANGULAR_SPEED,
                 rotation_axis=(0.0, 0.0, 1.0),
                 acceleration_time=acceleration_time(acceleration_distance),
+                rounding=0.0 if abrupt_ramp else RAMP_ROUNDING,
             )
         ),
         cores=FVM_CORES,
@@ -238,7 +273,7 @@ def build_case(end_time=None, compute_device="auto", acceleration_distance=ACCEL
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL)),
+        output=vpm.Output(schedule=vpm.EveryTime(field_interval)),
         samplers=vpm.Samplers(
             (vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL)),)
         ),
@@ -262,6 +297,17 @@ if __name__ == "__main__":
         default=ACCELERATION_DISTANCE,
         help="travel at the radius of gyration until constant speed [c]; 0.25, 0.5, 1 or 2 in the paper",
     )
+    parser.add_argument(
+        "--abrupt-ramp",
+        action="store_true",
+        help="end the acceleration in one step, as the paper states it",
+    )
+    parser.add_argument(
+        "--field-interval",
+        type=float,
+        default=FIELD_INTERVAL,
+        help="time between FVM and particle fields [s], a multiple of 0.0125 s",
+    )
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
         "--compute-device",
@@ -271,7 +317,11 @@ if __name__ == "__main__":
     )
     arguments = parser.parse_args()
     flow, particles, coupling = build_case(
-        arguments.end_time, arguments.compute_device, arguments.acceleration_distance
+        arguments.end_time,
+        arguments.compute_device,
+        arguments.acceleration_distance,
+        arguments.abrupt_ramp,
+        arguments.field_interval,
     )
     flow = replace(flow, cores=arguments.cores)
     with coupler.CoupledSolver(flow, particles, coupling) as solver:

@@ -13,6 +13,7 @@ A flat plate at an angle of attack of 45° starts from rest and revolves about a
 | Angle of attack | 45° | |
 | Speed $U=\Omega_0R_g$; Reynolds number $Uc/\nu$ | 1 m/s; 1500 | |
 | Travel $\lambda_a$ at $R_g$ with constant angular acceleration | $1c$ | `--acceleration-distance` |
+| Fade-out of the acceleration about the end of the ramp | ±0.1 s, about ±$0.1c$ of travel | `--abrupt-ramp` ends it in one step |
 | Travel at the end | $6c$ at $R_g$, 135° of revolution, at 7 s | `--end-time` |
 
 ## Geometry and mesh
@@ -25,7 +26,7 @@ The wing is a no-slip wall that turns with the mesh, and the fluid starts at res
 
 ## Models and numerics
 
-The FVM uses PIMPLE with three outer correctors, the WALE model and a step of 0.0025 s; the coupling interval is 0.02 s, eight FVM steps, in which the tip moves half a particle spacing. The particles use the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)) and a divergence-free projection before each regeneration. The angular speed grows linearly from rest over $2\lambda_ac/U$ (`LinearSpinUp` in `setup.py`).
+The FVM uses PIMPLE with three outer correctors, the WALE model and a step of 0.0025 s; the coupling interval is 0.0125 s, five FVM steps. In one interval the tip moves 0.0135 m normal to the plate, less than half its thickness, so a particle that the plate overtakes stays on its side of it. The particles use the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)) and a divergence-free projection before each regeneration. The angular speed grows linearly from rest over $T=2\lambda_ac/U$ (`LinearSpinUp` in `setup.py`). The angular acceleration is constant until $T-0.1$ s and falls linearly to zero at $T+0.1$ s, which leaves the final speed as it is and shortens the travel by $10^{-3}c$.
 
 ## Run
 
@@ -33,11 +34,12 @@ From this directory:
 
 ```bash
 ./allrun.sh                                    # acceleration over one chord, 24 FVM ranks
+./allrun.sh --field-interval 0.0125            # twice the frames
 python setup.py --acceleration-distance 0.5    # a steeper start
 python -m postprocessing.validate
 ```
 
-A run writes to `solution/acceleration_1c/` and `samples/acceleration_1c/`. `./allcontinue.sh` resumes the latest coupled backup.
+A run writes to `solution/acceleration_1c_rounded/` and `samples/acceleration_1c_rounded/`, with `--abrupt-ramp` to the folders without the suffix. The fields are saved every 0.025 s, 280 frames of about 0.13 GB. `./allcontinue.sh` resumes the latest coupled backup.
 
 ## Results
 
@@ -45,7 +47,7 @@ A run writes to `solution/acceleration_1c/` and `samples/acceleration_1c/`. `./a
 
 ## Limits
 
-- The published lift bends between 0.9 and 1.1 chords of travel, which suggests that their speed ramp is rounded at its end; here the ramp ends abruptly, so compare the added-mass peak near one chord with care.
+- The paper states a constant acceleration followed by a constant speed and gives no fade-out, but its lift loses the added-mass part gradually between 0.9 and 1.1 chords of travel. The fade-out here is fitted to that part of the curve, so the lift peak near one chord is not an independent comparison; the lift before 0.9 and after 1.1 chords is.
 - The experiment ran in a tank 20 chords wide; the particles describe an unbounded fluid.
 
 ## References
