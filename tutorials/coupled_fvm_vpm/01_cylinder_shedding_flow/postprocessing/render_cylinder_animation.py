@@ -5,7 +5,7 @@ python -m postprocessing.render_cylinder_animation presentation  a 1920 x 1080 H
                                                          docs/assets/presentation/, one frame per
                                                          saved state; its frames are kept in
                                                          solution/presentation_frames/ of the
-                                                         run D3
+                                                         run base
 """
 
 from pathlib import Path
@@ -28,9 +28,9 @@ from openonda.plotting import (
 )
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-D3_DIR = CASE_DIR / "solution/sensitivity_analysis/D3_box2.4_sub5_inset8.75"  # run D3 (the study baseline is A)
-SOLUTION_DIR = D3_DIR / "solution"
-FORCES = D3_DIR / "samples" / "forces_history.csv"
+BASE_DIR = CASE_DIR / "solution/study_2026-12/base"  # baseline run of the study
+SOLUTION_DIR = BASE_DIR / "solution"
+FORCES = BASE_DIR / "samples" / "forces_history.csv"
 OUTPUT = CASE_DIR / "media" / "cylinder_shedding.gif"
 PRESENTATION = PRESENTATION_DIR / "cylinder_shedding.mp4"
 PRESENTATION_FRAMES = SOLUTION_DIR / "presentation_frames"
@@ -40,9 +40,9 @@ VIDEO_FRAMES_PER_SECOND = 10  # video: saved states per second
 DIAMETER = 1.0  # [m]
 FREESTREAM_SPEED = 1.0  # [m/s]
 FVM_DOMAIN = (-2.4, 4.4, -2.4, 2.4)  # [m], x and y bounds
-START_TIME = 75.6  # [s], an upward zero crossing of the lift in developed shedding
+START_TIME = 31.56  # [s], an upward zero crossing of the lift in developed shedding
 SHEDDING_PERIODS = 4
-SHEDDING_PERIOD = 5.488  # [s], between upward zero crossings of the lift
+SHEDDING_PERIOD = 5.47  # [s], between upward zero crossings of the lift
 FVM_HEIGHT = 1.0  # m, drawn span of the planar FVM domain
 
 IMAGE_SIZE = (800, 500)  # px
