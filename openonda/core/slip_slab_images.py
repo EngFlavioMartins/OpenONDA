@@ -50,6 +50,24 @@ def _image_maps(
     return direct, reflected
 
 
+def _sum_images(image_map: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Return the sum over m of ``image_map[k, m] * values[..., m, :]`` on every node k.
+
+    A slab wider than the support of its deposits puts at most two images on a
+    node. Their two terms are added directly instead of the full matrix product.
+    """
+    if np.count_nonzero(image_map, axis=1).max() > 2:
+        return np.einsum("km,...mc->...kc", image_map, values)
+    source = np.argsort(image_map == 0.0, axis=1, kind="stable")[:, :2]
+    weight = np.take_along_axis(image_map, source, axis=1)
+    total = np.take(values, source[:, 0], axis=-2) * weight[:, :1]
+    overlapping = np.flatnonzero(weight[:, 1])
+    total[..., overlapping, :] += (
+        np.take(values, source[overlapping, 1], axis=-2) * weight[overlapping, 1:]
+    )
+    return total
+
+
 def add_slab_images(
     deposit: np.ndarray, origin_z: float, spacing: float, planes: tuple[float, float]
 ) -> np.ndarray:
@@ -63,8 +81,8 @@ def add_slab_images(
     """
     direct, reflected = _image_maps(deposit.shape[-2], origin_z, spacing, planes)
     images = np.empty(deposit.shape, dtype=np.float64)
-    images[..., :2] = np.einsum("km,...mc->...kc", direct - reflected, deposit[..., :2])
-    images[..., 2] = np.einsum("km,...m->...k", direct + reflected, deposit[..., 2])
+    images[..., :2] = _sum_images(direct - reflected, deposit[..., :2])
+    images[..., 2:] = _sum_images(direct + reflected, deposit[..., 2:])
     return images
 
 
@@ -96,7 +114,7 @@ def even_slab_field(
     """
     direct, reflected = _image_maps(values.shape[-1], origin_z, spacing, planes)
     physical = values * physical_slab_share(values.shape[-1], origin_z, spacing, planes)
-    return np.einsum("km,...m->...k", direct + reflected, physical)
+    return _sum_images(direct + reflected, physical[..., None])[..., 0]
 
 
 # An image across a slip plane keeps the spanwise strength and reverses the

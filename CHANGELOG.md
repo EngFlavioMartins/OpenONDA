@@ -80,6 +80,8 @@ listed at the top.
   instead of 49 s. The results are unchanged.
 - The image field between slip planes takes its FFT windows from the extreme particle
   coordinates, a quarter of the host work per evaluation. The results are unchanged.
+- The vorticity transfer adds the images of a wide slip-plane slab about 20 times faster. The
+  results are unchanged.
 - The full span of the vibrating tandem cylinders gives the image field 14 GiB of GPU memory, so
   it is evaluated in one FFT block instead of four; a resumed run may take the new budget.
 - A coupled run with a solid body starts faster: the first transfer measures the wall distance
