@@ -119,6 +119,9 @@ listed at the top.
 
 ### Fixed
 
+- A coupled run no longer stops with "Wall projection was lost at particle storage precision" at a
+  concave stretch of wall. A particle that ends within the rounding of its stored position from the
+  next wall facet moves a few micrometres further off. All other particles keep their positions.
 - `subgrid_kinetic_energy_rate` of `flow_integrals.csv` includes the Gaussian cores of the
   particles, as the kinetic energy and enstrophy beside it do. Without them it exceeded the
   energy that the particles lose, by up to several times once the energy reaches the lattice

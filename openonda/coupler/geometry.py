@@ -612,7 +612,8 @@ class SolidBoundary:
 
         Segment queries stop tunnelling through thin walls. Successive local
         projections handle corners and multiple bodies; all corrected points
-        and paths are verified against the complete geometry before return.
+        and paths are verified against the complete geometry before return, the points
+        at their storage precision.
         ``coordinate_scale`` (m) sets the storage-precision margin; by default the
         largest coordinate of ``positions``. A correction may reach a quarter
         spacing plus ``allowance`` (m), the travel of deforming walls over the
@@ -655,8 +656,15 @@ class SolidBoundary:
                 )
             if not np.any(inside) and not np.any(np.isfinite(hits)):
                 result = corrected.astype(original.dtype)
-                if np.any(self.contains(result)):
-                    raise RuntimeError("Wall projection was lost at particle storage precision")
+                lost = self.contains(result)
+                if np.any(lost):
+                    # A point clear of the facet it crossed can lie within the storage rounding
+                    # of the next facet of a concave wall: it gets the margin from that one too
+                    closest, normal = self.closest_surface(corrected[lost])
+                    corrected[lost] = closest + margin * normal
+                    if reference is not None:
+                        reference[lost] = corrected[lost]
+                    continue
                 displacement = result.astype(np.float64) - original
                 selected = np.any(displacement != 0, axis=1)
                 return result, selected, displacement[selected], maximum

@@ -1,4 +1,4 @@
-"""Particles that a thin moving wall overtakes within one coupling interval."""
+"""Projection of particles off walls: thin moving walls, and walls with a concave fold."""
 
 import numpy as np
 import pytest
@@ -145,3 +145,43 @@ def test_a_wall_that_travels_little_still_rejects_a_large_correction():
     end = deep - np.array([[0.0, 0.0, 0.055]], dtype=np.float32)
     with pytest.raises(WallCorrectionTooLargeError):
         boundary.constrain_motion(end, SPACING, starts=deep)
+
+
+def _folded_block(top, slope):
+    """A closed block whose upper face lies at ``top`` and rises with ``slope`` from x = 0 on."""
+    profile = ((-1.0, top), (-1.0, -1.0), (1.0, -1.0), (1.0, top + slope), (0.0, top))
+    front, back = (np.array([[x, y, z] for x, z in profile]) for y in (-1.0, 1.0))
+    triangles = []
+    for i in range(5):
+        j = (i + 1) % 5
+        triangles += [(front[i], front[j], back[j]), (front[i], back[j], back[i])]
+    # The caps are fans from the fold, which sees the whole profile
+    for i in range(3):
+        triangles += [(front[4], front[i + 1], front[i]), (back[4], back[i], back[i + 1])]
+    return SolidBoundary((TriangulatedWall(np.array(triangles), np.array([-2.0, 2.0] * 3)),))
+
+
+@pytest.mark.parametrize("pose", [None, 0.25])
+def test_a_particle_beside_a_concave_fold_leaves_the_wall_in_storage_precision(pose):
+    """Pushed off the facet that it crossed, it ends closer to the next one than the rounding."""
+    # Clearance of a corrected particle at a coordinate scale of 1 m
+    margin = 32.0 * float(np.finfo(np.float32).eps)
+    # The corrected height rounds down by 1.2e-8 m, and the next facet passes 6e-9 m below it
+    top = float(np.float32(0.3)) + 1.2e-8 - margin
+    boundary = _folded_block(top, slope=(margin - 6.0e-9) / 0.03)
+    if pose is not None:
+        boundary = PlacedSolidBoundary(boundary, _TranslatingFrame(), pose, 1.0)
+    start = np.array([[-0.03, 0.1, 0.301], [-0.5, 0.1, 0.301], [0.5, 0.2, 0.4]], dtype=np.float32)
+    end = np.array([[0.03, 0.1, 0.298], [-0.4, 0.1, 0.299], [0.5, 0.2, 0.41]], dtype=np.float32)
+    start[:, 2] += pose or 0.0
+    end[:, 2] += pose or 0.0
+    result, changed, _, largest = boundary.constrain_motion(
+        end, SPACING, starts=start, coordinate_scale=1.0
+    )
+    np.testing.assert_array_equal(changed, [True, True, False])
+    np.testing.assert_array_equal(result[2], end[2])
+    assert not np.any(boundary.contains(result))
+    assert largest == pytest.approx(2.0e-3, abs=1.0e-5)
+    # The others get the same position as without that particle
+    alone, *_ = boundary.constrain_motion(end[1:], SPACING, starts=start[1:], coordinate_scale=1.0)
+    np.testing.assert_array_equal(result[1:], alone)
