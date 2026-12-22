@@ -1,7 +1,8 @@
-"""Strength-weighted ring diagnostics, one CSV row per particle group and sample time.
+"""Strength-weighted diagnostics of the rings.
 
-Group centroids and radii are ancestry contributions, not vorticity maxima:
-after the rings merge, a group's centroid does not mark a separate core.
+``RingDiagnosticsSampler`` writes one CSV row per particle group and sample time. The lattice
+relabels the particles every step and does not move the border between touching groups, so a
+group is one ring only until the rings touch.
 """
 
 from __future__ import annotations
@@ -98,15 +99,15 @@ AZIMUTHAL_MODES = np.arange(1, 17)
 
 
 class AzimuthalModeSampler:
-    """Strength-weighted azimuthal Fourier amplitudes of each ring, ``azimuthal_modes.csv``.
+    """Strength-weighted azimuthal Fourier amplitudes of all particles, ``azimuthal_modes.csv``.
 
     ``A_m = |sum_p |Gamma_p| exp(i m theta_p)| / sum_p |Gamma_p|``, with ``theta`` the
-    azimuth about the x axis. The rings start axisymmetric, so ``A_m`` measures the
-    growth of three-dimensional disturbances, and its maximum over ``m`` marks breakdown.
+    azimuth about the x axis, which both rings share. The rings start nearly axisymmetric, so
+    ``A_m`` measures the growth of three-dimensional disturbances.
     """
 
     file_name = "azimuthal_modes"
-    csv_columns = ("group_id", *(f"mode_{m}" for m in AZIMUTHAL_MODES))
+    csv_columns = tuple(f"mode_{m}" for m in AZIMUTHAL_MODES)
 
     def __init__(self, *, schedule=None, initial=True):
         self.schedule = schedule
@@ -117,18 +118,7 @@ class AzimuthalModeSampler:
         magnitude = np.linalg.norm(
             np.asarray(solver.particle_vortex_strength, dtype=np.float64), axis=1
         )
-        group_ids = np.asarray(solver.particle_group_id, dtype=np.int32)
         azimuth = np.arctan2(position[:, 2], position[:, 1])
-        rows = []
-        for group in np.unique(group_ids):
-            selected = group_ids == group
-            phase = np.exp(1j * np.outer(AZIMUTHAL_MODES, azimuth[selected]))
-            amplitude = np.abs(phase @ magnitude[selected]) / magnitude[selected].sum()
-            rows.append((group, amplitude))
-        return {
-            "group_id": np.asarray([group for group, _ in rows], dtype=np.int32),
-            **{
-                f"mode_{m}": np.asarray([amplitude[k] for _, amplitude in rows])
-                for k, m in enumerate(AZIMUTHAL_MODES)
-            },
-        }
+        phase = np.exp(1j * np.outer(AZIMUTHAL_MODES, azimuth))
+        amplitude = np.abs(phase @ magnitude) / magnitude.sum()
+        return dict(zip(self.csv_columns, amplitude, strict=True))

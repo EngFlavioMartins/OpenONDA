@@ -33,11 +33,11 @@ There is no body. `initial_conditions.py` places each ring's particles on a toro
 
 The rings are in unbounded space. Above $m=8$ every mode bends the centreline as much as $m=8$ does. The radius of curvature stays above $1.7a_0$, and the largest displacement is $0.034R_0$, a third of the core. An equal amplitude up to $m=48$ would bend the centreline more tightly than the core and fold it, and in the DNS the folded cores create kinetic energy.
 
-The rings are listed as groups 0 and 1. GBD regenerates the particles on its lattice every step and gives each new particle the group that holds most of the strength at its node, so the colours of the renders follow how the rings exchange vorticity.
+The rings are listed as groups 0 and 1. GBD regenerates the particles on its lattice every step and gives each new particle the group that holds most of the strength at its node. The border between two touching groups does not move with the flow, so the rows per group in `ring_diagnostics.csv` describe the two rings only until these touch.
 
 ## Models and numerics
 
-Both flows use the particle numerics of the coupled cases, GBD with the M4′ kernel ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\Delta t>1$), when the particles have lost their vortex lines (vorticity-divergence error above 0.5; with the solenoidal projection it stays below 0.01), or when the regenerated lattice needs more than the 1.8 million particles that `setup.py` declares.
+Both flows use the particle numerics of the coupled cases, GBD with the M4′ kernel ([diffusion and LES](../../../docs/theory/vpm.md#diffusion-and-les)). A run stops when the step no longer resolves the velocity gradient ($|\nabla u|\Delta t>1$), when the particles have lost their vortex lines (vorticity-divergence error above 0.5; with the solenoidal projection it stays below 0.1), or when the regenerated lattice needs more than the 1.8 million particles that `setup.py` declares.
 
 `postprocessing/energy_transfer.py` splits the change of the energy spectrum of the particle field,
 
@@ -49,7 +49,7 @@ $$
 - $D_\mathrm{mol}$ and $D_\mathrm{sgs}$ are the energy removed by the molecular viscosity and by the closure, through the solver's own operators.
 - $D_\mathrm{num}$ is the remainder: what the regeneration on the lattice and the thresholding remove, or create where it is negative.
 
-Each term is a shell density in $k$; its integral over $k$ is the total rate.
+Each term is a shell density in $k$; its integral over $k$ is the total rate. The transforms repeat the rings in a periodic box 1.5 times their size, which changes the energy at the largest scales, below $kR_0\approx4$. The totals below therefore take $\mathrm{d}E/\mathrm{d}t$ from `flow_integrals.csv`, whose energy is that of unbounded space.
 
 `postprocessing/summary.py` collects the numbers below in [summary.json](media/summary.json).
 
@@ -64,51 +64,74 @@ paraview --state=postprocessing/paraview_state.py
 
 The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs the four cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. `./allcontinue.sh` resumes the saved backups. Both end with `postprocessing/analyse.sh`, which computes the spectra (`samples/<case>/spectra.csv`), the energy budget per wavenumber (`energy_transfer.csv`) and the velocity-gradient invariants (`gradient_invariants.npz`) from the backups, collects the numbers below, and renders the particles. The ParaView state shows the four runs side by side, coloured by vorticity, beside their energy histories.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs the four cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. The results below also use a higher particle limit in the collision, which continues a run that has stopped at the default limit, and the four runs at twice the spacing:
+
+```bash
+python setup.py collision_les_cusp --max-particles 4000000
+python setup.py collision_les_cusp --spacing 0.05 --tag _r20
+```
+
+`./allcontinue.sh` resumes the saved backups. Both scripts end with `postprocessing/analyse.sh`, which computes, for every run in `solution/`, the spectra (`samples/<case>/spectra.csv`), the energy budget per wavenumber (`energy_transfer.csv`) and the velocity-gradient invariants (`gradient_invariants.npz`) from the backups, collects the numbers below, and renders the particles. The ParaView state shows the particles of one run, coloured by vorticity, beside its energy and enstrophy histories.
 
 ## Results
 
-No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes; every run ends when it needs more than 1.8 million particles.
+No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ in the DNS and 9.8 in the LES, where a default run ends; the results below use a limit of 4 million. The leapfrogging pair needs at most 0.84 million.
 
-| | DNS | LES, spectral cusp |
-| --- | --- | --- |
-| Collision, end $t\Gamma_0/R_0^2$ | 7.05 | 7.23 |
-| Collision, $E/E_0$ at $t=7$ | 0.848 | 0.833 |
-| Leapfrogging, end $t\Gamma_0/R_0^2$ | 16.64 | 16.86 |
-| Leapfrogging, $E/E_0$ at $t=12$ | 0.927 | 0.925 |
-| Leapfrogging, $E/E_0$ at $t=16.5$ | 0.792 | 0.788 |
+Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 
-The comparisons below are at $t=7$ and $t=16.5$, the last backups that both runs of a flow reach.
+| | DNS, $R_0/40$ | LES, $R_0/40$ | DNS, $R_0/20$ | LES, $R_0/20$ |
+| --- | --- | --- | --- | --- |
+| Collision, $t\Gamma_0/R_0^2=8$ | 0.74 | 0.73 | 0.66 | 0.63 |
+| Collision, 10 | 0.41 | 0.42 | 0.47 | 0.43 |
+| Collision, 12 | 0.23 | 0.23 | 0.56 | 0.29 |
+| Collision, 15 | – | 0.13 | – | 0.18 |
+| Leapfrogging, $t\Gamma_0/R_0^2=10$ | – | 0.94 | 0.89 | 0.88 |
+| Leapfrogging, 15 | – | 0.91 | 0.80 | 0.81 |
+| Leapfrogging, 20 | – | 0.86 | 0.61 | 0.69 |
 
-The spectral cusp follows the DNS: its energy stays within 1.5 percentage points of the DNS at $t=7$, 0.2 at $t=12$ and 0.4 at $t=16.5$.
+The coarse collision needs the closure. Without it, the energy rises from $t\Gamma_0/R_0^2=11$, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and they differ by at most 0.015$E_0$.
 
-The leapfrogging rings of the DNS and the cusp run break down after $t=13$: the loss rate jumps, and from $t=12$ to $t=16.5$ they lose 15 % of their energy.
+In the coarse leapfrogging pair both energies fall, and the LES keeps more of its energy than the DNS: the closure damps the smallest scales, and the lattice then removes less.
 
 ### Where the closure removes energy
 
-From `energy_transfer.csv`, each sink is written as an effective viscosity, $\nu_x(k)=D_x(k)/(2k^2E(k))$, and given here over $\nu$ at $t=6.5$ and $t=16$, the last budget times that both runs reach. The molecular operator gives 1 at small $k$ and less towards $\pi/h$, where its 7-point stencil underestimates $k^2$.
+From `energy_transfer.csv`, each sink is written as an effective viscosity, $\nu_x(k)=D_x(k)/(2k^2E(k))$. The values are at $t\Gamma_0/R_0^2=8$ in the collision and 19.5 in the leapfrogging pair.
 
-The spectral cusp removes energy where it was built to. Its effective viscosity is flat at $0.50\nu$ in the collision and $0.53\nu$ in the leapfrogging pair between $kR_0\approx3$ and 60, and at $kR_0=120$ it is 2.43 and 2.42 times this plateau; the shape of Chollet & Lesieur (1981) gives 2.46 there. At $t=7$ the cusp run holds 1.0 % less energy than the DNS at $kR_0=10$, where the rings hold their energy, and 2.2 times less at $kR_0=120$. At $t=16.5$ in the leapfrogging pair the figures are 0.3 % more and 1.8 times less. The closure follows the energy that reaches the cut-off: its sink grows from 0.05 to 0.51 times the molecular dissipation between $t=4$ and 6.5 in the collision, and from 0.04 to 0.54 times between $t=4$ and 16 in the leapfrogging pair.
+The closure removes energy where it was built to. Its effective viscosity is flat below a quarter of the cut-off $k_c=\pi/h$ and 2.4 times larger at $0.95k_c$, as in the shape of Chollet & Lesieur (1981). In the collision at $h=R_0/40$, the LES holds 4 % less energy than the DNS at $kR_0=10$, where the rings hold their energy, and 2.4 times less at $0.95k_c$.
+
+The closure follows the energy that reaches the cut-off. At $h=R_0/40$ it removes 0.10 times the molecular dissipation in the collision at $t\Gamma_0/R_0^2=6$, while the rings are smooth, and 1.3 times at 8, after they break down. In the leapfrogging pair the ratio grows from 0.02 at 10 to 0.29 at 19.5. The closure also weakens as the spacing falls: from $h=R_0/20$ to $R_0/40$ the flat part of its viscosity drops from $3.6\nu$ to $1.2\nu$ in the collision and from $2.2\nu$ to $0.28\nu$ in the leapfrogging pair.
 
 ### Where the energy goes
 
-At the budget times the regeneration on the lattice removes most of the energy of the DNS: 75 % of the loss in the collision at $t=6.5$ and 94 % in the leapfrogging pair at $t=16$, the molecular viscosity the rest. Once the rings break down, the DNS at $h=R_0/40$ is under-resolved, and the lattice acts as its sub-grid sink. The cusp run is the same, with 69 % and 91 % on the lattice and 11 % and 3 % in its own sink. The energy of every run falls at every sample, so no run creates energy.
+Shares of the energy loss at $h=R_0/40$:
 
-The joint PDFs of the velocity-gradient invariants show the same split. In the collision at $t=7$ the DNS and the cusp run gather along $R=0$ with $Q>0$, the signature of rotating cores, with a tail along the right branch of the zero-discriminant line. In the leapfrogging pair at $t=16.5$ both runs spread into the teardrop of developed turbulence.
+| | Molecular viscosity | Closure | Lattice |
+| --- | --- | --- | --- |
+| Collision, DNS, $t\Gamma_0/R_0^2=8$ | 11 % | – | 89 % |
+| Collision, LES, 8 | 11 % | 13 % | 76 % |
+| Collision, LES, 12 | 19 % | 22 % | 59 % |
+| Leapfrogging, LES, 10 | 43 % | 0.9 % | 56 % |
+| Leapfrogging, LES, 19.5 | 24 % | 6.9 % | 69 % |
 
-In the renders the colliding rings stay smooth up to $t=6$. By $t=7$ the stretched ring of the DNS and the cusp run has broken into bulges. In the leapfrogging pair the DNS and the cusp run shed strands into the wake by $t=12$ and break down by $t=16.5$.
+The regeneration on the lattice removes most of the energy once the rings break down, with the closure as well as without it. The decay of the broken rings is therefore not converged at this spacing.
+
+### Structure of the flow
+
+The joint PDFs of the velocity-gradient invariants show the breakdown. In the collision at $t\Gamma_0/R_0^2=6$ both runs gather along $R=0$, as in a flow that is locally two-dimensional: the cores are still smooth. At 8 both spread into the teardrop of developed turbulence, with a tail along the right branch of the zero-discriminant line. The leapfrogging LES at $h=R_0/40$ still gathers along $R=0$ at 10 and forms the teardrop at 20.
+
+The renders show the strongest vorticity along each line of sight. The colliding rings meet and stretch into one thin ring, which has broken into small vortices by $t\Gamma_0/R_0^2=8$ at $h=R_0/40$ and by 10 at $R_0/20$. At 12, straight spikes stand out of the ring in both DNS runs. They follow the $y$ and $z$ axes of the lattice, so they are numerical. The LES has none at $h=R_0/40$ and two short ones at $R_0/20$.
 
 ![Collision](media/collision_scenes.png)
 
-![Leapfrogging](media/leapfrog_scenes.png)
+At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, touch at 15 and by 20 break down where they touched. At $h=R_0/20$ they shed a wake of weak vorticity by 10, and at 20 the DNS holds no ring any more.
 
-`media/collision.gif` and `media/leapfrog.gif` show the two runs side by side.
+![Leapfrogging](media/leapfrog_scenes.png)
 
 ## Limits
 
-- At $h=R_0/40$ the DNS is under-resolved once the rings break down; the lattice then acts as its sub-grid sink.
-- Every run ends when the regenerated lattice needs more than 1.8 million particles; following the breakdown further needs more.
-- At $h=R_0/40$ keep the spectral cusp for these rings: it matches the DNS where the DNS is resolved and removes energy only near the cut-off.
+- No resolved reference exists for these rings at this Reynolds number: the runs show stability, dissipation and the effect of the spacing, not the accuracy of the closure.
+- At $h=R_0/40$ the lattice removes most of the energy after the breakdown, so the late decay depends on the spacing.
+- Keep the spectral cusp for these rings: it does not change the energy where the spacing resolves the flow, and at twice the spacing it keeps the collision from gaining energy.
 
 ## References
 

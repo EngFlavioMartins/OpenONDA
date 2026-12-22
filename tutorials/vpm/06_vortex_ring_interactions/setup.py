@@ -62,7 +62,8 @@ SAMPLE_STEPS = 10
 BACKUP_INTERVAL = 0.5  # [s], also the flow integrals, which the backups need anyway
 INTEGRALS_INTERVAL = BACKUP_INTERVAL
 TAG = ""  # suffix of the output folders
-SOLENOIDAL_PROJECTION = True  # False only for the stress test that shows what the projection prevents
+# False only for the stress test that shows what the projection prevents
+SOLENOIDAL_PROJECTION = True
 
 TUTORIAL_DIR = Path(__file__).parent
 MODELS = ("dns", "les_cusp")
@@ -163,7 +164,7 @@ def build_case(name):
             random_seed=42,
             # A run stops when the step no longer resolves the velocity gradient or the
             # particles have lost the vortex-line structure. With the projection the
-            # divergence error stays below 0.01 in all six runs.
+            # divergence error stays below 0.1.
             state_limits=vpm.ParticleStateLimits(
                 lagrangian_cfl=vpm.LagrangianCFLLimit(maximum=1.0),
                 divergence=vpm.DivergenceLimit(maximum=DIVERGENCE_LIMIT),

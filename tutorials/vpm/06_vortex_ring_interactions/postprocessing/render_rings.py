@@ -1,13 +1,11 @@
-"""Render the particles of saved backups, coloured by the ring they descend from.
+"""Render the particles of saved backups, coloured by their vorticity.
 
-Ring 0 is drawn in blue and ring 1 in amber; regeneration on the lattice gives each
-new particle the ring that holds most of the strength at its node, so the colours
-follow how the rings exchange vorticity. Brightness and size grow with the particle
-vorticity relative to the peak vorticity of the initial rings; particles below
-``VORTICITY_RANGE[0]`` of it are not drawn.
+Every pixel shows the strongest vorticity along its line of sight, relative to the peak vorticity
+of the initial rings, so the cores stay visible inside weaker vorticity. A particle is drawn as a
+Gaussian spot of its core radius.
 
-``python -m postprocessing.render_rings`` writes ``media/<flow>_scenes.png`` (DNS and spectral-cusp
-LES in rows at the same times) and ``media/<flow>.gif`` (the two side by side).
+``python -m postprocessing.render_rings`` writes ``media/<flow>_scenes.png``, with the runs of
+one flow in rows at the same times, and ``media/<flow>.gif``, with the runs side by side.
 """
 
 from __future__ import annotations
@@ -18,94 +16,96 @@ from pathlib import Path
 import h5py
 import matplotlib.pyplot as plt
 import numpy as np
-import pyvista as pv
 from matplotlib.colors import LinearSegmentedColormap
 from PIL import Image, ImageDraw, ImageFont
 
+from postprocessing.postprocess import MODEL_STYLES, cases, particle_spacing
 from postprocessing.turbulence_statistics import backups
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-VORTICITY_RANGE = (0.06, 0.8)  # |w| / max |w| at t = 0: hidden below, brightest above
-RING_COLOURS = (
-    LinearSegmentedColormap.from_list("ring0", ["#0B2A4A", "#1D6FA3", "#6FC3E8", "#E4F6FF"]),
-    LinearSegmentedColormap.from_list("ring1", ["#4A2306", "#B8620F", "#F2A93B", "#FFF0CF"]),
+VORTICITY_RANGE = (0.06, 1.5)  # |w| / max |w| at t = 0: not drawn below, top of the colour map
+COLOURS = LinearSegmentedColormap.from_list(
+    "vorticity", ["#05070A", "#123B6B", "#1D7FA8", "#6FD0C8", "#F6E3A1", "#F28C38"]
 )
-POINT_SIZE = (2.0, 6.0)  # [px] at the bottom and top of VORTICITY_RANGE, before supersampling
+COLOUR_EXPONENT = 0.6  # below 1 the weak vorticity gets more of the colour map
+VIEW_ANGLE = 30.0  # [deg], vertical
 IMAGE_SIZE = (800, 600)  # [px] of one view
-SUPERSAMPLE = 2
-BACKGROUND = "#05070A"
 SCENE_TIMES = {
-    "collision": (0.0, 3.0, 5.0, 6.0, 7.0),
-    "leapfrog": (0.0, 4.0, 8.0, 12.0, 16.5),
+    "collision": (0.0, 6.0, 8.0, 10.0, 12.0),
+    "leapfrog": (0.0, 5.0, 10.0, 15.0, 20.0),
 }
 # Camera position relative to the focal point, in R_0, and the focal point rule
 CAMERAS = {
-    "collision": {"offset": (9.8, -6.8, 7.5), "focus": "origin", "view_up": (0.0, 0.0, 1.0)},
+    "collision": {"offset": (15.7, -10.9, 12.0), "focus": "origin", "view_up": (0.0, 0.0, 1.0)},
     "leapfrog": {"offset": (1.5, -7.0, 3.0), "focus": "centroid", "view_up": (0.0, 0.0, 1.0)},
 }
 FRAME_INTERVAL = 0.5  # [s] between animation frames
-MODELS = ("dns", "les_cusp")
-LABELS = {"dns": "DNS", "les_cusp": "LES, spectral cusp"}
 
 
 def load(path):
+    """Position, vorticity magnitude, time and core radius of one backup."""
     with h5py.File(path, "r") as handle:
         particles = handle["particles"]
         return (
             particles["position"][()],
             np.linalg.norm(particles["vorticity"][()], axis=1),
-            particles["group_id"][()],
             float(handle["solver"].attrs["time"]),
+            float(np.median(particles["core_radius"][()])),
         )
 
 
-def colours(vorticity, group, reference):
-    """RGBA per particle and the drawn mask."""
-    low, high = VORTICITY_RANGE
-    level = np.clip((vorticity / reference - low) / (high - low), 0.0, 1.0)
-    rgba = np.empty((len(vorticity), 4))
-    for ring, colormap in enumerate(RING_COLOURS):
-        selected = group == ring
-        rgba[selected] = colormap(0.15 + 0.85 * level[selected])
-    return rgba, vorticity >= low * reference, level
+def run_label(case, model):
+    return f"{MODEL_STYLES[model]['label']}, R\u2080/{1.0 / particle_spacing(case):.0f}"
+
+
+def project(position, focus, camera):
+    """Pixel coordinates of the particles and the image scale at each, in px per metre."""
+    offset = np.asarray(camera["offset"])
+    towards = -offset / np.linalg.norm(offset)
+    right = np.cross(towards, camera["view_up"])
+    right /= np.linalg.norm(right)
+    relative = position - focus - offset
+    depth = relative @ towards
+    scale = 0.5 * IMAGE_SIZE[1] / np.tan(np.radians(0.5 * VIEW_ANGLE)) / depth
+    x = 0.5 * IMAGE_SIZE[0] + scale * (relative @ right)
+    y = 0.5 * IMAGE_SIZE[1] - scale * (relative @ np.cross(right, towards))
+    return x, y, scale
+
+
+def strongest_vorticity(x, y, spot, vorticity):
+    """Image of the largest vorticity on each line of sight, from Gaussian spots of radius ``spot``."""
+    width, height = IMAGE_SIZE
+    order = np.argsort(vorticity)  # the strongest particle of a pixel is written last
+    x, y, spot, vorticity = (values[order] for values in (x, y, spot, vorticity))
+    image = np.zeros(width * height)
+    reach = int(np.ceil(2.0 * spot.max()))
+    for shift_y in range(-reach, reach + 1):
+        for shift_x in range(-reach, reach + 1):
+            column = np.floor(x).astype(np.int64) + shift_x
+            row = np.floor(y).astype(np.int64) + shift_y
+            seen = (column >= 0) & (column < width) & (row >= 0) & (row < height)
+            distance = np.hypot(column + 0.5 - x, row + 0.5 - y)[seen] / spot[seen]
+            layer = np.zeros_like(image)
+            layer[row[seen] * width + column[seen]] = vorticity[seen] * np.exp(-(distance**2))
+            np.maximum(image, layer, out=image)
+    return image.reshape(height, width)
 
 
 def render(path, flow, reference, *, label=None):
     """One view of one backup as an RGB array."""
-    position, vorticity, group, time = load(path)
-    rgba, drawn, level = colours(vorticity, group, reference)
-    width, height = (SUPERSAMPLE * n for n in IMAGE_SIZE)
-    plotter = pv.Plotter(off_screen=True, window_size=(width, height))
-    plotter.set_background(BACKGROUND)
-    # Two passes by brightness so the strongest filaments are drawn as larger points
-    for bright in (False, True):
-        selected = drawn & ((level >= 0.5) == bright)
-        if not np.any(selected):
-            continue
-        cloud = pv.PolyData(position[selected])
-        cloud["rgba"] = (255 * rgba[selected]).astype(np.uint8)
-        plotter.add_mesh(
-            cloud,
-            scalars="rgba",
-            rgba=True,
-            render_points_as_spheres=True,
-            point_size=SUPERSAMPLE * POINT_SIZE[int(bright)],
-            lighting=True,
-            ambient=0.35,
-            diffuse=0.75,
-            specular=0.25,
-        )
+    position, vorticity, time, core_radius = load(path)
     camera = CAMERAS[flow]
     focus = (
         np.zeros(3)
         if camera["focus"] == "origin"
         else np.average(position, axis=0, weights=vorticity)
     )
-    plotter.camera_position = [tuple(focus + camera["offset"]), tuple(focus), camera["view_up"]]
-    plotter.camera.view_angle = 30.0
-    image = plotter.screenshot(return_img=True)
-    plotter.close()
-    picture = Image.fromarray(image).resize(IMAGE_SIZE, Image.LANCZOS)
+    lowest, highest = (fraction * reference for fraction in VORTICITY_RANGE)
+    drawn = vorticity >= lowest
+    x, y, scale = project(position[drawn], focus, camera)
+    image = strongest_vorticity(x, y, core_radius * scale, vorticity[drawn])
+    level = np.clip(image / highest, 0.0, 1.0) ** COLOUR_EXPONENT
+    picture = Image.fromarray(COLOURS(level, bytes=True)[..., :3])
     draw = ImageDraw.Draw(picture)
     font = ImageFont.truetype(plt.matplotlib.get_data_path() + "/fonts/ttf/DejaVuSerif.ttf", 26)
     text = f"t\u0393\u2080/R\u2080\u00b2 = {time:g}"  # t Gamma_0 / R_0^2
@@ -124,16 +124,15 @@ def nearest_backup(case, time):
 
 
 def scene_figure(flow):
-    """One row per run at the scene times; a run that stopped leaves the rest of its row dark."""
+    """One row per run at the scene times; a run that ended leaves the rest of its row dark."""
     rows = []
-    for model in MODELS:
-        case = f"{flow}_{model}"
+    for case, model in cases(flow):
         reference = reference_vorticity(case)
         tiles = []
         for time in SCENE_TIMES[flow]:
             found = nearest_backup(case, time)
             tile = (
-                render(found[1], flow, reference, label=LABELS[model])
+                render(found[1], flow, reference, label=run_label(case, model))
                 if found is not None
                 else np.full((IMAGE_SIZE[1], IMAGE_SIZE[0], 3), 5, dtype=np.uint8)
             )
@@ -145,19 +144,18 @@ def scene_figure(flow):
 
 
 def animation(flow):
-    """The three runs side by side; a view holds its last state once its run stops."""
-    cases = [f"{flow}_{model}" for model in MODELS]
-    references = [reference_vorticity(case) for case in cases]
-    end = max(backups(case)[-1][0] for case in cases)
-    frames, last = [], [None] * len(cases)
+    """The runs of one flow side by side; a view holds its last state once its run ends."""
+    runs = cases(flow)
+    references = [reference_vorticity(case) for case, _ in runs]
+    end = max(backups(case)[-1][0] for case, _ in runs)
+    frames, last = [], [None] * len(runs)
     for time in np.arange(0.0, end + 1e-6, FRAME_INTERVAL):
-        views = []
-        for index, case in enumerate(cases):
+        for index, (case, model) in enumerate(runs):
             found = nearest_backup(case, time)
             if found is not None:
-                last[index] = render(found[1], flow, references[index], label=LABELS[MODELS[index]])
-            views.append(last[index])
-        frames.append(Image.fromarray(np.concatenate(views, axis=1)).quantize(colors=255))
+                label = run_label(case, model)
+                last[index] = render(found[1], flow, references[index], label=label)
+        frames.append(Image.fromarray(np.concatenate(last, axis=1)).quantize(colors=255))
         print(f"{flow}: frame t = {time:.1f} s", flush=True)
     frames[0].save(
         CASE_DIR / "media" / f"{flow}.gif",

@@ -112,6 +112,10 @@ listed at the top.
   (`--abrupt-ramp` ends it in one step), couples every 0.0125 s instead of 0.02 s so that no
   particle is put on the opposite face of the plate, and saves fields every 0.025 s
   (`--field-interval`). Runs with the fade-out write to `acceleration_<distance>c_rounded/`.
+- The vortex ring tutorial gives its results at two spacings, and its analysis covers every run in
+  `solution/`. The renders show the strongest vorticity along each line of sight instead of the
+  particle groups, and `azimuthal_modes.csv` holds one row per time over all particles: after the
+  rings touch, a group is no longer one ring.
 
 ### Fixed
 

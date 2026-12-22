@@ -5,12 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from openonda import plotting
-
-import setup
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 FLOWS = ("collision", "leapfrog")
@@ -34,10 +31,25 @@ def read_table(case, name):
     return pd.read_csv(path, skiprows=skip)
 
 
-def run_status(case):
-    """Stop time and reason of one run, from its metadata."""
-    metadata = json.loads((CASE_DIR / "solution" / case / "vpm_metadata.json").read_text())
-    return metadata["run_status"]
+def metadata(case):
+    """The metadata the solver wrote for one run: its configuration and how it ended."""
+    return json.loads((CASE_DIR / "solution" / case / "vpm_metadata.json").read_text())
+
+
+def particle_spacing(case):
+    return metadata(case)["configuration"]["numerics"]["viscous"]["particle_spacing"]
+
+
+def cases(flow):
+    """``(name, model)`` of the runs of one flow with the solenoidal projection, finest spacing first."""
+    found = []
+    for path in (CASE_DIR / "solution").glob(f"{flow}_*/vpm_metadata.json"):
+        name = path.parent.name
+        viscous = metadata(name)["configuration"]["numerics"]["viscous"]
+        for model in MODEL_STYLES:
+            if name.startswith(f"{flow}_{model}") and viscous["gbd_solenoidal_projection"]:
+                found.append((viscous["particle_spacing"], model, name))
+    return [(name, model) for _, model, name in sorted(found)]
 
 
 def figure_size(height_cm):
@@ -78,28 +90,3 @@ def save(fig, name):
     path = CASE_DIR / "figures" / f"{name}.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     plotting.export_figure(fig, path, figure_format="png")
-
-
-def energy_budget(case):
-    """Flow integrals with the energy rates split into molecular, sub-grid and numerical parts.
-
-    ``-dE/dt`` comes from the sampled energy and ``eps_mol = nu Z``. ``eps_sgs`` is the
-    spectral closure's recorded sink, zero without a closure. All of them are those of the
-    particle field, with the Gaussian cores. The remainder
-    ``eps_num = -dE/dt - eps_mol - eps_sgs`` is what the discretisation removes, mostly by
-    regenerating the particles on the lattice.
-    """
-    table = read_table(case, "flow_integrals")
-    table["molecular_dissipation"] = setup.KINEMATIC_VISCOSITY * table["total_enstrophy"]
-    if "subgrid_kinetic_energy_rate" in table:
-        table["subgrid_dissipation"] = -table["subgrid_kinetic_energy_rate"]
-    else:
-        table["subgrid_dissipation"] = (
-            -table["viscous_kinetic_energy_rate"] - table["molecular_dissipation"]
-        )
-    rate = -np.gradient(table["total_kinetic_energy"].to_numpy(), table["time"].to_numpy())
-    table["energy_loss_rate"] = rate
-    table["numerical_dissipation"] = (
-        rate - table["molecular_dissipation"] - table["subgrid_dissipation"]
-    )
-    return table

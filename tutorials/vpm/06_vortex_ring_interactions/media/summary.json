@@ -1,169 +1,446 @@
 {
   "runs": {
     "collision_dns": {
-      "stop_time": 7.0,
-      "energy_ratio_at_compare_time": 0.8481004550478503,
-      "compare_time": 7.0,
-      "lowest_energy_time": 7.0,
-      "lowest_energy": 1.925809786540802,
-      "stop_energy": 1.925809786540802
+      "end_time": 12.6,
+      "energy_ratio": {
+        "7": 0.8482105520597047,
+        "8": 0.7401305785124516,
+        "10": 0.41454177978950263,
+        "12": 0.22750755986201043
+      },
+      "lowest_energy_time": 12.5,
+      "lowest_energy_ratio": 0.2022319373921238,
+      "largest_particle_count": 3607087,
+      "time_above_default_particle_limit": 9.5,
+      "largest_divergence_error": 0.05532339197404715
     },
     "collision_les_cusp": {
-      "stop_time": 7.0,
-      "energy_ratio_at_compare_time": 0.8329808145546553,
-      "compare_time": 7.0,
-      "lowest_energy_time": 7.0,
-      "lowest_energy": 1.8914771182142291,
-      "stop_energy": 1.8914771182142291
+      "end_time": 15.0,
+      "energy_ratio": {
+        "7": 0.8431098579398563,
+        "8": 0.7254036430290755,
+        "10": 0.4156778247642847,
+        "12": 0.22654156590394597,
+        "15": 0.1286746318306786
+      },
+      "lowest_energy_time": 15.0,
+      "lowest_energy_ratio": 0.1286746318306786,
+      "largest_particle_count": 3574100,
+      "time_above_default_particle_limit": 9.8,
+      "largest_divergence_error": 0.014761104234033592
     },
-    "leapfrog_dns": {
-      "stop_time": 16.5,
-      "energy_ratio_at_compare_time": 0.7916016152744725,
-      "compare_time": 16.5,
-      "lowest_energy_time": 16.5,
-      "lowest_energy": 2.164949801038141,
-      "stop_energy": 2.164949801038141
+    "collision_dns_r20": {
+      "end_time": 15.000000000000002,
+      "energy_ratio": {
+        "7": 0.7511095060565249,
+        "8": 0.6584508145692102,
+        "10": 0.4713788274907444,
+        "12": 0.5641901564568224
+      },
+      "lowest_energy_time": 10.8,
+      "lowest_energy_ratio": 0.4355436188848989,
+      "largest_particle_count": 1095328,
+      "time_above_default_particle_limit": null,
+      "largest_divergence_error": 0.08454357573678639
+    },
+    "collision_les_cusp_r20": {
+      "end_time": 15.0,
+      "energy_ratio": {
+        "7": 0.7415557964001083,
+        "8": 0.6315004211794548,
+        "10": 0.4290473483175997,
+        "12": 0.29032159832670157,
+        "15": 0.18291858627133573
+      },
+      "lowest_energy_time": 15.0,
+      "lowest_energy_ratio": 0.18291858627133573,
+      "largest_particle_count": 550160,
+      "time_above_default_particle_limit": null,
+      "largest_divergence_error": 0.016684070125146055
     },
     "leapfrog_les_cusp": {
-      "stop_time": 16.5,
-      "energy_ratio_at_compare_time": 0.7884888665446754,
-      "compare_time": 16.5,
-      "lowest_energy_time": 16.5,
-      "lowest_energy": 2.156436750264591,
-      "stop_energy": 2.156436750264591
+      "end_time": 20.0,
+      "energy_ratio": {
+        "5": 0.962955827489099,
+        "10": 0.9372122178071337,
+        "15": 0.9098354344714827,
+        "20": 0.8621807265231505
+      },
+      "lowest_energy_time": 20.0,
+      "lowest_energy_ratio": 0.8621807265231505,
+      "largest_particle_count": 835943,
+      "time_above_default_particle_limit": null,
+      "largest_divergence_error": 0.003930101275474156
+    },
+    "leapfrog_dns_r20": {
+      "end_time": 20.0,
+      "energy_ratio": {
+        "5": 0.9290421980715168,
+        "10": 0.888081677700995,
+        "15": 0.8024455227916012,
+        "20": 0.6131180891355656
+      },
+      "lowest_energy_time": 20.0,
+      "lowest_energy_ratio": 0.6131180891355656,
+      "largest_particle_count": 398963,
+      "time_above_default_particle_limit": null,
+      "largest_divergence_error": 0.043081039767024536
+    },
+    "leapfrog_les_cusp_r20": {
+      "end_time": 20.0,
+      "energy_ratio": {
+        "5": 0.9253957019945783,
+        "10": 0.8818199883883161,
+        "15": 0.8135009192766018,
+        "20": 0.6866271425075556
+      },
+      "lowest_energy_time": 20.0,
+      "lowest_energy_ratio": 0.6866271425075556,
+      "largest_particle_count": 259330,
+      "time_above_default_particle_limit": null,
+      "largest_divergence_error": 0.012747963796999339
     }
   },
   "spectra": {
     "collision_dns": {
-      "E_peak": 0.12525917127643907,
-      "E_at_k10": {
-        "k": 10.471975346168598,
-        "E": 0.1139077885088146
-      },
-      "E_at_k120": {
-        "k": 120.42771648093888,
-        "E": 3.638795786019958e-07
-      }
+      "time": 8.0,
+      "E_at_k10": 0.10768939629051763,
+      "k_near_cutoff": 119.38052083641213,
+      "E_near_cutoff": 2.3333245982166637e-06
     },
     "collision_les_cusp": {
-      "E_peak": 0.12418076630870901,
-      "E_at_k10": {
-        "k": 10.471975346168598,
-        "E": 0.11253591825601057
-      },
-      "E_at_k120": {
-        "k": 120.42771648093888,
-        "E": 1.6414953131129519e-07
-      }
+      "time": 8.0,
+      "E_at_k10": 0.10406961313987838,
+      "k_near_cutoff": 119.38052083641213,
+      "E_near_cutoff": 9.859633632648913e-07
     },
-    "leapfrog_dns": {
-      "E_peak": 0.7494118203533479,
-      "E_at_k10": {
-        "k": 9.599310733987883,
-        "E": 0.04845780114551216
-      },
-      "E_at_k120": {
-        "k": 120.42771648093888,
-        "E": 1.4054468766035392e-08
-      }
+    "collision_dns_r20": {
+      "time": 8.0,
+      "E_at_k10": 0.10139281967836472,
+      "k_near_cutoff": 59.690260418206066,
+      "E_near_cutoff": 3.1522605655730755e-05
+    },
+    "collision_les_cusp_r20": {
+      "time": 8.0,
+      "E_at_k10": 0.09863494913372506,
+      "k_near_cutoff": 59.690260418206066,
+      "E_near_cutoff": 8.041763281435923e-06
     },
     "leapfrog_les_cusp": {
-      "E_peak": 0.7515281346244633,
-      "E_at_k10": {
-        "k": 9.599310733987883,
-        "E": 0.048365049163892455
-      },
-      "E_at_k120": {
-        "k": 120.42771648093888,
-        "E": 7.816178784823508e-09
-      }
+      "time": 20.0,
+      "E_at_k10": 0.05363317796051865,
+      "k_near_cutoff": 119.38052083641213,
+      "E_near_cutoff": 5.1458050207959505e-08
+    },
+    "leapfrog_dns_r20": {
+      "time": 20.0,
+      "E_at_k10": 0.01724648803452696,
+      "k_near_cutoff": 59.690260418206066,
+      "E_near_cutoff": 0.00012039660487411952
+    },
+    "leapfrog_les_cusp_r20": {
+      "time": 20.0,
+      "E_at_k10": 0.030061970781219537,
+      "k_near_cutoff": 59.690260418206066,
+      "E_near_cutoff": 3.607591308908917e-06
     }
   },
   "closures": {
     "collision_les_cusp": {
-      "time": 6.5,
-      "nu_t_over_nu_below_k30": [
-        0.5022867419124168,
-        0.7385475092126584
-      ],
-      "nu_t_over_nu_at_cutoff": 1.508920388747927,
-      "plateau_nu_t_over_nu": 0.5035861751528568,
-      "k_shape": 120.53457337222633,
-      "shape_measured": 2.429574565921931,
-      "shape_chollet_lesieur": 2.463849502126413
+      "time": 8.0,
+      "plateau_nu_t_over_nu": 1.1798558747235772,
+      "shape_measured": 2.3581103837011907,
+      "shape_chollet_lesieur": 2.419822902345065
+    },
+    "collision_les_cusp_r20": {
+      "time": 8.0,
+      "plateau_nu_t_over_nu": 3.569290595381953,
+      "shape_measured": 2.341029025569825,
+      "shape_chollet_lesieur": 2.419822902345065
     },
     "leapfrog_les_cusp": {
-      "time": 16.0,
-      "nu_t_over_nu_below_k30": [
-        0.5146179526650793,
-        0.7556133874736976
-      ],
-      "nu_t_over_nu_at_cutoff": 1.3780285789289117,
-      "plateau_nu_t_over_nu": 0.5283419055404357,
-      "k_shape": 120.42771648093888,
-      "shape_measured": 2.415332313317322,
-      "shape_chollet_lesieur": 2.4597521351969305
+      "time": 19.5,
+      "plateau_nu_t_over_nu": 0.2808152152572464,
+      "shape_measured": 2.398776446167562,
+      "shape_chollet_lesieur": 2.419822902345065
+    },
+    "leapfrog_les_cusp_r20": {
+      "time": 19.6,
+      "plateau_nu_t_over_nu": 2.1967733384263264,
+      "shape_measured": 2.3755449041130974,
+      "shape_chollet_lesieur": 2.419822902345065
     }
   },
-  "cusp_sink": {
+  "budgets": {
+    "collision_dns": [
+      {
+        "time": 6.0,
+        "energy_loss_rate": 0.10594342559931791,
+        "molecular": 0.02748236385301211,
+        "closure": 0.0,
+        "numerical": 0.0784610617463058,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 7.0,
+        "energy_loss_rate": 0.17303072947791986,
+        "molecular": 0.0419786882746649,
+        "closure": 0.0,
+        "numerical": 0.13105204120325498,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 8.0,
+        "energy_loss_rate": 0.34234480793687916,
+        "molecular": 0.039280292210058736,
+        "closure": 0.0,
+        "numerical": 0.3030645157268204,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 10.0,
+        "energy_loss_rate": 0.32837841163592063,
+        "molecular": 0.048132242365118365,
+        "closure": 0.0,
+        "numerical": 0.28024616927080226,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 12.0,
+        "energy_loss_rate": 0.12092784412698682,
+        "molecular": 0.03995952957705994,
+        "closure": 0.0,
+        "numerical": 0.08096831454992687,
+        "closure_over_molecular": 0.0
+      }
+    ],
     "collision_les_cusp": [
       {
-        "time": 2.0,
-        "subgrid_dissipation": 0.00030869276437057574,
-        "molecular_dissipation": 0.00989540565463375,
-        "ratio": 0.031195564400740186
+        "time": 6.0,
+        "energy_loss_rate": 0.10829494648334359,
+        "molecular": 0.027426055352570224,
+        "closure": 0.0026871627173916043,
+        "numerical": 0.07818172841338175,
+        "closure_over_molecular": 0.09797846182570975
       },
       {
-        "time": 4.0,
-        "subgrid_dissipation": 0.0006602184814966604,
-        "molecular_dissipation": 0.01281811474598381,
-        "ratio": 0.05150667587084294
+        "time": 7.0,
+        "energy_loss_rate": 0.19801393363765363,
+        "molecular": 0.0413404318948265,
+        "closure": 0.03718891777343787,
+        "numerical": 0.11948458396938925,
+        "closure_over_molecular": 0.899577388742565
       },
       {
-        "time": 5.5,
-        "subgrid_dissipation": 0.0026434611725383874,
-        "molecular_dissipation": 0.021812843256944086,
-        "ratio": 0.1211882899170811
+        "time": 8.0,
+        "energy_loss_rate": 0.34699916848415735,
+        "molecular": 0.036599164634977005,
+        "closure": 0.04593055658947875,
+        "numerical": 0.26446944725970156,
+        "closure_over_molecular": 1.2549618836268175
       },
       {
-        "time": 6.5,
-        "subgrid_dissipation": 0.017407225489551335,
-        "molecular_dissipation": 0.03419974107530189,
-        "ratio": 0.508987054937745
+        "time": 10.0,
+        "energy_loss_rate": 0.30909174416020513,
+        "molecular": 0.03810462791560266,
+        "closure": 0.05346894242301956,
+        "numerical": 0.21751817382158292,
+        "closure_over_molecular": 1.4032138705421053
+      },
+      {
+        "time": 12.0,
+        "energy_loss_rate": 0.13266373903212347,
+        "molecular": 0.024858400385944265,
+        "closure": 0.028914315398621993,
+        "numerical": 0.07889102324755722,
+        "closure_over_molecular": 1.1631607404220212
+      }
+    ],
+    "collision_dns_r20": [
+      {
+        "time": 6.0,
+        "energy_loss_rate": 0.14781046840422318,
+        "molecular": 0.017520285770803907,
+        "closure": 0.0,
+        "numerical": 0.13029018263341927,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 7.0,
+        "energy_loss_rate": 0.19524879095902192,
+        "molecular": 0.0222166208013155,
+        "closure": 0.0,
+        "numerical": 0.17303217015770642,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 8.0,
+        "energy_loss_rate": 0.20150458591498732,
+        "molecular": 0.02193017658627355,
+        "closure": 0.0,
+        "numerical": 0.17957440932871377,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 10.0,
+        "energy_loss_rate": 0.1535117746912924,
+        "molecular": 0.027204493741971043,
+        "closure": 0.0,
+        "numerical": 0.12630728094932137,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 12.0,
+        "energy_loss_rate": -0.42060980447733604,
+        "molecular": 0.06320100319649433,
+        "closure": 0.0,
+        "numerical": -0.48381080767383033,
+        "closure_over_molecular": 0.0
+      }
+    ],
+    "collision_les_cusp_r20": [
+      {
+        "time": 6.0,
+        "energy_loss_rate": 0.15292076570805424,
+        "molecular": 0.017167189430319942,
+        "closure": 0.01071183542046512,
+        "numerical": 0.12504174085726918,
+        "closure_over_molecular": 0.6239714115081845
+      },
+      {
+        "time": 7.0,
+        "energy_loss_rate": 0.2189282865470592,
+        "molecular": 0.02130529519334779,
+        "closure": 0.05277310496339623,
+        "numerical": 0.14484988639031518,
+        "closure_over_molecular": 2.476994779207458
+      },
+      {
+        "time": 8.0,
+        "energy_loss_rate": 0.23394341934854457,
+        "molecular": 0.01911275776502494,
+        "closure": 0.07309911484344991,
+        "numerical": 0.1417315467400697,
+        "closure_over_molecular": 3.824624145931278
+      },
+      {
+        "time": 10.0,
+        "energy_loss_rate": 0.20283064652562033,
+        "molecular": 0.01568149977897726,
+        "closure": 0.06522140119181531,
+        "numerical": 0.12192774555482776,
+        "closure_over_molecular": 4.159130319872314
+      },
+      {
+        "time": 12.0,
+        "energy_loss_rate": 0.12274539338925239,
+        "molecular": 0.012391092802249745,
+        "closure": 0.04725780071898946,
+        "numerical": 0.06309649986801319,
+        "closure_over_molecular": 3.8138525369133918
       }
     ],
     "leapfrog_les_cusp": [
       {
-        "time": 4.0,
-        "subgrid_dissipation": 0.0003164256878780105,
-        "molecular_dissipation": 0.007879509011394325,
-        "ratio": 0.040158046322484896
+        "time": 5.0,
+        "energy_loss_rate": 0.01429042198470043,
+        "molecular": 0.007618677181292503,
+        "closure": 0.00012848470086049643,
+        "numerical": 0.006543260102547431,
+        "closure_over_molecular": 0.016864436936111143
       },
       {
-        "time": 8.0,
-        "subgrid_dissipation": 0.0008790911491100285,
-        "molecular_dissipation": 0.0071273586489102895,
-        "ratio": 0.12334038350159829
+        "time": 10.0,
+        "energy_loss_rate": 0.01580663806540894,
+        "molecular": 0.006794479858648708,
+        "closure": 0.00014092601969695884,
+        "numerical": 0.008871232187063274,
+        "closure_over_molecular": 0.020741252108882745
       },
       {
-        "time": 12.0,
-        "subgrid_dissipation": 0.0013188494527012786,
-        "molecular_dissipation": 0.00641231960161617,
-        "ratio": 0.20567431672758077
+        "time": 15.0,
+        "energy_loss_rate": 0.0147711336145262,
+        "molecular": 0.006711393342989229,
+        "closure": 0.0006641437709777464,
+        "numerical": 0.0073955965005592225,
+        "closure_over_molecular": 0.09895765857197386
       },
       {
-        "time": 14.0,
-        "subgrid_dissipation": 0.0022612084500178813,
-        "molecular_dissipation": 0.006520383729288473,
-        "ratio": 0.346790701881687
+        "time": 19.5,
+        "energy_loss_rate": 0.04400624297008626,
+        "molecular": 0.0105451428888568,
+        "closure": 0.0030265059071716478,
+        "numerical": 0.030434594174057812,
+        "closure_over_molecular": 0.28700473185335396
+      }
+    ],
+    "leapfrog_dns_r20": [
+      {
+        "time": 5.0,
+        "energy_loss_rate": 0.021116748213625414,
+        "molecular": 0.005544499863853832,
+        "closure": 0.0,
+        "numerical": 0.015572248349771582,
+        "closure_over_molecular": 0.0
       },
       {
-        "time": 16.0,
-        "subgrid_dissipation": 0.003773264560379526,
-        "molecular_dissipation": 0.007047686727723839,
-        "ratio": 0.5353905055876627
+        "time": 10.0,
+        "energy_loss_rate": 0.02645773218853975,
+        "molecular": 0.006081079544167372,
+        "closure": 0.0,
+        "numerical": 0.020376652644372377,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 15.0,
+        "energy_loss_rate": 0.07254042535456406,
+        "molecular": 0.007908983006231182,
+        "closure": 0.0,
+        "numerical": 0.06463144234833289,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 19.6,
+        "energy_loss_rate": 0.11759982299066676,
+        "molecular": 0.012492959402827415,
+        "closure": 0.0,
+        "numerical": 0.10510686358783936,
+        "closure_over_molecular": 0.0
+      }
+    ],
+    "leapfrog_les_cusp_r20": [
+      {
+        "time": 5.0,
+        "energy_loss_rate": 0.021937386753069,
+        "molecular": 0.005450338230716389,
+        "closure": 0.0019814730599024373,
+        "numerical": 0.014505575462450172,
+        "closure_over_molecular": 0.3635504763237407
+      },
+      {
+        "time": 10.0,
+        "energy_loss_rate": 0.025517000560167258,
+        "molecular": 0.005445913414698341,
+        "closure": 0.006416782675717468,
+        "numerical": 0.013654304469751449,
+        "closure_over_molecular": 1.1782748250089292
+      },
+      {
+        "time": 15.0,
+        "energy_loss_rate": 0.05106430267700901,
+        "molecular": 0.005812816656058561,
+        "closure": 0.009313020594377186,
+        "numerical": 0.035938465426573266,
+        "closure_over_molecular": 1.6021528194374488
+      },
+      {
+        "time": 19.6,
+        "energy_loss_rate": 0.08686722181981107,
+        "molecular": 0.007587156468955639,
+        "closure": 0.018177825889127558,
+        "numerical": 0.06110223946172788,
+        "closure_over_molecular": 2.3958680651316144
       }
     ]
-  },
-  "energy_creation": []
+  }
 }
