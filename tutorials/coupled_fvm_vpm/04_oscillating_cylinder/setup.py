@@ -558,6 +558,13 @@ if __name__ == "__main__":
         " domain and the patches of the case",
     )
     parser.add_argument(
+        "--coupling-tolerance",
+        type=float,
+        default=None,
+        help="residual of the interface data, relative to the stream speed, at which the coupling"
+        " iterations stop; default 1e-5; may change when a run is continued",
+    )
+    parser.add_argument(
         "--convection-scheme",
         default=CONVECTION_SCHEME,
         choices=("linear_upwind", "lust", "limited_linear"),
@@ -591,6 +598,12 @@ if __name__ == "__main__":
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)
+    if arguments.coupling_tolerance is not None:
+        coupling = replace(
+            coupling,
+            normal_velocity_tolerance=arguments.coupling_tolerance,
+            normal_gradient_tolerance=arguments.coupling_tolerance,
+        )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup
         fvm_solver = solver.fvm_solver

@@ -18,6 +18,7 @@ A no-slip circular cylinder on a spring across the stream vibrates freely in a u
 | Near-wake cells, over $x\in[-0.75,2.4]\,D$ and $\pm1.2\,D$ about the axis | none: the 0.06 m interface cells | `--near-wake-cell` in $D$, 0.06 divided by a power of two |
 | Momentum convection scheme | `linear_upwind` | `--convection-scheme` (`lust`, `limited_linear`) |
 | FVM steps in one coupling interval of 0.05 s | 20; 10 on the 2.04 m span | `--fvm-substeps` |
+| Residual of the interface data, relative to $U_\infty$, that ends the coupling iterations | $10^{-5}$ | `--coupling-tolerance` |
 | End time; statistics | 16 natural periods (112 s); the last 8 periods | `--end-time` |
 
 ## Geometry and mesh
