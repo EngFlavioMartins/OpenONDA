@@ -412,6 +412,7 @@ def _apply_lattice_closures(
                 grid_np,
                 particle_spacing,
                 time_step_size,
+                core_radius=float(lattice.core_radius_ratio) * float(particle_spacing),
                 origin=np.asarray(grid_min_np, dtype=np.float64),
                 slab_bounds=slab_bounds,
                 solid=solid,
@@ -423,7 +424,7 @@ def _apply_lattice_closures(
             ("E(k_c)", f"{closure.cutoff_energy_spectrum:.4e}", "m^3/s^2"),
             ("eddy viscosity, plateau", f"{closure.plateau_eddy_viscosity:.4e}", "m^2/s"),
             ("eddy viscosity, cut-off", f"{closure.cutoff_eddy_viscosity:.4e}", "m^2/s"),
-            ("energy removed / step", f"{closure.subgrid_kinetic_energy_rate:.4e}", "m^5/s^3"),
+            ("kinetic energy removed", f"{closure.subgrid_kinetic_energy_rate:.4e}", "m^5/s^3"),
         )
 
     if solenoidal_projection is not None:

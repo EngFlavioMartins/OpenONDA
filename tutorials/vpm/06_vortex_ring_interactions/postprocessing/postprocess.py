@@ -84,7 +84,8 @@ def energy_budget(case):
     """Flow integrals with the energy rates split into molecular, sub-grid and numerical parts.
 
     ``-dE/dt`` comes from the sampled energy and ``eps_mol = nu Z``. ``eps_sgs`` is the
-    spectral closure's recorded sink, zero without a closure. The remainder
+    spectral closure's recorded sink, zero without a closure. All of them are those of the
+    particle field, with the Gaussian cores. The remainder
     ``eps_num = -dE/dt - eps_mol - eps_sgs`` is what the discretisation removes, mostly by
     regenerating the particles on the lattice.
     """

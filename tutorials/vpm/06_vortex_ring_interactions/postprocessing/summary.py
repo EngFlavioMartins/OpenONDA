@@ -1,4 +1,4 @@
-"""The numbers the README quotes, from the samples of the six runs.
+"""The numbers the README quotes, from the samples of the four runs.
 
 ``python -m postprocessing.summary`` writes ``media/summary.json``; run
 ``postprocessing.free_space_energy``, ``postprocessing.turbulence_statistics`` and ``postprocessing.energy_transfer``
@@ -10,7 +10,7 @@ first. Times are in s, energies in m^5/s^2, viscosities as multiples of nu.
   hold their energy, and near kR_0 = 120, below the cut-off pi/h;
 - ``closures``: each closure's effective viscosity nu_t(k)/nu at BUDGET_TIME, and for the
   spectral cusp its ratio at kR_0 = 120 to its plateau against the Chollet & Lesieur shape;
-- ``cusp_sink``: the cusp's sink and the molecular dissipation nu Z at its last samples;
+- ``cusp_sink``: the energy the cusp and the molecular viscosity remove at each budget time;
 - ``energy_creation``: for each budget time where the energy rises, the numerical remainder
   and the share of the energy created below k_c/4.
 """
@@ -25,7 +25,7 @@ import pandas as pd
 import setup
 from openonda.vpm.turbulence.spectral_cusp import CUSP_AMPLITUDE, CUSP_RATE, PLATEAU
 
-from postprocessing.postprocess import CASE_DIR, FLOWS, MODEL_STYLES, energy_budget, read_table
+from postprocessing.postprocess import CASE_DIR, FLOWS, MODEL_STYLES, energy_budget
 
 COMPARE_TIME = {"collision": 7.0, "leapfrog": 16.5}
 BUDGET_TIME = {"collision": 6.5, "leapfrog": 16.0}
@@ -115,17 +115,21 @@ def closures():
 def cusp_sink():
     summary = {}
     for flow in FLOWS:
-        table = read_table(f"{flow}_les_cusp", "flow_integrals")
-        rows = table.iloc[[nearest(table["time"], COMPARE_TIME[flow]), -1]]
-        summary[f"{flow}_les_cusp"] = [
-            {
-                "time": float(row["time"]),
-                "subgrid_dissipation": float(-row["subgrid_kinetic_energy_rate"]),
-                "molecular_dissipation": float(setup.KINEMATIC_VISCOSITY * row["total_enstrophy"]),
-                "cutoff_energy_spectrum": float(row["spectral_cutoff_energy_spectrum"]),
-            }
-            for _, row in rows.iterrows()
-        ]
+        table = pd.read_csv(CASE_DIR / "samples" / f"{flow}_les_cusp" / "energy_transfer.csv")
+        entries = []
+        for time, rows in table.groupby("time"):
+            width = np.gradient(rows["wavenumber"].to_numpy())
+            subgrid = float((rows["subgrid_dissipation"] * width).sum())
+            molecular = float((rows["molecular_dissipation"] * width).sum())
+            entries.append(
+                {
+                    "time": float(time),
+                    "subgrid_dissipation": subgrid,
+                    "molecular_dissipation": molecular,
+                    "ratio": subgrid / molecular,
+                }
+            )
+        summary[f"{flow}_les_cusp"] = entries
     return summary
 
 

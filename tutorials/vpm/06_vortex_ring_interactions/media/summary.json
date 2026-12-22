@@ -8,14 +8,6 @@
       "lowest_energy": 1.925809786540802,
       "stop_energy": 1.925809786540802
     },
-    "collision_les": {
-      "stop_time": 8.0,
-      "energy_ratio_at_compare_time": 0.706894992226805,
-      "compare_time": 7.0,
-      "lowest_energy_time": 8.0,
-      "lowest_energy": 1.2682215625582378,
-      "stop_energy": 1.2682215625582378
-    },
     "collision_les_cusp": {
       "stop_time": 7.0,
       "energy_ratio_at_compare_time": 0.8329808145546553,
@@ -31,14 +23,6 @@
       "lowest_energy_time": 16.5,
       "lowest_energy": 2.164949801038141,
       "stop_energy": 2.164949801038141
-    },
-    "leapfrog_les": {
-      "stop_time": 20.0,
-      "energy_ratio_at_compare_time": 0.811321870561013,
-      "compare_time": 16.5,
-      "lowest_energy_time": 20.0,
-      "lowest_energy": 1.8484221212952376,
-      "stop_energy": 1.8484221212952376
     },
     "leapfrog_les_cusp": {
       "stop_time": 16.5,
@@ -59,17 +43,6 @@
       "E_at_k120": {
         "k": 120.42771648093888,
         "E": 3.638795786019958e-07
-      }
-    },
-    "collision_les": {
-      "E_peak": 0.11381438617796186,
-      "E_at_k10": {
-        "k": 10.471975346168598,
-        "E": 0.11190892078149714
-      },
-      "E_at_k120": {
-        "k": 120.42771648093888,
-        "E": 1.217452537171616e-09
       }
     },
     "collision_les_cusp": {
@@ -94,17 +67,6 @@
         "E": 1.4054468766035392e-08
       }
     },
-    "leapfrog_les": {
-      "E_peak": 0.8014269316974827,
-      "E_at_k10": {
-        "k": 10.471975346168598,
-        "E": 0.0264745020092666
-      },
-      "E_at_k120": {
-        "k": 120.42771648093888,
-        "E": 3.9820604771956314e-10
-      }
-    },
     "leapfrog_les_cusp": {
       "E_peak": 0.7515281346244633,
       "E_at_k10": {
@@ -118,14 +80,6 @@
     }
   },
   "closures": {
-    "collision_les": {
-      "time": 6.5,
-      "nu_t_over_nu_below_k30": [
-        5.292750121435232,
-        235.62712260358634
-      ],
-      "nu_t_over_nu_at_cutoff": 1.831782729344774
-    },
     "collision_les_cusp": {
       "time": 6.5,
       "nu_t_over_nu_below_k30": [
@@ -137,14 +91,6 @@
       "k_shape": 120.53457337222633,
       "shape_measured": 2.429574565921931,
       "shape_chollet_lesieur": 2.463849502126413
-    },
-    "leapfrog_les": {
-      "time": 16.0,
-      "nu_t_over_nu_below_k30": [
-        2.3195061191554767,
-        5.649255483109267
-      ],
-      "nu_t_over_nu_at_cutoff": 2.4207411528699008
     },
     "leapfrog_les_cusp": {
       "time": 16.0,
@@ -162,30 +108,60 @@
   "cusp_sink": {
     "collision_les_cusp": [
       {
-        "time": 7.0,
-        "subgrid_dissipation": 0.14334597684882464,
-        "molecular_dissipation": 0.04098034334590048,
-        "cutoff_energy_spectrum": 2.802717152209736e-05
+        "time": 2.0,
+        "subgrid_dissipation": 0.00030869276437057574,
+        "molecular_dissipation": 0.00989540565463375,
+        "ratio": 0.031195564400740186
       },
       {
-        "time": 7.0,
-        "subgrid_dissipation": 0.14334597684882464,
-        "molecular_dissipation": 0.04098034334590048,
-        "cutoff_energy_spectrum": 2.802717152209736e-05
+        "time": 4.0,
+        "subgrid_dissipation": 0.0006602184814966604,
+        "molecular_dissipation": 0.01281811474598381,
+        "ratio": 0.05150667587084294
+      },
+      {
+        "time": 5.5,
+        "subgrid_dissipation": 0.0026434611725383874,
+        "molecular_dissipation": 0.021812843256944086,
+        "ratio": 0.1211882899170811
+      },
+      {
+        "time": 6.5,
+        "subgrid_dissipation": 0.017407225489551335,
+        "molecular_dissipation": 0.03419974107530189,
+        "ratio": 0.508987054937745
       }
     ],
     "leapfrog_les_cusp": [
       {
-        "time": 16.5,
-        "subgrid_dissipation": 0.004655983050664264,
-        "molecular_dissipation": 0.007240777900725667,
-        "cutoff_energy_spectrum": 1.220607671452198e-06
+        "time": 4.0,
+        "subgrid_dissipation": 0.0003164256878780105,
+        "molecular_dissipation": 0.007879509011394325,
+        "ratio": 0.040158046322484896
       },
       {
-        "time": 16.5,
-        "subgrid_dissipation": 0.004655983050664264,
-        "molecular_dissipation": 0.007240777900725667,
-        "cutoff_energy_spectrum": 1.220607671452198e-06
+        "time": 8.0,
+        "subgrid_dissipation": 0.0008790911491100285,
+        "molecular_dissipation": 0.0071273586489102895,
+        "ratio": 0.12334038350159829
+      },
+      {
+        "time": 12.0,
+        "subgrid_dissipation": 0.0013188494527012786,
+        "molecular_dissipation": 0.00641231960161617,
+        "ratio": 0.20567431672758077
+      },
+      {
+        "time": 14.0,
+        "subgrid_dissipation": 0.0022612084500178813,
+        "molecular_dissipation": 0.006520383729288473,
+        "ratio": 0.346790701881687
+      },
+      {
+        "time": 16.0,
+        "subgrid_dissipation": 0.003773264560379526,
+        "molecular_dissipation": 0.007047686727723839,
+        "ratio": 0.5353905055876627
       }
     ]
   },

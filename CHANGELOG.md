@@ -115,6 +115,11 @@ listed at the top.
 
 ### Fixed
 
+- `subgrid_kinetic_energy_rate` of `flow_integrals.csv` includes the Gaussian cores of the
+  particles, as the kinetic energy and enstrophy beside it do. Without them it exceeded the
+  energy that the particles lose, by up to several times once the energy reaches the lattice
+  cut-off. The solution does not depend on it. The rows that an earlier version wrote keep the
+  old value; `energy_transfer.py` of the vortex ring tutorial gives their energy budget.
 - The launchers of the coupled wing and its reference run the OpenONDA of the active environment
   instead of a fixed solver folder that replaced `PYTHONPATH`.
 - `allcontinue.sh` of the cylinder reference also continues the runs without an LES closure.

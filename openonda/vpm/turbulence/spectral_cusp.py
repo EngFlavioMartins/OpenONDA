@@ -19,8 +19,9 @@ of a coupled run) out of E(k_c).
 
 A real multiplier of |k| leaves k . w_hat proportional to w_hat, so it creates no vorticity
 divergence; it leaves the total vorticity (k = 0) and the linear impulse (its gradient vanishes
-at k = 0) unchanged. Its energy sink is known mode by mode: the multiplier removes
-(1 - f(k)^2) of the energy of each mode.
+at k = 0) unchanged. Its energy sink is known mode by mode: the multiplier f removes
+(1 - f(k)^2) of the energy of each mode. The recorded sink is that of the particle field, whose
+Gaussian cores of radius sigma scale the energy of a mode of the lattice by exp(-sigma^2 k^2 / 2).
 """
 
 from __future__ import annotations
@@ -51,14 +52,17 @@ ROUNDOFF_FLOOR = 8.0 * float(np.finfo(np.float32).eps)
 
 @dataclass
 class SpectralCuspStatistics:
-    """Diagnostics of the last application, in SI units (energy per unit density)."""
+    """Diagnostics of the last application, in SI units (energy per unit density).
+
+    ``subgrid_kinetic_energy_rate`` is the energy per unit time that the closure takes from the
+    particle field, with the cores included as in the total kinetic energy of the flow integrals.
+    """
 
     cutoff_wavenumber: float = 0.0
     cutoff_energy_spectrum: float = 0.0
     plateau_eddy_viscosity: float = 0.0
     cutoff_eddy_viscosity: float = 0.0
     subgrid_kinetic_energy_rate: float = 0.0
-    lattice_kinetic_energy: float = 0.0
 
     def as_row(self) -> dict[str, float]:
         return {
@@ -130,6 +134,7 @@ class SpectralCuspClosure:
         spacing: float,
         time_step_size: float,
         *,
+        core_radius: float = 0.0,
         origin: np.ndarray | None = None,
         slab_bounds: tuple[float, float] | None = None,
         solid: np.ndarray | None = None,
@@ -137,6 +142,8 @@ class SpectralCuspClosure:
     ) -> SpectralCuspStatistics:
         """Damp ``grid``, the vortex strength per node in m^3/s, shape (nx, ny, nz, 3), in place.
 
+        ``core_radius`` is that of the particles the lattice regenerates, in m. It enters only the
+        recorded energy sink; zero gives the sink of the lattice field itself.
         ``origin`` is the position in m of node (0, 0, 0); it places ``slab_bounds`` and
         ``excluded_bounds``. With ``slab_bounds``, the slip planes, the closure transforms
         one image period in z, twice the slab width, built from the slab nodes with the
@@ -149,7 +156,16 @@ class SpectralCuspClosure:
             raise ValueError(
                 "the spectral closure needs the lattice origin with slip planes or excluded regions"
             )
-        arguments = (grid, spacing, time_step_size, origin, slab_bounds, solid, excluded_bounds)
+        arguments = (
+            grid,
+            spacing,
+            time_step_size,
+            core_radius,
+            origin,
+            slab_bounds,
+            solid,
+            excluded_bounds,
+        )
         if not self.use_cuda:
             return self._damp(*arguments)
         try:
@@ -227,6 +243,7 @@ class SpectralCuspClosure:
         grid: np.ndarray,
         spacing: float,
         time_step_size: float,
+        core_radius: float,
         origin: np.ndarray | None,
         slab_bounds: tuple[float, float] | None,
         solid: np.ndarray | None,
@@ -315,8 +332,8 @@ class SpectralCuspClosure:
         exponent[0, 0, 0] = 0.0
         multiplier = xp.exp(-exponent)
         # 1 - f^2 without cancellation: the damping per step is often below 1e-6
+        modal_energy *= xp.exp(-0.5 * float(core_radius) ** 2 * k2)
         removed = float(xp.sum(modal_energy * -xp.expm1(-2.0 * exponent))) * energy_scale
-        total = float(xp.sum(modal_energy)) * energy_scale
         spectrum *= multiplier[..., None]
         damped = fft.irfftn(spectrum, s=shape, axes=(0, 1, 2))
         result = damped[: upper[0] - lower[0], : upper[1] - lower[1], : len(z_nodes)]
@@ -343,6 +360,5 @@ class SpectralCuspClosure:
             PLATEAU + CUSP_AMPLITUDE * math.exp(-CUSP_RATE)
         )
         statistics.subgrid_kinetic_energy_rate = image_share * removed / float(time_step_size)
-        statistics.lattice_kinetic_energy = image_share * total
         self.statistics = statistics
         return statistics
