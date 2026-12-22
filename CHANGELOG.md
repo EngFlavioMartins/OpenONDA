@@ -120,6 +120,10 @@ listed at the top.
   energy that the particles lose, by up to several times once the energy reaches the lattice
   cut-off. The solution does not depend on it. The rows that an earlier version wrote keep the
   old value; `energy_transfer.py` of the vortex ring tutorial gives their energy budget.
+- The kinetic energy and enstrophy of regenerated particles no longer depend on where their
+  lattice lies on the diagnostic grid. Between its nodes the deposit smoothed the smallest
+  scales: up to 30 % of the enstrophy and 9 % of the energy of an under-resolved flow, and less
+  than 0.2 % of a resolved one.
 - The launchers of the coupled wing and its reference run the OpenONDA of the active environment
   instead of a fixed solver folder that replaced `PYTHONPATH`.
 - `allcontinue.sh` of the cylinder reference also continues the runs without an LES closure.

@@ -38,6 +38,7 @@ def _available_host_bytes() -> int:
 
 
 _FOURIER_GRID_EXTRA_CELLS = 8
+_LATTICE_TOLERANCE = 1.0e-2  # cells; above the single-precision round-off of far positions
 _FOURIER_GRID_MIN_SLACK = 4
 # The helicity pair term divides by the cube of the separation (m); closer pairs add nothing.
 _MINIMUM_SEPARATION = 1e-12
@@ -638,6 +639,15 @@ class ParticleFieldEvaluation:
         lower_bound = position.max(axis=0) - (fitted_shape - 2.000001) * spacing
         upper_bound = position.min(axis=0) - spacing
         origin = np.minimum(np.maximum(desired_origin, lower_bound), upper_bound)
+        # Particles regenerated on a lattice go onto the nodes: the deposit is then exact, while
+        # between nodes it smooths the smallest scales by an amount that varies with the phase.
+        cells = (position - position[0]) / spacing
+        on_lattice = np.all(np.abs(cells - np.rint(cells)) < _LATTICE_TOLERANCE, axis=1)
+        if 2 * np.count_nonzero(on_lattice) > len(position):
+            phase = (position[0] - origin) / spacing
+            origin = origin + (phase - np.rint(phase)) * spacing
+            origin = np.where(origin > upper_bound, origin - spacing, origin)
+            origin = np.where(origin < lower_bound, origin + spacing, origin)
         return CartesianGrid(
             origin=origin.astype(np.float64),
             spacing=float(spacing),
