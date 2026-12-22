@@ -211,6 +211,7 @@ def build_case(
     wall_layer=0.0,
     convection_scheme=CONVECTION_SCHEME,
     near_wake_cell=None,
+    fvm_substeps=None,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
@@ -221,7 +222,8 @@ def build_case(
     size over that distance from the wall; 0 leaves the default shell of about three cells.
     ``near_wake_cell`` [D] is the cell size over NEAR_WAKE and writes to ``near_<size>D/``; None
     keeps the interface cells there. A convection scheme other than CONVECTION_SCHEME writes to
-    ``scheme_<name>/``.
+    ``scheme_<name>/``. ``fvm_substeps`` divides the coupling interval into that many FVM steps
+    and writes to ``substeps_<number>/``; None keeps the steps of the span.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
@@ -236,6 +238,8 @@ def build_case(
         parts.append(f"near_{near_wake_cell:g}D")
     if convection_scheme != CONVECTION_SCHEME:
         parts.append(f"scheme_{convection_scheme}")
+    if fvm_substeps:
+        parts.append(f"substeps_{fvm_substeps}")
     if reduced_velocity != REDUCED_VELOCITY:
         parts.append(f"ur_{reduced_velocity:g}")
     variant = "/".join(parts) or None
@@ -247,7 +251,12 @@ def build_case(
     cell_size = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
     wall_cell_size = FULL_SPAN_WALL_CELL_SIZE if full else WALL_CELL_SIZE
     fvm_time_step = FULL_SPAN_FVM_TIME_STEP if full else FVM_TIME_STEP
-    fvm_substeps = FULL_SPAN_FVM_SUBSTEPS if full else FVM_SUBSTEPS
+    span_substeps = FULL_SPAN_FVM_SUBSTEPS if full else FVM_SUBSTEPS
+    coupling_time_step_size = span_substeps * fvm_time_step
+    if fvm_substeps:
+        fvm_time_step = coupling_time_step_size / fvm_substeps
+    else:
+        fvm_substeps = span_substeps
     n_layers = layer_count(span, cell_size)
     mass, stiffness, damping = structure(span, reduced_velocity)
 
@@ -265,7 +274,6 @@ def build_case(
         fvm_domain_bounds[2] + inset,
         fvm_domain_bounds[3] - inset,
     )
-    coupling_time_step_size = fvm_substeps * fvm_time_step
     # Choose enough diffusion stages for the particle spacing and time step.
     fourier_number = kinematic_viscosity * coupling_time_step_size / cell_size**2
     diffusion_stages = math.floor(12.0 * fourier_number) + 1
@@ -529,6 +537,12 @@ if __name__ == "__main__":
         " power of two; default the interface cells",
     )
     parser.add_argument(
+        "--fvm-substeps",
+        type=int,
+        default=None,
+        help="FVM steps in one coupling interval of 0.05 s; default 10, or 20 on the 9.6 D span",
+    )
+    parser.add_argument(
         "--convection-scheme",
         default=CONVECTION_SCHEME,
         choices=("linear_upwind", "lust", "limited_linear"),
@@ -557,6 +571,7 @@ if __name__ == "__main__":
         arguments.wall_layer,
         arguments.convection_scheme,
         arguments.near_wake_cell,
+        arguments.fvm_substeps,
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)
