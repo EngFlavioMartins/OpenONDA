@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openonda.core.nearest_lattice_node import nearest_marked_node
-from openonda.core.slip_slab_images import physical_slab_share
+from openonda.core.slip_slab_images import physical_slab_share, plane_tolerance
 
 from ...config.constants import MAX_N_PARTICLES
 
@@ -295,7 +295,9 @@ def read_diffusion_sources(
     )
     if slab_bounds is not None:
         z_min, z_max = slab_bounds
-        outside = (sources.position[:, 2] < z_min - 1e-7) | (sources.position[:, 2] > z_max + 1e-7)
+        tolerance = plane_tolerance(slab_bounds)
+        z = sources.position[:, 2].astype(np.float64)
+        outside = (z < z_min - tolerance) | (z > z_max + tolerance)
         if np.any(outside):
             raise RuntimeError(f"{scheme} received a physical particle outside the slip slab")
     return sources

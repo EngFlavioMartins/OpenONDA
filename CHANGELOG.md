@@ -119,6 +119,9 @@ listed at the top.
 
 ### Fixed
 
+- A run between slip planes no longer stops with "finite sources inside physical slab" when
+  round-off leaves a particle on or just past a plane: after a random walk, within a Runge-Kutta
+  stage, or on a grid node in a plane, as in a slab an odd number of half cells wide.
 - A coupled run no longer stops with `ZeroDivisionError` in its wall queries when the mesher has
   put two vertices of a wall face onto one surface point. Corners closer than 1e-10 of the wall
   size are one point, and the triangles without area between them are left out.

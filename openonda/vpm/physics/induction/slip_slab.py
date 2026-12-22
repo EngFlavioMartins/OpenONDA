@@ -17,6 +17,7 @@ from taichi.lang.field import ScalarField
 from taichi.lang.matrix import MatrixField
 
 from openonda.core.cleanup import on_failure
+from openonda.core.slip_slab_images import onto_slab_planes, plane_tolerance
 
 from ...config.configuration_values import configuration_value
 from ...kernels.base import RadialVortexKernel, make_vortex_kernel
@@ -553,16 +554,18 @@ class SlipSlabInduction:
                 dtype="float32" if self._bound_physics.accumulator_dtype == ti.f32 else "float64",
                 kernel=self._bound_physics.particle_kernel,
             )
-        u, j, diagnostics = self._mesh_session.evaluate(
-            *_active_snapshots(
-                self._bound_physics,
-                (
-                    (position, source_count),
-                    (strength, source_count),
-                    (radius, source_count),
-                    (targets, target_count),
-                ),
+        source_position, *fields = _active_snapshots(
+            self._bound_physics,
+            (
+                (position, source_count),
+                (strength, source_count),
+                (radius, source_count),
+                (targets, target_count),
             ),
+        )
+        u, j, diagnostics = self._mesh_session.evaluate(
+            onto_slab_planes(source_position, (self.z_min, self.z_max)),
+            *fields,
             source_only=source_only,
         )
         dtype = np.dtype(
@@ -667,7 +670,7 @@ class SlipSlabInduction:
             return
         self._span_excess[None] = 0.0
         _span_violation(position, self._span_excess, count, self._z_min_field, self._z_max_field)
-        if float(self._span_excess[None]) > 1e-6 * (self.z_max - self.z_min):
+        if float(self._span_excess[None]) > plane_tolerance((self.z_min, self.z_max)):
             raise RuntimeError("RK stage particle escaped the physical slip slab")
         reserve = getattr(self.base, "stage_workspace", None)
         with (

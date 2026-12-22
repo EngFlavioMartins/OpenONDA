@@ -3,7 +3,8 @@
 import numpy as np
 import pytest
 
-from openonda.core.slip_slab_images import add_slab_images, even_slab_field
+from openonda.core.slip_slab_images import add_slab_images, even_slab_field, onto_slab_planes
+import openonda.vpm as vpm
 
 SPACING = 0.1
 
@@ -35,3 +36,54 @@ def test_even_field_mirrors_the_physical_layers():
     assert np.array_equal(field[:, ghosts:-ghosts], physical)
     assert np.array_equal(field[:, :ghosts], physical[:, :ghosts][:, ::-1])
     assert np.array_equal(field[:, -ghosts:], physical[:, -ghosts:][:, ::-1])
+
+
+def test_round_off_past_a_plane_is_removed():
+    planes = (-0.15, 0.15)
+    # The nearest single-precision number to 0.15 is larger than it
+    position = np.zeros((5, 3), dtype=np.float32)
+    position[:, 2] = (-0.15, 0.15, 0.15 + 3.0e-8, 0.1, 0.16)
+    moved = onto_slab_planes(position, planes)
+    z = moved[:, 2].astype(np.float64)
+    assert np.all(np.abs(z[:3]) < 0.15) and np.allclose(np.abs(z[:3]), 0.15, atol=2.0e-8)
+    assert np.array_equal(moved[3:], position[3:])
+    inside = position[3:4]
+    assert onto_slab_planes(inside, planes) is inside
+
+
+def test_particles_stored_on_a_plane_are_accepted(tmp_path):
+    spacing, planes = 0.1, (-0.15, 0.15)
+    rng = np.random.default_rng(0)
+    count = 40
+    position = rng.uniform(-0.3, 0.3, (count, 3))
+    position[:, 2] = np.resize((*np.float32(planes), 0.0), count)
+    solver = vpm.VPMSolver(
+        vpm.VPMCase(
+            name="slab",
+            directory=tmp_path,
+            numerics=vpm.Numerics(
+                compute_device="cpu",
+                max_n_particles=count,
+                time_step_size=0.02,
+                induction=vpm.SlipSlabInduction(
+                    vpm.DirectInduction(), z_min=planes[0], z_max=planes[1]
+                ),
+                viscous=vpm.ViscousConfig.cs(kinematic_viscosity=0.0, particle_spacing=spacing),
+            ),
+            run=vpm.RunPlan(end_time=0.02, initial_output=False),
+            logging=vpm.LoggingConfig(console=False),
+        )
+    )
+    try:
+        solver.add_vortex_particles(
+            position=position,
+            velocity=np.zeros((count, 3)),
+            vortex_strength=rng.normal(scale=1.0e-2, size=(count, 3)),
+            core_radius=np.full(count, 1.2 * spacing),
+            particle_volume=np.full(count, spacing**3),
+            kinematic_viscosity=np.zeros(count),
+        )
+        solver.advance()
+        assert np.abs(solver.particle_position[:, 2]).max() < planes[1] + 1.0e-6
+    finally:
+        solver.close()

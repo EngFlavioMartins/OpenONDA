@@ -122,6 +122,40 @@ def even_slab_field(
 AXIAL_PARITY = np.array([-1.0, -1.0, 1.0])
 
 
+def plane_tolerance(planes: tuple[float, float]) -> float:
+    """Distance past a slip plane at which round-off can leave a particle of the slab.
+
+    Single-precision storage moves a particle on a plane by at most half a unit in
+    the last place, and the axial velocity of a time stage vanishes there only to round-off.
+    """
+    z_min, z_max = float(planes[0]), float(planes[1])
+    storage = float(np.finfo(np.float32).eps) * max(abs(z_min), abs(z_max))
+    return 1.0e-6 * (z_max - z_min) + storage
+
+
+def onto_slab_planes(position: np.ndarray, planes: tuple[float, float]) -> np.ndarray:
+    """Return ``position``, shape (N, 3), with round-off past a slip plane removed.
+
+    A particle past a plane by less than ``plane_tolerance`` moves to the nearest number of
+    its own precision between the planes. One further out is left as it is. The
+    input is returned itself when no particle lies past a plane.
+    """
+    z_min, z_max = float(planes[0]), float(planes[1])
+    z = position[:, 2]
+    if not len(z) or (float(z.min()) >= z_min and float(z.max()) <= z_max):
+        return position
+    lower, upper = np.array(planes, dtype=position.dtype)
+    if float(lower) < z_min:
+        lower = np.nextafter(lower, upper)
+    if float(upper) > z_max:
+        upper = np.nextafter(upper, lower)
+    tolerance = plane_tolerance(planes)
+    near = (z >= z_min - tolerance) & (z <= z_max + tolerance)
+    position = position.copy()
+    position[near, 2] = np.clip(z[near], lower, upper)
+    return position
+
+
 def fold_into_slab(
     position: np.ndarray, vortex_strength: np.ndarray, planes: tuple[float, float]
 ) -> tuple[np.ndarray, np.ndarray]:
