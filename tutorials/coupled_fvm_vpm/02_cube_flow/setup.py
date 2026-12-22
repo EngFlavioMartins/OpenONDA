@@ -38,7 +38,7 @@ DISTURBANCE_AXIS = (0.0, -1.0, 2.0)
 CELL_SIZE = 0.045  # m
 WALL_CELL_SIZE = CELL_SIZE / 8  # m, 0.0056: the front-edge layer is about 0.03 m thick
 BOX_MARGIN = 1.8  # m, clearance around the cube and separated shear layers
-BOX_DOWNSTREAM = 5.05  # m, 1.5 formation lengths behind the cube; 3.6 m ended two runs (README)
+BOX_DOWNSTREAM = 5.05  # m, 1.8 recirculation lengths; 3.6 m is too short (README)
 FVM_MAX_TIME_STEP = 0.0025  # s, fixed; Courant number about 0.9 at 2 U in the wall cells
 FVM_CORES = 8
 
@@ -51,7 +51,7 @@ PARTICLE_LIMIT = 2_500_000
 
 # FVM-VPM transfer and run duration
 FVM_SUBSTEPS = 16  # FVM steps per particle step at the maximum interval
-END_TIME = 50.0  # s; the comparison takes its statistics from 30 s
+END_TIME = 140.0  # s; the comparison takes its statistics from 60 s
 
 # Output
 FORCE_INTERVAL = 0.04  # s, the maximum coupling interval: outputs must not shorten the interval

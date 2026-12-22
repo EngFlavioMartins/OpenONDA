@@ -42,6 +42,10 @@ listed at the top.
   roll up as `--near-wake-cell` (in diameters); they write to their own folder and mesh. It takes
   the number of FVM steps in a coupling interval as `--fvm-substeps`, the residual that ends the
   coupling iterations as `--coupling-tolerance` and a ready mesh as `--mesh-file`.
+- The coupled cylinder takes the number of FVM solves per coupling interval as
+  `--coupling-iterations`, the residual that ends them as `--coupling-tolerance` and the
+  downstream end of the particle domain as `--wake-end`; its reference takes `--domain-scale`.
+  `python -m postprocessing.validate` gives the loads and errors of every run of its study.
 - A case whose `mesh` is the path of its own stored mesh no longer writes that mesh again.
 - `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
   and deformation of a case to its mesh over a cycle without solving the flow, and report the
@@ -69,9 +73,13 @@ listed at the top.
   the FVM. The cylinder and its reference take `--closure dns` for a run without an LES model.
 - The coupled cube and wing and their reference flows refine the wall: cells of `h/8` on the cube,
   `h/2` on the wing and `h/4` at its leading and trailing edges. Earlier meshes and runs differ.
-- The coupled cube runs to 50 s with a fixed FVM step of 0.0025 s and a coupling interval of
-  0.04 s, and the coupled cube and wing use the solenoidal projection. The cube reference takes
-  `--end-time`.
+- The coupled cube runs to 140 s, with statistics from 60 s, a fixed FVM step of 0.0025 s and a
+  coupling interval of 0.04 s, and the coupled cube and wing use the solenoidal projection. The
+  cube reference takes `--end-time`.
+- The coupled wing ends its coupling iterations at a residual of 5e-5 instead of 1e-5.
+- The study of the coupled cylinder runs other setups under new names, with the downstream face
+  behind the recirculation region in every run, and adds the first estimate of the boundary data
+  and the length of the particle wake. Its series with a ramped start runs to 120 s.
 - The vorticity transfer moves a strength below the removal threshold to the nearest kept node
   of its fluid region when it has no kept neighbour. It no longer fills the FVM box with nearly
   empty particles, so a coupled run holds fewer particles. Backups resume unchanged.

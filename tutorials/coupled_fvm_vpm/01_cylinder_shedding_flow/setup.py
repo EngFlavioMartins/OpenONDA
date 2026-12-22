@@ -111,6 +111,9 @@ def build_case(
     compute_device="auto",
     mismatch_limit=MISMATCH_LIMIT,
     closure="wale",
+    coupling_iterations=COUPLING_ITERATIONS,
+    coupling_tolerance=COUPLING_TOLERANCE,
+    wake_end=VPM_DOMAIN[1],
 ):
     """Return the FVM case, the particle case and the coupling settings, written to ``directory``.
 
@@ -118,12 +121,15 @@ def build_case(
     A positive ``inflow_ramp`` raises the freestream from INFLOW_RAMP_START of its value over that
     time [s], for boxes whose boundary the impulsively started flow would cross too strongly.
     ``closure`` is "wale" (WALE in the FVM, spectral cusp on the particles) or "dns" (no model in either).
+    ``wake_end`` is the downstream end of the particle domain [m]; the outflow fringe takes its last
+    OUTFLOW_FRINGE.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
 
     # One FVM cell and one particle layer across the span make the flow planar.
     span = particle_spacing
     half_span = 0.5 * span
+    particle_domain = (VPM_DOMAIN[0], wake_end, *VPM_DOMAIN[2:], -half_span, half_span)
 
     # FVM domain, transfer region and coupling interval.
     margin = box_margin * DIAMETER
@@ -273,10 +279,10 @@ def build_case(
                 else vpm.TurbulenceConfig.dns()
             ),
             stabilization=vpm.StabilizationConfig.bounded_domain(
-                (*VPM_DOMAIN, -half_span, half_span),
+                particle_domain,
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
             ),
-            domain_bounds=(*VPM_DOMAIN, -half_span, half_span),
+            domain_bounds=particle_domain,
             max_n_particles=PARTICLE_LIMIT,
         ),
         run=vpm.RunPlan(end_time=on_coupling_times(end_time)),
@@ -321,9 +327,9 @@ def build_case(
         band_inset_spacings=BAND_INSET * interface_cell_size / particle_spacing,
         blend_start_depth=BLEND_START * interface_cell_size,
         blend_end_depth=BLEND_END * interface_cell_size,
-        max_coupling_iterations=COUPLING_ITERATIONS,
-        normal_velocity_tolerance=COUPLING_TOLERANCE,
-        normal_gradient_tolerance=COUPLING_TOLERANCE,
+        max_coupling_iterations=coupling_iterations,
+        normal_velocity_tolerance=coupling_tolerance,
+        normal_gradient_tolerance=coupling_tolerance,
         boundary_data_extrapolation=FIRST_ESTIMATE,
         transfer_removal_threshold=TRANSFER_REMOVAL_THRESHOLD,
         max_moment_correction_fraction=MOMENT_CORRECTION_FRACTION,
@@ -403,6 +409,26 @@ if __name__ == "__main__":
         help="rms FVM-particle velocity mismatch on one side that stops the run [U]",
     )
     parser.add_argument(
+        "--coupling-iterations",
+        type=int,
+        default=COUPLING_ITERATIONS,
+        help="maximum FVM solves per coupling interval; 1 keeps the boundary data of the particle "
+        "prediction",
+    )
+    parser.add_argument(
+        "--coupling-tolerance",
+        type=float,
+        default=COUPLING_TOLERANCE,
+        help="residual of the boundary data that ends the coupling iterations",
+    )
+    parser.add_argument(
+        "--wake-end",
+        type=float,
+        default=VPM_DOMAIN[1],
+        help=f"downstream end of the particle domain [m]; the outflow fringe is its last "
+        f"{OUTFLOW_FRINGE:g} m",
+    )
+    parser.add_argument(
         "--compute-device",
         default="auto",
         choices=("auto", "cpu", "cuda", "vulkan"),
@@ -444,6 +470,9 @@ if __name__ == "__main__":
         arguments.compute_device,
         arguments.mismatch_limit,
         arguments.closure,
+        arguments.coupling_iterations,
+        arguments.coupling_tolerance,
+        arguments.wake_end,
     )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup

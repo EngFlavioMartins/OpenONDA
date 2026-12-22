@@ -54,7 +54,7 @@ Each cylinder writes `forces_history.csv` every 0.036 s and mid-span slices ever
 
 - Carmo et al. use a periodic span of 12 D; this case has free-slip planes 12 D apart.
 - The paper gives only the amplitude in three dimensions, read from a figure, and does not state how it averages cycles whose amplitude varies.
-- [Rule 3](../../../docs/user_guide/coupling.md#rule-3-hold-the-formation-region-in-the-replacement-region) asks for a replacement region 1.14 recirculation lengths long; the upstream box is shorter to keep the boxes apart.
+- [Rule 3](../../../docs/user_guide/coupling.md#rule-3-hold-the-formation-region-in-the-replacement-region) asks for a downstream face 1.5 recirculation lengths behind the body, $1.8D$ for a planar cylinder at this Reynolds number. The faces lie $2.56D$ and $3.04D$ behind the cylinders, but a three-dimensional wake recirculates farther, and a longer upstream box would touch the other one.
 
 ## References
 

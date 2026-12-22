@@ -69,7 +69,7 @@ DOMAIN = _on_lattice(DOMAIN_REQUESTED, BACKGROUND * CELL_SIZE)  # m
 # Courant number of 0.9
 FVM_INITIAL_TIME_STEP = 0.008  # s
 FVM_MAX_TIME_STEP = 0.04  # s
-STATISTICS_START = 12.0  # s, first slice and field output
+SLICE_START = 12.0  # s, first slice and field output
 END_TIME = 48.0  # s
 CORES = 4
 
@@ -143,7 +143,7 @@ def plane(point, normal, bounds, name):
         n_neighbours=12,
         reconstruction="affine",
         file_name=name,
-        schedule=fvm.EveryTime(SLICE_INTERVAL, start_time=STATISTICS_START),
+        schedule=fvm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START),
         initial=False,
     )
 
@@ -216,7 +216,7 @@ CASE = fvm.FVMCase(
     initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
     run=fvm.RunPlan(end_time=END_TIME),
     output=fvm.Output(
-        schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=STATISTICS_START),
+        schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=SLICE_START),
         compression="lz4",
         ghost_layers=0,
     ),

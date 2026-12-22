@@ -71,17 +71,21 @@ def build_case(
     fine_box_margin=FINE_BOX_MARGIN,
     end_time=END_TIME,
     closure="wale",
+    domain_scale=1.0,
 ) -> fvm.FVMCase:
     """Return the FVM case of the cylinder flow, written under ``solution/<name>``.
 
     Cells of ``cell_size`` fill the coupled FVM domain of the box margin ``fine_box_margin``.
-    ``closure`` is "wale" or "dns" (no model), as in the coupled case.
+    ``closure`` is "wale" or "dns" (no model), as in the coupled case. ``domain_scale`` moves the
+    outer boundaries away from the cylinder; the far wake keeps its cell size.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
     half_span = 0.5 * SPAN
     time_step = cell_size / CELL_SIZE * TIME_STEP
     margin = fine_box_margin * DIAMETER
     fine_box = (-margin, margin + 2.0 * DIAMETER, -margin, margin)
+    domain = tuple(domain_scale * bound for bound in DOMAIN)
+    wake = (WAKE[0], domain[1], WAKE[2], WAKE[3])
 
     # Output times are whole steps (a fixed step is shortened to land on any other output time),
     # written with at most 3 decimals: every step of allrun.sh has 3 decimals, so are its multiples
@@ -100,17 +104,17 @@ def build_case(
     )
     mesh = msh.ExtrudedCartesianMesher(
         source=msh.CartesianMesher(
-            domain=msh.BoxDomain(bounds=(*DOMAIN, -slab, slab), patches=patches),
+            domain=msh.BoxDomain(bounds=(*domain, -slab, slab), patches=patches),
             surfaces=(msh.STLSurface(CASE_DIR / "geometry/cylinder_long.stl", patch="cylinder"),),
             max_cell_size=BACKGROUND * cell_size,
             refinements=(
                 msh.BoxRefinement("coupledDomain", (*fine_box, -slab, slab), request),
-                msh.BoxRefinement("wake", (*WAKE, -slab, slab), 2 * request),
+                msh.BoxRefinement("wake", (*wake, -slab, slab), 2 * request),
             ),
             patch_refinements=(msh.PatchRefinement("cylinder", request),),
             surface_may_cross_domain_boundary=True,
         ),
-        domain=msh.BoxDomain(bounds=(*DOMAIN, -half_span, half_span), patches=patches),
+        domain=msh.BoxDomain(bounds=(*domain, -half_span, half_span), patches=patches),
         levels=(-half_span, half_span),
     )
 
@@ -212,6 +216,12 @@ if __name__ == "__main__":
         choices=("wale", "dns"),
         help="LES model: wale, or dns for none",
     )
+    parser.add_argument(
+        "--domain-scale",
+        type=float,
+        default=1.0,
+        help="factor on the distances of the outer boundaries",
+    )
     arguments = parser.parse_args()
 
     case = build_case(
@@ -221,6 +231,7 @@ if __name__ == "__main__":
         arguments.fine_box_margin,
         arguments.end_time,
         arguments.closure,
+        arguments.domain_scale,
     )
     with fvm.FVMSolver(case) as solver:
         cell_centres = solver.geo_data["cell_centre"][: solver.mesh_data["n_cells"]]

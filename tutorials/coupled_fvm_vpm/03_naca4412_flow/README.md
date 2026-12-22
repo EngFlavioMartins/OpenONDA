@@ -17,13 +17,13 @@ A finite NACA 4412 wing is pitched nose-up in a uniform stream. The FVM resolves
 | Density; kinematic viscosity | 1 kg/m³; 0.001 m²/s |
 | Reynolds number $U_\infty c/\nu$ | 1000 |
 | Cell and particle spacing $h$ | 0.03 m ($c/33$); `--cell-size 0.04` gives the $c/25$ grid for the grid comparison. Each $h$ runs in its own copy of the case |
-| End time; statistics | 48 s; $36\le t\le48$ s, eight load periods |
+| End time; averaging window | 48 s; $36\le t\le48$ s, eight load periods |
 
 ## Geometry and mesh
 
 `geometry/naca_surface.py` writes the analytical NACA 4412 surface. The section is cut at 92.7 % of the chord and closed by a half-circle trailing edge of 10 mm radius, so the wing ends at 0.937 c; flat caps close the tips.
 
-The [body-fitted Cartesian mesh](../../../docs/user_guide/fvm_cases.md#mesh-setup) fills the FVM box $[-1.6,2.56]\times[-1.32,1.24]\times[-3.6,3.6]$ m on the lattice of the reference mesh, with cells of $h$ away from the wing, $h/2$ = 0.015 m on its surface and $h/4$ = 0.0075 m on the first 20 % and the last 10 % of the chord. The mesher leaves fluid-cell centres inside a body part thinner than its wall cells ([known limitation](../../../docs/user_guide/fvm_cases.md#mesh-setup)), and these refinements keep the 20 mm trailing edge resolved. The six box faces form one coupling patch with exact Cartesian cells at faces, edges and corners. The mesh is built on the first run and stored in `mesh/`.
+The [body-fitted Cartesian mesh](../../../docs/user_guide/fvm_cases.md#mesh-setup) fills the FVM box $[-1.62,2.58]\times[-1.32,1.26]\times[-3.6,3.6]$ m on the lattice of the reference mesh (3,629,124 cells), with cells of $h$ away from the wing, $h/2$ = 0.015 m on its surface and $h/4$ = 0.0075 m on the first 20 % and the last 10 % of the chord. The mesher leaves fluid-cell centres inside a body part thinner than its wall cells ([known limitation](../../../docs/user_guide/fvm_cases.md#mesh-setup)), and these refinements keep the 20 mm trailing edge resolved. The six box faces form one coupling patch with exact Cartesian cells at faces, edges and corners. The mesh is built on the first run and stored in `mesh/`.
 
 ## Boundary and initial conditions
 
@@ -33,7 +33,9 @@ The wing is a no-slip wall. On the outer FVM faces the particles supply the norm
 
 The FVM uses PIMPLE with the WALE LES model, a Courant target of 0.9 (set by the cells of $h/4$) and a first step of 0.0026 s at $h=0.03$ m. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)).
 
-The coupling interval is 0.08 s or 0.04 s (0.067 s on average), shorter only where the particle CFL number would pass 0.9: the coupling error falls as the interval grows up to that limit. The 0.04 s intervals come from the profile and slice times, which match those of the reference. Every interval equals the sum of its FVM steps, so output times are fixed in physical time.
+The coupling interval is 0.08 s or 0.04 s (0.067 s on average), shorter only where the particle CFL number would pass 0.9. The 0.04 s intervals come from the profile and slice times, which match those of the reference. Every interval equals the sum of its FVM steps, so output times are fixed in physical time.
+
+The coupler iterates each interval until the residual of the boundary data falls below $5\times10^{-5}$, at most 6 times. The published run used $10^{-5}$ up to $t\approx22$ s, before its averaging window, and this value from there on.
 
 The trailing edge is thinner than the particle lattice, so a particle next to it can lack a bounded, moment-conserving stencil for the wall step of the grid diffusion. Such a particle keeps its strength without its first moments (`wall_fallback_limit`); the run stops if these particles carry more than 1 % of the total strength in one step.
 

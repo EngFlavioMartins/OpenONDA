@@ -83,9 +83,10 @@ CORE_RADIUS_RATIO = 1.05
 WALL_FALLBACK_LIMIT = 0.01  # largest strength fraction per step deposited without first moments
 PARTICLE_LIMIT = round(4_000_000 * (0.04 / CELL_SIZE) ** 3)  # 9.5 M at 0.03 m, 1.8 times the expected peak
 
-# Time window
-STATISTICS_START = 12.0  # s, first slice output
-END_TIME = 48.0  # s
+# FVM-VPM transfer and run duration
+COUPLING_TOLERANCE = 5.0e-5  # residual of the boundary data that ends the coupling iterations
+SLICE_START = 12.0  # s, first slice output
+END_TIME = 48.0  # s; the comparison takes its statistics from 36 s
 
 # Output
 FORCE_INTERVAL = 0.08  # s, the interval ceiling; with the 0.2 s profiles and slices, kept on the
@@ -138,7 +139,7 @@ FVM_MESH = msh.CartesianMesher(
 )
 
 profiles = fvm.EveryTime(PROFILE_INTERVAL)
-slices = fvm.EveryTime(SLICE_INTERVAL, start_time=STATISTICS_START)
+slices = fvm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START)
 fields = fvm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START)
 
 FVM_CASE = fvm.FVMCase(
@@ -243,7 +244,7 @@ FVM_CASE = fvm.FVMCase(
 )
 
 particle_profiles = vpm.EveryTime(PROFILE_INTERVAL)
-particle_slices = vpm.EveryTime(SLICE_INTERVAL, start_time=STATISTICS_START)
+particle_slices = vpm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START)
 
 VPM_CASE = vpm.VPMCase(
     name=CASE_NAME,
@@ -343,6 +344,8 @@ VPM_CASE = vpm.VPMCase(
 
 COUPLER_CONFIG = coupler.CouplerConfig(
     freestream_velocity=FREESTREAM_VELOCITY,
+    normal_velocity_tolerance=COUPLING_TOLERANCE,
+    normal_gradient_tolerance=COUPLING_TOLERANCE,
     transfer_diagnostic_interval_steps=TRANSFER_DIAGNOSTIC_INTERVAL_STEPS,
     backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
 )
