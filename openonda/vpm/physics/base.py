@@ -1000,39 +1000,46 @@ class PhysicsBase:
 
         self._resize_temp_fields(N)
 
-        slab = self._slip_slab_bounds
-        if slab is not None:
-            self._compute_slab_vorticities(particles, slab)
-            return
         if self.particle_kernel == "gaussian" and self.accumulator_dtype == ti.f32 and N >= 2048:
             self._compute_gaussian_vorticities(particles)
-            return
-        self.compute_vorticities_kernel(
-            particles.position,
-            particles.vortex_strength,
-            particles.core_radius,
-            particles.vorticity,
-            N,
-        )
+        else:
+            self.compute_vorticities_kernel(
+                particles.position,
+                particles.vortex_strength,
+                particles.core_radius,
+                particles.vorticity,
+                N,
+            )
+        slab = self._slip_slab_bounds
+        if slab is not None:
+            self._add_slab_image_vorticities(particles, slab)
 
-    def _compute_slab_vorticities(self, particles: "Particles", slab: tuple[float, float]) -> None:
-        """Vorticity at the particles from themselves and their slip-slab images.
+    def _add_slab_image_vorticities(
+        self, particles: "Particles", slab: tuple[float, float]
+    ) -> None:
+        """Add the slip-slab images to the vorticity at the particles.
 
-        Images whose centres lie within the kernel reach of the slab are summed
-        directly with the particles; beyond that reach a core encloses all but
+        Only images within the kernel reach of a particle are summed; beyond
+        it a Gaussian is below f32 rounding, and another core encloses all but
         ``_VORTICITY_TAIL`` of its vortex strength.
         """
+        from .induction.treecode.lbvh import _VORTICITY_REACH
+
         N = len(particles)
         position = np.asarray(particles.position_cpu()[:N], dtype=np.float64)
         strength = np.asarray(particles.vortex_strength_cpu()[:N], dtype=np.float64)
         core = np.asarray(particles.core_radius_cpu()[:N], dtype=np.float64)
-        reach = _kernel_reach(self.particle_kernel) * float(core.max())
+        gaussian = self.particle_kernel == "gaussian"
+        reach = _VORTICITY_REACH if gaussian else _kernel_reach(self.particle_kernel)
+        reach *= float(core.max())
         image_position, image_strength, owner = slab_image_particles(
             position, strength, slab, reach
         )
-        source_position = np.concatenate((position, image_position))
-        source_strength = np.concatenate((strength, image_strength))
-        source_core = np.concatenate((core, core[owner]))
+        # Both sets in the order of z, so that a batch of targets meets one range of images
+        order = np.argsort(image_position[:, 2])
+        image_position, image_strength = image_position[order], image_strength[order]
+        image_core = core[owner[order]]
+        targets = np.argsort(position[:, 2])
 
         size = self._target_field_size
         if self._slab_source_size != size:
@@ -1040,34 +1047,37 @@ class PhysicsBase:
             self._slab_source_strength = ti.Vector.field(3, self.accumulator_dtype, shape=size)
             self._slab_source_core = ti.field(self.accumulator_dtype, shape=size)
             self._slab_source_size = size
-        vorticity = np.zeros((N, 3), dtype=np.float64)
+        vorticity = np.array(particles.vorticity_cpu()[:N], dtype=np.float64)
         for start, stop in self._target_batch_slices(N):
-            count = stop - start
-            self.upload_vector_array(position[start:stop], self.target_position, count)
-            for first, last in self._target_batch_slices(len(source_position)):
-                sources = last - first
-                self.upload_vector_array(
-                    source_position[first:last], self._slab_source_position, sources
-                )
-                self.upload_vector_array(
-                    source_strength[first:last], self._slab_source_strength, sources
-                )
-                self._upload_scalar_array(source_core[first:last], self._slab_source_core, sources)
+            rows = targets[start:stop]
+            batch = position[rows]
+            low, high = np.searchsorted(
+                image_position[:, 2], (batch[0, 2] - reach, batch[-1, 2] + reach)
+            )
+            if low == high:
+                continue
+            self.upload_vector_array(batch, self.target_position, len(rows))
+            for first, last in self._target_batch_slices(high - low):
+                images = slice(low + first, low + last)
+                count = last - first
+                self.upload_vector_array(image_position[images], self._slab_source_position, count)
+                self.upload_vector_array(image_strength[images], self._slab_source_strength, count)
+                self._upload_scalar_array(image_core[images], self._slab_source_core, count)
                 self.compute_target_vorticity_kernel(
                     self.target_position,
                     self._slab_source_position,
                     self._slab_source_strength,
                     self._slab_source_core,
                     self.target_vorticity,
+                    len(rows),
                     count,
-                    sources,
                 )
-                vorticity[start:stop] += self.download_vector_field(self.target_vorticity, count)
+                vorticity[rows] += self.download_vector_field(self.target_vorticity, len(rows))
         self.upload_vector_array(vorticity, particles.vorticity, N)
 
     def _compute_gaussian_vorticities(self, particles: "Particles") -> None:
         """Reuse induction hierarchy storage, or allocate bounded diagnostic scratch."""
-        from .induction.treecode.lbvh import TaichiTreecode
+        from .induction.treecode.lbvh import TaichiTreecode, traversal_batch_size
 
         count = len(particles)
         backend = self.induction
@@ -1099,7 +1109,7 @@ class PhysicsBase:
                     max_nodes=2 * capacity,
                     kernel_type="gaussian",
                     hierarchy_only=True,
-                    max_evaluation_points=min(4096, self.max_evaluation_points),
+                    max_evaluation_points=min(traversal_batch_size(), self.max_evaluation_points),
                 )
                 self._vorticity_tree = tree
             tree.build(particles.position, particles.vortex_strength, particles.core_radius, count)

@@ -25,7 +25,12 @@ from ....kernels.registry import kernel_names, treecode_kernel_names
 from ..base import STRETCHING_MODES, TaichiField, validate_stretching_scheme
 from ..stretching import stretching_rate
 from ..treecode.evaluator import _TREECODE_MULTIPOLE_ORDER, _TREECODE_THETA
-from ..treecode.lbvh import _TRAVERSAL_BATCH_SIZE, TaichiTreecode, _DeviceFields
+from ..treecode.lbvh import (
+    _CUDA_TRAVERSAL_BATCH_SIZE,
+    TaichiTreecode,
+    _DeviceFields,
+    traversal_batch_size,
+)
 from .diagnostics import FMMDiagnostics
 
 if TYPE_CHECKING:
@@ -309,7 +314,7 @@ class FMMDeviceWorkspace:
         self.radial_factors = radial_factors
         self.velocity_tail_cutoff = float(velocity_tail_cutoff)
         self.gradient_tail_cutoff = float(gradient_tail_cutoff)
-        self.target_batch_capacity = min(max(1, int(max_evaluation_points)), _TRAVERSAL_BATCH_SIZE)
+        self.target_batch_capacity = min(max(1, int(max_evaluation_points)), traversal_batch_size())
         self.kernel_name = kernel_name
         # Target queries walk this tree with the opening angle and multipole
         # order of TreecodeInduction, so both backends return the same target
@@ -1550,7 +1555,8 @@ class FMMInduction:
         evaluation_capacity = (
             self.workspace.target_batch_capacity if self.workspace is not None else capacity
         )
-        evaluation_capacity = min(evaluation_capacity, _TRAVERSAL_BATCH_SIZE)
+        # The runtime may not have started, so take the largest batch of any backend.
+        evaluation_capacity = min(evaluation_capacity, _CUDA_TRAVERSAL_BATCH_SIZE)
         node_count = 2 * capacity
         pairs = _normalize_list_capacities(_PAIR_CAPACITY_FACTOR * capacity)
         active_cells = max(1, math.ceil(_active_cell_fraction(self.leaf_size) * capacity))

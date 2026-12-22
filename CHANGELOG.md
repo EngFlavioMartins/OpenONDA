@@ -80,6 +80,10 @@ listed at the top.
   instead of 49 s. The results are unchanged.
 - The image field between slip planes takes its FFT windows from the extreme particle
   coordinates, a quarter of the host work per evaluation. The results are unchanged.
+- Particle frames and backups are written faster, most of all between slip planes: the particle
+  vorticity sums sources within 4.5 core radii with the source tree and only the slab images near
+  each particle, and changes by less than 1e-5 of its largest value. A CUDA device takes 65536
+  instead of 4096 targets at a time in it and in the velocity at target points.
 - The vorticity transfer adds the images of a wide slip-plane slab about 20 times faster. The
   results are unchanged.
 - The full span of the vibrating tandem cylinders gives the image field 14 GiB of GPU memory, so

@@ -37,21 +37,16 @@ from ....runtime.host_staging import HostStagingBuffers
 from ..base import TaichiDataType, TaichiField
 
 _HOST_TRANSFER_CHUNK_SIZE = 65536
-# Bound each traversal dispatch.  Large all-particle kernels can exceed the
-# i915/Metal watchdog even though the complete step is otherwise valid; the
-# driver then resets the device and all Taichi fields read back as zero.  The
-# batches are mathematically independent because every target owns its stack
-# and output slot.
-# A traversal target can visit hundreds of nodes, so the number of loop
-# iterations is much larger than the target count suggests.  32k targets was
-# still enough to trip the i915 Vulkan fence watchdog once the coupled cube
-# wake reached ~220k particles.  A 4k dispatch keeps even the late-wake tree
-# traversals short on integrated GPUs; launch overhead is negligible next to
-# the O(N log N) walk and discrete GPUs remain fully occupied.
+# Targets per traversal dispatch. A long kernel trips the watchdog of an integrated GPU, which
+# resets the device; a CUDA device needs many more targets at once to keep its cores busy.
+# Every target owns its stack and output slot, so the batches do not change the result.
 _TRAVERSAL_BATCH_SIZE = 4096
+_CUDA_TRAVERSAL_BATCH_SIZE = 65536
 # Topology passes are cheap relative to traversal, but a malformed parent link
 # must never leave one giant Vulkan kernel spinning until the driver resets.
 _TOPOLOGY_BATCH_SIZE = 4096
+# Core radii beyond which the Gaussian exp(-rho^2) is left out of the particle vorticity
+_VORTICITY_REACH = 4.5
 # Radix sort of the 30-bit Morton keys: four 8-bit digits, an even pass count
 # so the permutation ends in ``sorted_indices``.  Each block of particles is
 # counted and scattered by one sequential walk, which keeps the scatter stable
@@ -61,6 +56,12 @@ _RADIX_BITS = 8
 _RADIX_DIGITS = 1 << _RADIX_BITS
 _RADIX_PASSES = 4
 _RADIX_BLOCK = 128
+
+
+def traversal_batch_size() -> int:
+    """Return the number of targets per traversal dispatch on the running backend."""
+    cuda = ti.lang.impl.current_cfg().arch == ti.cuda
+    return _CUDA_TRAVERSAL_BATCH_SIZE if cuda else _TRAVERSAL_BATCH_SIZE
 
 
 class _DeviceFields:
@@ -200,6 +201,7 @@ class TaichiTreecode:
         if evaluation_capacity < 1:
             raise ValueError("max_evaluation_points must be positive")
         self.max_evaluation_points = evaluation_capacity
+        self.batch_size = traversal_batch_size()
 
         fields = _DeviceFields()
         # PARTICLE DATA (copied from input via GPU kernel - no to_numpy)
@@ -1784,8 +1786,8 @@ class TaichiTreecode:
         """
         self._copy_freestream_from_field(background_field)
         N = int(self.n_particles_total[None])
-        for start in range(0, N, _TRAVERSAL_BATCH_SIZE):
-            count = min(_TRAVERSAL_BATCH_SIZE, N - start)
+        for start in range(0, N, self.batch_size):
+            count = min(self.batch_size, N - start)
             self.compute_velocities_kernel(self.theta * self.theta, start, count)
             ti.sync()
 
@@ -1797,8 +1799,8 @@ class TaichiTreecode:
         """
         self.freestream_velocity[None] = ti.Vector([0.0, 0.0, 0.0])
         N = int(self.n_particles_total[None])
-        for start in range(0, N, _TRAVERSAL_BATCH_SIZE):
-            count = min(_TRAVERSAL_BATCH_SIZE, N - start)
+        for start in range(0, N, self.batch_size):
+            count = min(self.batch_size, N - start)
             self.compute_velocity_and_gradient_kernel(self.theta * self.theta, start, count)
             ti.sync()
 
@@ -1945,8 +1947,8 @@ class TaichiTreecode:
         else:
             self.freestream_velocity[None] = ti.Vector([0.0, 0.0, 0.0])
         theta_sq = self.theta * self.theta
-        for start in range(0, M, _TRAVERSAL_BATCH_SIZE):
-            count = min(_TRAVERSAL_BATCH_SIZE, M - start)
+        for start in range(0, M, self.batch_size):
+            count = min(self.batch_size, M - start)
             self.compute_target_velocity_kernel(theta_sq, start, count)
             ti.sync()
         return self.download_vector_field(self.target_velocity, M)
@@ -1977,8 +1979,8 @@ class TaichiTreecode:
         self.n_targets[None] = M
         self.upload_vector_array(target_position, self.target_position, M)
         theta_sq = self.theta * self.theta
-        for start in range(0, M, _TRAVERSAL_BATCH_SIZE):
-            count = min(_TRAVERSAL_BATCH_SIZE, M - start)
+        for start in range(0, M, self.batch_size):
+            count = min(self.batch_size, M - start)
             self.compute_target_velocity_gradient_kernel(theta_sq, start, count)
             ti.sync()
         return self._download_matrix_field(self.target_velocity_gradient, M)
@@ -2004,8 +2006,8 @@ class TaichiTreecode:
         else:
             self.freestream_velocity[None] = ti.Vector([0.0, 0.0, 0.0])
         theta_sq = self.theta * self.theta
-        for start in range(0, M, _TRAVERSAL_BATCH_SIZE):
-            count = min(_TRAVERSAL_BATCH_SIZE, M - start)
+        for start in range(0, M, self.batch_size):
+            count = min(self.batch_size, M - start)
             self.compute_target_velocity_and_gradients_kernel(theta_sq, start, count)
             ti.sync()
         return (
@@ -2104,7 +2106,7 @@ class TaichiTreecode:
         if batch_capacity < 1 or batch_capacity > self.max_evaluation_points:
             raise ValueError("batch_capacity must fit the allocated target stack")
         self._reset_external_target_traversal_error()
-        dispatch_size = min(batch_capacity, _TRAVERSAL_BATCH_SIZE)
+        dispatch_size = min(batch_capacity, self.batch_size)
         for target_start in range(0, target_count, dispatch_size):
             count = min(dispatch_size, target_count - target_start)
             self.compute_external_target_fields_kernel(
@@ -2146,11 +2148,9 @@ class TaichiTreecode:
                     ),
                     0.0,
                 )
-                # exp(-12**2) is zero in f32, including subnormals. Using
-                # the largest source radius gives a conservative bound for
-                # the pair-mean core convention. No multipole approximation
-                # or user-selected tail tolerance enters this diagnostic.
-                reach = 6.0 * (radius + self.node_max_radius[node])
+                # The largest source radius bounds the pair-mean core radius
+                # of every source in the node.
+                reach = 0.5 * _VORTICITY_REACH * (radius + self.node_max_radius[node])
                 if distance.dot(distance) > reach * reach:
                     continue
                 if self.node_particle_count[node] <= 32:
@@ -2160,7 +2160,7 @@ class TaichiTreecode:
                         delta = position - self.position[source]
                         sigma = 0.5 * (radius + self.core_radius[source])
                         rho = ti.sqrt(delta.dot(delta)) / sigma
-                        if rho < 12.0:
+                        if rho < _VORTICITY_REACH:
                             value += (
                                 self._gaussian_zeta(rho)
                                 / (sigma * sigma * sigma)
@@ -2179,13 +2179,14 @@ class TaichiTreecode:
 
         The caller must build the hierarchy for the current accepted state.
         Output retains the original particle ordering and pair-mean radii.
-        Only contributions that underflow to zero are pruned; the nonzero
-        terms differ from direct summation only in accumulation order.
+        Sources beyond ``_VORTICITY_REACH`` core radii are left out: their
+        density is below 2e-9 of its central value, under the f32 rounding
+        of the sum. No multipole approximation enters.
         """
         if count != self._built_n:
             raise ValueError("Vorticity targets must match the built source hierarchy")
         self._reset_external_target_traversal_error()
-        batch = min(self.max_evaluation_points, _TRAVERSAL_BATCH_SIZE)
+        batch = min(self.max_evaluation_points, self.batch_size)
         for start in range(0, count, batch):
             self._gaussian_particle_vorticity(output, start, min(batch, count - start))
         if int(self._external_target_traversal_error[None]):
