@@ -37,7 +37,8 @@ def build_or_load_mesh(source: object, *, cache_path: Path) -> tuple[dict[str, A
     """
     if isinstance(source, str | Path):
         mesh_event("mesh source", kind="file", path=Path(source).resolve())
-        return load_mesh_file(source), False
+        # The stored mesh of the case, given as its file, needs no storing again
+        return load_mesh_file(source), Path(source).resolve() == Path(cache_path).resolve()
 
     mesh_event("mesh source", kind=type(source).__name__)
     from .cache import build_or_load_cached_mesh, can_reuse_mesh

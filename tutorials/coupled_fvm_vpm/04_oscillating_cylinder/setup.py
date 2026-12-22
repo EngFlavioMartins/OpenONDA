@@ -108,6 +108,7 @@ FIELD_INTERVAL = 0.2  # s, FVM and particle fields, 560 frames over 112 s
 FULL_SPAN_FIELD_INTERVAL = 0.1  # s, 0.1 D/U, 70 frames per natural period
 FULL_SPAN_FIELD_START = 56.0  # s, fields of the full span over periods 8 to 16 only
 BACKUP_INTERVAL = 2.0  # s, every tenth frame
+FULL_SPAN_BACKUP_INTERVAL = 1.0  # s, every tenth frame
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.5  # s, particle integrals every ten coupling intervals
 # Spanwise lines 2 and 4 D behind the rest position of the axis, in a span that holds mode A: its
@@ -212,6 +213,7 @@ def build_case(
     convection_scheme=CONVECTION_SCHEME,
     near_wake_cell=None,
     fvm_substeps=None,
+    mesh_file=None,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
@@ -223,7 +225,8 @@ def build_case(
     ``near_wake_cell`` [D] is the cell size over NEAR_WAKE and writes to ``near_<size>D/``; None
     keeps the interface cells there. A convection scheme other than CONVECTION_SCHEME writes to
     ``scheme_<name>/``. ``fvm_substeps`` divides the coupling interval into that many FVM steps
-    and writes to ``substeps_<number>/``; None keeps the steps of the span.
+    and writes to ``substeps_<number>/``; None keeps the steps of the span. ``mesh_file``, a native
+    mesh of the same domain and patches, replaces the mesher.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
@@ -329,7 +332,11 @@ def build_case(
         directory=CASE_DIR,
         variant=variant,
         # A longer span, a wall layer or a finer near wake meshes differently: its own stored mesh
-        mesh_name=mesh_name(span, wall_layer, near_wake_cell),
+        mesh_name=(
+            Path(mesh_file).stem.removesuffix("_mesh")
+            if mesh_file
+            else mesh_name(span, wall_layer, near_wake_cell)
+        ),
         numerics=fvm.Numerics(
             time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
@@ -369,7 +376,7 @@ def build_case(
             )
         ),
         logging=fvm.LoggingConfig(console=False),
-        mesh=mesh,
+        mesh=mesh_file or mesh,
         boundaries=(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
@@ -489,7 +496,9 @@ def build_case(
         transfer_diagnostic_interval_steps=round(
             TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
         ),
-        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
+        backup=coupler.Backup(
+            schedule=coupler.EveryTime(FULL_SPAN_BACKUP_INTERVAL if full else BACKUP_INTERVAL)
+        ),
     )
     return flow, particles, coupling
 
@@ -543,6 +552,12 @@ if __name__ == "__main__":
         help="FVM steps in one coupling interval of 0.05 s; default 10, or 20 on the 9.6 D span",
     )
     parser.add_argument(
+        "--mesh-file",
+        default=None,
+        help="native mesh, relative to this folder, used instead of building one; it must have the"
+        " domain and the patches of the case",
+    )
+    parser.add_argument(
         "--convection-scheme",
         default=CONVECTION_SCHEME,
         choices=("linear_upwind", "lust", "limited_linear"),
@@ -572,6 +587,7 @@ if __name__ == "__main__":
         arguments.convection_scheme,
         arguments.near_wake_cell,
         arguments.fvm_substeps,
+        arguments.mesh_file,
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)

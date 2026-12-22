@@ -40,7 +40,9 @@ listed at the top.
   convection scheme as `--convection-scheme`; the default stays `linear_upwind`.
 - Coupled tutorial `04_oscillating_cylinder` takes smaller cells where the separated shear layers
   roll up as `--near-wake-cell` (in diameters); they write to their own folder and mesh. It takes
-  the number of FVM steps in a coupling interval as `--fvm-substeps`.
+  the number of FVM steps in a coupling interval as `--fvm-substeps` and a ready mesh as
+  `--mesh-file`.
+- A case whose `mesh` is the path of its own stored mesh no longer writes that mesh again.
 - `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
   and deformation of a case to its mesh over a cycle without solving the flow, and report the
   smallest cell volume, non-orthogonality, skewness, inverted faces, the space conservation

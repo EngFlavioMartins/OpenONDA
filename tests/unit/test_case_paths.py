@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from openonda import fvm
+from openonda.fvm.mesh import construction
 
 
 def _case(directory, **kwargs):
@@ -32,3 +33,11 @@ def test_mesh_folder_wins_over_assets(tmp_path):
         (tmp_path / folder).mkdir()
         (tmp_path / folder / "body_mesh.npz").write_bytes(b"")
     assert _case(tmp_path).mesh_path == tmp_path / "mesh" / "body_mesh.npz"
+
+
+def test_stored_mesh_given_as_file_is_not_written_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(construction, "load_mesh_file", lambda path: {})
+    stored = _case(tmp_path).mesh_path
+    assert construction.build_or_load_mesh(stored, cache_path=stored) == ({}, True)
+    other = tmp_path / "other_mesh.npz"
+    assert construction.build_or_load_mesh(other, cache_path=stored) == ({}, False)
