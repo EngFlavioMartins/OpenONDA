@@ -87,6 +87,10 @@ VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
 IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
     max_scratch_bytes=4 * 1024**3, max_plan_bytes=1024**3, max_total_bytes=5 * 1024**3
 )
+# Larger for the full span: its 2.6 million particles then fit one FFT block instead of four
+FULL_SPAN_IMAGE_FIELD_MEMORY = vpm.GaussianSlabSettings(
+    max_scratch_bytes=14 * 1024**3, max_plan_bytes=2 * 1024**3, max_total_bytes=15 * 1024**3
+)
 # Vorticity removal over two wake wavelengths (0.85 U times the natural period of 6 s)
 OUTFLOW_FRINGE = 10.0  # m
 CORE_RADIUS_RATIO = 1.05
@@ -422,7 +426,9 @@ def build_particles(run_name, end_time, compute_device="auto", directory=CASE_DI
                 vpm.FMMInduction(),
                 z_min=-half_span,
                 z_max=half_span,
-                gaussian_mesh_settings=IMAGE_FIELD_MEMORY,
+                gaussian_mesh_settings=(
+                    IMAGE_FIELD_MEMORY if span == SPAN else FULL_SPAN_IMAGE_FIELD_MEMORY
+                ),
             ),
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=cell_size,

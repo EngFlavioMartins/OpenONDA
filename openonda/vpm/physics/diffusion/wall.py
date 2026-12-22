@@ -10,7 +10,7 @@ slab, and restores the M4' deposits of wall-adjacent particles on fluid-connecte
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 import inspect
 from typing import TYPE_CHECKING
 
@@ -24,7 +24,13 @@ from openonda.core.m4_kernel import m4_prime
 from .body_geometry import BodyGeometryKey, BodyGridGeometryCache, ImmutableBodyGeometryQueries
 
 if TYPE_CHECKING:
+    from ..induction.base import TaichiField
     from .lattice import DiffusionLattice
+
+# Nodes per axis of the lattice blocks that are tested for nearby solid as a whole.
+_QUERY_BLOCK = 4
+# Spacings added to every clearance: it covers the storage precision of the coordinates.
+_CLEAR_SLACK = 0.01
 
 
 class BodyWall:
@@ -36,6 +42,7 @@ class BodyWall:
         self.active: bool = False
         self.classifier: Callable[[np.ndarray], np.ndarray] | None = None
         self.segment_classifier: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None
+        self.clear_of_solid: Callable[[np.ndarray, float], np.ndarray] | None = None
         self.geometry_revision: object | None = None
         self.mask_cache_key: tuple | None = None
         self.mask_host: np.ndarray | None = None
@@ -52,12 +59,15 @@ class BodyWall:
         query_bounds: np.ndarray | None = None,
         segments_cross_wall: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
         geometry_queries: ImmutableBodyGeometryQueries | None = None,
+        clear_of_solid: Callable[[np.ndarray, float], np.ndarray] | None = None,
     ) -> None:
         """Use the transfer body's strict-interior classifier on the GBD lattice.
 
         ``revision`` identifies an immutable body configuration. Changing it
         invalidates the resident device mask. Queries are bounded in size and
         only repeated if the lattice origin, spacing, shape, or body changes.
+        ``clear_of_solid`` flags the points known to have no solid within a distance
+        (m) of them. The nodes and particles it rules out are not queried one by one.
         """
         if not callable(contains_interior):
             raise TypeError("body classifier must be callable")
@@ -65,6 +75,7 @@ class BodyWall:
             raise ValueError("body geometry revision must be supplied")
         self.classifier = contains_interior
         self.segment_classifier = segments_cross_wall
+        self.clear_of_solid = clear_of_solid
         self.geometry_queries = geometry_queries
         self.grid_geometry_cache = None
         self.geometry_revision = revision
@@ -176,41 +187,67 @@ class BodyWall:
                 None if invalid_queries else (*key[:-2], id(self.lattice.body_link_grid), key[-1])
             )
 
+    def _clear_of_solid(self, points: np.ndarray, distance: float) -> np.ndarray:
+        """Flag the points known to have no solid within ``distance`` (m) along a folded path."""
+        if self.clear_of_solid is None:
+            return np.zeros(len(points), dtype=bool)
+        # The mirror map of the slip planes never lengthens a path.
+        return np.asarray(self.clear_of_solid(self.fold_slab_exterior_z(points), distance))
+
+    def _nodes_near_solid(
+        self, origin: np.ndarray, spacing: float, shape: tuple[int, int, int]
+    ) -> Iterator[np.ndarray]:
+        """Yield the indices, of shape ``(n, 3)``, of the nodes that may touch solid or a wall link.
+
+        A block of nodes is left out when no solid lies within its half diagonal plus one
+        spacing of its centre: its nodes are fluid and no wall crosses their links.
+        """
+        size = _QUERY_BLOCK
+        counts = tuple(-(-n // size) for n in shape)
+        blocks = size * np.column_stack(np.unravel_index(np.arange(np.prod(counts)), counts))
+        centres = origin + spacing * (blocks + 0.5 * (size - 1))
+        reach = (0.5 * (size - 1) * np.sqrt(3.0) + 1.0 + _CLEAR_SLACK) * spacing
+        blocks = blocks[~self._clear_of_solid(centres, reach)]
+        offsets = np.stack(np.meshgrid(*([np.arange(size)] * 3), indexing="ij"), axis=-1)
+        per_chunk = max(self.lattice.TRANSFER_CHUNK // size**3, 1)
+        for start in range(0, len(blocks), per_chunk):
+            nodes = blocks[start : start + per_chunk, None, :] + offsets.reshape(1, -1, 3)
+            nodes = nodes.reshape(-1, 3)
+            yield nodes[np.all(nodes < shape, axis=1)]
+
+    def _upload_sparse(self, field: TaichiField, values: np.ndarray) -> None:
+        """Write a mostly zero host array of the active box into a scalar grid."""
+        field.fill(0)
+        _, ny, nz = values.shape
+        flat = values.reshape(-1)
+        buffer = self.lattice.grid_transfer_buffer("scalar", field, "upload")
+        for start in range(0, len(flat), self.lattice.TRANSFER_CHUNK):
+            chunk = flat[start : start + self.lattice.TRANSFER_CHUNK]
+            if np.any(chunk):
+                buffer[: len(chunk)] = chunk
+                self.lattice.upload_scalar_chunk_kernel(field, buffer, start, len(chunk), ny, nz)
+
     def _prepare_mask_fresh(
         self, g: np.ndarray, particle_spacing: float, nx: int, ny: int, nz: int
     ) -> None:
-        """Original predicate path for unqualified/custom geometry queries."""
+        """Query the solid nodes and wall links of a lattice without a cached geometry."""
         if self.lattice.body_link_grid is not None:
             self.lattice.body_link_grid.fill(0)
-        total = int(nx) * int(ny) * int(nz)
-        host_mask = np.empty(total, dtype=bool)
-        buffer = self.lattice.grid_transfer_buffer("scalar", self.lattice.body_mask_grid, "upload")
-        for start in range(0, total, self.lattice.TRANSFER_CHUNK):
-            stop = min(start + self.lattice.TRANSFER_CHUNK, total)
-            linear = np.arange(start, stop, dtype=np.int64)
-            points = np.column_stack(
-                (
-                    g[0] + (linear // (ny * nz)) * particle_spacing,
-                    g[1] + ((linear // nz) % ny) * particle_spacing,
-                    g[2] + (linear % nz) * particle_spacing,
-                )
-            )
+        shape = (int(nx), int(ny), int(nz))
+        mask = np.zeros(shape, dtype=bool)
+        for nodes in self._nodes_near_solid(g, particle_spacing, shape):
+            points = g + nodes * float(particle_spacing)
             try:
                 values = self.interior_at_particles(points.astype(np.float32).astype(np.float64))
             except RuntimeError as error:
                 if "one flag per particle" not in str(error):
                     raise
                 raise RuntimeError("body classifier must return one flag per GBD node") from error
-            if len(values) != stop - start:
-                raise RuntimeError("body classifier must return one flag per GBD node")
-            host_mask[start:stop] = values
-            buffer[: stop - start] = values
-            self.lattice.upload_scalar_chunk_kernel(
-                self.lattice.body_mask_grid, buffer, start, stop - start, ny, nz
-            )
+            mask[tuple(nodes.T)] = values
+        self._upload_sparse(self.lattice.body_mask_grid, mask)
         ti.sync()
-        self.mask_host = host_mask.reshape(nx, ny, nz)
-        self._prepare_links(g, particle_spacing, nx, ny, nz)
+        self.mask_host = mask
+        self._prepare_links(g, particle_spacing, *shape)
 
     def segments_cross_wall(self, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
         """Test visibility on the physical wall, including reflected slab paths."""
@@ -269,35 +306,22 @@ class BodyWall:
         mask = self.mask_host
         if mask is None:
             raise RuntimeError("the body mask must be prepared before its wall links")
-        buffer = self.lattice.grid_transfer_buffer("scalar", self.lattice.body_link_grid, "upload")
-        total = nx * ny * nz
-        host_links = np.zeros(total, dtype=np.int32)
-        dimensions = np.array([nx, ny, nz])
-        for start in range(0, total, self.lattice.TRANSFER_CHUNK):
-            stop = min(start + self.lattice.TRANSFER_CHUNK, total)
-            linear = np.arange(start, stop, dtype=np.int64)
-            indices = np.column_stack((linear // (ny * nz), (linear // nz) % ny, linear % nz))
-            points = np.asarray(origin) + spacing * indices
-            values = np.zeros(len(indices), dtype=np.int32)
+        links = np.zeros((nx, ny, nz), dtype=np.int32)
+        for nodes in self._nodes_near_solid(np.asarray(origin), spacing, (nx, ny, nz)):
+            nodes = nodes[~mask[tuple(nodes.T)]]
             for axis in range(3):
-                next_indices = indices.copy()
-                next_indices[:, axis] = np.minimum(indices[:, axis] + 1, dimensions[axis] - 1)
-                rows = (
-                    ~mask[tuple(indices.T)]
-                    & ~mask[tuple(next_indices.T)]
-                    & (indices[:, axis] + 1 < dimensions[axis])
-                )
-                ends = points[rows].copy()
+                inner = nodes[nodes[:, axis] + 1 < links.shape[axis]]
+                neighbours = inner.copy()
+                neighbours[:, axis] += 1
+                inner = inner[~mask[tuple(neighbours.T)]]
+                points = np.asarray(origin) + spacing * inner
+                ends = points.copy()
                 ends[:, axis] += spacing
-                values[rows] |= (
-                    self.segments_cross_wall(points[rows], ends).astype(np.int32) << axis
+                links[tuple(inner.T)] |= (
+                    self.segments_cross_wall(points, ends).astype(np.int32) << axis
                 )
-            buffer[: len(values)] = values
-            host_links[start:stop] = values
-            self.lattice.upload_scalar_chunk_kernel(
-                self.lattice.body_link_grid, buffer, start, len(values), ny, nz
-            )
-        self.links_host = host_links.reshape(nx, ny, nz)
+        self._upload_sparse(self.lattice.body_link_grid, links)
+        self.links_host = links
 
     def fold_slab_exterior_z(self, positions: np.ndarray) -> np.ndarray:
         """Map ghost z to its physical mirror, leaving in-slab coordinates exact."""
@@ -506,6 +530,9 @@ class BodyWall:
             np.meshgrid(np.arange(-1, 3), np.arange(-1, 3), np.arange(-1, 3), indexing="ij"),
             axis=-1,
         ).reshape(-1, 3)
+        # A node of the stencil lies up to two spacings away along each axis.
+        reach = (2.0 * np.sqrt(3.0) + _CLEAR_SLACK) * float(spacing)
+        near = ~self._clear_of_solid(points[candidates], reach)
         node_chunks = []
         value_chunks = []
         touched = 0
@@ -529,7 +556,9 @@ class BodyWall:
         ):
             cached_mask = None
         for start in range(0, len(candidates), 512):
-            particle_ids = candidates[start : start + 512]
+            particle_ids = candidates[start : start + 512][near[start : start + 512]]
+            if not len(particle_ids):
+                continue
             fractions = (points[particle_ids] - grid_min) / float(spacing)
             index_batch = np.floor(fractions).astype(np.int64)[:, None, :] + offsets
             valid_batch = np.all((index_batch >= 0) & (index_batch < dimensions), axis=2)
@@ -671,6 +700,9 @@ _BODY_GRID_GEOMETRY_METHODS = {
         "_geometry_key",
         "prepare_mask",
         "_prepare_mask_fresh",
+        "_clear_of_solid",
+        "_nodes_near_solid",
+        "_upload_sparse",
         "_prepare_links",
         "interior_at_particles",
         "segments_cross_wall",

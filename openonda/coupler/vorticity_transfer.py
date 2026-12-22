@@ -1326,6 +1326,7 @@ class VorticityTransfer:
             revision=boundary.revision,
             query_bounds=boundary.bounds,
             segments_cross_wall=boundary.segments_cross_wall,
+            clear_of_solid=boundary.clear_of_solid,
         )
         return partial(
             wall.compute_m4_wall_corrections, wall_fallback_limit=self._wall_fallback_limit

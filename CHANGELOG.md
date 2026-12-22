@@ -75,6 +75,13 @@ listed at the top.
 - The vorticity transfer moves a strength below the removal threshold to the nearest kept node
   of its fluid region when it has no kept neighbour. It no longer fills the FVM box with nearly
   empty particles, so a coupled run holds fewer particles. Backups resume unchanged.
+- The diffusion lattice of a coupled run with a moving wall tests only the nodes and particles
+  that can touch the wall. With two cylinders and 19 million nodes the wall mask takes 1 s
+  instead of 49 s. The results are unchanged.
+- The image field between slip planes takes its FFT windows from the extreme particle
+  coordinates, a quarter of the host work per evaluation. The results are unchanged.
+- The full span of the vibrating tandem cylinders gives the image field 14 GiB of GPU memory, so
+  it is evaluated in one FFT block instead of four; a resumed run may take the new budget.
 - A coupled run with a solid body starts faster: the first transfer measures the wall distance
   only where it sets the fluid weight, next to the wall. The results are unchanged.
 - `openonda.plotting`: `set_publication_style`, `fit_y_label_margins`, `validate_figure`,

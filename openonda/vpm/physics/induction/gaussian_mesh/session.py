@@ -27,7 +27,7 @@ from openonda.core.profiling import Stopwatch
 
 from ....kernels.registry import kernel_definition
 from ..gaussian_tail import prepare_tail_source, query_tail_bound, validate_source_values
-from ..gaussian_tail.error_bounds import ImageTailSeparationError
+from ..gaussian_tail.error_bounds import ImageTailSeparationError, axis_bounds
 from ..gaussian_tail.float_bounds import upper_bound
 from .error_bounds import finite_image_correction_bound, omitted_distance_lower
 
@@ -395,7 +395,7 @@ class GaussianSlabFieldSession:
                 {"empty_field": True, "source_snapshot_hit": source_hit},
             )
         source = _source_arrays(snapshot)
-        lower, upper = query.min(axis=0), query.max(axis=0)
+        lower, upper = axis_bounds(query)
         # Select complete reflected shells with the same completed-tail and
         # local correction bounds. The explicit maximum remains a hard ceiling.
         shells = min(3, self.max_shells - 1)

@@ -36,7 +36,9 @@ def slab_coordinates(
         raise ValueError("slab-to-grid cell count outside index range")
     steps = np.array([spacing, spacing, width / count])
     with np.errstate(over="raise", invalid="raise", divide="raise"):
-        result = points / steps
+        result = np.empty_like(points)
+        for axis in (0, 1):
+            np.divide(points[:, axis], spacing, out=result[:, axis])
         result[:, 2] = count * ((points[:, 2] - zmin) / width - 0.5)
     if not np.isfinite(result).all():
         raise NonFiniteSolutionError("nonfinite normalized slab coordinates")

@@ -57,6 +57,9 @@ class PlacedSolidBoundary:
     def near_surface(self, points, margin):
         return self._boundary.near_surface(self._to_body(points), margin)
 
+    def clear_of_solid(self, points, distance):
+        return self._boundary.clear_of_solid(self._to_body(points), distance)
+
     def segments_cross_wall(self, starts, ends):
         return self._boundary.segments_cross_wall(self._to_body(starts), self._to_body(ends))
 
@@ -133,6 +136,12 @@ class SolidBoundaryUnion:
         result = np.zeros(len(np.asarray(points).reshape(-1, 3)), dtype=bool)
         for boundary in self.boundaries:
             result |= boundary.near_surface(points, margin)
+        return result
+
+    def clear_of_solid(self, points, distance):
+        result = np.ones(len(np.asarray(points).reshape(-1, 3)), dtype=bool)
+        for boundary in self.boundaries:
+            result &= boundary.clear_of_solid(points, distance)
         return result
 
     def segments_cross_wall(self, starts, ends):

@@ -16,6 +16,7 @@ from openonda.core.cleanup import FailureCollector, note_cleanup_failure, on_fai
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
+from ..gaussian_tail.error_bounds import axis_bounds
 from .coordinates import finite_images, slab_coordinates
 from .correction import GaussianCoreCorrectionGPU
 from .field_inputs import (
@@ -34,6 +35,15 @@ from .planning import (
 )
 from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics, FFTPlanPair
 from .stencil import cardinal_stencil_gpu
+
+
+def _extreme_corners(lattice: np.ndarray) -> np.ndarray:
+    """Lowest and highest corner, shape (2, 3), of nonempty lattice points (N, 3).
+
+    The stencil checks below are monotone in every coordinate, so these two
+    points give the same answer as the whole set.
+    """
+    return np.stack(axis_bounds(lattice))
 
 
 def _logical_stencils_fit(
@@ -494,9 +504,11 @@ class GaussianImageFields:
             raise ValueError("nonempty initial target envelope required")
         x, self.steps, self.cells = slab_coordinates(self.host_x, zmin, zmax, spacing)
         q, _, _ = slab_coordinates(self.host_targets, zmin, zmax, spacing)
-        reflected = x.copy()
-        reflected[:, 2] *= -1
-        points = np.concatenate((x, reflected, q))
+        target_corners = _extreme_corners(q)
+        source_corners = _extreme_corners(x)
+        # The reflected sources of the odd images change the sign of z.
+        source_corners = np.concatenate((source_corners, source_corners * (1.0, 1.0, -1.0)))
+        points = np.concatenate((source_corners, target_corners))
         self.origin = np.floor(points.min(axis=0)) - order
         if _lattice_origin is not None:
             supplied_origin = np.array(_lattice_origin, dtype=np.float64, copy=True)
@@ -516,10 +528,10 @@ class GaussianImageFields:
             raise ValueError("auxiliary logical shape exceeds bounds")
         self.shape = tuple(dimensions.astype(np.int64).tolist())
         self.source_start, self.source_shape = _target_stencil_window(
-            np.concatenate((x, reflected)), self.origin, order, self.shape
+            source_corners, self.origin, order, self.shape
         )
         self.compact_start, self.compact_shape = _target_stencil_window(
-            q, self.origin, order, self.shape
+            target_corners, self.origin, order, self.shape
         )
         self.lag_offset = tuple(
             target - source
@@ -671,9 +683,11 @@ class GaussianImageFields:
                 )
             code = _cuda_source(dtype)
             self._program = self.cp.RawModule(code=code, options=("--std=c++11",), backend="nvrtc")
-            for odd, points in ((False, x), (True, reflected)):
+            for odd in (False, True):
+                if odd:
+                    x[:, 2] *= -1
                 first, weights, _ = cardinal_stencil_gpu(
-                    points,
+                    x,
                     self.origin,
                     order,
                     self.shape,
@@ -763,8 +777,8 @@ class GaussianImageFields:
         ):
             raise ValueError("bounded finite targets (N,3) required")
         lattice, _, _ = slab_coordinates(query, self.zmin, self.zmax, float(self.steps[0]))
-        return _retained_stencils_fit(
-            lattice,
+        return not len(lattice) or _retained_stencils_fit(
+            _extreme_corners(lattice),
             self.origin,
             self.order,
             self.shape,
@@ -1144,8 +1158,8 @@ class GaussianImageFields:
         if q.ndim != 2 or q.shape[1:] != (3,) or len(q) > self.max_query_points:
             raise ValueError("bounded targets (N,3) required")
         lattice, _, _ = slab_coordinates(q, self.zmin, self.zmax, float(self.steps[0]))
-        if not _retained_stencils_fit(
-            lattice,
+        if len(lattice) and not _retained_stencils_fit(
+            _extreme_corners(lattice),
             self.origin,
             self.order,
             self.shape,

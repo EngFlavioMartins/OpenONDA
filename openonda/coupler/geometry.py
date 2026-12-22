@@ -63,7 +63,8 @@ class _ClearanceGrid:
             | (np.abs(open_edge_points - upper) <= 1.0e-9 * bounds_scale),
             axis=1,
         )
-        if not np.all(on_bounds):
+        self.open_edges_on_bounds = bool(np.all(on_bounds))
+        if not self.open_edges_on_bounds:
             from scipy.spatial import cKDTree
 
             self._open_edges = cKDTree(open_edge_points)
@@ -177,7 +178,7 @@ class TriangulatedWall:
             np.einsum("ij,ij->i", triangles[:, 0], np.cross(triangles[:, 1], triangles[:, 2])).sum()
             / 6.0
         )
-        self.encloses_solid = bool(np.all(edge_count == 2)) and enclosed_volume < 0.0
+        encloses_solid = bool(np.all(edge_count == 2)) and enclosed_volume < 0.0
         # Points far from the wall are classified from a coarse grid of distances
         # instead of one distance query each.
         edge_vertices, edge_count = np.unique(edges, axis=0, return_counts=True)
@@ -195,6 +196,25 @@ class TriangulatedWall:
                 open_edges[owner, 1] - open_edges[owner, 0]
             )
         self._clearance = _ClearanceGrid(self, samples, 0.5 * cell_size, cell_size)
+        self.solid_in_surface_bounds = encloses_solid or self._fluid_outside_surface_bounds()
+
+    def _fluid_outside_surface_bounds(self) -> bool:
+        """Whether the domain is fluid everywhere outside the bounding box of an open surface.
+
+        A surface that ends on the domain bounds has one side on each face of its bounding
+        box: no wall passes through the slab between that face and the domain bounds.
+        """
+        if not self._clearance.open_edges_on_bounds:
+            return False
+        for axis in range(3):
+            for side in range(2):
+                slab = self._bounds.copy()
+                slab[2 * axis + 1 - side] = self.surface_bounds[2 * axis + side]
+                if slab[2 * axis + 1] > slab[2 * axis]:
+                    centre = 0.5 * (slab[::2] + slab[1::2])
+                    if self._evaluate_distance(centre[None])[0] <= self.interior_tolerance:
+                        return False
+        return True
 
     @classmethod
     def from_box(cls, bounds, domain_bounds):
@@ -333,18 +353,32 @@ class TriangulatedWall:
         return result.copy()
 
     def near_surface(self, points: np.ndarray, margin: float) -> np.ndarray:
-        """Return the points within ``margin`` (m) of the bounding box of an enclosed solid.
+        """Return the points within ``margin`` (m) of the bounding box of the surface.
 
-        Every point counts as near an open surface or walls around the fluid.
+        Every point counts as near a surface with solid outside its bounding box, such
+        as walls around the fluid.
         """
         query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        if not self.encloses_solid:
+        if not self.solid_in_surface_bounds:
             return np.ones(len(query), dtype=bool)
         return np.all(
             (query >= self.surface_bounds[::2] - margin)
             & (query <= self.surface_bounds[1::2] + margin),
             axis=1,
         )
+
+    def clear_of_solid(self, points: np.ndarray, distance: float) -> np.ndarray:
+        """Return the points known to have no solid within ``distance`` (m) of them.
+
+        A point without the flag can still be clear: it needs a query of its own.
+        """
+        query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        margin = distance + 2.0 * self.interior_tolerance
+        clear = ~self.near_surface(query, margin)
+        if self._clearance.open_edges_on_bounds:
+            near = np.flatnonzero(~clear)
+            clear[near] = self._clear_of_wall(query[near], margin, outside_is_fluid=False)[0]
+        return clear
 
     def contains(self, points: np.ndarray, *, include_boundary: bool = True) -> np.ndarray:
         query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
@@ -429,6 +463,14 @@ class SolidBoundary:
         result = np.zeros(len(points), dtype=bool)
         for body in self.bodies:
             result |= body.near_surface(points, margin)
+        return result
+
+    def clear_of_solid(self, points, distance):
+        """Return the points known to have no solid within ``distance`` (m) of them."""
+        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        result = np.ones(len(points), dtype=bool)
+        for body in self.bodies:
+            result &= body.clear_of_solid(points, distance)
         return result
 
     def contains(self, points, *, include_boundary=False):

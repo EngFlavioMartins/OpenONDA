@@ -764,6 +764,7 @@ class CoupledSolver:
                 revision=boundary.revision,
                 query_bounds=boundary.bounds,
                 segments_cross_wall=boundary.segments_cross_wall,
+                clear_of_solid=boundary.clear_of_solid,
                 geometry_queries=boundary.grid_geometry_queries(),
             )
             projection = WallProjection(boundary, vpm.physics, self.vpm_particle_spacing, logger)
@@ -841,6 +842,7 @@ class CoupledSolver:
             revision=boundary.revision,
             query_bounds=boundary.bounds,
             segments_cross_wall=boundary.segments_cross_wall,
+            clear_of_solid=boundary.clear_of_solid,
         )
         projection = WallProjection(boundary, vpm.physics, self.vpm_particle_spacing, logger)
         vpm.stage_rhs.position_guard = projection.stage

@@ -42,7 +42,7 @@ python setup.py --span 2.04       # short test span, 4 FVM ranks per domain
 python -m postprocessing.validate
 ```
 
-A run writes to `solution/span_12D/ur_6/` and `samples/span_12D/ur_6/`, on the 2.04 m span without `span_12D/`. `./allcontinue.sh` resumes the latest coupled backup. `--cores` sets the FVM ranks per domain; the domains are solved one after the other.
+A run writes to `solution/span_12D/ur_6/` and `samples/span_12D/ur_6/`, on the 2.04 m span without `span_12D/`. `./allcontinue.sh` resumes the latest coupled backup. `--cores` sets the FVM ranks per domain; the domains are solved one after the other. The 12 m span holds about 2.6 M particles and needs a GPU of 32 GB or more.
 
 ## Results
 

@@ -49,6 +49,16 @@ class SourceBox:
     upper: tuple
 
 
+def axis_bounds(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Lowest and highest coordinate per axis of nonempty points (N, 3).
+
+    Reducing one column at a time is several times faster than a reduction over
+    the short axis. A NaN carries over to both bounds.
+    """
+    columns = [points[:, axis] for axis in range(3)]
+    return np.array([c.min() for c in columns]), np.array([c.max() for c in columns])
+
+
 def gaussian_defect_upper(
     *, gap_lower: float, sigma_upper: float, period_lower: float, absolute_strength_upper: float
 ) -> CoreDefectBound:
@@ -243,10 +253,10 @@ def prepare_tail_source(
         return PreparedTailSource(
             0, digest, source_data, (0.0, 0.0, z_min), period, 0.0, (family, family), 0.0, True
         )
-    origin = 0.5 * x.min(axis=0) + 0.5 * x.max(axis=0)
+    lower, upper = axis_bounds(x)
+    origin = 0.5 * lower + 0.5 * upper
     origin[2] = z_min
-    local = x - origin
-    box_lower, box_upper = local.min(axis=0), local.max(axis=0)
+    box_lower, box_upper = lower - origin, upper - origin
     # Odd images reflect about z_min, the origin of the local z axis.
     reflected_lower, reflected_upper = box_lower.copy(), box_upper.copy()
     reflected_lower[2], reflected_upper[2] = -box_upper[2], -box_lower[2]
