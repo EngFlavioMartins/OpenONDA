@@ -38,6 +38,8 @@ listed at the top.
   (in diameters); a layer writes to its own folder and mesh.
 - Coupled tutorials `04_oscillating_cylinder` and `08_flapping_bat` take the momentum
   convection scheme as `--convection-scheme`; the default stays `linear_upwind`.
+- Coupled tutorial `04_oscillating_cylinder` takes smaller cells where the separated shear layers
+  roll up as `--near-wake-cell` (in diameters); they write to their own folder and mesh.
 - `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
   and deformation of a case to its mesh over a cycle without solving the flow, and report the
   smallest cell volume, non-orthogonality, skewness, inverted faces, the space conservation

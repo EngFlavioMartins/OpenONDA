@@ -64,6 +64,9 @@ BOX_UPSTREAM = 1.6  # D
 BOX_SIDE = 3.0  # D, to each side
 BOX_DOWNSTREAM = 4.64  # D; the mesher puts the faces at -1.65 and 4.71 m
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
+# Optional smaller cells where the separated shear layers roll up, x and y bounds about the axis:
+# they lean by up to 33 degrees on the moving cylinder and form vortices within 2.4 D.
+NEAR_WAKE = (-0.75, 2.4, -1.2, 1.2)  # D
 CONVECTION_SCHEME = "linear_upwind"  # momentum convection scheme
 FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
@@ -187,13 +190,15 @@ def initial_velocity(position, span=SPAN):
     return velocity
 
 
-def mesh_name(span, wall_layer):
+def mesh_name(span, wall_layer, near_wake_cell=None):
     """Stored mesh of the cylinder; None selects the default one."""
     parts = []
     if span != SPAN:
         parts.append(f"span{span / DIAMETER:g}D")
     if wall_layer:
         parts.append(f"layer{wall_layer:g}D")
+    if near_wake_cell:
+        parts.append(f"near{near_wake_cell:g}D")
     return "_".join(["coupled_elastic_cylinder", *parts]) if parts else None
 
 
@@ -205,6 +210,7 @@ def build_case(
     damping_schedule=(),
     wall_layer=0.0,
     convection_scheme=CONVECTION_SCHEME,
+    near_wake_cell=None,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
@@ -213,7 +219,9 @@ def build_case(
     ``damping_schedule`` holds ``(start, end, damping ratio)`` windows in s of extra damping
     on the mount; it may change when a run is continued. ``wall_layer`` [D] keeps the wall cell
     size over that distance from the wall; 0 leaves the default shell of about three cells.
-    A convection scheme other than CONVECTION_SCHEME writes to ``scheme_<name>/``.
+    ``near_wake_cell`` [D] is the cell size over NEAR_WAKE and writes to ``near_<size>D/``; None
+    keeps the interface cells there. A convection scheme other than CONVECTION_SCHEME writes to
+    ``scheme_<name>/``.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
@@ -224,6 +232,8 @@ def build_case(
         parts.append(f"span_{span / DIAMETER:g}D")
     if wall_layer:
         parts.append(f"layer_{wall_layer:g}D")
+    if near_wake_cell:
+        parts.append(f"near_{near_wake_cell:g}D")
     if convection_scheme != CONVECTION_SCHEME:
         parts.append(f"scheme_{convection_scheme}")
     if reduced_velocity != REDUCED_VELOCITY:
@@ -272,15 +282,27 @@ def build_case(
         # The x and y faces form the coupling interface, meshed as exact Cartesian planes.
         coupling=("numericalBoundary",),
     )
+    slab_half_depth = SLAB_HALF_CELLS * cell_size
     slab = msh.CartesianMesher(
         domain=msh.BoxDomain(
-            bounds=(*fvm_domain_bounds, -SLAB_HALF_CELLS * cell_size, SLAB_HALF_CELLS * cell_size),
+            bounds=(*fvm_domain_bounds, -slab_half_depth, slab_half_depth),
             patches=patches,
         ),
         surfaces=(msh.STLSurface(cylinder_surface(span), patch="cylinder"),),
         max_cell_size=cell_size,
         # The exact lattice is anchored at the finest size; the interface keeps cell_size cells
         cell_size_anchor=wall_cell_size,
+        refinements=(
+            (
+                msh.BoxRefinement(
+                    "nearWake",
+                    (*(DIAMETER * x for x in NEAR_WAKE), -slab_half_depth, slab_half_depth),
+                    near_wake_cell * DIAMETER,
+                ),
+            )
+            if near_wake_cell
+            else ()
+        ),
         patch_refinements=(
             msh.PatchRefinement("cylinder", wall_cell_size, thickness=wall_layer * DIAMETER),
         ),
@@ -298,8 +320,8 @@ def build_case(
         name="coupled_elastic_cylinder",
         directory=CASE_DIR,
         variant=variant,
-        # A longer span or a wall layer meshes differently: its own stored mesh
-        mesh_name=mesh_name(span, wall_layer),
+        # A longer span, a wall layer or a finer near wake meshes differently: its own stored mesh
+        mesh_name=mesh_name(span, wall_layer, near_wake_cell),
         numerics=fvm.Numerics(
             time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
@@ -500,6 +522,13 @@ if __name__ == "__main__":
         " about three cells, so the stored mesh and a restart stay as they are",
     )
     parser.add_argument(
+        "--near-wake-cell",
+        type=float,
+        default=None,
+        help="cell size [D] where the shear layers roll up, the interface cell size divided by a"
+        " power of two; default the interface cells",
+    )
+    parser.add_argument(
         "--convection-scheme",
         default=CONVECTION_SCHEME,
         choices=("linear_upwind", "lust", "limited_linear"),
@@ -527,6 +556,7 @@ if __name__ == "__main__":
         tuple(tuple(window) for window in arguments.extra_damping),
         arguments.wall_layer,
         arguments.convection_scheme,
+        arguments.near_wake_cell,
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)
