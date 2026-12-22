@@ -119,6 +119,9 @@ listed at the top.
 
 ### Fixed
 
+- A coupled run no longer stops with `ZeroDivisionError` in its wall queries when the mesher has
+  put two vertices of a wall face onto one surface point. Corners closer than 1e-10 of the wall
+  size are one point, and the triangles without area between them are left out.
 - A coupled run no longer stops with "Wall projection was lost at particle storage precision" at a
   concave stretch of wall. A particle that ends within the rounding of its stored position from the
   next wall facet moves a few micrometres further off. All other particles keep their positions.

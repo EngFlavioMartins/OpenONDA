@@ -12,6 +12,8 @@ from openonda.vpm.wall_errors import WallCorrectionTooLargeError
 
 from .triangle_grid import TriangleGrid
 
+# Wall corners closer than this fraction of the wall size are one point
+_COINCIDENT_CORNERS = 1.0e-10
 _DISTANCE_CACHE_MAX_BYTES = 256 * 1024 * 1024
 # Largest number of cells of the clearance grid of a wall (17 bytes each).
 _CLEARANCE_MAX_CELLS = 4_000_000
@@ -97,6 +99,31 @@ class _ClearanceGrid:
         return distance, self._same_side[cell]
 
 
+def _merge_coincident_corners(triangles: np.ndarray) -> np.ndarray:
+    """Give the ends of edges of round-off length one position and drop the triangles this empties.
+
+    A mesher can project two vertices of a wall face onto the same surface point. The
+    triangle between them has a normal of arbitrary direction. A wall without such an
+    edge is returned as it is.
+    """
+    from scipy.sparse import coo_array
+    from scipy.sparse.csgraph import connected_components
+
+    lengths = np.linalg.norm(triangles - np.roll(triangles, 1, axis=1), axis=2)
+    short = lengths <= _COINCIDENT_CORNERS * float(np.ptp(triangles, axis=(0, 1)).max())
+    if not np.any(short):
+        return triangles
+    corners, corner = np.unique(triangles.reshape(-1, 3), axis=0, return_inverse=True)
+    corner = corner.reshape(-1, 3)
+    ends = (corner[short], np.roll(corner, 1, axis=1)[short])
+    links = coo_array((np.ones(len(ends[0])), ends), shape=(len(corners),) * 2)
+    _, group = connected_components(links, directed=False)
+    _, first = np.unique(group, return_index=True)
+    corner = first[group][corner]
+    kept = np.all(corner != np.roll(corner, 1, axis=1), axis=1)
+    return corners[corner[kept]]
+
+
 class TriangulatedWall:
     """Signed wall distance, positive in fluid, from oriented FVM triangles.
 
@@ -116,6 +143,7 @@ class TriangulatedWall:
         triangles = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
         if not len(triangles) or not np.all(np.isfinite(triangles)):
             raise ValueError("Wall triangles must be nonempty and finite")
+        triangles = _merge_coincident_corners(triangles)
         self.revision = hashlib.blake2b(
             np.ascontiguousarray(triangles).tobytes()
             + np.ascontiguousarray(domain_bounds, dtype=np.float64).tobytes(),
