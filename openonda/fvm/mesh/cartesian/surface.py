@@ -45,7 +45,7 @@ class SharedEdges(NamedTuple):
     pairs: np.ndarray
 
 
-def _number_rows(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def number_rows(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Number equal rows in the order of appearance; return their first rows and the numbers."""
     _, first, label = np.unique(rows, axis=0, return_index=True, return_inverse=True)
     order = np.argsort(first)
@@ -67,11 +67,11 @@ def share_edges(triangles: np.ndarray, tolerance: float = 0.0) -> SharedEdges:
     corners = triangles.reshape(-1, 3)
     # Adding zero turns -0.0 into 0.0.
     rounded = np.rint(corners / tolerance) if tolerance > 0.0 else corners
-    first, number = _number_rows(rounded + 0.0)
+    first, number = number_rows(rounded + 0.0)
     triangle_points = number.reshape(-1, 3)
     sides = np.stack((triangle_points, np.roll(triangle_points, -1, axis=1)), axis=2)
     sides = sides.reshape(-1, 2)
-    first_side, edge = _number_rows(np.sort(sides, axis=1))
+    first_side, edge = number_rows(np.sort(sides, axis=1))
     count = np.bincount(edge)
     last = np.cumsum(count) - 1
     triangle = np.argsort(edge, kind="stable") // 3
@@ -93,7 +93,7 @@ def merge_distance(triangles: np.ndarray) -> float:
 def connected_parts(n_items: int, pairs: np.ndarray) -> np.ndarray:
     """Number the parts that linked ``pairs`` of items form, in the order of their first items."""
     links = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n_items, n_items))
-    return _number_rows(connected_components(links, directed=False)[1][:, np.newaxis])[1]
+    return number_rows(connected_components(links, directed=False)[1][:, np.newaxis])[1]
 
 
 def validate_surface_orientation(surface: TriangulatedSurface) -> None:

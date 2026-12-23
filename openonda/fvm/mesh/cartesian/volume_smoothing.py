@@ -665,7 +665,7 @@ class _VolumeSmoother:
             fewest, best_pass = np.inf, 0
             for i in range(_UNTANGLING_PASSES):
                 bad = self.bad_faces()
-                trace.append(np.count_nonzero(bad))
+                trace.append(int(np.count_nonzero(bad)))
                 if trace[-1] == 0:
                     return trace
                 if trace[-1] < fewest:
@@ -677,7 +677,7 @@ class _VolumeSmoother:
                 break
             for _ in range(2):
                 bad = self.bad_faces()
-                trace.append(np.count_nonzero(bad))
+                trace.append(int(np.count_nonzero(bad)))
                 if trace[-1] == 0:
                     return trace
                 self._move(bad, 0, lambda tets, n=n_rounds: _move_surface(tets, n))
@@ -689,7 +689,7 @@ class _VolumeSmoother:
         trace: list[int] = []
         for _ in range(_QUALITY_PASSES):
             skewed = self.skewed_faces()
-            trace.append(np.count_nonzero(skewed))
+            trace.append(int(np.count_nonzero(skewed)))
             if trace[-1] == 0:
                 break
             self._move(skewed, 2, lambda tets: _improve_shapes(tets, _INNER))

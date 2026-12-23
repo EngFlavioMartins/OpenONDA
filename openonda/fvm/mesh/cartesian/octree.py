@@ -166,9 +166,12 @@ def _with_coarser(tree: LeafTree, selected: np.ndarray) -> np.ndarray:
 
 
 def halvings_below(size: float, requested: float) -> int:
-    """Return how often a cell size is halved until it does not exceed a requested size."""
+    """Return how often a cell size is halved until it does not exceed a requested size.
+
+    A size that exceeds the requested one by round-off only is not halved.
+    """
     level = 0
-    while size / 2**level > requested:
+    while size / 2**level > requested * (1.0 + _ROUND_OFF):
         level += 1
     return level
 
@@ -182,9 +185,13 @@ def halvings_strictly_below(size: float, requested: float) -> int:
     return level
 
 
-def with_round_off(requested: float) -> float:
-    """Return a requested size that an equal cell size does not exceed by round-off."""
-    return requested * (1.0 + _ROUND_OFF)
+def halvings_in_box(size: float, requested: float, is_exact: bool) -> int:
+    """Return how often the background size is halved for the cells of a refinement box.
+
+    The cells are smaller than requested, as in cfMesh, unless sizes are exact.
+    """
+    halvings = halvings_below if is_exact else halvings_strictly_below
+    return halvings(size, requested)
 
 
 class Octree:

@@ -19,9 +19,9 @@ from openonda.fvm.mesh.cartesian.octree import (
     SURFACE,
     Octree,
     halvings_below,
+    halvings_in_box,
     halvings_strictly_below,
     leaf_at,
-    with_round_off,
 )
 from openonda.fvm.mesh.cartesian.surface import box_triangles
 from openonda.fvm.mesh.cartesian.template import build_template
@@ -138,9 +138,10 @@ def test_box_refinement_splits_the_leaves_that_meet_the_box():
 def test_levels_of_requested_sizes():
     assert [halvings_below(0.8, size) for size in (0.8, 0.5, 0.4, 0.1)] == [0, 1, 1, 3]
     assert [halvings_strictly_below(0.8, size) for size in (0.8, 0.5, 0.4, 0.1)] == [1, 1, 2, 4]
-    just_below = np.nextafter(0.4, 0.0)
-    assert halvings_below(0.8, just_below) == 2
-    assert halvings_below(0.8, with_round_off(just_below)) == 1
+    assert halvings_below(0.8, np.nextafter(0.4, 0.0)) == 1
+    assert halvings_below(0.8, 0.4 * (1.0 - 1.0e-12)) == 2
+    assert halvings_in_box(0.8, 0.4, is_exact=True) == 1
+    assert halvings_in_box(0.8, 0.4, is_exact=False) == 2
 
 
 # First mesh

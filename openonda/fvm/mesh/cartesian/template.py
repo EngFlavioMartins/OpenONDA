@@ -24,6 +24,7 @@ from ..surface_classification import SurfaceIndex
 from ..topology import pack_rows, unpack_faces
 from ..triangulated_surface import SurfaceBounds, TriangulatedSurface
 from .automatic_refinement import refine_automatically
+from .boundary_faces import BoundaryFaces
 from .config import BoxRefinement, PatchRefinement
 from .octree import (
     CHILD_CORNERS,
@@ -34,9 +35,8 @@ from .octree import (
     LeafTree,
     Octree,
     halvings_below,
-    halvings_strictly_below,
+    halvings_in_box,
     leaf_at,
-    with_round_off,
 )
 from .surface import box_triangles
 
@@ -94,22 +94,19 @@ def _find_levels(
     exact_cell_sizes: bool,
 ) -> _Levels:
     """Return the octree level of each requested cell size."""
-
-    def box_level(requested: float) -> int:
-        if exact_cell_sizes:
-            return halvings_below(max_cell_size, with_round_off(requested))
-        return halvings_strictly_below(max_cell_size, requested)
-
     boundary = background + halvings_below(max_cell_size, boundary_cell_size)
     patches = {
         request.patch: background + halvings_below(max_cell_size, request.cell_size)
         for request in patch_refinements
     }
-    boxes = [background + box_level(request.cell_size) for request in box_refinements]
+    boxes = [
+        background + halvings_in_box(max_cell_size, request.cell_size, exact_cell_sizes)
+        for request in box_refinements
+    ]
     finest = max([boundary, *patches.values(), *boxes])
     automatic = 0
     if min_cell_size is not None:
-        automatic = background + halvings_below(max_cell_size, with_round_off(min_cell_size))
+        automatic = background + halvings_below(max_cell_size, min_cell_size)
         if automatic > boundary:
             # The automatic refinement also splits leaves of its own level beside the chosen ones.
             finest = max(finest, automatic) + 1
@@ -364,6 +361,27 @@ def _extract_mesh(tree: LeafTree, root_box: SurfaceBounds) -> MeshData:
             "coarse_faces_with_hanging_perimeter_points": int(np.count_nonzero(n_nodes > 4)),
         },
     }
+
+
+def validate_first_boundary(mesh_data: MeshData) -> None:
+    """Require a boundary of the first mesh to which a layer of cells can be added.
+
+    Raises
+    ------
+    ValueError
+        If two parts of the boundary touch at an edge, or two of its faces
+        share more than one edge.
+    """
+    boundary = BoundaryFaces.of(mesh_data)
+    pairs = np.sort(np.column_stack(boundary.faces_beside_edges()), axis=1)
+    pairs, n_edges = np.unique(pairs, axis=0, return_counts=True)
+    if np.any(n_edges > 1):
+        face = pairs[n_edges > 1][0, 0]
+        centre = mesh_data["vertex_position"][boundary.nodes_of(face)].mean(axis=0)
+        raise ValueError(
+            f"Two boundary faces of the first mesh share several edges near {centre}; "
+            "use smaller cells there"
+        )
 
 
 def build_template(

@@ -118,8 +118,10 @@ class MeshData(TypedDict):
     _visualization_mesh: NotRequired[MeshData]
     _parallel_context: NotRequired[ParallelContext]
 
-    # State of the Cartesian mesher between its stages: the faces of all cells in the order
-    # of cfMesh with the position of each cell, and per patch its points with their inner partners.
+    # State of the Cartesian mesher between its stages: the points of the first mesh, the faces
+    # of all cells in the order of cfMesh with the position of each cell, and per patch its
+    # points with their inner partners.
+    _first_points: NotRequired[FloatArray]
     _cell_face_order: NotRequired[tuple[IndexArray, IndexArray]]
     _wrapper_columns: NotRequired[dict[str, tuple[IndexArray, IndexArray]]]
 

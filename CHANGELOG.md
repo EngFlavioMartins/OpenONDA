@@ -202,6 +202,9 @@ listed at the top.
 - The Cartesian mesher adds the wall layer and divides the cells at the edges between walls about
   ten times faster: 4 instead of 38 seconds for 377,000 cells. Meshes are the same. The records of
   both steps in `mesh_generation` are `wrapper_layer` and `edge_extraction`, with plainer entries.
+- The Cartesian mesher extrudes a section in compiled code. `mesh_generation` holds each setting
+  and check of a mesh once: the sizes in `requested_sizes`, the quality and the surface checks in
+  `cartesian_report`, and the slab of an extruded mesh in `source_workflow`.
 
 ### Fixed
 
@@ -253,3 +256,10 @@ listed at the top.
   Ranks without faces on these planes waited for the others.
 - `fvm.check_mesh_motion` also stores its report for a rigid motion, so starting such a case on
   several MPI ranks does not check the motion again and stop.
+- The Cartesian mesher keeps the edges and corners of its box when sides with a common edge share
+  one patch. It rounded them off by up to one cell, unless the patch was a coupling patch. Meshes
+  of boxes with a patch of their own on such sides do not change.
+- A cell size that lies below an octree size by round-off no longer gives cells of half that size,
+  and a surface may stay exactly eight background cells away from a coupling side.
+- `ExtrudedCartesianMesher` accepts a source with a `cell_size_anchor` whose background cells are
+  smaller than `max_cell_size`.

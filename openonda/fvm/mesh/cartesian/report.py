@@ -1,48 +1,38 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Immutable reports emitted by Cartesian-mesher builds."""
+"""Report of one build of the Cartesian mesher."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
-from types import MappingProxyType
+from dataclasses import asdict, dataclass
 from typing import Any
 
+import numpy as np
 
-def _freeze(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
-    if isinstance(value, list | tuple):
-        return tuple(_freeze(item) for item in value)
-    return value
-
-
-def _thaw(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw(item) for item in value]
-    return value
+from ..data import GeometryData, MeshData
+from ..topology import pack_face_nodes
+from ..validation import (
+    validate_cell_area_closure,
+    validate_geometry,
+    validate_single_fluid_component,
+    validate_topology,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class SizeReport:
-    """Requested and nominal octree size for one named meshing control.
+    """Requested cell size and the size of the octree cells that serve it.
 
-    Effective sizes describe each control before overlapping requests,
-    neighbour balancing, surface projection, and wrapper insertion. They do
-    not promise identical physical edge lengths or volumes in the final cells.
+    Overlapping requests, the 2:1 transition between levels, the projection onto
+    the surface and the wall layer change the sizes of the final cells.
 
     Parameters
     ----------
     name : str
-        Diagnostic control name, such as ``"background"`` or ``"patch:wall"``.
+        Name of the request, such as ``"background"`` or ``"patch:wall"``.
     requested, effective : float
-        Requested upper size and realized power-of-two size in m. The effective
-        value is no larger than the request.
+        Requested and octree cell size in m; the octree cells are not larger.
     level : int
-        Additional refinement level relative to ``max_cell_size``. Per-cell
-        ``cell_levels`` instead count from the Cartesian root box.
+        Number of times the background cell size is halved.
     """
 
     name: str
@@ -50,92 +40,71 @@ class SizeReport:
     effective: float
     level: int
 
-    def as_dict(self) -> dict[str, Any]:
-        """Return a serialisable copy of this size record."""
-        return {
-            "name": self.name,
-            "requested": self.requested,
-            "effective": self.effective,
-            "level": self.level,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class OptimisationDiagnostics:
-    """Quality values measured after a mesh stage."""
-
-    max_non_orthogonality_deg: float | None = None
-    max_skewness: float | None = None
-    max_aspect_ratio: float | None = None
-
-    @classmethod
-    def from_quality(cls, quality: Mapping[str, Any]) -> OptimisationDiagnostics:
-        """Adapt mesh-quality measurements into a typed stage result."""
-        return cls(
-            max_non_orthogonality_deg=_optional_float(quality, "max_non_orthogonality_deg"),
-            max_skewness=_optional_float(quality, "max_skewness"),
-            max_aspect_ratio=_optional_float(quality, "max_aspect_ratio"),
-        )
-
-    def as_dict(self) -> dict[str, float | None]:
-        """Return a serialisable diagnostics snapshot."""
-        return {
-            "max_non_orthogonality_deg": self.max_non_orthogonality_deg,
-            "max_skewness": self.max_skewness,
-            "max_aspect_ratio": self.max_aspect_ratio,
-        }
-
-
-def _optional_float(values: Mapping[str, Any], key: str) -> float | None:
-    value = values.get(key)
-    return None if value is None else float(value)
-
 
 @dataclass(frozen=True, slots=True)
 class GenerationReport:
-    """Immutable source information and diagnostics for one successful mesh build.
+    """Sizes, patches, surfaces and quality of a generated mesh.
 
     Parameters
     ----------
     method : str
-        Meshing workflow identifier.
-    sizes : tuple[SizeReport, ...]
-        Requested/effective sizing decisions in m.
-    boundary_patches : tuple[str, ...]
-        Contiguous native boundary-patch names in output order.
-    surface_hashes : tuple[str, ...]
-        SHA-256 digests of the exact input surface files.
-    diagnostics : collections.abc.Mapping
-        Nested quality/topology measurements. Construction recursively freezes
-        mappings and sequences so callers cannot mutate report state.
-
-    Notes
-    -----
-    :meth:`as_dict` returns a detached JSON-compatible copy suitable for run
-    metadata_files; changing that copy does not affect this report.
+        Name of the mesh generation method.
+    sizes : tuple of SizeReport
+        Requested cell sizes.
+    boundary_patches : tuple of str
+        Patches in the order of their faces.
+    surface_hashes : tuple of str
+        SHA-256 digests of the surface files.
+    diagnostics : dict
+        Measured quality of the mesh and its numbers of cells by type.
     """
 
     method: str
     sizes: tuple[SizeReport, ...]
     boundary_patches: tuple[str, ...]
     surface_hashes: tuple[str, ...]
-    diagnostics: Mapping[str, Any]
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "sizes", tuple(self.sizes))
-        object.__setattr__(self, "boundary_patches", tuple(self.boundary_patches))
-        object.__setattr__(self, "surface_hashes", tuple(self.surface_hashes))
-        object.__setattr__(self, "diagnostics", _freeze(self.diagnostics))
+    diagnostics: dict[str, Any]
 
     def as_dict(self) -> dict[str, Any]:
-        """Return a JSON-compatible report snapshot."""
-        return {
-            "method": self.method,
-            "sizes": [size.as_dict() for size in self.sizes],
-            "boundary_patches": list(self.boundary_patches),
-            "surface_hashes": list(self.surface_hashes),
-            "diagnostics": _thaw(self.diagnostics),
-        }
+        """Return a copy that can be written as JSON."""
+        return asdict(self)
 
 
-__all__ = ["GenerationReport", "OptimisationDiagnostics", "SizeReport"]
+def measure_quality(mesh_data: MeshData, geometry: GeometryData) -> dict[str, Any]:
+    """Check a finished mesh and return its quality and the area in m^2 of each patch.
+
+    Raises
+    ------
+    MeshValidationError
+        If the connectivity or the geometry of the mesh is not valid.
+    """
+    quality = {
+        **validate_topology(mesh_data),
+        **validate_geometry(mesh_data, geometry),
+        **validate_cell_area_closure(mesh_data, geometry),
+        **validate_single_fluid_component(mesh_data),
+        "patch_areas": {},
+    }
+    for patch in mesh_data["boundary"]:
+        first, last = patch["start_face"], patch["start_face"] + patch["n_faces"]
+        quality["patch_areas"][patch["name"]] = float(geometry["face_area"][first:last].sum())
+    return quality
+
+
+def count_cell_types(mesh_data: MeshData) -> dict[str, int]:
+    """Count the hexahedra, the other cells and the cells of the wall layer."""
+    n_cells, neighbours = mesh_data["n_cells"], mesh_data["neighbours"]
+    cells = np.concatenate((mesh_data["owners"], neighbours))
+    is_quad = np.diff(pack_face_nodes(mesh_data["faces"])[1]) == 4
+    is_quad = np.concatenate((is_quad, is_quad[: len(neighbours)]))
+    n_sides = np.bincount(cells, minlength=n_cells)
+    n_quads = np.bincount(cells[is_quad], minlength=n_cells)
+    n_hexahedra = int(np.count_nonzero((n_sides == 6) & (n_quads == 6)))
+    return {
+        "hexahedra": n_hexahedra,
+        "polyhedra": n_cells - n_hexahedra,
+        "boundary_layer_cells": int(np.count_nonzero(mesh_data["boundary_layer_index"] >= 0)),
+    }
+
+
+__all__ = ["GenerationReport", "SizeReport"]

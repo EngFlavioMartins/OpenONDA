@@ -38,6 +38,7 @@ from .feature_facets import (
     sharp_facets,
     surface_scale,
 )
+from .surface_regions import SurfaceRegions
 
 # Fractions of a displacement tried in turn until the mesh stays valid.
 _RELAXATIONS = (1.0, 0.75, 0.5, 0.25, 0.125, 0.0)
@@ -256,7 +257,10 @@ class _WallConstraint:
         for wall, name in enumerate(dict.fromkeys(names)):
             patch = by_name.get(name)
             if patch is None or patch["n_faces"] == 0:
-                raise ValueError(f"The mesh has no faces on the domain patch {name!r}")
+                raise ValueError(
+                    f"The mesh has no faces on the domain patch {name!r}; reduce max_cell_size "
+                    "below the smallest width of the domain"
+                )
             columns = self._add_patch(patch, wall)
             if has_named_sides:
                 bound = float(domain.bounds[wall])
@@ -501,8 +505,7 @@ def constrain_wall_points(
     mesh_data: MeshData,
     domain: BoxDomain,
     surfaces: Sequence[STLSurface],
-    region_surfaces: dict[str, str],
-    triangle_regions: dict[str, np.ndarray],
+    regions: SurfaceRegions,
 ) -> None:
     """Return the boundary vertices of a mesh to the sides of the box and the surfaces.
 
@@ -517,10 +520,8 @@ def constrain_wall_points(
         Box of the mesh.
     surfaces : sequence of STLSurface
         Bodies in the box.
-    region_surfaces : dict
-        Wall patch of the body for each patch of a smooth surface region.
-    triangle_regions : dict
-        Region of each triangle of the surface, for each wall patch.
+    regions : SurfaceRegions
+        Smooth regions of the bodies.
 
     Raises
     ------
@@ -530,8 +531,8 @@ def constrain_wall_points(
     constraint = _WallConstraint(mesh_data)
     has_restored_box = constraint.restore_box(domain)
     for surface in surfaces:
-        regions = [name for name, patch in region_surfaces.items() if patch == surface.patch]
-        constraint.project_to_surface(surface, regions, triangle_regions[surface.patch])
+        name = surface.patch
+        constraint.project_to_surface(surface, regions.patches[name], regions.labels[name])
     constraint.repeat_box_planes()
     try:
         geometry, quality, moved = constraint.move_inner_points()

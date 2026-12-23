@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
@@ -200,6 +201,36 @@ def patch_of_faces(mesh_data: MeshData) -> np.ndarray:
     """Return the patch number of each boundary face."""
     n_faces = [patch["n_faces"] for patch in mesh_data["boundary"]]
     return np.repeat(np.arange(len(n_faces)), n_faces)
+
+
+def sort_faces_by_patch(mesh_data: MeshData, patch: np.ndarray, names: Sequence[str]) -> None:
+    """Bring the boundary faces into the order of their patches and list the patches.
+
+    Parameters
+    ----------
+    mesh_data : MeshData
+        Mesh to change in place. The faces of a patch keep their order.
+    patch : numpy.ndarray
+        New patch number of each boundary face.
+    names : sequence of str
+        Name of each patch.
+    """
+    n_interior = mesh_data["n_interior_faces"]
+    order = np.arange(mesh_data["n_faces"])
+    order[n_interior:] = n_interior + np.argsort(patch, kind="stable")
+    faces = mesh_data["faces"]
+    mesh_data["faces"] = (
+        faces[order] if isinstance(faces, np.ndarray) else [faces[face] for face in order]
+    )
+    mesh_data["owners"] = mesh_data["owners"][order]
+    cell_faces, starts = mesh_data["_cell_face_order"]
+    mesh_data["_cell_face_order"] = np.argsort(order)[cell_faces], starts
+    counts = np.bincount(patch, minlength=len(names))
+    starts = n_interior + np.cumsum(counts) - counts
+    mesh_data["boundary"] = [
+        {"name": name, "start_face": start, "n_faces": count, "type": "patch"}
+        for name, start, count in zip(names, starts.tolist(), counts.tolist(), strict=True)
+    ]
 
 
 @njit(cache=True)

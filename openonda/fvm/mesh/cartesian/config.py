@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Immutable declarative inputs for the native Cartesian mesher."""
+"""Box, surfaces and refinements for the Cartesian mesher."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from .surface import load_surface
 Bounds: TypeAlias = SurfaceBounds
 
 
-def _finite_positive(value: float, name: str) -> float:
+def positive_size(value: float, name: str) -> float:
+    """Return ``value`` as a float, or raise ``ValueError`` if it is not finite and positive."""
     value = float(value)
     if not math.isfinite(value) or value <= 0.0:
         raise ValueError(f"{name} must be finite and positive")
@@ -24,6 +25,7 @@ def _finite_positive(value: float, name: str) -> float:
 
 
 def _nonempty(value: str, name: str) -> str:
+    """Return a name without surrounding blanks, or raise ``ValueError`` if nothing is left."""
     value = str(value).strip()
     if not value:
         raise ValueError(f"{name} must not be empty")
@@ -31,6 +33,7 @@ def _nonempty(value: str, name: str) -> str:
 
 
 def _bounds(value: Bounds, name: str) -> Bounds:
+    """Return bounds as floats, or raise ``ValueError`` if they do not describe a box."""
     if len(value) != 6:
         raise ValueError(f"{name} must contain six coordinates")
     result = tuple(float(coordinate) for coordinate in value)
@@ -43,24 +46,19 @@ def _bounds(value: Bounds, name: str) -> Bounds:
 
 @dataclass(frozen=True, slots=True)
 class BoxPatches:
-    """Names assigned to the six faces of an axis-aligned domain box.
+    """Patch names of the six sides of a box.
 
-    The attributes are ordered as ``xmin, xmax, ymin, ymax, zmin, zmax``.
-    Names are metadata used to create contiguous native boundary ranges; they
-    do not themselves select a velocity or pressure boundary condition.
+    Several sides can have the same name. The names do not set a boundary condition.
 
     Parameters
     ----------
     xmin, xmax, ymin, ymax, zmin, zmax : str
-        Non-empty, case-sensitive patch names for the corresponding outward
-        domain face. Names need not encode a boundary-condition type.
-    coupling : tuple[str, ...], default=()
-        Patch names that form an FVM-VPM coupling interface. Every box face
-        carrying one of these names is meshed as an exact Cartesian plane with
-        undistorted, axis-aligned cells at its faces, edges and corners (see
-        :class:`~openonda.fvm.mesh.cartesian.mesher.CartesianMesher`). With any
-        coupling patch, the other box faces that no surface crosses are meshed
-        the same way.
+        Patch of each side.
+    coupling : tuple of str, default=()
+        Patches at which the FVM is coupled to the VPM. Their sides, and with a
+        coupling patch also the other sides that no surface crosses, are plane
+        and have rectangular cells (see
+        :class:`~openonda.fvm.mesh.cartesian.mesher.CartesianMesher`).
 
     Examples
     --------
@@ -91,32 +89,28 @@ class BoxPatches:
 
     @classmethod
     def coupled(cls, name: str = "numericalBoundary") -> BoxPatches:
-        """Return six faces named ``name`` that together form one coupling interface."""
+        """Return six sides of one patch at which the FVM is coupled to the VPM."""
         return cls(name, name, name, name, name, name, coupling=(name,))
 
     def as_tuple(self) -> tuple[str, str, str, str, str, str]:
-        """Return names in ``xmin, xmax, ymin, ymax, zmin, zmax`` order."""
+        """Return the names in the order xmin, xmax, ymin, ymax, zmin, zmax."""
         return (self.xmin, self.xmax, self.ymin, self.ymax, self.zmin, self.zmax)
 
     def coupling_sides(self) -> tuple[int, ...]:
-        """Return the side indices (``xmin`` = 0 ... ``zmax`` = 5) of coupling faces."""
+        """Return the numbers of the coupled sides, from 0 for ``xmin`` to 5 for ``zmax``."""
         return tuple(side for side, name in enumerate(self.as_tuple()) if name in self.coupling)
 
 
 @dataclass(frozen=True, slots=True)
 class BoxDomain:
-    """Finite Cartesian domain and its six outer patch names.
-
-    ``bounds`` is ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in metres. The
-    domain is immutable after validation; mesher stages use these bounds for
-    surface containment, outer-plane construction, and patch naming.
+    """Box that bounds a mesh.
 
     Parameters
     ----------
-    bounds : tuple[float, float, float, float, float, float]
-        Strictly increasing bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m.
+    bounds : tuple of float
+        Bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m.
     patches : BoxPatches
-        Names assigned to the six corresponding outward faces.
+        Patches of its sides.
     """
 
     bounds: Bounds
@@ -130,20 +124,21 @@ class BoxDomain:
 
 @dataclass(frozen=True, slots=True)
 class STLSurface:
-    """Validated triangulated surface assigned to one mesh patch.
+    """Closed surface of a body, read from an STL file.
+
+    The file is read and checked when the object is made.
 
     Parameters
     ----------
     path : str or pathlib.Path
-        STL path. It is expanded/resolved and loaded during construction.
+        STL file with coordinates in m.
     patch : str
-        Boundary patch name supplied to the generated mesh.
+        Patch of the faces on the surface.
 
-    Notes
-    -----
-    Triangle coordinates are retained as a validated immutable ``(n, 3, 3)``
-    array in metres. Construction performs file I/O and records a SHA-256
-    source information hash; it raises before meshing if the surface is invalid.
+    Raises
+    ------
+    ValueError
+        If the surface is not watertight, or its triangles are not oriented alike.
     """
 
     path: Path | str
@@ -158,57 +153,50 @@ class STLSurface:
 
     @property
     def triangles(self) -> np.ndarray:
-        """Read-only ``(n, 3, 3)`` triangle coordinates."""
+        """Read-only corners of the triangles in m, shape ``(n, 3, 3)``."""
         return self._surface.triangles
 
     @property
     def surface_data(self) -> TriangulatedSurface:
-        """Validated immutable surface model used by the meshing stages."""
+        """The surface itself."""
         return self._surface
 
     @property
     def bounds(self) -> Bounds:
-        """Axis-aligned bounds of the supplied surface."""
+        """Bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` of the surface in m."""
         return self._surface.bounds
 
     @property
     def sha256(self) -> str:
-        """SHA-256 hash of the exact input STL bytes."""
+        """SHA-256 digest of the STL file."""
         return self._surface.sha256
 
     @property
     def kind(self) -> str:
-        """Surface classification retained for diagnostics only."""
+        """Shape of the surface; ``"box"`` for a box along the axes."""
         return self._surface.kind
 
 
 @dataclass(frozen=True, slots=True)
 class PatchRefinement:
-    """Request a local surface cell size on one exact named patch.
+    """Largest cell size at one patch.
 
-    ``cell_size`` is an upper target in metres. The patch must exist in the
-    domain/surface patch namespace before mesher execution. Without a
-    ``CartesianMesher.cell_size_anchor``, cfMesh selects
-    ``max_cell_size / 2**level <= cell_size``. With an anchor, compatible
-    power-of-two requests are exact. Final surface and wrapper geometry can
-    differ from the nominal octree size.
-
-    By default only the leaves that touch the patch have ``cell_size``, and the
-    2:1 grading then doubles the cells away from the wall within a few cells.
-    ``thickness`` keeps ``cell_size`` over a layer of that distance from the
-    patch, so a boundary layer thinner than ``thickness`` holds
-    ``thickness / cell_size`` cells.
+    The cells have the largest size ``background / 2**level`` that does not
+    exceed ``cell_size``. With ``CartesianMesher(cell_size_anchor=...)`` they
+    have exactly ``cell_size``. Only the cells that touch the patch are refined
+    by default, and the 2:1 transition then doubles their size within a few
+    cells of the wall.
 
     Parameters
     ----------
     patch : str
-        Exact case-sensitive name of an outer or embedded-surface patch.
+        Patch of a surface or of a side of the box.
     cell_size : float
-        Positive requested maximum edge length in m.
-    thickness : float
-        Distance in m from the patch over which cells of ``cell_size`` are kept; 0 refines
-        only the leaves that touch the patch. A leaf is inside the layer when its box, grown
-        by ``thickness`` in every direction, touches the patch.
+        Largest cell size in m.
+    thickness : float, default=0
+        Distance in m from the patch over which the cells keep this size, so that
+        a boundary layer of this thickness holds ``thickness / cell_size`` cells.
+        A cell is refined if its box, grown by this distance, touches the patch.
     """
 
     patch: str
@@ -217,7 +205,7 @@ class PatchRefinement:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "patch", _nonempty(self.patch, "patch"))
-        object.__setattr__(self, "cell_size", _finite_positive(self.cell_size, "cell_size"))
+        object.__setattr__(self, "cell_size", positive_size(self.cell_size, "cell_size"))
         thickness = float(self.thickness)
         if not math.isfinite(thickness) or thickness < 0.0:
             raise ValueError("thickness must be finite and non-negative")
@@ -226,24 +214,22 @@ class PatchRefinement:
 
 @dataclass(frozen=True, slots=True)
 class BoxRefinement:
-    """Request an upper cell size inside an axis-aligned box in metres.
+    """Largest cell size in a box.
 
-    ``bounds`` uses ``(xmin, xmax, ymin, ymax, zmin, zmax)``.
-    Without a ``CartesianMesher.cell_size_anchor``, cfMesh selects
-    ``max_cell_size / 2**level < cell_size`` (with its native floating-point
-    tolerance). Equality then adds a level. With an anchor, compatible
-    power-of-two requests are exact and equality retains the requested level.
-    Intersecting leaves and the 2:1 neighbour transition can extend refinement
-    past the box; overlapping controls select the finest applicable level.
+    As in cfMesh, the cells have the largest size ``background / 2**level`` that
+    is smaller than ``cell_size``, so that a request for exactly such a size
+    halves it. With ``CartesianMesher(cell_size_anchor=...)`` the cells have
+    exactly ``cell_size``. Cells that the box only cuts are refined too, and the
+    smallest of several requests counts.
 
     Parameters
     ----------
     name : str
-        Unique diagnostic name for this refinement request.
-    bounds : tuple[float, float, float, float, float, float]
-        Closed physical region in m.
+        Name of the box in the reports.
+    bounds : tuple of float
+        Bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m.
     cell_size : float
-        Positive requested maximum edge length in m.
+        Largest cell size in m.
     """
 
     name: str
@@ -253,9 +239,8 @@ class BoxRefinement:
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _nonempty(self.name, "name"))
         object.__setattr__(self, "bounds", _bounds(self.bounds, f"{self.name}.bounds"))
-        object.__setattr__(
-            self, "cell_size", _finite_positive(self.cell_size, f"{self.name}.cell_size")
-        )
+        size = positive_size(self.cell_size, f"{self.name}.cell_size")
+        object.__setattr__(self, "cell_size", size)
 
 
 __all__ = [

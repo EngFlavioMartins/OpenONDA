@@ -20,6 +20,7 @@ from .boundary_faces import (
     face_area_vector,
     face_centre,
     patch_of_faces,
+    sort_faces_by_patch,
 )
 from .surface import merge_distance, share_edges
 from .surface_search import (
@@ -521,26 +522,6 @@ def _patches_without_inversion(
     return patch
 
 
-def _sort_faces_by_patch(mesh_data: MeshData, patch: np.ndarray, names: Sequence[str]) -> None:
-    """Bring the boundary faces into the order of their patches and list the patches."""
-    n_interior = mesh_data["n_interior_faces"]
-    order = np.arange(mesh_data["n_faces"])
-    order[n_interior:] = n_interior + np.argsort(patch, kind="stable")
-    faces = mesh_data["faces"]
-    mesh_data["faces"] = (
-        faces[order] if isinstance(faces, np.ndarray) else [faces[face] for face in order]
-    )
-    mesh_data["owners"] = mesh_data["owners"][order]
-    cell_faces, starts = mesh_data["_cell_face_order"]
-    mesh_data["_cell_face_order"] = np.argsort(order)[cell_faces], starts
-    counts = np.bincount(patch, minlength=len(names))
-    starts = n_interior + np.cumsum(counts) - counts
-    mesh_data["boundary"] = [
-        {"name": name, "start_face": start, "n_faces": count, "type": "patch"}
-        for name, start, count in zip(names, starts.tolist(), counts.tolist(), strict=True)
-    ]
-
-
 def assign_patches(
     mesh_data: MeshData, surface: PatchSurface, groups: Sequence[Sequence[str]] = ()
 ) -> None:
@@ -570,7 +551,7 @@ def assign_patches(
         patch = updated
     patch = _patches_by_topology(points, boundary, patch, surface, groups)
     patch = _patches_without_inversion(points, boundary, patch, surface)
-    _sort_faces_by_patch(mesh_data, patch, surface.names)
+    sort_faces_by_patch(mesh_data, patch, surface.names)
 
 
 class PatchMapper:
