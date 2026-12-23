@@ -95,7 +95,7 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         it a second-order match -- hence C = 4, identical to the Gaussian.
 
         Core spreading is an exact self-similar solution of the heat equation only for the
-        Gaussian; for an algebraic kernel it is a model.  See ``openonda/vpm/REFERENCES.md``.
+        Gaussian (Leonard 1980); for an algebraic kernel it is a model.
         """
         return ti.cast(4.0, dtype)
 

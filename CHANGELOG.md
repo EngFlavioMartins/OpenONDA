@@ -149,9 +149,12 @@ listed at the top.
   `Particles.net_vortex_strength` is gone; sum `vortex_strength_cpu()` instead.
 - A particle regularization checks its result before it changes the particles, so a rejected
   one leaves them untouched and no copy of the old state is kept in memory.
+- The spectral-cusp closure transforms on all CPU threads of the run, which halves its time on
+  four cores. The solenoidal projection returns its GPU memory after every step.
 
 ### Fixed
 
+- The solenoidal projection starts on macOS, which has no `os.sched_getaffinity`.
 - `SlipSlabInduction` over a `TreecodeInduction` left the images out of the velocity and gradient
   at the coupling faces and at sample points. Runs over a `FMMInduction` were not affected.
 - A run between slip planes no longer stops with "finite sources inside physical slab" when
