@@ -1,13 +1,14 @@
 """Discrete vortex heat (DVH) diffusion with particle regeneration (Durante et al. 2024).
 
-Each particle's vortex strength is spread to the lattice nodes within a diffusive radius
-with the exact heat-kernel Gaussian, Shepard-normalised so that every particle keeps its
-strength; the nodes that carry enough strength become the new particles. The scatter is
-host Numba code in float64.
+The strength of each particle is spread to the lattice nodes within a diffusive radius with
+the Gaussian of the heat equation, normalized so that every particle keeps its strength; the
+nodes that carry enough strength become the new particles. The scatter runs on the host in
+f64.
 """
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -16,247 +17,17 @@ from openonda.core._numba import cacheable_njit as njit
 from openonda.core.slip_slab_images import add_slab_images
 
 from ...config.constants import DVH_BETA
-from .regeneration import (
-    build_particle_arrays,
-    nearest_node_mapping,
-    read_diffusion_sources,
-    select_regenerated_nodes,
-)
+from .regeneration import DiffusionSources, select_regenerated_nodes
 
 if TYPE_CHECKING:
+    from openonda.core.lattice_box import LatticeBox
+
     from ...particles.container import Particles
     from .lattice import DiffusionLattice
 
-
-def uniform_dvh_viscosity(
-    effective_viscosity: np.ndarray | None, kinematic_viscosity: float, count: int
-) -> np.ndarray:
-    """Return the per-particle effective viscosity of a DVH step, rejecting what DVH cannot use.
-
-    The heat kernel needs one finite, non-negative viscosity for the whole cloud, to within
-    float32 rounding; variable viscosity needs GBD. Without a field the molecular viscosity
-    is used for every particle.
-    """
-    if effective_viscosity is None:
-        viscosity = np.full(count, float(kinematic_viscosity), dtype=np.float64)
-    else:
-        viscosity = np.asarray(effective_viscosity, dtype=np.float64).reshape(-1)
-        if viscosity.shape != (count,):
-            raise ValueError("DVH effective viscosity must contain one value per particle")
-    if not np.all(np.isfinite(viscosity)) or np.any(viscosity < 0.0):
-        raise ValueError("DVH effective viscosity must be finite and non-negative")
-    scale = max(float(np.max(np.abs(viscosity))), float(np.finfo(np.float32).tiny))
-    if float(np.ptp(viscosity)) > 8.0 * np.finfo(np.float32).eps * scale:
-        raise ValueError(
-            "DVH requires spatially uniform effective viscosity; "
-            "use GBD for variable-viscosity diffusion"
-        )
-    return viscosity
-
-
-@njit(cache=True, fastmath=False)
-def _dvh_scatter_numba(
-    pos: np.ndarray,
-    vortex_strength: np.ndarray,
-    widths: np.ndarray,
-    grid_out: np.ndarray,
-    gmin: np.ndarray,
-    particle_spacing: float,
-    R_d: float,
-    R_d_sq: float,
-    nx: int,
-    ny: int,
-    nz: int,
-) -> None:
-    """DVH heat-kernel scatter (Durante et al. 2024, Eqs. 17-19), JIT-compiled.
-
-    For each particle ``p`` at ``pos[p]`` with vortex strength ``vortex_strength[p]`` and
-    Gaussian width ``widths[p]`` (= 4*nu_eff*dt), spread its vortex strength to the
-    grid nodes within the diffusive radius R_d using the exact heat-kernel
-    weight ``exp(-r^2/width_p)``.  Shepard normalisation (the per-particle
-    ``/w_sum``) conserves each particle's total vortex strength exactly; the node
-    contributions accumulate in ``grid_out`` (shape ``(nx, ny, nz, 3)``, f64).
-
-    The loop is compiled with Numba, so a 49k-particle scatter runs in a fraction of a
-    second.  ``grid_out`` must be zeroed by the caller.
-    """
-    N = pos.shape[0]
-    for p in range(N):
-        px = pos[p, 0]
-        py = pos[p, 1]
-        pz = pos[p, 2]
-        width = widths[p]
-
-        # Zero viscosity is the no-spread limit.  Avoid division by zero and
-        # preserve the particle strength at its nearest active node.
-        if not np.isfinite(width) or width <= 0.0:
-            ii = int(np.rint((px - gmin[0]) / particle_spacing))
-            jj = int(np.rint((py - gmin[1]) / particle_spacing))
-            kk = int(np.rint((pz - gmin[2]) / particle_spacing))
-            if 0 <= ii < nx and 0 <= jj < ny and 0 <= kk < nz:
-                grid_out[ii, jj, kk, 0] += vortex_strength[p, 0]
-                grid_out[ii, jj, kk, 1] += vortex_strength[p, 1]
-                grid_out[ii, jj, kk, 2] += vortex_strength[p, 2]
-            continue
-
-        # Index bounds of the bounding box within R_d of particle p.
-        i_lo = max(0, int(np.floor((px - R_d - gmin[0]) / particle_spacing)))
-        i_hi = min(nx - 1, int(np.ceil((px + R_d - gmin[0]) / particle_spacing)))
-        j_lo = max(0, int(np.floor((py - R_d - gmin[1]) / particle_spacing)))
-        j_hi = min(ny - 1, int(np.ceil((py + R_d - gmin[1]) / particle_spacing)))
-        k_lo = max(0, int(np.floor((pz - R_d - gmin[2]) / particle_spacing)))
-        k_hi = min(nz - 1, int(np.ceil((pz + R_d - gmin[2]) / particle_spacing)))
-
-        if i_lo > i_hi or j_lo > j_hi or k_lo > k_hi:
-            continue
-
-        # Pass 1 - Shepard denominator over support nodes within R_d.
-        w_sum = 0.0
-        for ii in range(i_lo, i_hi + 1):
-            dx = (gmin[0] + ii * particle_spacing) - px
-            dx2 = dx * dx
-            for jj in range(j_lo, j_hi + 1):
-                dy = (gmin[1] + jj * particle_spacing) - py
-                dxy2 = dx2 + dy * dy
-                for kk in range(k_lo, k_hi + 1):
-                    dz = (gmin[2] + kk * particle_spacing) - pz
-                    r2 = dxy2 + dz * dz
-                    if r2 <= R_d_sq:
-                        w_sum += np.exp(-r2 / width)
-
-        if w_sum < 1e-300:
-            continue
-
-        # Pass 2 - deposit Shepard-normalised vortex strength (exact Gamma per particle).
-        cx = vortex_strength[p, 0] / w_sum
-        cy = vortex_strength[p, 1] / w_sum
-        cz = vortex_strength[p, 2] / w_sum
-        for ii in range(i_lo, i_hi + 1):
-            dx = (gmin[0] + ii * particle_spacing) - px
-            dx2 = dx * dx
-            for jj in range(j_lo, j_hi + 1):
-                dy = (gmin[1] + jj * particle_spacing) - py
-                dxy2 = dx2 + dy * dy
-                for kk in range(k_lo, k_hi + 1):
-                    dz = (gmin[2] + kk * particle_spacing) - pz
-                    r2 = dxy2 + dz * dz
-                    if r2 <= R_d_sq:
-                        w = np.exp(-r2 / width)
-                        grid_out[ii, jj, kk, 0] += w * cx
-                        grid_out[ii, jj, kk, 1] += w * cy
-                        grid_out[ii, jj, kk, 2] += w * cz
-
-
-def dvh_scatter_vortex_strength(
-    lattice: DiffusionLattice,
-    pos_np: np.ndarray,
-    vortex_strength: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    viscosity_per_particle: np.ndarray,
-    time_step_size: float,
-    nx: int,
-    ny: int,
-    nz: int,
-    rd_ratio: float = 4.0,
-) -> None:
-    """DVH heat-kernel scatter (Durante et al. 2024, Section 2.3, Eqs. 17-19).
-
-    For each particle j at y_j with vortex strength alpha_j, spread its vortex strength
-    to grid nodes x_i within the diffusive radius R_d = rd_ratio * particle_spacing using
-    the exact Green's function of the heat equation:
-
-        w_ij = exp(-|x_i - y_j|^2 / (4 kinematic_viscosity dt))
-
-    Shepard normalization (Eq. 18) enforces exact per-particle Gamma conservation:
-
-        alpha'_ij = alpha_j * w_ij / Sigma_{i in P_j} w_ij
-
-    The vortex strength at each node is the sum over all contributing particles
-    (Eq. 19):
-
-        alpha_i = Sigma_{j in B_i} alpha'_ij
-
-    Parameters
-    ----------
-    pos_np : (N, 3) float array   Particle position.
-    vortex_strength : (N, 3) float array  Particle vortex strength [m^3/s].
-    grid_min_np : (3,) float      Grid origin (minimum corner position).
-    particle_spacing : float                     Grid spacing [m].
-    viscosity_per_particle : (N,) float64 array  Uniform effective viscosity [m^2/s], as
-                                  returned by :func:`uniform_dvh_viscosity`.
-    time_step_size : float                    Matched physical diffusion interval [s].
-    nx, ny, nz : int Active grid extents.
-    rd_ratio : float              R_d / particle_spacing compact-support radius ratio.
-                                  Default 4.0 (optimal, Durante 2024 Sec. 4.2).
-    """
-    N = len(pos_np)
-
-    if N:
-        resolved_width = DVH_BETA * (float(rd_ratio) * float(particle_spacing)) ** 2
-        positive_viscosity = viscosity_per_particle > 0.0
-        resolution_tolerance = (
-            64.0
-            * np.finfo(np.float32).eps
-            * max(
-                resolved_width,
-                float(np.max(4.0 * viscosity_per_particle * float(time_step_size))),
-            )
-        )
-        if np.any(
-            positive_viscosity
-            & (
-                4.0 * viscosity_per_particle * float(time_step_size) + resolution_tolerance
-                < resolved_width
-            )
-        ):
-            raise ValueError(
-                "DVH diffusion interval is unresolved on the configured lattice; "
-                "accumulate accepted steps or increase time_step_size/viscosity"
-            )
-
-    # Always leave the grid in a fully-defined state (zeros where no
-    # particle deposits), so callers can read it back without a prior fill.
-    lattice.zero_grid_kernel(lattice.current_grid, nx, ny, nz)
-    if N == 0:
-        return
-
-    widths = 4.0 * np.maximum(viscosity_per_particle, 0.0) * float(time_step_size)
-    widths[~np.isfinite(widths)] = 0.0
-
-    # Keep the configured support radius as a floor, but enlarge it when
-    # the requested physical interval would otherwise truncate the heat
-    # kernel.  R_d is a support and cost choice, not the variance; the
-    # factor 3.6 keeps the truncated tail near beta ~ 0.077.
-    base_radius = float(rd_ratio * particle_spacing)
-    max_heat_radius = 3.6 * float(np.sqrt(np.max(widths))) if N else 0.0
-    R_d = max(base_radius, max_heat_radius)
-    R_d_sq = R_d * R_d
-
-    # Numba-compiled heat-kernel scatter in f64.
-    grid_out = np.zeros((nx, ny, nz, 3), dtype=np.float64)
-    _dvh_scatter_numba(
-        np.ascontiguousarray(pos_np, dtype=np.float64),
-        np.ascontiguousarray(vortex_strength, dtype=np.float64),
-        widths,
-        grid_out,
-        np.ascontiguousarray(grid_min_np, dtype=np.float64),
-        float(particle_spacing),
-        float(R_d),
-        float(R_d_sq),
-        int(nx),
-        int(ny),
-        int(nz),
-    )
-    slab = lattice.slip_slab_bounds
-    if slab is not None:
-        # The heat kernel and its Shepard sum are unchanged by a slab
-        # reflection, so the physical deposits fix every image deposit.
-        grid_out = add_slab_images(grid_out, float(grid_min_np[2]), particle_spacing, slab)
-
-    # Upload result to the Taichi grid field (f32, like the rest of the
-    # grid-diffusion sequence).
-    lattice.upload_active_grid(lattice.current_grid, grid_out)
+# Least support radius in square roots of 4 nu dt: the Gaussian has dropped to 2e-6 there
+_HEAT_RADIUS = 3.6
+_FLOAT32_EPS = float(np.finfo(np.float32).eps)
 
 
 def dvh_diffusion(
@@ -271,147 +42,177 @@ def dvh_diffusion(
     rd_ratio: float = 4.0,
     effective_viscosity: np.ndarray | None = None,
 ) -> dict[str, np.ndarray] | None:
-    """DVH diffusion + particle regeneration (Durante et al. 2024).
+    """Diffuse the particle strengths with the heat kernel and return the new particles.
 
-       Spreads each particle's vortex strength to nearby grid nodes via the
-       Gaussian heat-kernel Green's function, then replaces all particles with
-       surviving grid nodes. No finite-difference solve is used.
+    The new particles keep the core radius of the old ones, so the remeshing does not count
+    as diffusion.
 
-       The operator is narrower than a general variable-coefficient diffusion
-       operator: the effective viscosity must be spatially uniform, the
-       accepted interval must be resolved by the configured lattice, and the
-       incoming core radius must be finite, positive, and uniform. Smaller
-       accepted intervals are accumulated by the solver before this remap is
-       called. The incoming core radius is preserved on regenerated particles
-       so remapping is not mistaken for physical diffusion.
+    Parameters
+    ----------
+    lattice : DiffusionLattice
+        Device grids of the solver.
+    particles : Particles
+        Particles to diffuse, all with the same core radius. They are not changed.
+    time_step_size : float
+        Diffusion interval in s. It has to be long enough for the lattice to resolve the heat
+        kernel; the solver adds up shorter steps.
+    particle_spacing : float
+        Node spacing in m.
+    kinematic_viscosity : float
+        Molecular viscosity in m^2/s, given to every new particle.
+    domain_padding : float, default=3.0
+        Least margin of the active box around the particles, in spacings.
+    regen_threshold, regen_threshold_mode
+        Removal of weak nodes, see
+        :func:`~openonda.vpm.physics.diffusion.regeneration.regeneration_threshold`.
+    rd_ratio : float, default=4.0
+        Least diffusive radius, in spacings.
+    effective_viscosity : numpy.ndarray or None, default=None
+        Molecular plus eddy viscosity in m^2/s of every particle, the same for all. Without it
+        the molecular viscosity is used.
 
-       Algorithm
-       ---------
-       1. DVH scatter: each particle's vortex strength is spread to grid nodes
-          within R_d = rd_ratio * particle_spacing using the exact heat-kernel Gaussian.
-          Shepard normalization ensures exact per-particle Gamma conservation.
-       2. Weak-strength removal: discard nodes whose |Gamma| is below the threshold.
-       3. Spawn new particles at surviving grid nodes.
-
-       No finite-difference solve is involved - diffusion is encoded directly
-    in the Gaussian scatter weights. The finite-lattice scatter, support
-       truncation, and optional weak-strength removal are a remap approximation, not an
-       exact continuum heat solve. The remap requires a
-       uniform effective viscosity and an accepted interval resolved by the
-       configured lattice; callers must accumulate smaller intervals first.
+    Returns
+    -------
+    dict of numpy.ndarray or None
+        Fields of the new particles by name, or None to keep the present ones.
     """
-    N = particles.n_particles_total
-    if N == 0 or time_step_size == 0.0:
+    if len(particles) == 0 or time_step_size == 0.0:
         return None
-
-    slab_bounds = lattice.slip_slab_bounds
-    sources = read_diffusion_sources(particles, "DVH", slab_bounds)
-    pos_np = sources.position
-    vortex_strength = sources.vortex_strength
-    if slab_bounds is not None:
-        lattice.require_fixed_slab_extent("DVH")
-
-    dvh_viscosity_np = uniform_dvh_viscosity(effective_viscosity, kinematic_viscosity, N)
-    # A zero-width heat transfer is the identity operator. Return before
-    # projecting onto the diffusion lattice; nearest-node remapping would
-    # otherwise move off-lattice particles even though no diffusion is
-    # physically active.
-    if not np.any(dvh_viscosity_np > 0.0):
+    viscosity = kinematic_viscosity
+    if effective_viscosity is not None:
+        viscosity = _uniform_value(effective_viscosity, "effective viscosity")
+    if not np.isfinite(viscosity) or viscosity < 0.0:
+        raise ValueError("DVH effective viscosity must be finite and non-negative")
+    if viscosity == 0.0:
         return None
-    support_radius = max(
-        float(rd_ratio) * float(particle_spacing),
-        3.6 * float(np.sqrt(np.max(4.0 * dvh_viscosity_np * float(time_step_size)))),
-    )
-
-    # -- Grid setup --------------------------------------------------------
-    heat_padding = max(float(domain_padding), support_radius / float(particle_spacing) + 1.0)
-    grid_min_np, (nx, ny, nz) = lattice.fit_active_box(
-        pos_np, particle_spacing, heat_padding, include_halo_sources=True
-    )
-    grid_max_np = grid_min_np + np.asarray((nx - 1, ny - 1, nz - 1), dtype=np.float64) * float(
-        particle_spacing
-    )
-    finite_position = np.isfinite(pos_np).all(axis=1)
-    if np.any(finite_position):
-        selected_position = pos_np[finite_position]
-        if np.any(selected_position.min(axis=0) - support_radius < grid_min_np) or np.any(
-            selected_position.max(axis=0) + support_radius > grid_max_np
-        ):
-            raise RuntimeError(
-                "DVH heat support exceeds the allocated diffusion grid; "
-                "increase domain padding/bounds or reduce the diffusion interval"
-                + (
-                    " (slip-slab images need the complete support beyond both planes)"
-                    if slab_bounds is not None
-                    else ""
-                )
-            )
-    node_mapping = nearest_node_mapping(
-        pos_np, vortex_strength, grid_min_np, particle_spacing, nx, ny, nz
-    )
-
-    # The heat-kernel transfer assumes a uniform incoming blob
-    # basis. Preserve that basis through the finite-lattice remap instead
-    # of replacing every source with the unrelated default 2.5h core.
-    core_radius_np = particles.core_radius_cpu(use_cache=False)[:N].astype(np.float64)
-    if not np.all(np.isfinite(core_radius_np)) or np.any(core_radius_np <= 0.0):
+    core_radius = _uniform_value(particles.core_radius_cpu(), "incoming core radius")
+    if not np.isfinite(core_radius) or core_radius <= 0.0:
         raise ValueError("DVH requires finite, positive incoming core radii")
-    core_radius_scale = max(float(np.max(np.abs(core_radius_np))), float(np.finfo(np.float32).tiny))
-    core_radius_tolerance = 8.0 * np.finfo(np.float32).eps * core_radius_scale
-    if float(np.ptp(core_radius_np)) > core_radius_tolerance:
+    radius = rd_ratio * particle_spacing
+    kernel_width = 4.0 * viscosity * time_step_size
+    if kernel_width * (1.0 + 64.0 * _FLOAT32_EPS) < DVH_BETA * radius**2:
         raise ValueError(
-            "DVH currently requires a uniform incoming core radius; "
-            "use GBD for mixed-core diffusion"
+            "DVH diffusion interval is unresolved on the configured lattice; "
+            "accumulate accepted steps or increase time_step_size/viscosity"
         )
-    regenerated_core_radius = float(np.mean(core_radius_np))
+    radius = max(radius, _HEAT_RADIUS * math.sqrt(kernel_width))
 
-    # -- DVH heat-kernel scatter (Durante 2024, Eqs. 17-19) ---------------
-    # (the scatter zeroes the grid internally before depositing)
-    dvh_scatter_vortex_strength(
-        lattice,
-        pos_np,
-        vortex_strength,
-        grid_min_np,
+    slab = lattice.slip_slab_bounds
+    sources = DiffusionSources.read(particles, slab, "DVH")
+    box = lattice.fit_box(
+        sources.position,
         particle_spacing,
-        dvh_viscosity_np,
-        time_step_size,
-        nx,
-        ny,
-        nz,
-        rd_ratio,
+        max(domain_padding, radius / particle_spacing + 1.0),
+        include_halo=True,
     )
-    lattice.wall.prepare_mask(grid_min_np, particle_spacing, nx, ny, nz)
-    lattice.apply_body_mask(nx, ny, nz)
+    _require_support(sources.position, radius, box, slab)
 
-    # -- Weak-strength removal ---------------------------------------------
-    grid_np = lattice.download_active_grid(lattice.current_grid, nx, ny, nz)
+    strength = np.zeros((*box.shape, 3))
+    _scatter_heat_kernel(
+        sources.position.astype(np.float64),
+        sources.vortex_strength.astype(np.float64),
+        kernel_width,
+        radius,
+        box.origin.astype(np.float64),
+        box.spacing,
+        strength,
+    )
+    if slab is not None:
+        # The heat kernel is symmetric about the slip planes, so the deposits of the particles
+        # give those of their images
+        strength = add_slab_images(strength, float(box.origin[2]), box.spacing, slab)
+    strength = strength.astype(np.float32)
+    if lattice.wall.active:
+        lattice.wall.prepare(box)
+        strength[lattice.wall.solid_nodes] = 0.0
+
     regenerated = select_regenerated_nodes(
-        lattice.logger,
-        "DVH",
-        particles,
         sources,
-        grid_np,
-        grid_min_np,
-        particle_spacing,
-        node_mapping,
-        regen_threshold,
-        regen_threshold_mode,
-        slab_bounds,
+        sources.nearest_nodes(box),
+        strength,
+        box,
+        slab,
+        scheme="DVH",
+        threshold=regen_threshold,
+        threshold_mode=regen_threshold_mode,
+        capacity=particles.capacity,
+        logger=lattice.logger,
     )
-    if regenerated is None:
-        return None
+    return (
+        None
+        if regenerated is None
+        else regenerated.particle_fields(kinematic_viscosity, core_radius)
+    )
 
-    return build_particle_arrays(
-        regenerated.ix,
-        regenerated.iy,
-        regenerated.iz,
-        regenerated.grid,
-        grid_min_np,
-        particle_spacing,
-        kinematic_viscosity,
-        regenerated_core_radius,
-        regenerated.zone_winner_grid,
-        regenerated.group_winner_grid,
-        eddy_viscosity_grid=regenerated.eddy_viscosity_grid,
-        slab_bounds=slab_bounds,
-    )
+
+def _uniform_value(values: np.ndarray, name: str) -> float:
+    """Return the one value of a particle field; raise when it varies by more than round-off."""
+    values = np.asarray(values, dtype=np.float64)
+    if np.ptp(values) > 8.0 * _FLOAT32_EPS * np.abs(values).max():
+        raise ValueError(
+            f"DVH requires a spatially uniform {name}; use GBD for a cloud where it varies"
+        )
+    return float(values.mean())
+
+
+def _require_support(
+    position: np.ndarray, radius: float, box: LatticeBox, slab: tuple[float, float] | None
+) -> None:
+    """Raise when the heat kernel of a particle, of the given radius in m, leaves the box."""
+    last = box.positions(np.array(box.shape) - 1)
+    if np.any(position.min(axis=0) - radius < box.origin) or np.any(
+        position.max(axis=0) + radius > last
+    ):
+        raise RuntimeError(
+            "DVH heat support exceeds the allocated diffusion grid; "
+            "increase domain padding/bounds or reduce the diffusion interval"
+            + (
+                ""
+                if slab is None
+                else " (slip-slab images need the complete support beyond both planes)"
+            )
+        )
+
+
+@njit(cache=True)
+def _scatter_heat_kernel(  # pragma: no cover - compiled
+    position, strength, width, radius, origin, spacing, grid
+):
+    """Add the strength of every particle to the nodes within ``radius`` of it.
+
+    A node at the distance r takes a share proportional to ``exp(-r^2 / width)``, and the
+    shares of a particle add up to one (Durante et al. 2024, Eqs. 17-19).
+    """
+    first = np.empty(3, dtype=np.int64)
+    count = np.empty(3, dtype=np.int64)
+    longest = int(np.ceil(2.0 * radius / spacing)) + 3
+    squared = np.empty((3, longest))
+    decay = np.empty((3, longest))
+    for p in range(position.shape[0]):
+        for axis in range(3):
+            place = (position[p, axis] - origin[axis]) / spacing
+            low = max(0, int(np.floor(place - radius / spacing)))
+            high = min(grid.shape[axis] - 1, int(np.ceil(place + radius / spacing)))
+            first[axis] = low
+            count[axis] = max(high - low + 1, 0)
+            for n in range(count[axis]):
+                distance = origin[axis] + (low + n) * spacing - position[p, axis]
+                squared[axis, n] = distance * distance
+                decay[axis, n] = np.exp(-distance * distance / width)
+        total = 0.0
+        for i in range(count[0]):
+            for j in range(count[1]):
+                for k in range(count[2]):
+                    if squared[0, i] + squared[1, j] + squared[2, k] <= radius * radius:
+                        total += decay[0, i] * decay[1, j] * decay[2, k]
+        if total == 0.0:
+            continue
+        for i in range(count[0]):
+            for j in range(count[1]):
+                for k in range(count[2]):
+                    if squared[0, i] + squared[1, j] + squared[2, k] <= radius * radius:
+                        share = decay[0, i] * decay[1, j] * decay[2, k] / total
+                        for c in range(3):
+                            grid[first[0] + i, first[1] + j, first[2] + k, c] += (
+                                share * strength[p, c]
+                            )

@@ -339,38 +339,28 @@ class VPMSolver:
 
         viscous = final_setup.viscous
         self.physics.lattice.core_radius_ratio = float(viscous.core_radius_ratio)
-        # Grid diffusion on GPU uses a fixed workspace to avoid repeated allocation.
-        vpm_bounds = final_setup.domain_bounds
+        # A GPU allocates the diffusion grid once. Slip planes also need a fixed lattice, whose
+        # nodes their images meet.
         scheme = viscous.scheme
-        is_grid_diffusion = scheme in {"dvh", "gbd"}
-        fixed_grid_required = (
-            self.compute_device in {"metal", "vulkan", "cuda"} and is_grid_diffusion
-        )
-        # The slip-slab image stencil fixes the z-plane phase even on CPU.
-        # CPU may still grow the workspace; only its lattice origin is fixed.
-        slip_slab_grid = is_grid_diffusion and isinstance(self.induction, SlipSlabInduction)
-        if fixed_grid_required:
-            self.physics.lattice.require_fixed_grid_allocation(True)
-        if fixed_grid_required or slip_slab_grid:
-            if scheme == "dvh":
-                _grid_h = viscous.dvh_grid_spacing
-                _grid_pad = viscous.dvh_domain_padding
-            else:
-                _grid_h = viscous.gbd_grid_spacing
-                _grid_pad = viscous.gbd_domain_padding
-
-            if vpm_bounds is None:
+        if scheme in {"dvh", "gbd"} and (
+            self.compute_device in {"metal", "vulkan", "cuda"}
+            or isinstance(self.induction, SlipSlabInduction)
+        ):
+            if final_setup.domain_bounds is None:
                 raise ValueError(
                     "Fixed-lattice DVH/GBD requires domain_bounds so the diffusion "
                     "grid can be allocated once."
                 )
-            if _grid_h is None:
+            if scheme == "dvh":
+                grid_spacing, padding = viscous.dvh_grid_spacing, viscous.dvh_domain_padding
+            else:
+                grid_spacing, padding = viscous.gbd_grid_spacing, viscous.gbd_domain_padding
+            if grid_spacing is None:
                 raise ValueError(
                     "Fixed-lattice DVH/GBD requires a positive grid spacing so the "
                     "fixed diffusion grid can be pre-allocated."
                 )
-
-            self.physics.lattice.configure_max_grid_extent(vpm_bounds, _grid_h, _grid_pad)
+            self.physics.lattice.configure_domain(final_setup.domain_bounds, grid_spacing, padding)
         self.solenoidal_projection = (
             SolenoidalLatticeProjection()
             if scheme == "gbd" and viscous.gbd_solenoidal_projection

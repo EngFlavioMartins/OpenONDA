@@ -1,88 +1,33 @@
 """Regeneration of particles from a diffused grid, shared by DVH and GBD.
 
-After a scheme has diffused the vortex strength on the lattice, the grid nodes whose
-strength magnitude reaches a cloud-wide threshold become the new particles. This module
-reads the old cloud's fields, maps them to nearest nodes, chooses the retained nodes,
-and builds the new particle arrays.
+After a scheme has diffused the vortex strength on the lattice, the nodes whose strength
+magnitude reaches a threshold become the new particles. They take their labels and eddy
+viscosity from the old particles at the nearest node.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.ndimage import maximum_filter  # pyrefly: ignore[missing-module-attribute]
 
+from openonda.core.lattice_box import LatticeBox
 from openonda.core.nearest_lattice_node import nearest_marked_node
 from openonda.core.slip_slab_images import physical_slab_share, plane_tolerance
-
-from ...config.constants import MAX_N_PARTICLES
 
 if TYPE_CHECKING:
     from openonda.core.log_style import StepLog
 
     from ...particles.container import Particles
 
-
-@dataclass(frozen=True)
-class NearestNodeMapping:
-    """One nearest-grid-node classification shared by regenerated fields.
-
-    The node weights and the nearest populated node of every grid node depend on the
-    mapping alone; they are computed on first use and kept for the later scatters of
-    the same step.
-    """
-
-    valid: np.ndarray
-    linear_index: np.ndarray
-    vortex_strength_weight: np.ndarray
-    _derived: dict = field(default_factory=dict, repr=False, compare=False)
-
-    def node_weight(self, node_count: int) -> np.ndarray:
-        """Sum of the strength weights of the particles nearest to each node, flat."""
-        key = ("weight", int(node_count))
-        if key not in self._derived:
-            self._derived[key] = np.bincount(
-                self.linear_index, weights=self.vortex_strength_weight, minlength=node_count
-            )
-        return self._derived[key]
-
-    def nearest_populated_node(self, shape: tuple[int, int, int]) -> np.ndarray:
-        """Flat index of the nearest node with a positive weight, for every node, flat."""
-        key = ("nearest", tuple(int(n) for n in shape))
-        if key not in self._derived:
-            populated = (self.node_weight(int(np.prod(shape))) > 0.0).reshape(shape)
-            self._derived[key] = nearest_marked_node(populated).ravel()
-        return self._derived[key]
-
-
-@dataclass(frozen=True)
-class DiffusionSources:
-    """Host copies of the particle fields one grid diffusion step reads."""
-
-    position: np.ndarray
-    vortex_strength: np.ndarray
-    zone_id: np.ndarray
-    group_id: np.ndarray
-    eddy_viscosity: np.ndarray
-
-
-@dataclass(frozen=True)
-class RegeneratedNodes:
-    """The grid nodes that become the new particles, with the fields they inherit."""
-
-    grid: np.ndarray
-    magnitude: np.ndarray
-    magnitude_total: float
-    ix: np.ndarray
-    iy: np.ndarray
-    iz: np.ndarray
-    zone_winner_grid: np.ndarray
-    group_winner_grid: np.ndarray
-    eddy_viscosity_grid: np.ndarray
-    capacity: int
-    threshold: float = 0.0
-
+# Zone of a particle at a node that no old particle is nearest to
+_BACKGROUND_ZONE = 3
+# Node strength in m^3/s below which a grid counts as empty, and least threshold
+_EMPTY_STRENGTH = 1e-30
+_MIN_THRESHOLD = 1e-10
 
 _REGENERATION_TITLES = {
     "GBD": "gaussian blob diffusion regeneration",
@@ -90,441 +35,318 @@ _REGENERATION_TITLES = {
 }
 
 
+@dataclass(frozen=True, eq=False)
+class NearestNodeMapping:
+    """Nearest lattice node of every particle, by which nodes take the fields of particles."""
+
+    shape: tuple[int, int, int]
+    """Nodes per axis."""
+    inside: np.ndarray
+    """Flags of the particles whose nearest node belongs to the lattice."""
+    node: np.ndarray
+    """Flat nearest node of each of those particles."""
+    weight: np.ndarray
+    """Their weight in m^3/s, the sum of the absolute strength components."""
+
+    @cached_property
+    def _node_weight(self) -> np.ndarray:
+        """Total weight of the particles nearest to each node, flat."""
+        return np.bincount(self.node, weights=self.weight, minlength=int(np.prod(self.shape)))
+
+    @cached_property
+    def _nearest_populated(self) -> np.ndarray:
+        """Flat index of the nearest node with a positive weight, for every node, flat."""
+        return nearest_marked_node((self._node_weight > 0.0).reshape(self.shape)).ravel()
+
+    def nodes_near_particles(self, reach: int) -> np.ndarray:
+        """Flag the nodes at most ``reach`` nodes per axis from one with a positive weight."""
+        populated = (self._node_weight > 0.0).reshape(self.shape)
+        near = np.zeros(self.shape, dtype=bool)
+        occupied = np.nonzero(populated)
+        if len(occupied[0]):
+            region = tuple(
+                slice(max(int(index.min()) - reach, 0), int(index.max()) + reach + 1)
+                for index in occupied
+            )
+            local = populated[region].view(np.uint8)
+            near[region] = maximum_filter(local, size=2 * reach + 1, mode="constant") > 0
+        return near
+
+    def labels(
+        self, particle_labels: np.ndarray, default: int, needed: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Return the label of every node: that of the particles with the largest total weight.
+
+        Parameters
+        ----------
+        particle_labels : numpy.ndarray
+            Integer label of every particle.
+        default : int
+            Label of a node without particles.
+        needed : numpy.ndarray or None, default=None
+            Flags of the nodes that take the label of the nearest populated node when they
+            have no particles themselves.
+        """
+        labels = np.full(self.shape, default, dtype=np.int32)
+        flat = labels.reshape(-1)
+        own = particle_labels[self.inside]
+        if len(own) == 0:
+            return labels
+        if np.all(own == own[0]):
+            flat[self.node] = own[0]
+            if needed is not None:
+                labels[needed] = own[0]
+            return labels
+        largest = np.zeros(len(flat))
+        for label in np.unique(own):
+            chosen = own == label
+            weight = np.bincount(
+                self.node[chosen], weights=self.weight[chosen], minlength=len(flat)
+            )
+            heavier = weight > largest
+            flat[heavier] = label
+            largest[heavier] = weight[heavier]
+        if needed is not None and np.any(largest > 0.0):
+            empty = np.flatnonzero(needed.reshape(-1) & (largest == 0.0))
+            flat[empty] = flat[self._nearest_populated[empty]]
+        return labels
+
+    def mean(self, particle_values: np.ndarray, needed: np.ndarray | None = None) -> np.ndarray:
+        """Return the weighted mean of a particle value at every node, f32.
+
+        A node without particles takes the value of the nearest populated node, so variable
+        diffusion meets no node without viscosity.
+
+        Parameters
+        ----------
+        particle_values : numpy.ndarray
+            Value of every particle.
+        needed : numpy.ndarray or None, default=None
+            Flags of the nodes whose value is used; the others may hold any populated value.
+        """
+        mean = np.zeros(self.shape, dtype=np.float32)
+        values = particle_values[self.inside].astype(np.float64)
+        if not np.any(self.weight > 0.0):
+            return mean
+        if np.all(values == values[0]):
+            mean.fill(values[0])
+            return mean
+        populated = self._node_weight > 0.0
+        total = np.bincount(self.node, weights=self.weight * values, minlength=mean.size)
+        flat = mean.reshape(-1)
+        flat[populated] = total[populated] / self._node_weight[populated]
+        if needed is None:
+            return flat[self._nearest_populated].reshape(self.shape)
+        empty = np.flatnonzero(needed.reshape(-1) & ~populated)
+        filled = flat[self._nearest_populated[empty]]
+        flat[~populated] = flat[populated].min()
+        flat[empty] = filled
+        return mean
+
+
 def nearest_node_mapping(
-    pos_np: np.ndarray,
+    position: np.ndarray,
     vortex_strength: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
+    origin: np.ndarray,
+    spacing: float,
     nx: int,
     ny: int,
     nz: int,
 ) -> NearestNodeMapping:
-    """Map particles to valid nearest nodes once for every scalar/ID scatter."""
-    indices = np.rint(
-        (np.asarray(pos_np) - np.asarray(grid_min_np)) / float(particle_spacing)
-    ).astype(np.intp)
-    valid = (
-        (indices[:, 0] >= 0)
-        & (indices[:, 0] < nx)
-        & (indices[:, 1] >= 0)
-        & (indices[:, 1] < ny)
-        & (indices[:, 2] >= 0)
-        & (indices[:, 2] < nz)
-    )
-    selected = indices[valid]
-    linear_index = selected[:, 0] * (ny * nz) + selected[:, 1] * nz + selected[:, 2]
-    vortex_strength_weight = np.abs(np.asarray(vortex_strength)[valid]).sum(axis=1)
-    return NearestNodeMapping(valid, linear_index, vortex_strength_weight)
+    """Return the nearest node of every particle on a lattice of ``nx`` x ``ny`` x ``nz`` nodes.
 
-
-def scatter_id_field(
-    pos_np: np.ndarray,
-    vortex_strength: np.ndarray,
-    ids_np: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    nx: int,
-    ny: int,
-    nz: int,
-    default_id: int = 0,
-    propagate_to: tuple[np.ndarray, ...] | None = None,
-    mapping: NearestNodeMapping | None = None,
-) -> np.ndarray:
-    """Scatter an integer ID field to grid nodes (|Gamma|-weighted nearest-node).
-
-    Each grid node receives the ID of the dominant (by |Gamma|-weight) particle
-    whose nearest node it is.  Nodes listed in ``propagate_to`` that received
-    no particle inherit the ID of their nearest populated node; all other
-    empty nodes retain ``default_id``.
-
-    Used for both ``zone_id`` (default 3) and ``group_id`` (default 0).
+    ``position``, ``origin`` and ``spacing`` are in m and ``vortex_strength`` in m^3/s.
     """
-    winner_grid = np.full((nx, ny, nz), default_id, dtype=np.int32)
-    if ids_np is None:
-        return winner_grid
+    box = LatticeBox(np.asarray(origin), float(spacing), (nx, ny, nz))
+    indices = np.rint(box.coordinates(np.asarray(position))).astype(np.intp)
+    inside = box.contains(indices)
+    weight = np.abs(np.asarray(vortex_strength)[inside]).sum(axis=1)
+    return NearestNodeMapping(box.shape, inside, box.flat(indices[inside]), weight)
 
-    if mapping is None:
-        mapping = nearest_node_mapping(
-            pos_np, vortex_strength, grid_min_np, particle_spacing, nx, ny, nz
+
+@dataclass(frozen=True)
+class DiffusionSources:
+    """Host copies of the particle fields that a grid diffusion step reads."""
+
+    position: np.ndarray
+    vortex_strength: np.ndarray
+    zone_id: np.ndarray
+    group_id: np.ndarray
+    eddy_viscosity: np.ndarray
+
+    @classmethod
+    def read(
+        cls, particles: Particles, slab: tuple[float, float] | None, scheme: str
+    ) -> DiffusionSources:
+        """Copy the fields of the particles; reject one outside the slab."""
+        sources = cls(
+            position=particles.position_cpu(),
+            vortex_strength=particles.vortex_strength_cpu(),
+            zone_id=particles.zone_id_cpu(),
+            group_id=particles.group_id_cpu(),
+            eddy_viscosity=particles.eddy_viscosity_cpu(),
         )
-    w = mapping.vortex_strength_weight
-    lin = mapping.linear_index
-    ids = ids_np[mapping.valid]
-    if len(ids) == 0:
-        return winner_grid
-    winner_flat = winner_grid.ravel()
-    if np.all(ids == ids[0]):
-        # One label: every node a particle maps to, and every node asked for, takes it.
-        winner_flat[lin] = ids[0]
-        if propagate_to is not None:
-            winner_grid[tuple(propagate_to)] = ids[0]
-        return winner_grid
-    weight_flat = np.zeros(nx * ny * nz, dtype=np.float64)
-    for id_val in np.unique(ids):
-        mask_val = ids == id_val
-        temp = np.bincount(lin[mask_val], weights=w[mask_val], minlength=nx * ny * nz)
-        better = temp > weight_flat
-        winner_flat[better] = id_val
-        weight_flat[better] = temp[better]
+        if slab is not None:
+            tolerance = plane_tolerance(slab)
+            z = sources.position[:, 2].astype(np.float64)
+            if np.any((z < slab[0] - tolerance) | (z > slab[1] + tolerance)):
+                raise RuntimeError(f"{scheme} received a physical particle outside the slip slab")
+        return sources
 
-    if propagate_to is not None and np.any(weight_flat > 0.0):
-        query = np.column_stack(propagate_to)
-        query_linear = query[:, 0] * (ny * nz) + query[:, 1] * nz + query[:, 2]
-        empty_linear = query_linear[weight_flat[query_linear] == 0.0]
-        if len(empty_linear):
-            # A node holds a winner exactly where the summed weight is positive.
-            nearest = mapping.nearest_populated_node((nx, ny, nz))
-            winner_flat[empty_linear] = winner_flat[nearest[empty_linear]]
-    return winner_grid
-
-
-def scatter_scalar_weighted(
-    pos_np: np.ndarray,
-    vortex_strength: np.ndarray,
-    scalar_np: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    nx: int,
-    ny: int,
-    nz: int,
-    mapping: NearestNodeMapping | None = None,
-    fill_empty: bool = False,
-    fill_radius: int | None = None,
-    fill_where: np.ndarray | None = None,
-) -> np.ndarray:
-    """Scatter a per-particle scalar to grid nodes (|Gamma|-weighted average).
-
-    Each grid node receives the vortex strength-magnitude-weighted average of
-    the scalar over particles whose nearest node it is - mirroring
-    ``_scatter_id_field``'s nearest-node winner scheme, but averaging a
-    scalar instead of taking the dominant ID.  Nodes with no contributing
-    particle get 0.0 unless ``fill_empty`` is true, in which case the
-    nearest populated node's value is propagated.
-
-    ``fill_radius`` limits the nearest-node search to empty nodes within that
-    many cells (Chebyshev distance) of a populated node, and ``fill_where``, a
-    boolean grid, to the empty nodes it marks; every other node takes the
-    smallest populated value. A caller sets one when no value outside that set
-    is read: no vorticity reaches it during the step, so it never enters a flux
-    or a regenerated particle, and the grid maximum is unchanged.
-
-    Used to carry nu_t and nu_eff from the pre-regen
-    particle cloud onto the diffusion grid so that regenerated particles
-    and the variable-coefficient Laplacian inherit a per-node value.
-    """
-    out = np.zeros((nx, ny, nz), dtype=np.float32)
-    if scalar_np is None:
-        return out
-
-    if mapping is None:
-        mapping = nearest_node_mapping(
-            pos_np, vortex_strength, grid_min_np, particle_spacing, nx, ny, nz
+    def nearest_nodes(self, box: LatticeBox) -> NearestNodeMapping:
+        """Return the nearest node of every particle in the active box."""
+        return nearest_node_mapping(
+            self.position, self.vortex_strength, box.origin, box.spacing, *box.shape
         )
-    w = mapping.vortex_strength_weight
-    lin = mapping.linear_index
-    s = np.ascontiguousarray(scalar_np[mapping.valid], dtype=np.float64)
-
-    # Uniform viscosity (including zero eddy viscosity) needs no nearest-
-    # neighbour search over the empty grid. Preserve the zero-weight and
-    # out-of-domain behavior of the general weighted scatter.
-    populated = w > 0.0
-    if len(s) and np.all(s == s[0]):
-        if np.any(populated):
-            if fill_empty:
-                out.fill(s[0])
-            else:
-                out.ravel()[np.unique(lin[populated])] = s[0]
-        return out
-
-    weight_flat = mapping.node_weight(nx * ny * nz)
-    accum_flat = np.bincount(lin, weights=w * s, minlength=nx * ny * nz)
-
-    nz_mask = weight_flat > 0.0
-    populated_linear = np.flatnonzero(nz_mask)
-    out_flat = out.ravel()
-    out_flat[populated_linear] = (
-        accum_flat[populated_linear] / weight_flat[populated_linear]
-    ).astype(np.float32)
-    if fill_empty and 0 < len(populated_linear) < len(out_flat):
-        nearest = mapping.nearest_populated_node((nx, ny, nz))
-        if fill_radius is None and fill_where is None:
-            # A populated node is its own nearest populated node.
-            return out_flat[nearest].reshape(nx, ny, nz)
-        empty_linear = (
-            np.flatnonzero(fill_where.ravel() & ~nz_mask)
-            if fill_where is not None
-            else _empty_nodes_near(nz_mask.reshape(nx, ny, nz), fill_radius)
-        )
-        filled = out_flat[nearest[empty_linear]]
-        out_flat[~nz_mask] = out_flat[populated_linear].min()
-        out_flat[empty_linear] = filled
-    return out
 
 
-def _empty_nodes_near(populated: np.ndarray, radius: int) -> np.ndarray:
-    """Linear indices of the empty nodes within ``radius`` cells (Chebyshev) of a populated one."""
-    from scipy.ndimage import maximum_filter
+@dataclass
+class RegeneratedNodes:
+    """The nodes that become the new particles, and the grids they take their fields from."""
 
-    shape = populated.shape
-    occupied = np.nonzero(populated)
-    lower = [max(int(index.min()) - radius, 0) for index in occupied]
-    upper = [
-        min(int(index.max()) + radius + 1, size)
-        for index, size in zip(occupied, shape, strict=True)
-    ]
-    box = tuple(slice(low, high) for low, high in zip(lower, upper, strict=True))
-    local = populated[box]
-    near = maximum_filter(local.view(np.uint8), size=2 * radius + 1, mode="constant") > 0
-    ix, iy, iz = np.nonzero(near & ~local)
-    return np.ravel_multi_index((ix + lower[0], iy + lower[1], iz + lower[2]), shape)
+    box: LatticeBox
+    slab: tuple[float, float] | None
+    nodes: np.ndarray
+    """Flat nodes that become particles."""
+    strength: np.ndarray
+    """Strength in m^3/s of every node of the box, shape (nx, ny, nz, 3)."""
+    magnitude: np.ndarray
+    threshold: float
+    """Least magnitude in m^3/s of a retained node."""
+    zone_id: np.ndarray
+    group_id: np.ndarray
+    eddy_viscosity: np.ndarray
+
+    def particle_fields(
+        self, kinematic_viscosity: float, core_radius: float
+    ) -> dict[str, np.ndarray]:
+        """Return the fields of the new particles, all with one viscosity and core radius."""
+        count = len(self.nodes)
+        indices = self.box.indices(self.nodes)
+        volume = np.full(count, self.box.spacing**3, dtype=np.float32)
+        if self.slab is not None:
+            # A node on a slip plane keeps half its cell inside the slab
+            volume *= slab_share(self.box, self.slab)[indices[:, 2]].astype(np.float32)
+        return {
+            "position": self.box.positions(indices).astype(np.float32),
+            "vortex_strength": self.strength.reshape(-1, 3)[self.nodes],
+            "velocity": np.zeros((count, 3), dtype=np.float32),
+            "particle_volume": volume,
+            "core_radius": np.full(count, core_radius, dtype=np.float32),
+            "kinematic_viscosity": np.full(count, kinematic_viscosity, dtype=np.float32),
+            "eddy_viscosity": self.eddy_viscosity.reshape(-1)[self.nodes],
+            "zone_id": self.zone_id.reshape(-1)[self.nodes],
+            "group_id": self.group_id.reshape(-1)[self.nodes],
+        }
 
 
-def read_diffusion_sources(
-    particles: Particles,
-    scheme: str,
-    slab_bounds: tuple[float, float] | None,
-) -> DiffusionSources:
-    """Copy the particle fields a diffusion step reads; reject a particle outside the slab."""
-    count = particles.n_particles_total
-    sources = DiffusionSources(
-        position=particles.position_cpu(),
-        vortex_strength=particles.vortex_strength_cpu(),
-        zone_id=particles.zone_id_cpu().copy(),
-        group_id=particles.group_id_cpu()[:count].copy(),
-        eddy_viscosity=particles.eddy_viscosity_cpu(),
-    )
-    if slab_bounds is not None:
-        z_min, z_max = slab_bounds
-        tolerance = plane_tolerance(slab_bounds)
-        z = sources.position[:, 2].astype(np.float64)
-        outside = (z < z_min - tolerance) | (z > z_max + tolerance)
-        if np.any(outside):
-            raise RuntimeError(f"{scheme} received a physical particle outside the slip slab")
-    return sources
+def slab_share(box: LatticeBox, slab: tuple[float, float]) -> np.ndarray:
+    """Return the share of each z node of the box that lies between the slip planes."""
+    return physical_slab_share(box.shape[2], float(box.origin[2]), box.spacing, slab)
 
 
 def select_regenerated_nodes(
-    logger: StepLog,
-    scheme: str,
-    particles: Particles,
     sources: DiffusionSources,
-    grid_np: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    node_mapping: NearestNodeMapping,
-    regen_threshold: float,
-    regen_threshold_mode: str,
-    slab_bounds: tuple[float, float] | None,
-    fill_support_only: bool = False,
+    mapping: NearestNodeMapping,
+    strength: np.ndarray,
+    box: LatticeBox,
+    slab: tuple[float, float] | None,
+    *,
+    scheme: str,
+    threshold: float,
+    threshold_mode: str,
+    capacity: int,
+    logger: StepLog,
 ) -> RegeneratedNodes | None:
-    """Choose the diffused grid nodes that become particles, or None when nothing is left.
+    """Return the nodes of a diffused grid that become particles, or None when none does.
 
-    ``grid_np`` is the diffused strength grid just downloaded; with a slip slab it is
-    reduced to its physical share here. Zone and group labels and the eddy viscosity
-    of the old cloud are carried onto the grid. A node is kept when its strength
-    magnitude reaches the cloud-wide threshold; the count must fit the particle capacity.
-    ``fill_support_only`` searches eddy-viscosity values only for the nodes that hold
-    diffused strength, the only nodes a regenerated particle can come from.
+    Parameters
+    ----------
+    sources : DiffusionSources
+        Fields of the old particles.
+    mapping : NearestNodeMapping
+        Their nearest nodes.
+    strength : numpy.ndarray
+        Diffused strength in m^3/s, shape (nx, ny, nz, 3). With slip planes it is reduced here
+        to the share between them.
+    box : LatticeBox
+        Nodes of the grid.
+    slab : tuple[float, float] or None
+        z of the slip planes in m.
+    scheme : {"GBD", "DVH"}
+        Name of the scheme in the log.
+    threshold, threshold_mode
+        Removal of weak nodes, see :func:`regeneration_threshold`.
+    capacity : int
+        Largest number of particles.
+    logger : StepLog
+        Step log of the solver.
     """
-    nx, ny, nz = grid_np.shape[:3]
-    # Nodes no particle reaches belong to zone 3, the background zone.
-    zone_winner_grid = scatter_id_field(
-        sources.position,
-        sources.vortex_strength,
-        sources.zone_id,
-        grid_min_np,
-        particle_spacing,
-        nx,
-        ny,
-        nz,
-        default_id=3,
-        mapping=node_mapping,
-    )
-    if slab_bounds is not None:
-        # Keep the physical share only: image nodes beyond the planes are
-        # dropped, and a node on a plane, counted twice, keeps one half.
-        grid_np *= physical_slab_share(nz, float(grid_min_np[2]), particle_spacing, slab_bounds)[
-            None, None, :, None
-        ]
-    vortex_strength_magnitude = np.linalg.norm(grid_np, axis=-1)
-    max_vortex_strength_magnitude = float(vortex_strength_magnitude.max())
-    # The |Gamma|-weighted nu_t average is inherited by the regenerated particles.
-    # Empty nodes take the nearest populated value so variable diffusion does not
-    # create zero-viscosity islands.
-    eddy_viscosity_grid = scatter_scalar_weighted(
-        sources.position,
-        sources.vortex_strength,
-        sources.eddy_viscosity,
-        grid_min_np,
-        particle_spacing,
-        nx,
-        ny,
-        nz,
-        mapping=node_mapping,
-        fill_empty=True,
-        fill_where=vortex_strength_magnitude > 0.0 if fill_support_only else None,
-    )
-
-    if max_vortex_strength_magnitude < 1e-30:
+    if slab is not None:
+        strength *= slab_share(box, slab)[None, None, :, None]
+    magnitude = np.linalg.norm(strength, axis=-1)
+    if magnitude.max() < _EMPTY_STRENGTH:
         logger.warning(
             f"{scheme} skipped: the scattered grid is empty; particle state is unchanged"
         )
         return None
-
-    vortex_strength_total = float(vortex_strength_magnitude.sum(dtype=np.float64))
-    threshold = _select_diffusion_threshold(
-        vortex_strength_magnitude,
-        regen_threshold_mode,
-        regen_threshold,
-        max_vortex_strength_magnitude,
-        vortex_strength_total,
-    )
-    ix, iy, iz = np.where(vortex_strength_magnitude >= threshold)
-    if len(ix) == 0:
+    least = regeneration_threshold(magnitude, threshold, threshold_mode)
+    nodes = np.flatnonzero(magnitude >= least)
+    if len(nodes) == 0:
         logger.warning(
             f"{scheme} skipped: no grid nodes reach the strength threshold "
-            f"{threshold:.2e} m^3/s; particle state is unchanged"
+            f"{least:.2e} m^3/s; particle state is unchanged"
         )
         return None
-    group_winner_grid = scatter_id_field(
-        sources.position,
-        sources.vortex_strength,
-        sources.group_id,
-        grid_min_np,
-        particle_spacing,
-        nx,
-        ny,
-        nz,
-        default_id=0,
-        propagate_to=np.where(vortex_strength_magnitude > 0.0),
-        mapping=node_mapping,
-    )
-    threshold_retained = (
-        float(vortex_strength_magnitude[ix, iy, iz].sum(dtype=np.float64)) / vortex_strength_total
-    )
+    retained = magnitude.reshape(-1)[nodes].sum(dtype=np.float64) / magnitude.sum(dtype=np.float64)
     logger.section(
         _REGENERATION_TITLES[scheme],
-        ("threshold", f"{threshold:.3e}"),
-        ("nodes retained", f"{len(ix):,}"),
-        ("strength fraction retained", f"{threshold_retained:.6f}"),
+        ("threshold", f"{least:.3e}"),
+        ("nodes retained", f"{len(nodes):,}"),
+        ("strength fraction retained", f"{retained:.6f}"),
     )
-
-    capacity = regeneration_capacity(particles)
-    _require_regeneration_capacity(len(ix), capacity, scheme.lower())
-    return RegeneratedNodes(
-        grid=grid_np,
-        magnitude=vortex_strength_magnitude,
-        magnitude_total=vortex_strength_total,
-        ix=ix,
-        iy=iy,
-        iz=iz,
-        zone_winner_grid=zone_winner_grid,
-        group_winner_grid=group_winner_grid,
-        eddy_viscosity_grid=eddy_viscosity_grid,
-        capacity=capacity,
-        threshold=float(threshold),
-    )
-
-
-def _select_diffusion_threshold(
-    vortex_strength_magnitude: np.ndarray,
-    regen_threshold_mode: str,
-    regen_threshold: float,
-    max_vortex_strength_magnitude: float,
-    vortex_strength_post_diffusion: float,
-) -> float:
-    """Return one cloud-wide magnitude threshold for regenerated nodes."""
-    if regen_threshold_mode == "budget":
-        vortex_strength_magnitude_sum = vortex_strength_post_diffusion
-        if vortex_strength_magnitude_sum > 1e-30:
-            flat = vortex_strength_magnitude.ravel()
-            order = np.argsort(-flat)
-            # The active diffusion grid can contain several hundred
-            # thousand f32 nodes.  Accumulating that budget in f32 loses
-            # enough low-magnitude tail strength to violate a nominal
-            # 1e-4 retention target (observed 3.06e-4 loss in the
-            # Lamb--Oseen DVH benchmark).  Selection is host-side already,
-            # so use f64 accounting without changing the GPU field data.
-            cumsum = np.cumsum(flat[order], dtype=np.float64)
-            target = (1.0 - regen_threshold) * vortex_strength_magnitude_sum
-            cutoff = min(int(np.searchsorted(cumsum, target)), len(order) - 1)
-            threshold = float(flat[order[cutoff]])
-        else:
-            threshold = 1e-10
-    elif regen_threshold_mode == "relative_max":
-        threshold = regen_threshold * max_vortex_strength_magnitude
-    elif regen_threshold_mode == "absolute":
-        threshold = regen_threshold
-    else:
-        raise ValueError(
-            f"Unknown regen_threshold_mode: {regen_threshold_mode!r}. Must be "
-            "'budget', 'relative_max', or 'absolute'."
-        )
-    return max(threshold, 1e-10)
-
-
-def regeneration_capacity(particles: Particles) -> int:
-    """Return the declared global particle limit for regeneration."""
-    capacity = int(getattr(particles, "capacity", 0) or MAX_N_PARTICLES)
-    return max(capacity, 1)
-
-
-def _require_regeneration_capacity(n_survivors: int, capacity: int, scheme: str) -> None:
-    """Reject capacity overflow before discarding any threshold-retained nodes."""
-    if n_survivors > capacity:
+    if len(nodes) > capacity:
         raise RuntimeError(
-            f"{scheme} regeneration needs {n_survivors} particles, exceeding "
+            f"{scheme} regeneration needs {len(nodes)} particles, exceeding "
             f"max_n_particles={capacity}; increase the declared particle capacity"
         )
+    nonzero = magnitude > 0.0
+    return RegeneratedNodes(
+        box=box,
+        slab=slab,
+        nodes=nodes,
+        strength=strength,
+        magnitude=magnitude,
+        threshold=least,
+        zone_id=mapping.labels(sources.zone_id, _BACKGROUND_ZONE),
+        group_id=mapping.labels(sources.group_id, 0, nonzero),
+        eddy_viscosity=mapping.mean(sources.eddy_viscosity, nonzero),
+    )
 
 
-def build_particle_arrays(
-    ix: np.ndarray,
-    iy: np.ndarray,
-    iz: np.ndarray,
-    grid_np: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    kinematic_viscosity: float,
-    core_radius: float,
-    zone_winner_grid: np.ndarray,
-    group_winner_grid: np.ndarray,
-    eddy_viscosity_grid: np.ndarray | None = None,
-    slab_bounds: tuple[float, float] | None = None,
-) -> dict:
-    """Assemble the new-particle dict from the diffused grid (3-D)."""
-    M = len(ix)
-    # The particle volume of a 3-D cell is particle_spacing^3.
-    vol = float(particle_spacing) ** 3
-    r = float(core_radius)
-    new_pos = np.stack(
-        [
-            grid_min_np[0] + ix * particle_spacing,
-            grid_min_np[1] + iy * particle_spacing,
-            grid_min_np[2] + iz * particle_spacing,
-        ],
-        axis=1,
-    ).astype(np.float32)
-    # Carry the turbulent viscosity forward so that nu_eff = nu + nu_t is rebuilt.
-    if eddy_viscosity_grid is not None:
-        eddy_viscosity = eddy_viscosity_grid[ix, iy, iz].astype(np.float32)
+def regeneration_threshold(magnitude: np.ndarray, threshold: float, mode: str) -> float:
+    """Return the least strength magnitude in m^3/s of a node that becomes a particle.
+
+    ``threshold`` is that magnitude itself with the mode ``"absolute"``, its ratio to the
+    largest one with ``"relative_max"``, and the share of the total strength that the removed
+    nodes may hold with ``"budget"``.
+    """
+    if mode == "budget":
+        total = float(magnitude.sum(dtype=np.float64))
+        if total <= _EMPTY_STRENGTH:
+            return _MIN_THRESHOLD
+        # The f32 sum of many weak nodes would lose more than the budget to rounding
+        descending = -np.sort(-magnitude, axis=None)
+        cumulative = np.cumsum(descending, dtype=np.float64)
+        last = min(np.searchsorted(cumulative, (1.0 - threshold) * total), len(descending) - 1)
+        least = float(descending[last])
+    elif mode == "relative_max":
+        least = threshold * float(magnitude.max())
+    elif mode == "absolute":
+        least = threshold
     else:
-        eddy_viscosity = np.zeros(M, dtype=np.float32)
-    volumes = np.full(M, vol, dtype=np.float32)
-    if slab_bounds is not None:
-        # A node on a slip plane keeps half its cell inside the slab.
-        share = physical_slab_share(
-            int(np.max(iz, initial=0)) + 1, float(grid_min_np[2]), particle_spacing, slab_bounds
+        raise ValueError(
+            f"Unknown regen_threshold_mode: {mode!r}. Must be "
+            "'budget', 'relative_max', or 'absolute'."
         )
-        volumes *= share[iz].astype(np.float32)
-    return {
-        "position": new_pos,
-        "vortex_strength": grid_np[ix, iy, iz].astype(np.float32),
-        "velocity": np.zeros((M, 3), dtype=np.float32),
-        "particle_volume": volumes,
-        "core_radius": np.full(M, r, dtype=np.float32),
-        "kinematic_viscosity": np.full(M, kinematic_viscosity, dtype=np.float32),
-        "eddy_viscosity": eddy_viscosity,
-        "zone_id": zone_winner_grid[ix, iy, iz].astype(np.int32),
-        "group_id": group_winner_grid[ix, iy, iz].astype(np.int32),
-    }
+    return max(least, _MIN_THRESHOLD)

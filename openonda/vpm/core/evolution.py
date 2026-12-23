@@ -410,60 +410,44 @@ class EvolutionStepper:
             self.solver.replace_vortex_particles(**regenerated)
 
     def _apply_grid_diffusion(
-        self, vc: ViscousConfig, time_step_size: float
+        self, viscous: ViscousConfig, time_step_size: float
     ) -> dict[str, np.ndarray] | None:
-        """Run DVH or GBD grid-based diffusion; return new particle dict."""
-        # Fall back to particle viscosity when the scheme has no scalar nu.
-        kinematic_viscosity = vc.kinematic_viscosity
-        if kinematic_viscosity is None or kinematic_viscosity <= 0.0:
-            n_part = self.particles.n_particles_total
-            kinematic_viscosity = (
-                float(self.particles.kinematic_viscosity_cpu()[:n_part].mean())
-                if n_part > 0
-                else 0.0
-            )
+        """Diffuse the particles with DVH or GBD and return the fields of the new ones."""
+        particles = self.particles
+        kinematic_viscosity = viscous.kinematic_viscosity
+        if len(particles) and (kinematic_viscosity is None or kinematic_viscosity <= 0.0):
+            # The case gives the viscosity with its particles alone
+            kinematic_viscosity = float(particles.kinematic_viscosity_cpu().mean())
         if self.viscous_scheme == "dvh":
-            # DVH requires a scalar, source-independent heat kernel. Pass the actual effective-viscosity field so both
-            # molecular and LES-induced spatial variation is validated rather
-            # than silently replaced by its mean.
-            N = self.particles.n_particles_total
-            effective_viscosity = (
-                self.particles.effective_viscosity_cpu()[:N].copy() if N > 0 else None
-            )
             return dvh_diffusion(
                 self.physics.lattice,
-                self.particles,
+                particles,
                 time_step_size=time_step_size,
-                particle_spacing=vc.dvh_grid_spacing,
+                particle_spacing=viscous.dvh_grid_spacing,
                 kinematic_viscosity=kinematic_viscosity,
-                domain_padding=vc.dvh_domain_padding,
-                regen_threshold=vc.dvh_threshold,
-                regen_threshold_mode=vc.dvh_threshold_mode,
-                rd_ratio=vc.dvh_support_radius_ratio,
-                effective_viscosity=effective_viscosity,
+                domain_padding=viscous.dvh_domain_padding,
+                regen_threshold=viscous.dvh_threshold,
+                regen_threshold_mode=viscous.dvh_threshold_mode,
+                rd_ratio=viscous.dvh_support_radius_ratio,
+                effective_viscosity=particles.effective_viscosity_cpu(),
             )
-        else:
-            # The selective eddy viscosity enters the grid Laplacian as a per-particle
-            # effective viscosity; the spectral closure acts on the lattice after it.
-            effective_viscosity = None
-            if self.stabilization_config.selective_eddy_viscosity_enabled:
-                N = self.particles.n_particles_total
-                if N > 0:
-                    effective_viscosity = self.particles.effective_viscosity_cpu()
-            return gbd_diffusion(
-                self.physics.lattice,
-                self.particles,
-                time_step_size=time_step_size,
-                particle_spacing=vc.gbd_grid_spacing,
-                kinematic_viscosity=kinematic_viscosity,
-                domain_padding=vc.gbd_domain_padding,
-                regen_threshold=vc.gbd_threshold,
-                regen_threshold_mode=vc.gbd_threshold_mode,
-                effective_viscosity=effective_viscosity,
-                remeshing_kernel=vc.gbd_remeshing_kernel,
-                wall_fallback_limit=vc.gbd_wall_fallback_limit,
-                spectral_closure=self.solver.spectral_closure,
-                solenoidal_projection=self.solver.solenoidal_projection,
-                # The coupler rebuilds these regions from the FVM after every interval
-                spectral_excluded_bounds=self.solver.strain_excluded_bounds,
-            )
+        # The selective eddy viscosity enters the grid Laplacian as a viscosity of each
+        # particle; the spectral closure acts on the lattice after it.
+        selective = self.stabilization_config.selective_eddy_viscosity_enabled
+        return gbd_diffusion(
+            self.physics.lattice,
+            particles,
+            time_step_size=time_step_size,
+            particle_spacing=viscous.gbd_grid_spacing,
+            kinematic_viscosity=kinematic_viscosity,
+            domain_padding=viscous.gbd_domain_padding,
+            regen_threshold=viscous.gbd_threshold,
+            regen_threshold_mode=viscous.gbd_threshold_mode,
+            effective_viscosity=particles.effective_viscosity_cpu() if selective else None,
+            remeshing_kernel=viscous.gbd_remeshing_kernel,
+            wall_fallback_limit=viscous.gbd_wall_fallback_limit,
+            spectral_closure=self.solver.spectral_closure,
+            solenoidal_projection=self.solver.solenoidal_projection,
+            # The coupler rebuilds these regions from the FVM after every interval
+            spectral_excluded_bounds=self.solver.strain_excluded_bounds,
+        )

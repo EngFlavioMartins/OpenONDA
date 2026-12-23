@@ -151,6 +151,10 @@ listed at the top.
   one leaves them untouched and no copy of the old state is kept in memory.
 - The spectral-cusp closure transforms on all CPU threads of the run, which halves its time on
   four cores. The solenoidal projection returns its GPU memory after every step.
+- The first grid diffusion step of a particle run on a CPU starts about 15 s sooner, because its
+  remeshing kernel compiles in a fraction of a second. DVH diffusion takes less than half the time.
+- A GBD regeneration that fills the last free particles while it adds nodes to keep the moments
+  stops with the message to raise `max_n_particles`. It used to exchange nodes at the limit.
 
 ### Fixed
 

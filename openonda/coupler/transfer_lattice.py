@@ -16,6 +16,7 @@ import numpy as np
 
 from openonda.core._numba import cacheable_njit as njit
 from openonda.core.grid_connectivity import connected_grid_components
+from openonda.core.lattice_box import LatticeBox
 from openonda.core.m4_kernel import m4_prime, m4_prime_scalar
 from openonda.core.slip_slab_images import add_slab_images
 
@@ -340,8 +341,8 @@ def build_transfer_lattice(
         :func:`blending_weight`.
     wall_scatter_correction : callable, optional
         GBD fluid-side M4' correction for off-lattice three-dimensional particles.
-        Called with positions, strengths, origin, spacing and shape; returns
-        sparse node indices, additive strength corrections and diagnostics.
+        Called with positions, strengths and the :class:`LatticeBox`; returns flat nodes,
+        the strengths to add to them and a budget.
 
     Returns
     -------
@@ -640,14 +641,11 @@ def scatter_m4_prime_to_lattice(
             shape_array,
         )
         if lattice.wall_crossing_links is not None:
-            indices, corrections, _ = lattice.wall_scatter_correction(
-                position[~aligned],
-                strength[~aligned],
-                lattice.origin,
-                lattice.particle_spacing,
-                lattice.shape,
+            box = LatticeBox(lattice.origin, lattice.particle_spacing, lattice.shape)
+            nodes, corrections, _ = lattice.wall_scatter_correction(
+                position[~aligned], strength[~aligned], box
             )
-            np.add.at(field, tuple(indices.T), corrections)
+            np.add.at(field.reshape(-1, 3), nodes, corrections)
     if lattice.wall_crossing_links is not None:
         field[lattice.solid_interior.reshape(lattice.shape)] = 0.0
     return field.reshape(-1, 3)

@@ -13,6 +13,8 @@ from openonda.core.cleanup import FailureCollector
 from openonda.core.clock import time_tolerance
 from openonda.core.file_output import append_jsonl
 from openonda.core.parallel import collective_phase
+from openonda.vpm.physics.diffusion.moment_correction import empty_gbd_moment_correction
+from openonda.vpm.physics.diffusion.wall import empty_gbd_wall_transfer
 
 
 def _diagnostic_json_value(value, path="diagnostic", *, _active=None):
@@ -365,46 +367,12 @@ def compute_diagnostics(coupler, transfer_results=None) -> dict:
         },
     )
     diagnostics["particle_set"] = _particle_set_record(results[-1])
-    gbd_moment_correction = {
-        "applied": False,
-        "nonzero_node_count": 0,
-        "retained_node_count": 0,
-        "removed_node_count": 0,
-        "support_augmented_node_count": 0,
-        "correction_fraction": 0.0,
-        "normalized_vortex_strength_residual": 0.0,
-        "normalized_linear_impulse_residual": 0.0,
-        "normalized_angular_impulse_residual": 0.0,
-    }
     vpm_solver = getattr(coupler, "vpm_solver", None)
-    if vpm_solver is not None:
-        correction = getattr(vpm_solver.physics.lattice, "last_gbd_moment_correction", None)
-        if correction is not None:
-            gbd_moment_correction = {
-                "applied": bool(correction["applied"]),
-                "nonzero_node_count": int(correction["nonzero_node_count"]),
-                "retained_node_count": int(correction["retained_node_count"]),
-                "removed_node_count": int(correction["removed_node_count"]),
-                "support_augmented_node_count": int(
-                    correction.get("support_augmented_node_count", 0)
-                ),
-                "correction_fraction": float(correction["correction_fraction"]),
-                "normalized_vortex_strength_residual": float(
-                    correction["normalized_vortex_strength_residual"]
-                ),
-                "normalized_linear_impulse_residual": float(
-                    correction["normalized_linear_impulse_residual"]
-                ),
-                "normalized_angular_impulse_residual": float(
-                    correction["normalized_angular_impulse_residual"]
-                ),
-            }
-            numeric_correction = [
-                value for name, value in gbd_moment_correction.items() if name != "applied"
-            ]
-            if not all(np.isfinite(value) for value in numeric_correction):
-                raise FloatingPointError("non-finite GBD moment-correction diagnostic")
-    diagnostics["gbd_moment_correction"] = gbd_moment_correction
+    diagnostics["gbd_moment_correction"] = (
+        empty_gbd_moment_correction()
+        if vpm_solver is None
+        else dict(vpm_solver.physics.lattice.last_gbd_moment_correction)
+    )
     if vpm_solver is not None:
         projection = vpm_solver.physics.last_solid_projection
         if projection is not None:
@@ -432,15 +400,9 @@ def compute_diagnostics(coupler, transfer_results=None) -> dict:
                 raise FloatingPointError("non-finite solid-projection budget")
             diagnostics["solid_projection"] = projection_record
         wall_transfer = vpm_solver.physics.lattice.last_gbd_wall_transfer
-        if wall_transfer is not None:
-            wall_record = {
-                "wall_adjacent_particles": int(wall_transfer["wall_adjacent_particles"]),
-                "excluded_signed_weight_l1": float(wall_transfer["excluded_signed_weight_l1"]),
-                "fluid_correction_l1": float(wall_transfer["fluid_correction_l1"]),
-            }
-            if not all(np.isfinite(value) for value in wall_record.values()):
-                raise FloatingPointError("non-finite GBD wall-transfer budget")
-            diagnostics["gbd_wall_transfer"] = wall_record
+        diagnostics["gbd_wall_transfer"] = {
+            name: wall_transfer[name] for name in empty_gbd_wall_transfer()
+        }
         induction = getattr(vpm_solver.physics, "induction", None)
         tail = getattr(induction, "last_tail", None)
         if tail is not None:

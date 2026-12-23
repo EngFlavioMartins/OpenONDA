@@ -1,209 +1,664 @@
-"""Weak-node removal with the nine-moment correction of the GBD regeneration.
+"""Weak-node removal of the GBD regeneration, with a correction of nine moments.
 
-Grid diffusion keeps the nodes whose strength reaches a threshold and drops the rest.
-The dropped strength moves to its nearest retained node, and a weighted minimum-norm
-correction then restores the total vortex strength, linear impulse and angular impulse of
-the complete diffused field. The retained support is augmented first when its geometry
-cannot carry the nine constraints, and a component whose correction would be too large
-keeps its diffused field instead. It runs on the host; the sums over the nodes are compiled
-kernels that hold a few scalars per node at a time.
+Grid diffusion keeps the nodes whose strength reaches a threshold and drops the rest. The
+strength of a dropped node moves to its nearest retained node, and the smallest weighted
+change of the retained strengths then restores the total vortex strength, linear impulse and
+angular impulse of the diffused field. The correction works on the whole cloud, or on each
+particle group or connected fluid region by itself. Where the retained nodes cannot carry
+the nine constraints, the strongest dropped nodes are kept too; where the correction would be
+too large, the region keeps every node above the threshold and no moment is corrected there.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.spatial import cKDTree  # pyrefly: ignore[missing-module-attribute]
 
 from openonda.core._numba import cacheable_njit as njit
 from openonda.core.nearest_lattice_node import nearest_marked_node
+from openonda.runtime import worker_thread_count
 
-# Removed nodes per batch of wall-visibility queries.
-_WALL_QUERY_CHUNK = 65536
+if TYPE_CHECKING:
+    from openonda.core.lattice_box import LatticeBox
+    from openonda.core.log_style import StepLog
 
-_GBD_MOMENT_RCOND = 1.0e-12
-_GBD_MOMENT_CONDITION_LIMIT = 1.0e12
-_GBD_MOMENT_RESIDUAL_LIMIT = 1.0e-5
-# If the complete post-diffusion field has one vortex-vector direction, the
-# moment correction must stay in that physical subspace.  A fully vector-valued
-# nine-moment solve can otherwise satisfy the same global moments by inventing
-# transverse strength components.
-_GBD_DIRECTION_SUBSPACE_TOLERANCE = 1.0e-12
-# A deficient support normally needs at most three replacements.  Limit the
-# cap-full search to a small weakest-node frontier so each candidate is judged
-# with fixed 9x9 algebra instead of an O(N_retained) trial cloud.
-_GBD_MOMENT_REPLACEMENT_POOL_SIZE = 32
-# A moment correction whose L1 change is comparable with the complete diffused
-# field is no longer small.  Stop before mutating the production grid instead of
-# accepting a cloud that meets the moments numerically but not physically.
-_GBD_MOMENT_CORRECTION_FRACTION_LIMIT = 0.5
+    from .wall import BodyWall
+
+SegmentQuery = Callable[[np.ndarray, np.ndarray], np.ndarray]
+
+# Segments per call of a wall query, and retained nodes tried at a time behind a wall
+_WALL_QUERY_CHUNK = 65_536
+_NEIGHBOUR_BATCH = 32
+
+# Limits of the constraint matrix: singular values below the first ratio count as zero
+_RANK_TOLERANCE = 1.0e-12
+_CONDITION_LIMIT = 1.0e12
+# Largest normalized residual of a moment in storage precision
+_RESIDUAL_LIMIT = 1.0e-5
+# Largest correction as a fraction of the strength of the diffused field
+_CORRECTION_LIMIT = 0.5
+# Share of the squared strength across the main direction below which a field has one direction
+_DIRECTION_TOLERANCE = 1.0e-12
+
+_MOMENT_COUNT = 9
+# Nodes needed to carry the moments of a general field, and of a field with one direction
+_MIN_NODES = 4
+_MIN_NODES_ONE_DIRECTION = 6
 
 
-class GBDMomentCorrectionError(RuntimeError):
-    """A retained support cannot safely represent its discarded moments.
+class MomentCorrectionError(RuntimeError):
+    """The retained nodes of some regions cannot take the moments of the removed ones.
 
-    ``correction_label`` is the first fluid component that failed, or None for the
-    complete cloud; ``correction_labels`` holds every component that failed in the
-    same pass, so the caller can keep the diffused field of all of them at once.
+    ``labels`` names the regions, or holds one None for the complete cloud.
+    """
+
+    def __init__(self, message: str, labels: tuple[int | None, ...]) -> None:
+        super().__init__(message)
+        self.labels = labels
+
+
+def empty_gbd_moment_correction() -> dict[str, bool | int | float]:
+    """Return the moment-correction record of a GBD step that removed no node."""
+    return {
+        "applied": False,
+        "nonzero_node_count": 0,
+        "retained_node_count": 0,
+        "removed_node_count": 0,
+        "support_augmented_node_count": 0,
+        "correction_fraction": 0.0,
+        "normalized_vortex_strength_residual": 0.0,
+        "normalized_linear_impulse_residual": 0.0,
+        "normalized_angular_impulse_residual": 0.0,
+    }
+
+
+def remove_weak_nodes(
+    strength: np.ndarray,
+    magnitude: np.ndarray,
+    nodes: np.ndarray,
+    box: LatticeBox,
+    groups: np.ndarray,
+    wall: BodyWall,
+    *,
+    threshold: float,
+    capacity: int,
+    logger: StepLog,
+) -> tuple[np.ndarray, dict[str, bool | int | float]]:
+    """Move the strength of the nodes that are not retained onto the retained ones, in place.
+
+    Parameters
+    ----------
+    strength, magnitude : numpy.ndarray
+        Diffused strength in m^3/s, shape (nx, ny, nz, 3), and its magnitude.
+    nodes : numpy.ndarray
+        Flat nodes retained by the threshold.
+    box : LatticeBox
+        Nodes of the grid.
+    groups : numpy.ndarray
+        Particle group of every node with strength.
+    wall : BodyWall
+        Body of the lattice. Where it cuts lattice links, no strength passes its wall.
+    threshold : float
+        Least magnitude in m^3/s of a retained node.
+    capacity : int
+        Largest number of retained nodes.
+    logger : StepLog
+        Step log of the solver.
+
+    Returns
+    -------
+    nodes : numpy.ndarray
+        The retained nodes, followed by those added to carry the moments.
+    record : dict
+        Node counts, correction and residuals, see :func:`empty_gbd_moment_correction`.
+    """
+    record = empty_gbd_moment_correction()
+    nonzero_count = int(np.count_nonzero(magnitude > 0.0))
+    selected_count = len(nodes)
+    if selected_count < nonzero_count:
+        crosses_wall = wall.segments_cross_wall if wall.cuts_links else None
+        labels = wall.correction_labels(magnitude, groups) if wall.cuts_links else groups
+        removal = _WeakNodeRemoval(strength, magnitude, box, labels, crosses_wall, capacity)
+        nodes = removal.with_moment_support(nodes)
+        if len(nodes) > selected_count:
+            _log_added_nodes(logger, "moment support", len(nodes) - selected_count, len(nodes))
+        if len(nodes) < nonzero_count:
+            nodes, correction = _corrected_nodes(removal, nodes, threshold, logger)
+            record |= correction
+    record |= {
+        "nonzero_node_count": nonzero_count,
+        "retained_node_count": len(nodes),
+        "removed_node_count": nonzero_count - len(nodes),
+        "support_augmented_node_count": len(nodes) - selected_count,
+    }
+    return nodes, record
+
+
+def _corrected_nodes(
+    removal: _WeakNodeRemoval, nodes: np.ndarray, threshold: float, logger: StepLog
+) -> tuple[np.ndarray, dict[str, bool | float]]:
+    """Write the corrected strengths of the retained nodes to the grid.
+
+    A region that cannot be corrected keeps its nodes above the threshold, until the
+    correction of all others succeeds.
+    """
+    while True:
+        try:
+            corrected, fraction, residuals = removal.corrected_strength(nodes)
+            break
+        except MomentCorrectionError as error:
+            for label in error.labels:
+                kept = removal.keep_region(nodes, label, threshold)
+                added = len(kept) - len(nodes)
+                _log_added_nodes(logger, f"retention of {_region_name(label)}", added, len(kept))
+                nodes = kept
+    removal.strength[nodes] = corrected
+    logger.section(
+        "gaussian blob diffusion moment correction",
+        ("correction strength fraction", f"{fraction:.6e}"),
+        ("strength residual, normalized", f"{residuals[0]:.6e}"),
+    )
+    return nodes, {
+        "applied": True,
+        "correction_fraction": fraction,
+        "normalized_vortex_strength_residual": residuals[0],
+        "normalized_linear_impulse_residual": residuals[1],
+        "normalized_angular_impulse_residual": residuals[2],
+    }
+
+
+def _log_added_nodes(logger: StepLog, reason: str, added: int, total: int) -> None:
+    """Log that nodes below the threshold were kept."""
+    logger.section(
+        f"gaussian blob diffusion {reason}",
+        ("nodes, added", f"{added:,}"),
+        ("nodes, retained", f"{total:,}"),
+    )
+
+
+@dataclass(frozen=True, eq=False)
+class _NodeSet:
+    """Flat nodes with their f64 positions in m and strengths in m^3/s."""
+
+    nodes: np.ndarray
+    position: np.ndarray
+    strength: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.nodes)
+
+    def __getitem__(self, members: np.ndarray) -> _NodeSet:
+        return _NodeSet(self.nodes[members], self.position[members], self.strength[members])
+
+
+class _LabelGroups:
+    """Positions of the entries of an array that hold each label, found by one sort."""
+
+    def __init__(self, labels: np.ndarray) -> None:
+        self._order = np.argsort(labels, kind="stable")
+        self._labels, first = np.unique(labels[self._order], return_index=True)
+        self._bounds = np.append(first, len(labels))
+
+    def members(self, label: int) -> np.ndarray:
+        """Return the positions of ``label``, ascending; none when no entry holds it."""
+        group = int(np.searchsorted(self._labels, label))
+        if group == len(self._labels) or self._labels[group] != label:
+            return self._order[:0]
+        return self._order[self._bounds[group] : self._bounds[group + 1]]
+
+
+class _WeakNodeRemoval:
+    """Nodes of a diffused grid that give their strength to the retained ones.
+
+    ``labels`` splits the grid into regions, each corrected by itself. Regions cut by walls
+    always are; particle groups only when all of them retain enough nodes.
     """
 
     def __init__(
         self,
-        message: str,
-        *,
-        correction_label: int | None,
-        correction_labels: tuple[int, ...] | None = None,
-    ):
-        super().__init__(message)
-        self.correction_label = correction_label
-        self.correction_labels = (
-            (correction_label,) if correction_labels is None else tuple(correction_labels)
+        strength: np.ndarray,
+        magnitude: np.ndarray,
+        box: LatticeBox,
+        labels: np.ndarray,
+        crosses_wall: SegmentQuery | None,
+        capacity: int,
+    ) -> None:
+        # Views of the grids, which keep_region changes
+        self.strength = strength.reshape(-1, 3)
+        self.magnitude = magnitude.reshape(-1)
+        self.labels = labels.reshape(-1)
+        self.box = box
+        self.crosses_wall = crosses_wall
+        self.capacity = capacity
+        self.by_label = True
+
+    def _at(self, nodes: np.ndarray) -> _NodeSet:
+        """Return the positions and strengths of the given nodes."""
+        return _NodeSet(
+            nodes,
+            self.box.positions(self.box.indices(nodes)).astype(np.float64),
+            self.strength[nodes].astype(np.float64),
         )
 
+    def _removed(self, retained: np.ndarray) -> np.ndarray:
+        """Return the nodes with strength that are not retained."""
+        left_out = self.magnitude > 0.0
+        left_out[retained] = False
+        return np.flatnonzero(left_out)
 
-def nearest_retained_lattice_nodes(
-    survivor_index: np.ndarray, removed_index: np.ndarray
-) -> np.ndarray:
-    """Return, for each removed lattice node, the position in ``survivor_index`` of its nearest node.
-
-    Both arguments are integer node indices of shape ``(n, 3)``. The distance is
-    Euclidean in node indices; among equidistant survivors the choice is that of
-    :func:`~openonda.core.nearest_lattice_node.nearest_marked_node`.
-    """
-    lower = np.minimum(survivor_index.min(axis=0), removed_index.min(axis=0))
-    shape = tuple(
-        int(n)
-        for n in np.maximum(survivor_index.max(axis=0), removed_index.max(axis=0)) - lower + 1
-    )
-    survivor_flat = np.ravel_multi_index(tuple((survivor_index - lower).T), shape)
-    removed_flat = np.ravel_multi_index(tuple((removed_index - lower).T), shape)
-    marked = np.zeros(shape, dtype=bool)
-    marked.ravel()[survivor_flat] = True
-    nearest_flat = nearest_marked_node(marked).ravel()[removed_flat]
-    del marked
-    order = np.empty(int(np.prod(shape)), dtype=np.int64)
-    order[survivor_flat] = np.arange(len(survivor_flat))
-    return order[nearest_flat]
-
-
-def nearest_fluid_connected_nodes(
-    survivors: np.ndarray,
-    removed: np.ndarray,
-    segments_cross_wall: Callable | None = None,
-    *,
-    nearest: np.ndarray | None = None,
-) -> np.ndarray:
-    """Return nearest retained nodes, querying occluded alternatives in batches.
-
-    ``nearest`` is the nearest retained node of each removed node when the caller
-    already has it (see :func:`nearest_retained_lattice_nodes`); the search tree is
-    then built only if a wall hides one of them.
-    """
-    tree = None
-
-    def search_tree():
-        nonlocal tree
-        if tree is None:
-            from scipy.spatial import cKDTree  # pyrefly: ignore[missing-module-attribute]
-
-            tree = cKDTree(survivors, compact_nodes=False)
-        return tree
-
-    if nearest is None:
-        nearest = search_tree().query(removed, k=1, workers=-1)[1]
-    if segments_cross_wall is None:
-        return nearest
-
-    for start in range(0, len(removed), _WALL_QUERY_CHUNK):
-        stop = min(start + _WALL_QUERY_CHUNK, len(removed))
-        hidden = segments_cross_wall(removed[start:stop], survivors[nearest[start:stop]])
-        nearest[start:stop][hidden] = -1
-    pending = np.flatnonzero(nearest < 0)
-    # Asking for a list of ranks stores only that list's results, rather than
-    # a growing removed-by-retained matrix. Most removed nodes use the initial
-    # nearest result; only those behind the wall enter these geometry queries.
-    # The ranks start at the first: of several equidistant nodes the tree may
-    # rank first another one than the hidden node found above.
-    for first_rank in range(1, len(survivors) + 1, 32):
-        if not len(pending):
-            break
-        ranks = np.arange(first_rank, min(first_rank + 32, len(survivors) + 1))
-        batch_size = max(1, _WALL_QUERY_CHUNK // len(ranks))
-        for start in range(0, len(pending), batch_size):
-            rows = pending[start : start + batch_size]
-            candidates = search_tree().query(removed[rows], k=ranks, workers=-1)[1]
-            sources = np.broadcast_to(removed[rows, None, :], (*candidates.shape, 3))
-            connected = ~segments_cross_wall(
-                sources.reshape(-1, 3), survivors[candidates].reshape(-1, 3)
-            ).reshape(candidates.shape)
-            found = connected.any(axis=1)
-            nearest[rows[found]] = candidates[found, connected[found].argmax(axis=1)]
-        pending = pending[nearest[pending] < 0]
-    if len(pending):
-        raise RuntimeError(
-            "GBD weak-strength removal has no fluid-connected retained node for a removed "
-            "node; reduce the removal threshold or increase the regeneration cap."
+    def with_moment_support(self, retained: np.ndarray) -> np.ndarray:
+        """Return the retained nodes and the removed ones needed to carry the moments."""
+        removed = self._removed(retained)
+        complete = np.flatnonzero(self.magnitude > 0.0)
+        retained_groups, removed_groups, complete_groups = (
+            _LabelGroups(self.labels[nodes]) for nodes in (retained, removed, complete)
         )
-    return nearest
-
-
-@njit(cache=True)
-def _fill_constraint_rows(x, y, z, rows):  # pragma: no cover - compiled
-    """Write the nine constraint rows of one scaled position; see ``moment_constraint_rows``."""
-    third = 1.0 / 3.0
-    radius_squared = x * x + y * y + z * z
-    rows[:, :] = 0.0
-    rows[0, 0] = rows[1, 1] = rows[2, 2] = 1.0
-    rows[3, 1] = -z
-    rows[3, 2] = y
-    rows[4, 0] = z
-    rows[4, 2] = -x
-    rows[5, 0] = -y
-    rows[5, 1] = x
-    rows[6, 0] = (x * x - radius_squared) * third
-    rows[6, 1] = x * y * third
-    rows[6, 2] = x * z * third
-    rows[7, 0] = y * x * third
-    rows[7, 1] = (y * y - radius_squared) * third
-    rows[7, 2] = y * z * third
-    rows[8, 0] = z * x * third
-    rows[8, 1] = z * y * third
-    rows[8, 2] = (z * z - radius_squared) * third
-
-
-@njit(cache=True)
-def _moment_gram_kernel(
-    position, weights, length_scale, direction, directional
-):  # pragma: no cover
-    """Weighted Gram matrix of the constraint rows, or of their projection on ``direction``."""
-    gram = np.zeros((9, 9))
-    rows = np.empty((9, 3))
-    projected = np.empty(9)
-    for n in range(position.shape[0]):
-        _fill_constraint_rows(
-            position[n, 0] / length_scale,
-            position[n, 1] / length_scale,
-            position[n, 2] / length_scale,
-            rows,
+        labels = np.unique(self.labels[complete])
+        regions = [
+            (
+                complete[complete_groups.members(label)],
+                retained[retained_groups.members(label)],
+                removed[removed_groups.members(label)],
+            )
+            for label in labels
+        ]
+        self.by_label = self.crosses_wall is not None or (
+            len(regions) > 1
+            and all(len(own) >= self._least_node_count(region) for region, own, _ in regions)
         )
-        weight = weights[n]
-        if directional:
-            for a in range(9):
-                projected[a] = (
-                    rows[a, 0] * direction[0]
-                    + rows[a, 1] * direction[1]
-                    + rows[a, 2] * direction[2]
+        if not self.by_label:
+            regions = [(complete, retained, removed)]
+        added: list[int] = []
+        for region, own, left_out in regions:
+            if len(left_out):
+                room = self.capacity - len(retained) - len(added)
+                added += self._missing_support(region, own, left_out, room)
+        return np.concatenate((retained, np.array(added, dtype=retained.dtype)))
+
+    def _least_node_count(self, region: np.ndarray) -> int:
+        """Return the number of nodes that can carry the moments of a region."""
+        one_direction = shared_direction(self.strength[region]) is not None
+        return _MIN_NODES_ONE_DIRECTION if one_direction else _MIN_NODES
+
+    def _missing_support(
+        self, region: np.ndarray, retained: np.ndarray, removed: np.ndarray, room: int
+    ) -> list[int]:
+        """Return the strongest removed nodes of a region that complete its moment basis."""
+        direction = shared_direction(self.strength[region])
+        # A field with one direction has at most six independent moments
+        needed_rank = _MOMENT_COUNT
+        if direction is not None:
+            needed_rank, _ = self._support_quality(region, direction)
+
+        def complete(nodes: np.ndarray) -> bool:
+            if len(nodes) < _MIN_NODES:
+                return False
+            rank, condition = self._support_quality(nodes, direction)
+            return rank == needed_rank and condition <= _CONDITION_LIMIT
+
+        if complete(retained):
+            return []
+        strongest = removed[np.argsort(-self.magnitude[removed], kind="stable")]
+        for count in range(1, len(strongest) + 1):
+            if count > room:
+                raise RuntimeError(
+                    "GBD regeneration needs more particles than max_n_particles="
+                    f"{self.capacity} to keep its moments; increase the declared particle capacity"
                 )
-            for a in range(9):
-                for b in range(a, 9):
-                    gram[a, b] += weight * projected[a] * projected[b]
-        else:
-            for a in range(9):
-                for b in range(a, 9):
-                    gram[a, b] += weight * (
-                        rows[a, 0] * rows[b, 0] + rows[a, 1] * rows[b, 1] + rows[a, 2] * rows[b, 2]
-                    )
+            if complete(np.concatenate((retained, strongest[:count]))):
+                return strongest[:count].tolist()
+        # Nothing is removed from the region any more
+        return strongest.tolist()
+
+    def _support_quality(
+        self, nodes: np.ndarray, direction: np.ndarray | None
+    ) -> tuple[int, float]:
+        """Return the rank and condition number of the moment constraints on some nodes."""
+        basis = _MomentBasis.on(self._at(nodes), self.box.spacing, direction)
+        return _rank_and_condition(np.linalg.svd(basis.gram, compute_uv=False))
+
+    def corrected_strength(
+        self, retained: np.ndarray
+    ) -> tuple[np.ndarray, float, tuple[float, float, float]]:
+        """Return the strengths of the retained nodes with those of the removed ones added.
+
+        The results are the f32 strengths, the correction as a fraction of the total strength
+        and the normalized residuals of strength, linear and angular impulse.
+
+        Raises
+        ------
+        MomentCorrectionError
+            When the correction of a region is too large or loses the moments in storage
+            precision.
+        """
+        removed = self._removed(retained)
+        own, others = self._at(retained), self._at(removed)
+        if len(removed) == 0:
+            return own.strength.astype(np.float32), 0.0, (0.0, 0.0, 0.0)
+        nearest = self._nearest_retained(retained, removed)
+        if not self.by_label:
+            return self._corrected(own, others, nearest, None)
+
+        own_labels, other_labels = self.labels[retained], self.labels[removed]
+        labels = np.union1d(own_labels, other_labels)
+        if len(labels) == 1:
+            return self._corrected(own, others, nearest, int(labels[0]))
+        own_groups, other_groups = _LabelGroups(own_labels), _LabelGroups(other_labels)
+        place = np.empty(len(retained), dtype=np.int64)
+        corrected = own.strength.astype(np.float32)
+        failures: list[MomentCorrectionError] = []
+        for label in labels:
+            members, leaving = own_groups.members(label), other_groups.members(label)
+            if not len(leaving):
+                continue
+            if len(members) < _MIN_NODES:
+                if self.crosses_wall is None:
+                    return self._corrected(own, others, nearest, None)
+                raise RuntimeError(
+                    "GBD weak-strength removal has insufficient support in a fluid component; "
+                    "increase the regeneration cap or reduce the removal threshold."
+                )
+            # A few removed nodes lie closer to another region and search their own again
+            place[members] = np.arange(len(members))
+            target = nearest[leaving]
+            foreign = np.flatnonzero(own_labels[target] != label)
+            target = place[target]
+            if len(foreign):
+                tree = cKDTree(self.box.indices(retained[members]))
+                target[foreign] = tree.query(self.box.indices(removed[leaving[foreign]]))[1]
+            try:
+                corrected[members], _, _ = self._corrected(
+                    own[members], others[leaving], target, int(label)
+                )
+            except MomentCorrectionError as error:
+                failures.append(error)
+        if failures:
+            raise MomentCorrectionError(
+                str(failures[0]), tuple(label for error in failures for label in error.labels)
+            ) from failures[0]
+        target_sums = moment_sums(own) + moment_sums(others)
+        return corrected, *self._checked(own, corrected, target_sums, None)
+
+    def _nearest_retained(self, retained: np.ndarray, removed: np.ndarray) -> np.ndarray:
+        """Return the place in ``retained`` of the node nearest to each removed one."""
+        marked = np.zeros(self.box.shape, dtype=bool)
+        marked.reshape(-1)[retained] = True
+        nearest = nearest_marked_node(marked).reshape(-1)[removed]
+        place = np.empty(marked.size, dtype=np.int64)
+        place[retained] = np.arange(len(retained))
+        return place[nearest]
+
+    def _corrected(
+        self, retained: _NodeSet, removed: _NodeSet, nearest: np.ndarray, label: int | None
+    ) -> tuple[np.ndarray, float, tuple[float, float, float]]:
+        """Return the corrected strengths of one region, the correction and its residuals."""
+        if self.crosses_wall is not None:
+            nearest = nearest_in_sight(retained, removed, nearest, self.crosses_wall)
+        corrected = retained.strength.copy()
+        for component in range(3):
+            corrected[:, component] += np.bincount(
+                nearest, weights=removed.strength[:, component], minlength=len(retained)
+            )
+        target = moment_sums(retained) + moment_sums(removed)
+        coarse = _NodeSet(retained.nodes, retained.position, corrected)
+        missing = (target - moment_sums(coarse))[:_MOMENT_COUNT]
+        if np.any(missing != 0.0):
+            if len(retained) < _MIN_NODES:
+                raise RuntimeError(
+                    f"GBD moment correction requires at least {_MIN_NODES} retained nodes in "
+                    f"{_region_name(label)}; got {len(retained)}"
+                )
+            direction = shared_direction(retained.strength, removed.strength)
+            basis = _MomentBasis.on(retained, self.box.spacing, direction)
+            basis.add_correction(corrected, retained.position, missing, label)
+        stored = corrected.astype(np.float32)
+        return stored, *self._checked(retained, stored, target, label)
+
+    def _checked(
+        self, retained: _NodeSet, stored: np.ndarray, target: np.ndarray, label: int | None
+    ) -> tuple[float, tuple[float, float, float]]:
+        """Return the correction and residuals of the stored strengths, or raise.
+
+        ``target`` holds the moment sums of the diffused field.
+        """
+        region = _region_name(label)
+        change = stored.astype(np.float64) - retained.strength
+        if not np.all(np.isfinite(change)):
+            raise RuntimeError(f"GBD moment correction produced non-finite strengths for {region}")
+        total = max(target[9], np.finfo(np.float64).tiny)
+        length = float(np.sqrt(np.mean(np.sum(retained.position**2, axis=1))))
+        length = max(length, self.box.spacing)
+        scales = total, max(target[10], total * length), max(target[11], total * length**2)
+        actual = moment_sums(_NodeSet(retained.nodes, retained.position, stored.astype(np.float64)))
+        difference = (target - actual)[:_MOMENT_COUNT].reshape(3, 3)
+        strength, linear, angular = np.linalg.norm(difference, axis=1) / scales
+        fraction = float(np.linalg.norm(change, axis=1).sum(dtype=np.float64) / total)
+        if not max(strength, linear, angular) <= _RESIDUAL_LIMIT:
+            message = (
+                f"GBD moment correction loses the moments of {region} in storage precision: "
+                f"normalized residuals gamma={strength:.6e}, linear={linear:.6e}, "
+                f"angular={angular:.6e}, limit={_RESIDUAL_LIMIT:.6e}; "
+                f"correction fraction={fraction:.6e}"
+            )
+            # Nearly dependent constraints, as in one lattice layer, need large corrections that
+            # cancel. A region of its own can keep its nodes instead.
+            if label is None:
+                raise RuntimeError(message)
+            raise MomentCorrectionError(message, (label,))
+        if not fraction <= _CORRECTION_LIMIT:
+            raise MomentCorrectionError(
+                "GBD moment correction requires an excessive strength correction for "
+                f"{region}: fraction={fraction:.6e}, limit={_CORRECTION_LIMIT:.6e}",
+                (label,),
+            )
+        return fraction, (float(strength), float(linear), float(angular))
+
+    def keep_region(self, retained: np.ndarray, label: int | None, threshold: float) -> np.ndarray:
+        """Keep the nodes of a region above the threshold and leave its moments uncorrected.
+
+        The weaker nodes give their strength to the nearest kept one and are cleared in the
+        grids, so the region keeps its total strength and its weak fringe does not grow from
+        step to step. Without a node above the threshold it keeps the strongest one. A label
+        of None stands for the whole grid. Returns the retained nodes with the new ones added.
+        """
+        magnitude, strength = self.magnitude, self.strength
+        region = magnitude > 0.0
+        if label is not None:
+            region &= self.labels == label
+        is_retained = np.zeros(len(magnitude), dtype=bool)
+        is_retained[retained] = True
+        kept = region & (is_retained | (magnitude >= threshold))
+        if not kept.any():
+            kept[np.argmax(np.where(region, magnitude, -1.0))] = True
+        cleared = np.flatnonzero(region & ~kept)
+        if not len(cleared):
+            raise RuntimeError("GBD moment correction has no additional diffused nodes to retain")
+        kept_nodes = np.flatnonzero(kept)
+        tree = cKDTree(self.box.indices(kept_nodes))
+        target = kept_nodes[tree.query(self.box.indices(cleared))[1]]
+        np.add.at(strength, target, strength[cleared])
+        strength[cleared] = 0.0
+        magnitude[cleared] = 0.0
+        magnitude[target] = np.linalg.norm(strength[target], axis=-1)
+        added = np.flatnonzero(kept & ~is_retained)
+        required = len(retained) + len(added)
+        if required > self.capacity:
+            raise RuntimeError(
+                f"GBD retention of {_region_name(label)} needs {required:,} particles, exceeding "
+                f"max_n_particles={self.capacity:,}; increase the declared particle capacity"
+            )
+        return np.concatenate((retained, added))
+
+
+def _region_name(label: int | None) -> str:
+    """Return the name of a region in messages."""
+    return "the complete cloud" if label is None else f"region {label}"
+
+
+def nearest_in_sight(
+    retained: _NodeSet, removed: _NodeSet, nearest: np.ndarray, crosses_wall: SegmentQuery
+) -> np.ndarray:
+    """Return the nearest retained node of each removed one that no wall hides.
+
+    ``nearest`` holds the nearest one regardless of walls, and only the removed nodes for
+    which it is hidden look further.
+    """
+    nearest = nearest.copy()
+    hidden = np.concatenate(
+        [
+            crosses_wall(
+                removed.position[start : start + _WALL_QUERY_CHUNK],
+                retained.position[nearest[start : start + _WALL_QUERY_CHUNK]],
+            )
+            for start in range(0, len(removed), _WALL_QUERY_CHUNK)
+        ]
+    )
+    pending = np.flatnonzero(hidden)
+    if not len(pending):
+        return nearest
+    tree = cKDTree(retained.position, compact_nodes=False)
+    # The ranks start at the first: the tree may order nodes at the same distance differently
+    for first_rank in range(1, len(retained) + 1, _NEIGHBOUR_BATCH):
+        ranks = np.arange(first_rank, min(first_rank + _NEIGHBOUR_BATCH, len(retained) + 1))
+        still_hidden = []
+        rows_per_query = _WALL_QUERY_CHUNK // len(ranks)
+        for start in range(0, len(pending), rows_per_query):
+            rows = pending[start : start + rows_per_query]
+            sources = removed.position[rows]
+            candidates = tree.query(sources, k=ranks, workers=worker_thread_count())[1]
+            visible = ~crosses_wall(
+                np.repeat(sources, len(ranks), axis=0),
+                retained.position[candidates.reshape(-1)],
+            ).reshape(candidates.shape)
+            found = visible.any(axis=1)
+            nearest[rows[found]] = candidates[found, visible[found].argmax(axis=1)]
+            still_hidden.append(rows[~found])
+        pending = np.concatenate(still_hidden)
+        if not len(pending):
+            return nearest
+    raise RuntimeError(
+        "GBD weak-strength removal has no fluid-connected retained node for a removed "
+        "node; reduce the removal threshold or increase the regeneration cap."
+    )
+
+
+def shared_direction(*strengths: np.ndarray) -> np.ndarray | None:
+    """Return the unit vector along which all the given strengths point, or None.
+
+    The correction of such a field has to keep its direction: a general one would meet the
+    moments with transverse strength that the flow does not have.
+    """
+    covariance = np.zeros((3, 3))
+    for strength in strengths:
+        strength = np.asarray(strength, dtype=np.float64)
+        covariance += strength.T @ strength
+    if not np.all(np.isfinite(covariance)):
+        return None
+    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+    total = float(eigenvalues.sum())
+    if total <= 0.0 or total - eigenvalues[-1] > _DIRECTION_TOLERANCE * total:
+        return None
+    return eigenvectors[:, -1]
+
+
+@dataclass(frozen=True, eq=False)
+class _MomentBasis:
+    """Constraints that the nine moments put on the strengths of a set of nodes.
+
+    The strength of a node changes in proportion to its weight, along the columns of ``axes``.
+    """
+
+    weight: np.ndarray
+    length: float
+    axes: np.ndarray
+    gram: np.ndarray
+
+    @classmethod
+    def on(cls, nodes: _NodeSet, spacing: float, direction: np.ndarray | None) -> _MomentBasis:
+        """Return the constraints on a node set, weighted by its strength magnitudes.
+
+        With a ``direction`` the strengths change along it alone.
+        """
+        magnitude = np.sqrt(np.einsum("ij,ij->i", nodes.strength, nodes.strength))
+        total = float(magnitude.sum())
+        if not np.isfinite(total) or total <= 0.0:
+            raise RuntimeError("GBD moment correction has no finite retained strength")
+        weight = magnitude / total
+        squared_distance = np.einsum("ij,ij->i", nodes.position, nodes.position)
+        length = max(float(np.sqrt(np.sum(weight * squared_distance))), spacing)
+        axes = np.eye(3) if direction is None else np.ascontiguousarray(direction).reshape(3, 1)
+        gram = _constraint_gram(nodes.position, weight, length, axes)
+        return cls(weight, length, axes, gram)
+
+    def add_correction(
+        self, strength: np.ndarray, position: np.ndarray, missing: np.ndarray, label: int | None
+    ) -> None:
+        """Add to the strengths the smallest weighted change with the ``missing`` moments."""
+        units = np.repeat([1.0, self.length, self.length**2], 3)
+        multipliers, _, _, singular_values = np.linalg.lstsq(
+            self.gram, missing / units, rcond=_RANK_TOLERANCE
+        )
+        rank, condition = _rank_and_condition(singular_values)
+        needed_rank = _MOMENT_COUNT if self.axes.shape[1] == 3 else 1
+        if rank < needed_rank or not condition <= _CONDITION_LIMIT:
+            raise RuntimeError(
+                "GBD moment correction constraints are rank-deficient or ill-conditioned for "
+                f"{_region_name(label)}: rank={rank}, condition={condition:.6e}, "
+                f"limit={_CONDITION_LIMIT:.6e}"
+            )
+        _add_constraint_forces(strength, position, self.weight, self.length, self.axes, multipliers)
+
+
+def _rank_and_condition(singular_values: np.ndarray) -> tuple[int, float]:
+    """Return the numerical rank and the condition number of the modes that count."""
+    largest = singular_values[0]
+    if not np.isfinite(largest) or largest <= 0.0:
+        return 0, np.inf
+    rank = int(np.count_nonzero(singular_values > _RANK_TOLERANCE * largest))
+    return rank, float(largest / singular_values[rank - 1])
+
+
+@njit(cache=True)
+def _fill_constraints(x, y, z, axes, rows):  # pragma: no cover - compiled
+    """Write the moments of a unit strength along each axis at one scaled position.
+
+    Rows 0-2 hold the strength ``g``, 3-5 ``x x g`` and 6-8 ``x x (x x g) / 3``.
+    """
+    third = 1.0 / 3.0
+    for m in range(axes.shape[1]):
+        gx, gy, gz = axes[0, m], axes[1, m], axes[2, m]
+        projection = x * gx + y * gy + z * gz
+        radius_squared = x * x + y * y + z * z
+        rows[0, m] = gx
+        rows[1, m] = gy
+        rows[2, m] = gz
+        rows[3, m] = y * gz - z * gy
+        rows[4, m] = z * gx - x * gz
+        rows[5, m] = x * gy - y * gx
+        rows[6, m] = (x * projection - radius_squared * gx) * third
+        rows[7, m] = (y * projection - radius_squared * gy) * third
+        rows[8, m] = (z * projection - radius_squared * gz) * third
+
+
+@njit(cache=True)
+def _constraint_gram(position, weight, length, axes):  # pragma: no cover - compiled
+    """Return the 9 x 9 weighted Gram matrix of the constraints on all nodes."""
+    gram = np.zeros((9, 9))
+    rows = np.empty((9, axes.shape[1]))
+    for n in range(position.shape[0]):
+        _fill_constraints(
+            position[n, 0] / length, position[n, 1] / length, position[n, 2] / length, axes, rows
+        )
+        for a in range(9):
+            for b in range(a, 9):
+                total = 0.0
+                for m in range(axes.shape[1]):
+                    total += rows[a, m] * rows[b, m]
+                gram[a, b] += weight[n] * total
     for a in range(9):
         for b in range(a):
             gram[a, b] = gram[b, a]
@@ -211,45 +666,35 @@ def _moment_gram_kernel(
 
 
 @njit(cache=True)
-def _add_moment_correction(  # pragma: no cover - compiled
-    strength, position, weights, length_scale, multipliers, direction, directional
+def _add_constraint_forces(  # pragma: no cover - compiled
+    strength, position, weight, length, axes, multipliers
 ):
-    """Add the minimum-norm correction ``w_p R_p^T lambda`` to the strengths, in place."""
-    rows = np.empty((9, 3))
+    """Add ``weight * axes @ rows.T @ multipliers`` to the strength of every node, in place."""
+    rows = np.empty((9, axes.shape[1]))
     for n in range(position.shape[0]):
-        _fill_constraint_rows(
-            position[n, 0] / length_scale,
-            position[n, 1] / length_scale,
-            position[n, 2] / length_scale,
-            rows,
+        _fill_constraints(
+            position[n, 0] / length, position[n, 1] / length, position[n, 2] / length, axes, rows
         )
-        if directional:
-            scalar = 0.0
+        for m in range(axes.shape[1]):
+            amount = 0.0
             for a in range(9):
-                scalar += (
-                    rows[a, 0] * direction[0]
-                    + rows[a, 1] * direction[1]
-                    + rows[a, 2] * direction[2]
-                ) * multipliers[a]
-            scalar *= weights[n]
+                amount += rows[a, m] * multipliers[a]
             for c in range(3):
-                strength[n, c] += scalar * direction[c]
-        else:
-            for c in range(3):
-                value = 0.0
-                for a in range(9):
-                    value += rows[a, c] * multipliers[a]
-                strength[n, c] += weights[n] * value
+                strength[n, c] += weight[n] * amount * axes[c, m]
+
+
+def moment_sums(nodes: _NodeSet) -> np.ndarray:
+    """Return the sums over a node set of its moments and of their magnitudes.
+
+    Entries 0-2 hold the strength ``G``, 3-5 ``x x G``, 6-8 ``x x (x x G) / 3`` and 9-11 the
+    sums of the magnitudes of the three.
+    """
+    return _moment_sums(nodes.position, nodes.strength)
 
 
 @njit(cache=True)
-def _moment_state_kernel(position, strength):  # pragma: no cover - compiled
-    """Compensated sums of the strength, impulse and angular impulse, and of their magnitudes.
-
-    Entries 0-2 hold the sum of ``G``, 3-5 of ``x x G``, 6-8 of ``x x (x x G) / 3`` and
-    9-11 of the magnitudes of the three. The sums use Neumaier's compensation, so their
-    rounding error does not grow with the number of nodes.
-    """
+def _moment_sums(position, strength):  # pragma: no cover - compiled
+    """Sum with Neumaier's compensation, so rounding does not grow with the number of nodes."""
     total = np.zeros(12)
     compensation = np.zeros(12)
     term = np.empty(12)
@@ -277,1119 +722,3 @@ def _moment_state_kernel(position, strength):  # pragma: no cover - compiled
                 compensation[m] += (term[m] - partial) + total[m]
             total[m] = partial
     return total + compensation
-
-
-def moment_constraint_rows(scaled_position: np.ndarray) -> np.ndarray:
-    """Return one bounded chunk of the nine GBD moment constraints."""
-    radius_squared = np.einsum(
-        "ij,ij->i",
-        scaled_position,
-        scaled_position,
-    )
-    rows = np.zeros((len(scaled_position), 9, 3), dtype=np.float64)
-    rows[:, :3, :] = np.eye(3)
-    rows[:, 3, 1] = -scaled_position[:, 2]
-    rows[:, 3, 2] = scaled_position[:, 1]
-    rows[:, 4, 0] = scaled_position[:, 2]
-    rows[:, 4, 2] = -scaled_position[:, 0]
-    rows[:, 5, 0] = -scaled_position[:, 1]
-    rows[:, 5, 1] = scaled_position[:, 0]
-    rows[:, 6:, :] = (
-        np.einsum("ij,ik->ijk", scaled_position, scaled_position)
-        - radius_squared[:, None, None] * np.eye(3)
-    ) / 3.0
-    return rows
-
-
-def moment_gram(
-    position: np.ndarray,
-    vortex_strength: np.ndarray,
-    particle_spacing: float,
-    direction: np.ndarray | None = None,
-) -> tuple[np.ndarray, float, np.ndarray]:
-    """Build the bounded-memory weighted moment Gram matrix.
-
-    With a ``direction`` the corrections are restricted to the one vector direction
-    of a rank-one field; the constraint rows are projected onto it.
-    """
-    support = "moment" if direction is None else "directional moment"
-    weight_magnitude = np.sqrt(np.einsum("ij,ij->i", vortex_strength, vortex_strength))
-    weight_sum = float(weight_magnitude.sum(dtype=np.float64))
-    if not np.isfinite(weight_sum) or weight_sum <= 0.0:
-        raise RuntimeError(f"GBD {support} support has no finite retained strength")
-    weights = weight_magnitude / weight_sum
-    length_scale = max(
-        float(
-            np.sqrt(
-                np.sum(
-                    weights
-                    * np.einsum(
-                        "ij,ij->i",
-                        position,
-                        position,
-                    )
-                )
-            )
-        ),
-        float(particle_spacing),
-    )
-    gram = _moment_gram_kernel(
-        np.ascontiguousarray(position, dtype=np.float64),
-        weights,
-        length_scale,
-        np.zeros(3) if direction is None else np.ascontiguousarray(direction, dtype=np.float64),
-        direction is not None,
-    )
-    return gram, length_scale, weights
-
-
-def rank_one_direction(*vortex_strengths: np.ndarray) -> np.ndarray | None:
-    """Return the shared vortex-vector direction of a rank-one field, if any."""
-    covariance = np.zeros((3, 3), dtype=np.float64)
-    for vortex_strength in vortex_strengths:
-        strength = np.asarray(vortex_strength, dtype=np.float64)
-        covariance += strength.T @ strength
-    if not np.all(np.isfinite(covariance)):
-        return None
-    eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-    total_energy = float(eigenvalues.sum(dtype=np.float64))
-    if total_energy <= 0.0:
-        return None
-    transverse_fraction = max(0.0, total_energy - float(eigenvalues[-1])) / total_energy
-    if transverse_fraction > _GBD_DIRECTION_SUBSPACE_TOLERANCE:
-        return None
-    return eigenvectors[:, -1]
-
-
-def moment_gram_quality(gram: np.ndarray) -> tuple[int, float]:
-    """Return numerical rank and condition under the moment-correction limits."""
-    if not np.all(np.isfinite(gram)):
-        return 0, float("inf")
-    singular_values = np.linalg.svd(gram, compute_uv=False)
-    if len(singular_values) == 0 or singular_values[0] <= 0.0:
-        return 0, float("inf")
-    cutoff = _GBD_MOMENT_RCOND * singular_values[0]
-    rank = int(np.count_nonzero(singular_values > cutoff))
-    condition = (
-        float("inf")
-        if rank == 0 or singular_values[rank - 1] <= 0.0
-        else float(singular_values[0] / singular_values[rank - 1])
-    )
-    return rank, condition
-
-
-class _LabelGroups:
-    """Positions of the entries of an array that hold each label, found by one sort."""
-
-    def __init__(self, labels: np.ndarray) -> None:
-        self._order = np.argsort(labels, kind="stable")
-        self._labels, first = np.unique(labels[self._order], return_index=True)
-        self._bounds = np.append(first, len(labels))
-
-    def members(self, label: int) -> np.ndarray:
-        """Positions of ``label``, ascending; empty when no entry holds it."""
-        group = int(np.searchsorted(self._labels, label))
-        if group == len(self._labels) or self._labels[group] != label:
-            return self._order[:0]
-        return self._order[self._bounds[group] : self._bounds[group + 1]]
-
-
-def _quality_improves(trial_rank: int, trial_condition: float, rank: int, condition: float) -> bool:
-    """Whether a trial support has a higher rank, or the same rank and a lower condition."""
-    if trial_rank != rank:
-        return trial_rank > rank
-    if not np.isfinite(trial_condition):
-        return False
-    return not np.isfinite(condition) or trial_condition < condition * (1.0 - 1.0e-10)
-
-
-@dataclass(frozen=True)
-class _CloudGroups:
-    """Members of each label among the nonzero, retained and candidate nodes."""
-
-    nonzero: _LabelGroups
-    retained: _LabelGroups
-    candidate: _LabelGroups
-
-
-class _SupportAugmentation:
-    """Selected lattice nodes of a moment correction, augmented scope by scope.
-
-    The selection is the retained nodes, replaced in place, followed by the nodes
-    appended here. A candidate is never one of the retained nodes, so it is selected
-    exactly when it is in ``introduced``.
-    """
-
-    def __init__(
-        self,
-        flat_grid: np.ndarray,
-        flat_magnitude: np.ndarray,
-        shape: tuple[int, ...],
-        grid_min_np: np.ndarray,
-        particle_spacing: float,
-        cap: int,
-        retained_flat: np.ndarray,
-        nonzero_flat: np.ndarray,
-        candidate_flat: np.ndarray,
-        groups: _CloudGroups | None,
-    ) -> None:
-        self.flat_grid = flat_grid
-        self.flat_magnitude = flat_magnitude
-        self.shape = shape
-        self.grid_min_np = grid_min_np
-        self.particle_spacing = particle_spacing
-        self.cap = cap
-        self.nonzero_flat = nonzero_flat
-        self.candidate_flat = candidate_flat
-        self.groups = groups
-        self.selected_base = retained_flat.copy()
-        self.selected_extra: list[int] = []
-        self.introduced: set[int] = set()
-        self.retired: set[int] = set()
-
-    def selected_count(self) -> int:
-        """Return the number of selected nodes."""
-        return len(self.selected_base) + len(self.selected_extra)
-
-    def selection(self) -> np.ndarray:
-        """Return the flat indices of every selected node."""
-        return np.concatenate((self.selected_base, np.asarray(self.selected_extra, dtype=np.int64)))
-
-    def support_geometry(self, selected_flat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return the float64 positions and strengths of the given flat nodes."""
-        sx, sy, sz = np.unravel_index(selected_flat, self.shape)
-        position = np.stack(
-            [
-                self.grid_min_np[0] + sx * self.particle_spacing,
-                self.grid_min_np[1] + sy * self.particle_spacing,
-                self.grid_min_np[2] + sz * self.particle_spacing,
-            ],
-            axis=1,
-        ).astype(np.float64)
-        strength = self.flat_grid[selected_flat].astype(np.float64)
-        return position, strength
-
-    def support_gram(
-        self, selected_flat: np.ndarray, direction: np.ndarray | None
-    ) -> tuple[np.ndarray, float, np.ndarray]:
-        """Return the moment Gram matrix, length scale and weights of the given nodes."""
-        position, strength = self.support_geometry(selected_flat)
-        return moment_gram(position, strength, self.particle_spacing, direction)
-
-    def support_quality(
-        self, selected_flat: np.ndarray, direction: np.ndarray | None
-    ) -> tuple[int, float]:
-        """Return the rank and condition of the moment basis of the given nodes."""
-        if len(selected_flat) < 4:
-            return 0, float("inf")
-        gram, _length_scale, _weights = self.support_gram(selected_flat, direction)
-        return moment_gram_quality(gram)
-
-    def augment_scope(self, label: int | None) -> None:
-        """Add or exchange nodes until the scope's moment basis has full rank.
-
-        Raises when the cap leaves no exchange that reaches full rank.
-        """
-        scope = _AugmentationScope(self, label)
-        # A per-group correction needs no basis for a group from which no
-        # node was removed.
-        if len(scope.candidates) == 0:
-            return
-        direction = rank_one_direction(self.flat_grid[scope.nonzero])
-        # A scalar strength correction along one fixed 3-D direction has
-        # at most six independent moment modes. Degenerate geometries can carry
-        # fewer, so the target is the rank of the complete support before removal.
-        target_rank = 9
-        if direction is not None:
-            complete_gram, _complete_scale, _complete_weights = self.support_gram(
-                scope.nonzero, direction
-            )
-            target_rank, _complete_condition = moment_gram_quality(complete_gram)
-
-        rank, condition = self.support_quality(scope.selection(), direction)
-        if rank == target_rank and condition <= _GBD_MOMENT_CONDITION_LIMIT:
-            return
-        candidate_order = np.argsort(-self.flat_magnitude[scope.candidates], kind="stable")
-        candidates = scope.candidates[candidate_order]
-        filled = self._fill_capacity(scope, candidates, direction, target_rank, rank, condition)
-        if filled is None:
-            return
-        rank, condition = filled
-        rank, condition, done = self._exchange_at_cap(
-            scope, candidates, direction, target_rank, rank, condition
-        )
-        if done:
-            return
-        scope_name = "the complete cloud" if label is None else f"group {label!r}"
-        raise RuntimeError(
-            "GBD moment correction cannot form full-rank support within the "
-            f"regeneration cap for {scope_name}: rank={rank}/{target_rank}, "
-            f"condition={condition:.6e}, retained={self.selected_count():,}, cap={self.cap:,}"
-        )
-
-    def _fill_capacity(
-        self,
-        scope: _AugmentationScope,
-        candidates: np.ndarray,
-        direction: np.ndarray | None,
-        target_rank: int,
-        rank: int,
-        condition: float,
-    ) -> tuple[int, float] | None:
-        """Append the strongest candidates while the cap allows.
-
-        Returns None once the basis is complete or every candidate is selected, and
-        otherwise the rank and condition when the cap is reached.
-        """
-        for candidate in candidates:
-            if self.selected_count() >= self.cap:
-                return rank, condition
-            candidate_int = int(candidate)
-            if candidate_int in self.introduced:
-                continue
-            self.selected_extra.append(candidate_int)
-            scope.extra_positions.append(self.selected_count() - 1)
-            self.introduced.add(candidate_int)
-            rank, condition = self.support_quality(scope.selection(), direction)
-            if rank == target_rank and condition <= _GBD_MOMENT_CONDITION_LIMIT:
-                return None
-        # Every nonzero node in this scope is now retained, so there is
-        # no discarded strength for its moment basis to redistribute.
-        return None
-
-    def _exchange_at_cap(
-        self,
-        scope: _AugmentationScope,
-        candidates: np.ndarray,
-        direction: np.ndarray | None,
-        target_rank: int,
-        rank: int,
-        condition: float,
-    ) -> tuple[int, float, bool]:
-        """Exchange weak selected nodes for stronger candidates that improve the basis.
-
-        A full cap can still leave a deficient support, for example four nearly
-        collinear strongest nodes. Returns the final rank and condition and whether
-        the basis is complete.
-        """
-        while self.selected_count() >= self.cap:
-            scoped_flat = scope.selection()
-            if len(scoped_flat) < 4:
-                break
-            position, strength = self.support_geometry(scoped_flat)
-            gram, length_scale, _weights = self.support_gram(scoped_flat, direction)
-            rank, condition = moment_gram_quality(gram)
-            if rank == target_rank and condition <= _GBD_MOMENT_CONDITION_LIMIT:
-                return rank, condition, True
-            raw_gram = gram * float(np.linalg.norm(strength, axis=1).sum(dtype=np.float64))
-            weakest_order = np.argsort(self.flat_magnitude[scoped_flat], kind="stable")[
-                :_GBD_MOMENT_REPLACEMENT_POOL_SIZE
-            ]
-            accepted, rank, condition = self._accept_exchange(
-                scope,
-                candidates,
-                direction,
-                raw_gram,
-                length_scale,
-                position[weakest_order],
-                strength[weakest_order],
-                scope.selection(with_indices=True)[weakest_order],
-                scoped_flat[weakest_order],
-                rank,
-                condition,
-            )
-            if not accepted:
-                break
-            if rank == target_rank and condition <= _GBD_MOMENT_CONDITION_LIMIT:
-                return rank, condition, True
-        return rank, condition, False
-
-    def _accept_exchange(
-        self,
-        scope: _AugmentationScope,
-        candidates: np.ndarray,
-        direction: np.ndarray | None,
-        raw_gram: np.ndarray,
-        length_scale: float,
-        replacement_position: np.ndarray,
-        replacement_strength: np.ndarray,
-        replacement_indices: np.ndarray,
-        replacement_flat: np.ndarray,
-        rank: int,
-        condition: float,
-    ) -> tuple[bool, int, float]:
-        """Exchange the first, strongest candidate that strictly improves the basis.
-
-        Returns whether an exchange was made and the resulting rank and condition.
-        """
-        replacement_rows = moment_constraint_rows(replacement_position / length_scale)
-        if direction is not None:
-            replacement_rows = np.einsum("ijk,k->ij", replacement_rows, direction)
-            replacement_contributions = np.einsum(
-                "i,ij,ik->ijk",
-                np.linalg.norm(replacement_strength, axis=1),
-                replacement_rows,
-                replacement_rows,
-            )
-        else:
-            replacement_contributions = np.einsum(
-                "i,ijk,ilk->ijl",
-                np.linalg.norm(replacement_strength, axis=1),
-                replacement_rows,
-                replacement_rows,
-            )
-        for candidate in candidates:
-            candidate_int = int(candidate)
-            if candidate_int in self.introduced or candidate_int in self.retired:
-                continue
-            cx, cy, cz = np.unravel_index(candidate_int, self.shape)
-            candidate_position = np.asarray(
-                [
-                    self.grid_min_np[0] + cx * self.particle_spacing,
-                    self.grid_min_np[1] + cy * self.particle_spacing,
-                    self.grid_min_np[2] + cz * self.particle_spacing,
-                ],
-                dtype=np.float64,
-            )
-            candidate_rows = moment_constraint_rows(candidate_position[None, :] / length_scale)[0]
-            if direction is not None:
-                candidate_rows = candidate_rows @ direction
-                candidate_contribution = self.flat_magnitude[candidate_int] * np.outer(
-                    candidate_rows, candidate_rows
-                )
-            else:
-                candidate_contribution = self.flat_magnitude[candidate_int] * (
-                    candidate_rows @ candidate_rows.T
-                )
-            improving_replacements: list[int] = []
-            for local_index, removed_contribution in enumerate(replacement_contributions):
-                trial_gram = raw_gram - removed_contribution + candidate_contribution
-                trial_rank, trial_condition = moment_gram_quality(trial_gram)
-                if _quality_improves(trial_rank, trial_condition, rank, condition):
-                    improving_replacements.append(local_index)
-            # The replacements are weakest first, so a stronger selected node is kept
-            # unless the exact recomputed support of a weaker exchange does not improve.
-            for local_index in improving_replacements:
-                replacement_index = int(replacement_indices[local_index])
-                removed_flat = int(replacement_flat[local_index])
-                scope.replace_selected(replacement_index, candidate_int)
-                trial_rank, trial_condition = self.support_quality(scope.selection(), direction)
-                if not _quality_improves(trial_rank, trial_condition, rank, condition):
-                    scope.replace_selected(replacement_index, removed_flat)
-                    continue
-                self.retired.add(removed_flat)
-                self.introduced.discard(removed_flat)
-                self.introduced.add(candidate_int)
-                return True, trial_rank, trial_condition
-        return False, rank, condition
-
-
-class _AugmentationScope:
-    """The selected nodes of one label, or of the whole cloud, during augmentation."""
-
-    def __init__(self, augmentation: _SupportAugmentation, label: int | None) -> None:
-        self._augmentation = augmentation
-        groups = augmentation.groups
-        scoped = label is not None and groups is not None
-        # Positions in the selection of the nodes of this scope: its retained nodes,
-        # then the nodes appended while this scope is augmented.
-        self.base_positions = (
-            groups.retained.members(label)
-            if scoped
-            else np.arange(len(augmentation.selected_base), dtype=np.int64)
-        )
-        self.extra_positions: list[int] = []
-        self.candidates = (
-            augmentation.candidate_flat[groups.candidate.members(label)]
-            if scoped
-            else augmentation.candidate_flat
-        )
-        self.nonzero = (
-            augmentation.nonzero_flat[groups.nonzero.members(label)]
-            if scoped
-            else augmentation.nonzero_flat
-        )
-
-    def selection(self, *, with_indices: bool = False) -> np.ndarray:
-        """Return the flat nodes of the scope, or their positions in the selection."""
-        if with_indices:
-            return np.concatenate(
-                (self.base_positions, np.asarray(self.extra_positions, dtype=np.int64))
-            )
-        augmentation = self._augmentation
-        offset = len(augmentation.selected_base)
-        appended = np.asarray(
-            [augmentation.selected_extra[position - offset] for position in self.extra_positions],
-            dtype=np.int64,
-        )
-        return np.concatenate((augmentation.selected_base[self.base_positions], appended))
-
-    def replace_selected(self, position: int, node: int) -> None:
-        """Put ``node`` at ``position`` of the selection."""
-        augmentation = self._augmentation
-        if position < len(augmentation.selected_base):
-            augmentation.selected_base[position] = node
-        else:
-            augmentation.selected_extra[position - len(augmentation.selected_base)] = node
-
-
-def augment_moment_correction_support(
-    grid_np: np.ndarray,
-    vortex_strength_magnitude: np.ndarray,
-    ix: np.ndarray,
-    iy: np.ndarray,
-    iz: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    cap: int,
-    labels: np.ndarray | None = None,
-    strict_labels: bool = False,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, bool]:
-    """Introduce the strongest removed nodes needed for a well-conditioned moment basis.
-
-    The threshold/cap selection remains the physical decision on the particle
-    count.  This method only augments that set when its geometry cannot
-    carry the nine moment constraints.  It first fills unused
-    capacity, then (only when the cap is full) exchanges the weakest
-    retained node for the strongest discarded candidate that improves the
-    moment basis.  It never exceeds the cap.
-
-    The final boolean selects a moment correction per group.  If any group
-    was sparse in the original threshold result, the correction is global.
-    """
-    shape = vortex_strength_magnitude.shape
-    flat_grid = grid_np.reshape(-1, 3)
-    flat_magnitude = vortex_strength_magnitude.reshape(-1)
-    retained_flat = np.ravel_multi_index((ix, iy, iz), shape).astype(np.int64)
-    nonzero_flat = np.flatnonzero(flat_magnitude > 0.0)
-    if len(retained_flat) >= len(nonzero_flat):
-        return ix, iy, iz, 0, False
-
-    retained_marker = np.zeros(flat_magnitude.shape, dtype=bool)
-    retained_marker[retained_flat] = True
-    candidate_flat = nonzero_flat[~retained_marker[nonzero_flat]]
-
-    flat_labels = None if labels is None else np.asarray(labels).reshape(-1)
-    preserve_groups = False
-    unique_labels: np.ndarray | None = None
-    groups: _CloudGroups | None = None
-    if flat_labels is not None:
-        # One sort per array gives the members of every label; a scan of the whole
-        # cloud for each label would cost the cloud size times the number of labels.
-        groups = _CloudGroups(
-            nonzero=_LabelGroups(flat_labels[nonzero_flat]),
-            retained=_LabelGroups(flat_labels[retained_flat]),
-            candidate=_LabelGroups(flat_labels[candidate_flat]),
-        )
-        unique_labels = np.unique(flat_labels[nonzero_flat])
-
-        def minimum_group_support(label: int) -> int:
-            group_nonzero = nonzero_flat[groups.nonzero.members(label)]
-            return 6 if rank_one_direction(flat_grid[group_nonzero]) is not None else 4
-
-        preserve_groups = strict_labels or (
-            len(unique_labels) > 1
-            and all(
-                len(groups.retained.members(label)) >= minimum_group_support(int(label))
-                for label in unique_labels
-            )
-        )
-
-    augmentation = _SupportAugmentation(
-        flat_grid,
-        flat_magnitude,
-        shape,
-        grid_min_np,
-        particle_spacing,
-        cap,
-        retained_flat,
-        nonzero_flat,
-        candidate_flat,
-        groups,
-    )
-    if preserve_groups:
-        assert unique_labels is not None
-        for label in unique_labels:
-            augmentation.augment_scope(int(label))
-    else:
-        augmentation.augment_scope(None)
-
-    augmented_ix, augmented_iy, augmented_iz = np.unravel_index(augmentation.selection(), shape)
-    return (
-        np.asarray(augmented_ix),
-        np.asarray(augmented_iy),
-        np.asarray(augmented_iz),
-        len(augmentation.introduced),
-        preserve_groups,
-    )
-
-
-def retain_diffused_component(
-    grid_np: np.ndarray,
-    magnitude: np.ndarray,
-    ix: np.ndarray,
-    iy: np.ndarray,
-    iz: np.ndarray,
-    cap: int,
-    labels: np.ndarray | None,
-    correction_label: int | None,
-    threshold: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
-    """Keep a component whose moment correction is too large, without its sub-threshold fringe.
-
-    A rank-complete retained basis can still need an excessive strength correction when a
-    small disconnected component loses much of its local strength. The component keeps its
-    nodes at or above the regeneration ``threshold`` (its strongest node when none reaches
-    it), and every weaker node of the component adds its vortex strength to the nearest
-    kept node of the same component and is cleared. The component's total strength is kept
-    exactly; its higher moments change by at most the cleared strength times the distance
-    to the node that took it. Keeping every nonzero diffused node instead let a fringe of
-    near-zero nodes grow by one lattice shell per step, each step failing the correction
-    again (a rotor run gained thousands of empty particles per step ahead of its wake).
-    ``grid_np`` and ``magnitude`` are updated in place. Capacity remains a hard limit.
-    """
-    component = magnitude > 0.0
-    if correction_label is not None:
-        if labels is None:
-            raise RuntimeError(
-                "GBD retention of a diffused component requires its correction labels"
-            )
-        component &= labels == correction_label
-    retained = np.zeros(magnitude.shape, dtype=bool)
-    retained[ix, iy, iz] = True
-    keep = component & (retained | (magnitude >= threshold))
-    if not keep.any():
-        strongest = np.unravel_index(
-            int(np.argmax(np.where(component, magnitude, -1.0))), magnitude.shape
-        )
-        keep[strongest] = True
-    cleared = component & ~keep
-    if not cleared.any():
-        raise RuntimeError("GBD moment correction has no additional diffused nodes to retain")
-    kept_index = np.argwhere(keep)
-    cleared_index = np.argwhere(cleared)
-    from scipy.spatial import cKDTree
-
-    _, nearest = cKDTree(kept_index).query(cleared_index)
-    target = kept_index[nearest]
-    np.add.at(
-        grid_np,
-        (target[:, 0], target[:, 1], target[:, 2]),
-        grid_np[cleared_index[:, 0], cleared_index[:, 1], cleared_index[:, 2]],
-    )
-    grid_np[cleared] = 0.0
-    magnitude[cleared] = 0.0
-    touched = np.unique(target, axis=0)
-    magnitude[touched[:, 0], touched[:, 1], touched[:, 2]] = np.linalg.norm(
-        grid_np[touched[:, 0], touched[:, 1], touched[:, 2]], axis=-1
-    )
-    added_ix, added_iy, added_iz = np.where(keep & ~retained)
-    added_count = len(added_ix)
-    required = len(ix) + added_count
-    if required > cap:
-        scope = "the complete cloud" if correction_label is None else f"group {correction_label}"
-        raise RuntimeError(
-            "GBD retention of the diffused field of "
-            f"{scope} needs {required:,} particles, exceeding max_n_particles={cap:,}; "
-            "increase the declared particle capacity"
-        )
-    return (
-        np.concatenate((ix, added_ix)),
-        np.concatenate((iy, added_iy)),
-        np.concatenate((iz, added_iz)),
-        added_count,
-    )
-
-
-_MomentState = tuple[tuple[np.ndarray, np.ndarray, np.ndarray], tuple[float, float, float]]
-
-
-def _moment_state(position: np.ndarray, vortex_strength: np.ndarray) -> _MomentState:
-    """Return the strength, linear and angular moments of nodes and their magnitude scales."""
-    sums = _moment_state_kernel(
-        np.ascontiguousarray(position, dtype=np.float64),
-        np.ascontiguousarray(vortex_strength, dtype=np.float64),
-    )
-    moments = (sums[0:3], sums[3:6], sums[6:9])
-    scales = (float(sums[9]), float(sums[10]), float(sums[11]))
-    return moments, scales
-
-
-def _normalized_moment_residuals(
-    survivor_position: np.ndarray,
-    stored: np.ndarray,
-    survivor_state: _MomentState,
-    removed_state: _MomentState,
-    particle_spacing: float,
-) -> tuple[np.ndarray, float]:
-    """Return the normalized moment residuals of the stored field and the strength scale.
-
-    The target is the moments of the survivors and the removed nodes together.
-    """
-    survivor_moments, survivor_scales = survivor_state
-    removed_moments, removed_scales = removed_state
-    target_moments = tuple(
-        survivor + removed
-        for survivor, removed in zip(survivor_moments, removed_moments, strict=True)
-    )
-    target_scales = tuple(
-        survivor + removed
-        for survivor, removed in zip(survivor_scales, removed_scales, strict=True)
-    )
-    actual_moments, _actual_scales = _moment_state(survivor_position, stored)
-    complete_strength_scale = max(target_scales[0], np.finfo(np.float64).tiny)
-    position_scale = max(
-        float(np.sqrt(np.einsum("ij,ij->i", survivor_position, survivor_position).mean())),
-        float(particle_spacing),
-    )
-    normalization = (
-        complete_strength_scale,
-        max(target_scales[1], complete_strength_scale * position_scale),
-        max(target_scales[2], complete_strength_scale * position_scale**2),
-    )
-    relative_residual = np.asarray(
-        [
-            np.linalg.norm(target - actual) / scale
-            for target, actual, scale in zip(
-                target_moments, actual_moments, normalization, strict=True
-            )
-        ],
-        dtype=np.float64,
-    )
-    return relative_residual, complete_strength_scale
-
-
-def _moment_multipliers(
-    gram: np.ndarray,
-    right_hand_side: np.ndarray,
-    directional: bool,
-    scope: str,
-) -> np.ndarray:
-    """Solve the moment constraints for their multipliers; raise on a poor basis.
-
-    A directional basis may be rank-deficient; the full basis needs all nine modes.
-    """
-    multipliers, _residual, rank, singular_values = np.linalg.lstsq(
-        gram,
-        right_hand_side,
-        rcond=_GBD_MOMENT_RCOND,
-    )
-    if directional:
-        condition = (
-            float("inf")
-            if rank == 0 or singular_values[rank - 1] <= 0.0
-            else float(singular_values[0] / singular_values[rank - 1])
-        )
-        if not np.isfinite(condition) or condition > _GBD_MOMENT_CONDITION_LIMIT:
-            raise RuntimeError(
-                "GBD directional moment correction constraints are ill-conditioned "
-                f"for {scope}: rank={rank}, condition={condition:.6e}, "
-                f"limit={_GBD_MOMENT_CONDITION_LIMIT:.6e}"
-            )
-        if not np.all(np.isfinite(multipliers)):
-            raise RuntimeError(
-                f"GBD directional moment correction produced non-finite multipliers for {scope}"
-            )
-        return multipliers
-    condition = (
-        float("inf")
-        if len(singular_values) == 0 or singular_values[-1] <= 0.0
-        else float(singular_values[0] / singular_values[-1])
-    )
-    if rank < 9 or not np.isfinite(condition) or condition > _GBD_MOMENT_CONDITION_LIMIT:
-        raise RuntimeError(
-            "GBD moment correction constraints are rank-deficient or ill-conditioned "
-            f"for {scope}: rank={rank}/9, condition={condition:.6e}, "
-            f"limit={_GBD_MOMENT_CONDITION_LIMIT:.6e}"
-        )
-    if not np.all(np.isfinite(multipliers)):
-        raise RuntimeError(f"GBD moment correction produced non-finite multipliers for {scope}")
-    return multipliers
-
-
-class _MomentRedistribution:
-    """Nearest-node coarsening and moment correction of the removed strength of a lattice."""
-
-    def __init__(
-        self,
-        storage_dtype: np.dtype,
-        particle_spacing: float,
-        diagnostics: dict[str, bool | int | float] | None,
-        segments_cross_wall: Callable[[np.ndarray, np.ndarray], np.ndarray] | None,
-    ) -> None:
-        self.storage_dtype = storage_dtype
-        self.particle_spacing = particle_spacing
-        self.diagnostics = diagnostics
-        self.segments_cross_wall = segments_cross_wall
-
-    def validate(
-        self,
-        survivor_position: np.ndarray,
-        raw_survivor_strength: np.ndarray,
-        removed_position: np.ndarray,
-        removed_strength: np.ndarray,
-        corrected: np.ndarray,
-        *,
-        scope: str,
-        record_diagnostics: bool = False,
-        correction_label: int | None = None,
-        survivor_state: _MomentState | None = None,
-        removed_state: _MomentState | None = None,
-    ) -> np.ndarray:
-        """Cast the corrected strengths to storage precision and check their moments.
-
-        Raises when the stored moments miss the target or the correction is excessive.
-        """
-        stored = corrected.astype(self.storage_dtype, copy=False)
-        stored_float64 = stored.astype(np.float64, copy=False)
-        if not np.all(np.isfinite(stored_float64)):
-            raise RuntimeError(f"GBD moment correction produced non-finite strengths for {scope}")
-
-        # The states of the unchanged inputs are those the redistribution measured.
-        relative_residual, complete_strength_scale = _normalized_moment_residuals(
-            survivor_position,
-            stored_float64,
-            survivor_state or _moment_state(survivor_position, raw_survivor_strength),
-            removed_state or _moment_state(removed_position, removed_strength),
-            self.particle_spacing,
-        )
-        correction_fraction = float(
-            np.linalg.norm(stored_float64 - raw_survivor_strength, axis=1).sum(dtype=np.float64)
-            / complete_strength_scale
-        )
-        if not np.all(np.isfinite(relative_residual)) or np.any(
-            relative_residual > _GBD_MOMENT_RESIDUAL_LIMIT
-        ):
-            message = (
-                "GBD moment correction failed after the cast to storage precision for "
-                f"{scope}: normalized residuals "
-                f"gamma={relative_residual[0]:.6e}, "
-                f"linear={relative_residual[1]:.6e}, "
-                f"angular={relative_residual[2]:.6e}, "
-                f"limit={_GBD_MOMENT_RESIDUAL_LIMIT:.6e}; "
-                f"correction fraction={correction_fraction:.6e}"
-            )
-            # Large cancelling corrections from nearly dependent constraints
-            # (e.g. one slab layer) lose the moments when cast to storage
-            # precision. A fluid component keeps its diffused field instead.
-            if correction_label is not None:
-                raise GBDMomentCorrectionError(message, correction_label=correction_label)
-            raise RuntimeError(message)
-
-        if (
-            not np.isfinite(correction_fraction)
-            or correction_fraction > _GBD_MOMENT_CORRECTION_FRACTION_LIMIT
-        ):
-            raise GBDMomentCorrectionError(
-                "GBD moment correction requires an excessive strength correction for "
-                f"{scope}: fraction={correction_fraction:.6e}, "
-                f"limit={_GBD_MOMENT_CORRECTION_FRACTION_LIMIT:.6e}",
-                correction_label=correction_label,
-            )
-        if record_diagnostics and self.diagnostics is not None:
-            self.diagnostics.update(
-                correction_fraction=correction_fraction,
-                normalized_vortex_strength_residual=float(relative_residual[0]),
-                normalized_linear_impulse_residual=float(relative_residual[1]),
-                normalized_angular_impulse_residual=float(relative_residual[2]),
-            )
-        return stored
-
-    def redistribute(
-        self,
-        survivor_position: np.ndarray,
-        survivor_vortex_strength: np.ndarray,
-        removed_position: np.ndarray,
-        removed_vortex_strength: np.ndarray,
-        nearest: np.ndarray,
-        *,
-        scope: str,
-        record_diagnostics: bool = False,
-        correction_label: int | None = None,
-    ) -> np.ndarray:
-        """Move removed strength to its nearest survivor, then restore the nine moments."""
-        weight_magnitude = np.linalg.norm(survivor_vortex_strength, axis=1)
-        weight_sum = float(weight_magnitude.sum())
-        if not np.isfinite(weight_sum) or weight_sum <= 0.0:
-            raise RuntimeError(f"GBD moment correction has no finite retained strength for {scope}")
-        if len(removed_position) == 0:
-            return survivor_vortex_strength.astype(self.storage_dtype, copy=False)
-
-        nearest = nearest_fluid_connected_nodes(
-            survivor_position, removed_position, self.segments_cross_wall, nearest=nearest
-        )
-        corrected = survivor_vortex_strength.copy()
-        for component in range(3):
-            corrected[:, component] += np.bincount(
-                nearest,
-                weights=removed_vortex_strength[:, component],
-                minlength=len(corrected),
-            )
-
-        survivor_state = _moment_state(survivor_position, survivor_vortex_strength)
-        removed_state = _moment_state(removed_position, removed_vortex_strength)
-        corrected_moments, _corrected_scales = _moment_state(survivor_position, corrected)
-        residuals = tuple(
-            survivor + removed - current
-            for survivor, removed, current in zip(
-                survivor_state[0], removed_state[0], corrected_moments, strict=True
-            )
-        )
-        if any(np.any(np.abs(residual) > 0.0) for residual in residuals):
-            corrected = self._moment_corrected(
-                survivor_position,
-                survivor_vortex_strength,
-                removed_vortex_strength,
-                corrected,
-                residuals,
-                scope,
-            )
-        return self.validate(
-            survivor_position,
-            survivor_vortex_strength,
-            removed_position,
-            removed_vortex_strength,
-            corrected,
-            scope=scope,
-            record_diagnostics=record_diagnostics,
-            correction_label=correction_label,
-            survivor_state=survivor_state,
-            removed_state=removed_state,
-        )
-
-    def _moment_corrected(
-        self,
-        survivor_position: np.ndarray,
-        survivor_vortex_strength: np.ndarray,
-        removed_vortex_strength: np.ndarray,
-        corrected: np.ndarray,
-        residuals: tuple[np.ndarray, ...],
-        scope: str,
-    ) -> np.ndarray:
-        """Return the coarsened strengths plus the minimum-norm moment correction."""
-        if len(survivor_position) < 4:
-            raise RuntimeError(
-                "GBD moment correction requires at least four retained nodes "
-                f"for {scope}; got {len(survivor_position)}"
-            )
-        direction = rank_one_direction(survivor_vortex_strength, removed_vortex_strength)
-        gram, length_scale, weights = moment_gram(
-            survivor_position,
-            survivor_vortex_strength,
-            self.particle_spacing,
-            direction,
-        )
-        right_hand_side = np.concatenate(
-            (
-                residuals[0],
-                residuals[1] / length_scale,
-                residuals[2] / length_scale**2,
-            )
-        )
-        if not np.all(np.isfinite(gram)) or not np.all(np.isfinite(right_hand_side)):
-            raise RuntimeError(f"GBD moment correction formed non-finite constraints for {scope}")
-        multipliers = _moment_multipliers(gram, right_hand_side, direction is not None, scope)
-        moment_corrected = corrected.copy()
-        _add_moment_correction(
-            moment_corrected,
-            survivor_position,
-            weights,
-            length_scale,
-            multipliers,
-            np.zeros(3) if direction is None else np.ascontiguousarray(direction, dtype=np.float64),
-            direction is not None,
-        )
-        return moment_corrected
-
-    def redistribute_by_label(
-        self,
-        retained: _LatticeNodes,
-        discarded: _LatticeNodes,
-        nearest: np.ndarray,
-        strict_labels: bool,
-    ) -> np.ndarray:
-        """Correct each label on its own; a sparse label corrects the complete cloud.
-
-        Raises one error that names every label whose correction fails.
-        """
-        unique_labels = np.union1d(retained.labels, discarded.labels)
-        if len(unique_labels) == 1:
-            return self.redistribute(
-                retained.position,
-                retained.strength,
-                discarded.position,
-                discarded.strength,
-                nearest,
-                scope=f"group {unique_labels[0]!r}",
-                record_diagnostics=True,
-                correction_label=int(unique_labels[0]),
-            )
-        # The members of each label come from one sort, and the work of a label is
-        # proportional to its own size.
-        survivor_groups = _LabelGroups(retained.labels)
-        discarded_groups = _LabelGroups(discarded.labels)
-        position_in_group = np.empty(len(retained.labels), dtype=np.int64)
-        corrected = np.zeros_like(retained.strength)
-        # The components are independent, so one pass finds every one that fails.
-        failures: list[GBDMomentCorrectionError] = []
-        for label in unique_labels:
-            survivors = survivor_groups.members(label)
-            removed = discarded_groups.members(label)
-            if not len(removed):
-                corrected[survivors] = retained.strength[survivors]
-                continue
-            if len(survivors) < 4:
-                if strict_labels:
-                    raise RuntimeError(
-                        "GBD weak-strength removal has insufficient support in a fluid "
-                        "component; increase the regeneration cap or reduce the removal "
-                        "threshold."
-                    )
-                return self.redistribute(
-                    retained.position,
-                    retained.strength,
-                    discarded.position,
-                    discarded.strength,
-                    nearest,
-                    scope=f"the complete cloud (sparse group {label!r})",
-                    record_diagnostics=True,
-                )
-            # The nearest retained node of the cloud serves where it has this label; the
-            # few removed nodes that lie closer to another label search their own.
-            position_in_group[survivors] = np.arange(len(survivors))
-            group_nearest = nearest[removed]
-            foreign = np.flatnonzero(retained.labels[group_nearest] != label)
-            group_nearest = position_in_group[group_nearest]
-            if len(foreign):
-                from scipy.spatial import cKDTree  # pyrefly: ignore[missing-module-attribute]
-
-                group_nearest[foreign] = cKDTree(retained.index[survivors]).query(
-                    discarded.index[removed[foreign]]
-                )[1]
-            try:
-                corrected[survivors] = self.redistribute(
-                    retained.position[survivors],
-                    retained.strength[survivors],
-                    discarded.position[removed],
-                    discarded.strength[removed],
-                    group_nearest,
-                    scope=f"group {label!r}",
-                    correction_label=int(label),
-                )
-            except GBDMomentCorrectionError as error:
-                if error.correction_label is None:
-                    raise
-                failures.append(error)
-        if failures:
-            raise GBDMomentCorrectionError(
-                str(failures[0]),
-                correction_label=failures[0].correction_label,
-                correction_labels=tuple(error.correction_label for error in failures),
-            ) from failures[0]
-        return self.validate(
-            retained.position,
-            retained.strength,
-            discarded.position,
-            discarded.strength,
-            corrected,
-            scope="the complete cloud after the per-group correction",
-            record_diagnostics=True,
-        )
-
-
-@dataclass(frozen=True)
-class _LatticeNodes:
-    """Lattice indices, float64 positions and strengths, and labels of a set of nodes."""
-
-    index: np.ndarray
-    position: np.ndarray
-    strength: np.ndarray
-    labels: np.ndarray | None
-
-    @classmethod
-    def at(
-        cls,
-        grid_np: np.ndarray,
-        i: np.ndarray,
-        j: np.ndarray,
-        k: np.ndarray,
-        grid_min_np: np.ndarray,
-        particle_spacing: float,
-        labels: np.ndarray | None,
-    ) -> _LatticeNodes:
-        """Gather the nodes at lattice indices ``(i, j, k)``."""
-        position = np.stack(
-            [
-                grid_min_np[0] + i * particle_spacing,
-                grid_min_np[1] + j * particle_spacing,
-                grid_min_np[2] + k * particle_spacing,
-            ],
-            axis=1,
-        ).astype(np.float64)
-        return cls(
-            index=np.column_stack((i, j, k)).astype(np.int64, copy=False),
-            position=position,
-            strength=grid_np[i, j, k].astype(np.float64),
-            labels=None if labels is None else labels[i, j, k],
-        )
-
-
-def redistribute_removed_moments(
-    grid_np: np.ndarray,
-    vortex_strength_magnitude: np.ndarray,
-    ix: np.ndarray,
-    iy: np.ndarray,
-    iz: np.ndarray,
-    grid_min_np: np.ndarray,
-    particle_spacing: float,
-    labels: np.ndarray | None = None,
-    diagnostics: dict[str, bool | int | float] | None = None,
-    strict_labels: bool = False,
-    segments_cross_wall: Callable[[np.ndarray, np.ndarray], np.ndarray] | None = None,
-) -> np.ndarray:
-    """Coarsen removed nodes locally while preserving diffusive moments.
-
-    The retained cloud preserves total vortex strength, linear impulse, and
-    angular impulse of the complete post-diffusion grid.  A nearest-node
-    coarsening first keeps discarded tail strength close to its physical
-    location; a weighted minimum-norm correction then satisfies the nine
-    moment constraints.  Discarded nodes alone are queried against the
-    retained-node tree, and the constraint algebra is evaluated in bounded
-    chunks so memory use does not grow by 27 float64 values per survivor.
-
-    The returned values have already been rounded to the storage dtype and
-    validated.  Singular geometry, excessive correction, or moments that fail
-    after the cast to storage precision raise before the production grid is mutated.
-    """
-    retained = _LatticeNodes.at(grid_np, ix, iy, iz, grid_min_np, particle_spacing, labels)
-    discarded_mask = vortex_strength_magnitude > 0.0
-    discarded_mask[ix, iy, iz] = False
-    discarded_i, discarded_j, discarded_k = np.where(discarded_mask)
-    if len(discarded_i) == 0:
-        if diagnostics is not None:
-            diagnostics.update(
-                correction_fraction=0.0,
-                normalized_vortex_strength_residual=0.0,
-                normalized_linear_impulse_residual=0.0,
-                normalized_angular_impulse_residual=0.0,
-            )
-        return retained.strength.astype(grid_np.dtype, copy=False)
-    discarded = _LatticeNodes.at(
-        grid_np, discarded_i, discarded_j, discarded_k, grid_min_np, particle_spacing, labels
-    )
-    redistribution = _MomentRedistribution(
-        grid_np.dtype, particle_spacing, diagnostics, segments_cross_wall
-    )
-    # Nearest retained node of every removed node, over the whole cloud.
-    nearest = nearest_retained_lattice_nodes(retained.index, discarded.index)
-    if labels is None:
-        return redistribution.redistribute(
-            retained.position,
-            retained.strength,
-            discarded.position,
-            discarded.strength,
-            nearest,
-            scope="the complete cloud",
-            record_diagnostics=True,
-        )
-    return redistribution.redistribute_by_label(retained, discarded, nearest, strict_labels)

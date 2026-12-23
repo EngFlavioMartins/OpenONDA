@@ -83,62 +83,17 @@ def _abort_unless_all_ranks_failed(comm, error: BaseException) -> None:
 
 PARTICLE_STRAIN_CFL = 0.9
 """Largest particle strain over one coupling interval, ``|grad u|_max dt``."""
-GBD_MOMENT_RESIDUAL_LIMIT = 1.0e-5
-"""Largest normalized moment residual of the GBD weak-strength removal, single precision."""
 
 
-def _validate_gbd_moment_correction(
-    correction: Mapping[str, bool | int | float] | None,
-    correction_limit: float,
+def _check_gbd_moment_correction(
+    correction: Mapping[str, bool | int | float], limit: float
 ) -> None:
-    """Stop when the GBD weak-strength removal of the last VPM step failed its moment checks."""
-    if correction is None:
-        return
-    numeric_names = (
-        "nonzero_node_count",
-        "retained_node_count",
-        "removed_node_count",
-        "correction_fraction",
-        "normalized_vortex_strength_residual",
-        "normalized_linear_impulse_residual",
-        "normalized_angular_impulse_residual",
-    )
-    try:
-        values = {name: float(correction[name]) for name in numeric_names}
-        values["support_augmented_node_count"] = float(
-            correction.get("support_augmented_node_count", 0)
-        )
-    except (KeyError, TypeError, ValueError) as error:
-        raise RuntimeError("GBD moment-correction diagnostics are incomplete or invalid") from error
-    for name, value in values.items():
-        if not np.isfinite(value):
-            raise RuntimeError(f"GBD moment-correction diagnostic {name!r} is non-finite")
-    for name in (
-        "nonzero_node_count",
-        "retained_node_count",
-        "removed_node_count",
-        "support_augmented_node_count",
-    ):
-        if values[name] < 0.0:
-            raise RuntimeError(f"GBD moment-correction diagnostic {name!r} is negative")
-
-    if values["removed_node_count"] > 0.0 and not bool(correction.get("applied", False)):
-        raise RuntimeError("GBD removed weak strengths without the moment correction")
-    maximum_residual = max(
-        values["normalized_vortex_strength_residual"],
-        values["normalized_linear_impulse_residual"],
-        values["normalized_angular_impulse_residual"],
-    )
-    if maximum_residual > GBD_MOMENT_RESIDUAL_LIMIT:
-        raise RuntimeError(
-            f"the GBD moment correction leaves a normalized residual of {maximum_residual:.3e}, "
-            f"above its storage-precision tolerance {GBD_MOMENT_RESIDUAL_LIMIT:.0e}"
-        )
-    if values["correction_fraction"] > float(correction_limit):
+    """Stop when the weak-node removal of the last VPM step needed too large a correction."""
+    fraction = correction["correction_fraction"]
+    if fraction > limit:
         raise RuntimeError(
             "the GBD weak-strength removal needed a moment correction above its limit: "
-            f"fraction={values['correction_fraction']:.6e}, "
-            f"limit={float(correction_limit):.6e}"
+            f"fraction={fraction:.6e}, limit={limit:.6e}"
         )
 
 
@@ -784,9 +739,7 @@ class CoupledSolver:
         self._set_strain_excluded_regions(None)
         anchor = self.domains[0].vorticity_transfer._lattice_anchor
         if anchor is not None:
-            vpm.physics.lattice.configure_grid_lattice_anchor(
-                anchor, self.vpm_diffusion_grid_spacing
-            )
+            vpm.physics.lattice.align_origin(anchor, self.vpm_diffusion_grid_spacing)
             anchor_text = ", ".join(f"{value:.6g}" for value in np.asarray(anchor))
             logger.info(
                 format_coupler_log(
@@ -1543,8 +1496,8 @@ class CoupledSolver:
                 vpm.advance(defer_output=True, time=time_end)
                 vpm.synchronize()
                 if vpm.viscous_scheme == "gbd":
-                    _validate_gbd_moment_correction(
-                        getattr(vpm.physics.lattice, "last_gbd_moment_correction", None),
+                    _check_gbd_moment_correction(
+                        vpm.physics.lattice.last_gbd_moment_correction,
                         self.config.max_moment_correction_fraction,
                     )
         return time.perf_counter() - started

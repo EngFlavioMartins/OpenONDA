@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from openonda.core.lattice_box import LatticeBox
 from openonda.coupler.geometry import SolidBoundary, TriangulatedWall
 from openonda.vpm.physics.diffusion import wall as wall_module
 
@@ -21,7 +22,7 @@ class _Lattice:
         self.body_mask_grid = np.full(SHAPE, 7, dtype=np.int32)
         self.body_link_grid = np.full(SHAPE, 7, dtype=np.int32)
 
-    def upload_active_grid(self, grid, values, *, skip_zeros=False):
+    def upload(self, grid, values, *, skip_zeros=False):
         grid[values != 0 if skip_zeros else ...] = values[values != 0 if skip_zeros else ...]
 
 
@@ -67,14 +68,15 @@ def _wall_data(boundary, clear_of_solid):
         clear_of_solid=clear_of_solid,
     )
     origin = np.array([-1.43, -1.41, -1.38], dtype=np.float32)
-    wall.prepare_mask(origin, SPACING, *SHAPE)
+    box = LatticeBox(origin, SPACING, SHAPE)
+    wall.prepare(box)
     position = np.random.default_rng(2).uniform(-1.1, 1.1, size=(4000, 3)).astype(np.float32)
-    position = position[~wall.interior_at_particles(position)]
+    position = position[~wall.contains(position)]
     strength = np.random.default_rng(3).normal(size=position.shape).astype(np.float32)
-    nodes, values, _ = wall.compute_m4_wall_corrections(
-        position, strength, origin, SPACING, SHAPE, 1.0
-    )
-    return lattice.body_mask_grid, lattice.body_link_grid, nodes, values
+    nodes, values, _ = wall.compute_m4_wall_corrections(position, strength, box, 1.0)
+    # The order of the corrections depends on the batches in which the walls are queried
+    order = np.lexsort((*values.T, nodes))
+    return lattice.body_mask_grid, lattice.body_link_grid, nodes[order], values[order]
 
 
 @pytest.mark.parametrize("name", WALLS)
