@@ -378,6 +378,11 @@ def load_coupled_backup(
         info = comm.bcast(info, root=0)
     for domain in coupler.domains:
         entry = info["domains"][domain.name]
+        # With this condition set, the FVM takes the pressure on the outer boundary from its
+        # backup; the first momentum predictor starts from it.
+        domain.fvm_solver.set_flux_consistent_pressure_boundary_condition(
+            domain.config.outer_boundary_patch
+        )
         domain.fvm_solver.load_backup(path / info["files"][entry["fvm"]])
         if domain.deforming:
             # Deforming walls take their restored shape before the particles are checked.

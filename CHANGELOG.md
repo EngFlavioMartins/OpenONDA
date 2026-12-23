@@ -275,3 +275,6 @@ listed at the top.
   gradient or a backup that all have to make together, and wait for each other for ever.
 - A mesh quality limit or a boundary condition that fails on one rank stops all ranks with its
   message.
+- A coupled run that continues from a backup equals the uninterrupted run. The first FVM step after
+  a restart used a zero pressure gradient on the outer boundary, which changed the velocity by
+  about 2e-5 of the free-stream speed.
