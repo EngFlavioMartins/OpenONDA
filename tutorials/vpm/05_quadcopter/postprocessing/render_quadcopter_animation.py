@@ -26,7 +26,7 @@ import pandas as pd
 from PIL import Image
 import pyvista as pv
 
-from openonda.plotting import (
+from openonda.video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
@@ -55,7 +55,7 @@ FORMATS = {
                          distance=3.3, shift=0.05, inset=(0.72, 0.66, 0.22, 0.16)),
 }
 VIDEO_FRAMES_PER_SECOND = 10  # video: saved states per second
-# Video: the particles as discs (openonda.plotting) in their rotor's colour map, transparent below
+# Video: the particles as discs (openonda.video) in their rotor's colour map, transparent below
 # DISC_CUT and opaque from DISC_OPAQUE, as fractions of the colour scale.
 DISC_RADIUS = 0.8 * (0.15 - 0.03) / 12  # [m], 0.8 of the particle spacing, blade span / 12 panels
 DISC_CUT, DISC_OPAQUE = 0.25, 0.7

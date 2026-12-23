@@ -1,37 +1,36 @@
 """Shared figure style for OpenONDA plots: palette, sizes, line styles and export."""
 
 from collections.abc import Iterable
-import math
-import os
 from pathlib import Path
 import shutil
+from typing import Any
 
 from matplotlib import colormaps
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.figure import Figure
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 import matplotlib.pyplot as plt
 from matplotlib.text import Text
 from matplotlib.ticker import FormatStrFormatter, ScalarFormatter
+from matplotlib.transforms import Bbox
 import numpy as np
 
 # Figures are written to files. The non-interactive backend keeps a long series of
 # figures from accumulating window-system memory after each figure is closed.
 plt.switch_backend("Agg")
 
-# Plot style.
-# All plot presentation lives here: palette, font sizes, figure sizes,
-# markers, line widths, reference styles, and export defaults.
-CM = 1 / 2.54
-BODY_FONT_SIZE_PT = 10.95  # \normalsize of an 11 pt LaTeX document class [pt]
+CM = 1 / 2.54  # in
+BODY_FONT_SIZE_PT = 10.95  # \normalsize of an 11 pt LaTeX document class
 FONT_SIZE_PT = BODY_FONT_SIZE_PT
 DEFAULT_DPI = 400
 EXPORT_FORMATS = ("png", "pdf")
 FORMAT_CHOICES = (*EXPORT_FORMATS, "both")
 MAX_FIGURE_WIDTH_CM = 12.5
 MIN_TEXT_CANVAS_PADDING_PT = 2.0
-MIN_LINE_WIDTH_PT = 0.6  # At the 125 mm printed figure width.
+MIN_LINE_WIDTH_PT = 0.6
 FONT_PATH = Path(__file__).parent / "_resources" / "DejaVuSerif.ttf"
 
 FIGURE_SIZES_CM = {
@@ -50,7 +49,6 @@ LINE_WIDTH = 1.0
 MARKER_SIZE = 3.0
 MARKER_EDGE_WIDTH = MIN_LINE_WIDTH_PT
 
-# Colour palette of the OpenONDA figures.
 PALETTE = {
     "dark": "#0D3D45",
     "teal": "#156074",
@@ -93,7 +91,7 @@ for _name, _stops in {
 }.items():
     if _name not in colormaps:
         colormaps.register(LinearSegmentedColormap.from_list(_name, _stops, N=256))
-    # The same maps under the names that figure scripts outside the package use
+    # The names that figure scripts outside the package use
     _alias = _name.replace("openonda_", "thesis_")
     if _alias not in colormaps:
         colormaps.register(LinearSegmentedColormap.from_list(_alias, _stops, N=256))
@@ -122,25 +120,28 @@ REFERENCE_STYLE = {
 
 
 def get_colormap(name: str) -> str:
-    """Return a named colormap from the central palette."""
+    """Return the colormap of a quantity, a key of :data:`COLORMAPS`."""
     return COLORMAPS[name]
 
 
-def figure_path(path, figure_format: str = "png") -> Path:
-    """Return a figure path with one of the supported export suffixes."""
+def figure_path(path: str | Path, figure_format: str = "png") -> Path:
+    """Return a figure path with the suffix of an export format."""
     if figure_format not in EXPORT_FORMATS:
         raise ValueError(f"Unsupported figure format: {figure_format!r}")
     return Path(path).with_suffix(f".{figure_format}")
 
 
 def figure_size(name: str = "single") -> tuple[float, float]:
-    """Return a figure size in inches from a named centimetre preset."""
+    """Return the size in inches of a preset in :data:`FIGURE_SIZES_CM`."""
     width_cm, height_cm = FIGURE_SIZES_CM[name]
     return width_cm * CM, height_cm * CM
 
 
-def centered_subplots_adjust(fig, *, outer: float, **kwargs) -> None:
-    """Apply manual spacing with equal left and right plotting-area margins."""
+def centered_subplots_adjust(fig: Figure, *, outer: float, **kwargs: float) -> None:
+    """Give the axes equal left and right margins ``outer``, a fraction of the figure width.
+
+    The other keywords are those of :meth:`matplotlib.figure.Figure.subplots_adjust`.
+    """
     if not 0.0 < outer < 0.5:
         raise ValueError("outer must lie between 0 and 0.5")
     with plt.rc_context({"figure.constrained_layout.use": False, "figure.autolayout": False}):
@@ -148,20 +149,15 @@ def centered_subplots_adjust(fig, *, outer: float, **kwargs) -> None:
     fig.subplots_adjust(left=outer, right=1.0 - outer, **kwargs)
 
 
-def figure_renderer(fig) -> RendererAgg:
-    """Render the authored canvas without changing its selected backend."""
+def figure_renderer(fig: Figure) -> RendererAgg:
+    """Draw the figure off-screen and return the renderer, to measure its text."""
     renderer = RendererAgg(fig.bbox.width, fig.bbox.height, fig.dpi)
     fig.draw(renderer)
     return renderer
 
 
-def _y_label_margin(fig, axes: Iterable[Axes] | Axes) -> float:
-    """Measure a symmetric plot margin with outer y text just inside the canvas.
-
-    Measure rendered labels at their final font size. The returned fraction
-    is used for both left and right margins, not for asymmetric tight cropping.
-    """
-    axes = (axes,) if isinstance(axes, Axes) else tuple(axes)
+def _y_label_margin(fig: Figure, axes: tuple[Axes, ...]) -> float:
+    """Return the margin, a fraction of the width, that keeps the outer y labels inside."""
     renderer = figure_renderer(fig)
     left = min(axis.get_position().x0 for axis in axes)
     text_left = float("inf")
@@ -178,13 +174,13 @@ def _y_label_margin(fig, axes: Iterable[Axes] | Axes) -> float:
                 text_left = min(text_left, label.get_window_extent(renderer).x0)
     if not np.isfinite(text_left):
         return left
-    # A half-point reserve absorbs small raster/PDF text metric differences.
+    # Half a point covers the difference in text size between PNG and PDF.
     padding = (MIN_TEXT_CANVAS_PADDING_PT + 0.5) * fig.dpi / 72.0
     return left + (fig.bbox.x0 + padding - text_left) / fig.bbox.width
 
 
-def fit_y_label_margins(fig, axes: Iterable[Axes] | Axes) -> None:
-    """Place y labels near the edge, retaining an x-centred subplot grid."""
+def fit_y_label_margins(fig: Figure, axes: Iterable[Axes] | Axes) -> None:
+    """Set the smallest equal left and right margins that hold the y labels."""
     axes = (axes,) if isinstance(axes, Axes) else tuple(axes)
     for _ in range(3):
         _separate_corner_tick_labels(fig, axes)
@@ -193,8 +189,8 @@ def fit_y_label_margins(fig, axes: Iterable[Axes] | Axes) -> None:
         centered_subplots_adjust(fig, outer=outer)
 
 
-def _separate_corner_tick_labels(fig, axes: tuple[Axes, ...]) -> None:
-    """Give intersecting x/y tick labels enough horizontal room to clear."""
+def _separate_corner_tick_labels(fig: Figure, axes: tuple[Axes, ...]) -> None:
+    """Move y tick labels away from the x tick labels that they overlap."""
     renderer = figure_renderer(fig)
     gap = fig.dpi / 72.0
     for axis in axes:
@@ -230,8 +226,8 @@ def _separate_corner_tick_labels(fig, axes: tuple[Axes, ...]) -> None:
                 )
 
 
-def _separate_title_from_y_ticks(fig, axes: tuple[Axes, ...]) -> None:
-    """Raise a title only when its rendered bounds touch a y tick."""
+def _separate_title_from_y_ticks(fig: Figure, axes: tuple[Axes, ...]) -> None:
+    """Raise a title that overlaps a y tick label."""
     renderer = figure_renderer(fig)
     gap = fig.dpi / 72.0
     for axis in axes:
@@ -262,9 +258,10 @@ def _separate_title_from_y_ticks(fig, axes: tuple[Axes, ...]) -> None:
 
 
 class _TwoSignificantDigitsFormatter(ScalarFormatter):
-    """Two significant digits, with a shared exponent/offset for close values."""
+    """Tick labels with two significant digits and a common factor or offset."""
 
-    def _set_format(self):
+    def _set_format(self) -> None:
+        """Set the label format; matplotlib calls this for every new axis range."""
         template = r"$\mathdefault{%1.2g}$" if self._usetex or self._useMathText else "%1.2g"
         if hasattr(self, "_format"):
             self._format = template
@@ -272,11 +269,10 @@ class _TwoSignificantDigitsFormatter(ScalarFormatter):
             self.format = template
 
 
-def prepare_figure(fig):
-    """Apply print precision and stroke floors without changing authored layout.
+def prepare_figure(fig: Figure) -> None:
+    """Round the tick labels to two digits and thicken lines below the printable width.
 
-    Zero-width/absent edges stay absent. Full data precision, locators, limits,
-    normalisation and explicitly authored textual tick labels are retained.
+    Lines of zero width, tick positions, axis limits and text labels stay as they are.
     """
     for ax in fig.axes:
         for axis in (ax.xaxis, ax.yaxis):
@@ -291,8 +287,7 @@ def prepare_figure(fig):
                     else (-3, 2)
                 )
                 lo, hi = sorted(axis.get_view_interval())
-                # A compact additive offset preserves visible variation near 1,
-                # e.g. ring-circulation values 0.996--1.000, without long labels.
+                # An offset keeps two digits enough on a narrow range, such as 0.996 to 1.000.
                 if lo * hi > 0 and hi - lo < 0.1 * min(abs(lo), abs(hi)):
                     new.set_useOffset(float(format((lo + hi) / 2, ".2g")))
                 axis.set_major_formatter(new)
@@ -315,23 +310,88 @@ def prepare_figure(fig):
             artist.set_markeredgewidth(max(MIN_LINE_WIDTH_PT, artist.get_markeredgewidth()))
 
 
-def validate_figure(fig, axes: Iterable[Axes] | Axes) -> None:
-    """Prepare the figure, then check its size, centring, fonts and text clearance."""
+def _tick_labels_out_of_range(fig: Figure) -> set[Text]:
+    """Return the tick labels outside the axis limits, which matplotlib does not draw."""
+    hidden = set()
+    for axes in fig.axes:
+        for axis, limits in ((axes.xaxis, axes.get_xlim()), (axes.yaxis, axes.get_ylim())):
+            lower, upper = sorted(limits)
+            scale = max(abs(lower), abs(upper), abs(upper - lower), np.finfo(float).tiny)
+            tolerance = 16 * np.finfo(float).eps * scale
+            for tick in (*axis.get_major_ticks(), *axis.get_minor_ticks()):
+                if not lower - tolerance <= tick.get_loc() <= upper + tolerance:
+                    hidden.update((tick.label1, tick.label2))
+    return hidden
+
+
+def _check_text(fig: Figure) -> None:
+    """Raise if a text has another font size, lies too close to the edge or overlaps another."""
+    renderer = figure_renderer(fig)
+    canvas = fig.bbox
+    points = 72.0 / fig.dpi
+    hidden = _tick_labels_out_of_range(fig)
+    drawn: list[tuple[Text, Bbox]] = []
+    for item in fig.findobj(match=Text):
+        if not item.get_visible() or not item.get_text().strip() or item in hidden:
+            continue
+        if abs(float(item.get_fontsize()) - BODY_FONT_SIZE_PT) > 1e-6:
+            raise RuntimeError(
+                f"text {item.get_text()!r} uses {item.get_fontsize():g} pt; "
+                f"expected {BODY_FONT_SIZE_PT:g} pt"
+            )
+        bounds = item.get_window_extent(renderer=renderer)
+        if not (
+            bounds.x1 > canvas.x0
+            and bounds.y1 > canvas.y0
+            and bounds.x0 < canvas.x1
+            and bounds.y0 < canvas.y1
+        ):
+            continue
+        clearance = min(
+            bounds.x0 - canvas.x0,
+            canvas.x1 - bounds.x1,
+            bounds.y0 - canvas.y0,
+            canvas.y1 - bounds.y1,
+        )
+        if clearance * points < MIN_TEXT_CANVAS_PADDING_PT:
+            raise RuntimeError(
+                f"text {item.get_text()!r} is {clearance * points:.2f} pt from the edge of the "
+                f"figure; expected at least {MIN_TEXT_CANVAS_PADDING_PT:g} pt"
+            )
+        for other, other_bounds in drawn:
+            overlap = Bbox.intersection(bounds, other_bounds)
+            if overlap is not None and overlap.width > 1.0 and overlap.height > 1.0:
+                raise RuntimeError(
+                    f"text overlap between {other.get_text()!r} and {item.get_text()!r}"
+                )
+        drawn.append((item, bounds))
+
+
+def validate_figure(fig: Figure, axes: Iterable[Axes] | Axes) -> None:
+    """Prepare a figure for print and check its size, margins and text.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure with its final layout; :func:`prepare_figure` is applied to it.
+    axes : matplotlib.axes.Axes or iterable of them
+        Axes that must be centred on the page.
+
+    Raises
+    ------
+    RuntimeError
+        If the figure is wider than the text, the margins differ, or a text has another
+        font size, touches the edge or overlaps another text.
+    """
     prepare_figure(fig)
     axes = (axes,) if isinstance(axes, Axes) else tuple(axes)
     if not axes:
         raise ValueError("at least one plotting axis is required")
 
     width_cm = fig.get_figwidth() / CM
-    # GUI backends quantise the initial canvas to whole pixels and can turn a
-    # requested 12.5 cm width into 12.4968 cm.  Snap near-limit figures back
-    # to the exact physical width without asking the GUI manager to resize.
+    # A canvas of whole pixels can turn the width of 12.5 cm into 12.4968 cm.
     if abs(width_cm - MAX_FIGURE_WIDTH_CM) < 0.01:
-        fig.set_size_inches(
-            MAX_FIGURE_WIDTH_CM * CM,
-            fig.get_figheight(),
-            forward=False,
-        )
+        fig.set_size_inches(MAX_FIGURE_WIDTH_CM * CM, fig.get_figheight(), forward=False)
         width_cm = fig.get_figwidth() / CM
     if width_cm > MAX_FIGURE_WIDTH_CM + 1e-3:
         raise RuntimeError(
@@ -343,67 +403,11 @@ def validate_figure(fig, axes: Iterable[Axes] | Axes) -> None:
         raise RuntimeError(
             f"plotting area is not centred: left margin={left:.6f}, right margin={right:.6f}"
         )
-
-    renderer = figure_renderer(fig)
-    canvas = fig.bbox
-    minimum_padding = MIN_TEXT_CANVAS_PADDING_PT * fig.dpi / 72.0
-    in_range_tick_label: dict[Text, bool] = {}
-    for axis in fig.axes:
-        for axis_object, limits in ((axis.xaxis, axis.get_xlim()), (axis.yaxis, axis.get_ylim())):
-            lower, upper = sorted(limits)
-            tolerance = (
-                16
-                * np.finfo(float).eps
-                * max(abs(lower), abs(upper), abs(upper - lower), np.finfo(float).tiny)
-            )
-            for tick in (*axis_object.get_major_ticks(), *axis_object.get_minor_ticks()):
-                in_range = lower - tolerance <= tick.get_loc() <= upper + tolerance
-                in_range_tick_label[tick.label1] = in_range
-                in_range_tick_label[tick.label2] = in_range
-    painted_text: list[tuple[Text, object]] = []
-    for item in fig.findobj(match=Text):
-        if not item.get_visible() or not item.get_text().strip():
-            continue
-        if item in in_range_tick_label and not in_range_tick_label[item]:
-            continue
-        if abs(float(item.get_fontsize()) - BODY_FONT_SIZE_PT) > 1e-6:
-            raise RuntimeError(
-                f"text {item.get_text()!r} uses {item.get_fontsize():g} pt; "
-                f"expected {BODY_FONT_SIZE_PT:g} pt"
-            )
-        bounds = item.get_window_extent(renderer=renderer)
-        if (
-            bounds.x1 <= canvas.x0
-            or bounds.y1 <= canvas.y0
-            or bounds.x0 >= canvas.x1
-            or bounds.y0 >= canvas.y1
-        ):
-            # Matplotlib creates tick-label artists just outside fixed data
-            # limits; they are not painted and therefore cannot be clipped.
-            continue
-        clearances = (
-            bounds.x0 - canvas.x0,
-            canvas.x1 - bounds.x1,
-            bounds.y0 - canvas.y0,
-            canvas.y1 - bounds.y1,
-        )
-        if min(clearances) < minimum_padding:
-            raise RuntimeError(
-                f"text {item.get_text()!r} has only "
-                f"{min(clearances) * 72.0 / fig.dpi:.2f} pt clearance from the "
-                f"fixed figure canvas; expected at least {MIN_TEXT_CANVAS_PADDING_PT:g} pt"
-            )
-        for previous, previous_bounds in painted_text:
-            overlap = bounds.intersection(bounds, previous_bounds)
-            if overlap is not None and overlap.width > 1.0 and overlap.height > 1.0:
-                raise RuntimeError(
-                    f"text overlap between {previous.get_text()!r} and {item.get_text()!r}"
-                )
-        painted_text.append((item, bounds))
+    _check_text(fig)
 
 
-def _requested_formats(figure_format="png"):
-    """Expand the CLI format without treating 'both' as a filename extension."""
+def _requested_formats(figure_format: str) -> tuple[str, ...]:
+    """Return the export formats that a format choice stands for."""
     if figure_format == "both":
         return ("pdf", "png")
     if figure_format not in EXPORT_FORMATS:
@@ -411,11 +415,33 @@ def _requested_formats(figure_format="png"):
     return (figure_format,)
 
 
-def export_figure(fig, path, *, figure_format=None, dpi=None, close=True):
-    """Prepare, validate and export an already laid-out canvas at native size.
+def export_figure(
+    fig: Figure,
+    path: str | Path,
+    *,
+    figure_format: str | None = None,
+    dpi: float | None = None,
+    close: bool = True,
+) -> tuple[Path, ...]:
+    """Check a figure and write it at its own size, without cropping.
 
-    The canvas is not cropped. PDF is saved first so both formats use identical
-    physical geometry.
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure with its final layout.
+    path : str or pathlib.Path
+        File, with or without the suffix of a format.
+    figure_format : {'png', 'pdf', 'both'}, optional
+        Format; by default that of the suffix, else PNG.
+    dpi : float, optional
+        Resolution of the PNG in dots per inch, by default :data:`DEFAULT_DPI`.
+    close : bool, default=True
+        Close the figure afterwards.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        The files.
     """
     validate_figure(fig, fig.axes)
     path = Path(path)
@@ -439,24 +465,32 @@ def export_figure(fig, path, *, figure_format=None, dpi=None, close=True):
     return tuple(outputs)
 
 
-def save_fig(fig, path, figure_format="png", dpi=None):
-    """Prepare, validate and export a figure (PNG unless asked otherwise)."""
+def save_fig(
+    fig: Figure, path: str | Path, figure_format: str = "png", dpi: float | None = None
+) -> tuple[Path, ...]:
+    """Check a figure, write it with :func:`export_figure` and close it."""
     return export_figure(fig, path, figure_format=figure_format, dpi=dpi)
 
 
-_THESIS_LATEX_PREAMBLE = r"\usepackage[T1]{fontenc}\usepackage{newpxtext}\usepackage{amsmath}\usepackage{newpxmath}\newcommand{\vect}[1]{\boldsymbol{#1}}\newcommand{\dd}{\mathrm{d}}\newcommand{\zetaeps}{\zeta_{\sigma}}\newcommand{\Reyn}{\mathrm{Re}}"
-# Serif families close to Palatino for figures drawn without LaTeX; DejaVu
-# Serif, bundled with Matplotlib, always resolves.
+_LATEX_PREAMBLE = (
+    r"\usepackage[T1]{fontenc}\usepackage{newpxtext}\usepackage{amsmath}\usepackage{newpxmath}"
+    r"\newcommand{\vect}[1]{\boldsymbol{#1}}\newcommand{\dd}{\mathrm{d}}"
+    r"\newcommand{\zetaeps}{\zeta_{\sigma}}\newcommand{\Reyn}{\mathrm{Re}}"
+)
+# Serif fonts close to Palatino for figures without LaTeX. Matplotlib ships the last one.
 _PALATINO_LIKE_FONTS = ["TeX Gyre Pagella", "Palatino Linotype", "URW Palladio L", "DejaVu Serif"]
 
 
-def set_publication_style(*, use_tex: bool | None = None):
-    """Use the body fonts of an 11 pt document at final physical size.
+def set_publication_style(*, use_tex: bool | None = None) -> None:
+    """Set the fonts, line widths and colours of all figures that follow.
 
-    With LaTeX and dvipng on PATH, LaTeX typesets the text in Palatino
-    (newpx). Without them, Matplotlib's math text renders the same labels in a
-    Palatino-like serif, so figures keep their sizes and layout. ``use_tex``
-    forces LaTeX on or off; ``None`` selects it from the available tools.
+    The text has the size of the body text of an 11 pt document, in Palatino.
+
+    Parameters
+    ----------
+    use_tex : bool, optional
+        Whether LaTeX sets the text; by default if ``latex`` and ``dvipng`` are installed.
+        Without LaTeX a similar serif font gives figures of the same size and layout.
     """
     if use_tex is None:
         use_tex = all(shutil.which(tool) for tool in ("latex", "dvipng"))
@@ -468,7 +502,7 @@ def set_publication_style(*, use_tex: bool | None = None):
     plt.rcParams.update(
         {
             "text.usetex": use_tex,
-            "text.latex.preamble": _THESIS_LATEX_PREAMBLE if use_tex else "",
+            "text.latex.preamble": _LATEX_PREAMBLE if use_tex else "",
             "mathtext.fontset": "custom",
             "mathtext.rm": "serif",
             "mathtext.it": "serif:italic",
@@ -517,9 +551,29 @@ def set_publication_style(*, use_tex: bool | None = None):
 
 
 def validation_subplots(
-    nrows, *, height_cm=None, sharex=False, outer=0.17, top_padding_cm=0.65, bottom_padding_cm=1.35
-):
-    """Compact boxed panels at the text width, with no caption gutters."""
+    nrows: int,
+    *,
+    height_cm: float | None = None,
+    sharex: bool = False,
+    outer: float = 0.17,
+    top_padding_cm: float = 0.65,
+    bottom_padding_cm: float = 1.35,
+) -> tuple[Figure, np.ndarray]:
+    """Return a figure of stacked panels at the text width, in the publication style.
+
+    Parameters
+    ----------
+    nrows : int
+        Number of panels.
+    height_cm : float, optional
+        Figure height, at most the default of ``2 + 3.6 * nrows``.
+    sharex : bool, default=False
+        Whether the panels share the x axis.
+    outer : float, default=0.17
+        Left and right margin, a fraction of the figure width.
+    top_padding_cm, bottom_padding_cm : float
+        Margins above and below the panels.
+    """
     set_publication_style()
     height = min(height_cm or (2 + 3.6 * nrows), 2 + 3.6 * nrows)
     fig, axes = plt.subplots(
@@ -535,8 +589,8 @@ def validation_subplots(
     return fig, axes[:, 0]
 
 
-def validation_legend(fig, axis, *, ncol=2):
-    """Use one compact legend inside a panel."""
+def validation_legend(fig: Figure, axis: Axes, *, ncol: int = 2) -> Legend:
+    """Add a compact legend inside a panel; ``fig`` is not used."""
     return axis.legend(
         loc="best",
         ncol=ncol,
@@ -551,278 +605,11 @@ def validation_legend(fig, axis, *, ncol=2):
     )
 
 
-def save_validation_figure(fig, path, *, figure_format="png", dpi=None):
-    """Check text extents and collisions, then save a comparison figure."""
+def save_validation_figure(
+    fig: Figure, path: str | Path, *, figure_format: str = "png", dpi: float | None = None
+) -> tuple[Path, ...]:
+    """Check a figure, write it with :func:`export_figure` and close it."""
     return export_figure(fig, path, figure_format=figure_format, dpi=dpi)
-
-
-# Presentation videos.
-# Full-HD H.264 versions of the tutorial animations for slides, in docs/assets/presentation/.
-# The vorticity is drawn as unlit discs with a soft edge, blended from the farthest to the
-# nearest: transparent below a cut, opaque from a second value, linear in between, so that weak
-# vorticity does not veil the vortex tubes.
-PRESENTATION_SIZE = (1920, 1080)  # px
-PRESENTATION_TEXT_SCALE = 0.55  # of the README gallery font sizes, which suit an 800 x 500 GIF
-PRESENTATION_DIR = Path(__file__).resolve().parents[1] / "docs" / "assets" / "presentation"
-# A video shows one saved state per frame. A run with at least PRESENTATION_FPS *
-# PRESENTATION_SECONDS saved states plays at PRESENTATION_FPS; one with fewer plays at the rate its
-# script gives. RIFE (rife-ncnn-vulkan, https://github.com/nihui/rife-ncnn-vulkan, MIT licence) can
-# interpolate frames between sparse states on request (interpolate=True); its executable is
-# $OPENONDA_RIFE, else the release unpacked in $HOME/opt.
-PRESENTATION_FPS = 60
-PRESENTATION_SECONDS = 10.0
-RIFE = Path(
-    os.environ.get(
-        "OPENONDA_RIFE",
-        Path.home() / "opt" / "rife-ncnn-vulkan-20221029-ubuntu" / "rife-ncnn-vulkan",
-    )
-)
-RIFE_MODEL = "rife-v4.6"
-_DISC_SHADER = (
-    "//VTK::Color::Impl\n"
-    "float dist = dot(offsetVCVSOutput.xy, offsetVCVSOutput.xy);\n"
-    "if (dist > 1.0) { discard; }\n"
-    "opacity = opacity * (1.0 - smoothstep(0.0, 1.0, dist));\n"
-)
-
-
-def vorticity_discs(
-    points, vorticity, camera_position, *, radius, cut, opaque, maximum, colormap, steps=16
-):
-    """Return a VTK actor drawing `points` as discs coloured by `vorticity` on `colormap` in `steps`
-    steps over [0, maximum], farthest from `camera_position` first; points at or below `cut` are
-    left out."""
-    import vtk
-    from vtk.util.numpy_support import numpy_to_vtk
-
-    points = np.asarray(points, dtype=float)
-    vorticity = np.asarray(vorticity, dtype=float)
-    drawn = vorticity > cut
-    points, vorticity = points[drawn], vorticity[drawn]
-    order = np.argsort(-np.linalg.norm(points - np.asarray(camera_position), axis=1))
-    points, vorticity = points[order], vorticity[order]
-
-    step = np.clip(np.floor(vorticity / maximum * steps), 0, steps - 1)
-    rgba = np.empty((len(vorticity), 4), dtype=np.uint8)
-    rgba[:, :3] = np.round(colormap((step + 0.5) / steps)[:, :3] * 255)
-    rgba[:, 3] = np.round(np.clip((vorticity - cut) / (opaque - cut), 0.0, 1.0) * 255)
-    vertices = vtk.vtkPoints()
-    vertices.SetData(numpy_to_vtk(np.ascontiguousarray(points), deep=True))
-    discs = vtk.vtkPolyData()
-    discs.SetPoints(vertices)
-    colours = numpy_to_vtk(rgba, deep=True, array_type=vtk.VTK_UNSIGNED_CHAR)
-    colours.SetName("rgba")
-    discs.GetPointData().SetScalars(colours)
-
-    mapper = vtk.vtkPointGaussianMapper()
-    mapper.SetInputData(discs)
-    mapper.SetScaleFactor(radius)
-    mapper.SetColorModeToDirectScalars()
-    mapper.SetScalarModeToUsePointData()
-    mapper.EmissiveOff()
-    mapper.SetSplatShaderCode(_DISC_SHADER)
-    actor = vtk.vtkActor()
-    actor.SetMapper(mapper)
-    actor.ForceTranslucentOn()
-    return actor
-
-
-def write_presentation_video(
-    frames, path, frames_per_second, *, hold=1.0, frame_dir=None, interpolate=False
-):
-    """Write RGB frames (PIL images) as an H.264 video for slides, the last frame held `hold` s.
-
-    One frame per saved state: at PRESENTATION_FPS when there are at least PRESENTATION_FPS *
-    PRESENTATION_SECONDS states, else at `frames_per_second`. `frame_dir`, the folder that holds
-    the same frames as PNG files in order, lets ffmpeg read them from disk. With `interpolate` and
-    RIFE installed, frames are interpolated between the states into `frame_dir`_interpolated so
-    that the video plays at PRESENTATION_FPS for at least PRESENTATION_SECONDS.
-    """
-    import subprocess
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    encode = [
-        "-c:v",
-        "libx264",
-        "-preset",
-        "slow",
-        "-crf",
-        "16",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-        str(path),
-    ]
-    if len(frames) >= PRESENTATION_FPS * PRESENTATION_SECONDS:
-        frames_per_second = PRESENTATION_FPS
-    if frame_dir is not None:
-        frame_dir = Path(frame_dir)
-        source, rate = ["-pattern_type", "glob", "-i", str(frame_dir / "*.png")], frames_per_second
-        if interpolate and RIFE.exists():
-            interpolated = frame_dir.with_name(frame_dir.name + "_interpolated")
-            shutil.rmtree(interpolated, ignore_errors=True)
-            interpolated.mkdir()
-            per_state = math.ceil(PRESENTATION_FPS * PRESENTATION_SECONDS / (len(frames) - 1))
-            if per_state > 1:
-                subprocess.run(
-                    [
-                        str(RIFE),
-                        "-i",
-                        str(frame_dir),
-                        "-o",
-                        str(interpolated),
-                        "-m",
-                        str(RIFE.parent / RIFE_MODEL),
-                        "-n",
-                        str((len(frames) - 1) * per_state + 1),
-                        "-g",
-                        "0",
-                        "-j",
-                        "1:1:1",
-                    ],
-                    check=True,
-                    capture_output=True,
-                )
-                source, rate = ["-i", str(interpolated / "%08d.png")], PRESENTATION_FPS
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-loglevel",
-                "error",
-                "-framerate",
-                str(rate),
-                *source,
-                "-vf",
-                f"tpad=stop_mode=clone:stop_duration={hold}",
-                *encode,
-            ],
-            check=True,
-        )
-        return
-    width, height = frames[0].size
-    encoder = subprocess.Popen(
-        [
-            "ffmpeg",
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{width}x{height}",
-            "-framerate",
-            str(frames_per_second),
-            "-i",
-            "-",
-            *encode,
-        ],
-        stdin=subprocess.PIPE,
-    )
-    for frame in frames + [frames[-1]] * round(hold * frames_per_second):
-        encoder.stdin.write(frame.tobytes())
-    encoder.stdin.close()
-    if encoder.wait():
-        raise RuntimeError(f"ffmpeg failed to write {path}")
-
-
-VORTICITY_POINTS = "vorticity_points"  # samples/<this>.pvd and samples/<this>/points_<state>.vtp
-
-
-def vorticity_points(fvm_data, particle_data, fvm_bounds):
-    """Return the drawn points and their |omega|.
-
-    The points are the FVM cell centres and the particles outside the FVM box
-    ``fvm_bounds`` = (x0, x1, y0, y1, z0, z1).
-    """
-    particles = np.asarray(particle_data.points)
-    bounds = np.asarray(fvm_bounds, dtype=float)
-    outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)
-    points = np.vstack([np.asarray(fvm_data.cell_centers().points), particles[outside]])
-    vorticity = np.concatenate(
-        [
-            np.linalg.norm(np.asarray(fvm_data.cell_data["vorticity"]), axis=1),
-            np.linalg.norm(np.asarray(particle_data["vorticity"]), axis=1)[outside],
-        ]
-    )
-    return points, vorticity
-
-
-def _collection(path):
-    """{time: file} of a ParaView collection (.pvd)."""
-    import xml.etree.ElementTree as ET
-
-    path = Path(path)
-    return {
-        float(entry.get("timestep")): path.parent / entry.get("file")
-        for entry in ET.parse(path).getroot().iter("DataSet")
-    }
-
-
-def write_vorticity_points(solution, samples, fvm_bounds, cut, *, worker=(0, 1)):
-    """Keep, for every saved state of `solution` (fvm.pvd and vpm.pvd), the vorticity_points
-    above `cut` (the level below which vorticity_discs draws nothing) in
-    samples/vorticity_points/points_<state>.vtp, lzma-compressed: about 5 % of the fields, enough
-    to remake the presentation videos frame for frame and to open in ParaView. `worker` (k, n) writes every n-th
-    state from the k-th and skips files that exist; samples/vorticity_points.pvd lists the states
-    once all files are there."""
-    import pyvista as pv
-
-    fvm, particles = (
-        _collection(Path(solution) / "fvm.pvd"),
-        _collection(Path(solution) / "vpm.pvd"),
-    )
-    times = sorted(set(fvm) & set(particles))
-    folder = Path(samples) / VORTICITY_POINTS
-    folder.mkdir(parents=True, exist_ok=True)
-    rank, workers = worker
-    for state in range(rank, len(times), workers):
-        path = folder / f"points_{state:06d}.vtp"
-        if path.exists():
-            continue
-        time = times[state]
-        points, vorticity = vorticity_points(
-            pv.read(fvm[time]), pv.read(particles[time]), fvm_bounds
-        )
-        drawn = vorticity > cut
-        # Double precision: float32 coordinates reorder the discs of the FVM lattice that lie at
-        # equal distances from a close camera, and the frames would no longer match.
-        mesh = pv.PolyData(points[drawn])
-        mesh["vorticity_magnitude"] = vorticity[drawn]
-        mesh.field_data["time"] = [time]
-        partial = path.with_suffix(".part.vtp")
-        mesh.save(partial, binary=True, compression="lzma")
-        partial.rename(path)
-        print(f"  {path.name} t = {time:g}, {drawn.sum()} points", flush=True)
-    files = [folder / f"points_{state:06d}.vtp" for state in range(len(times))]
-    if all(path.exists() for path in files):
-        entries = "\n".join(
-            f'    <DataSet timestep="{time!r}" file="{VORTICITY_POINTS}/{path.name}"/>'
-            for time, path in zip(times, files, strict=True)
-        )
-        (Path(samples) / f"{VORTICITY_POINTS}.pvd").write_text(
-            '<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n  <Collection>\n'
-            f"{entries}\n  </Collection>\n</VTKFile>\n"
-        )
-
-
-def vorticity_point_states(samples):
-    """[(time, file)] of samples/vorticity_points.pvd, in time order."""
-    return sorted(_collection(Path(samples) / f"{VORTICITY_POINTS}.pvd").items())
-
-
-def read_vorticity_points(path):
-    """Points and |omega| of one file written by write_vorticity_points."""
-    import pyvista as pv
-
-    mesh = pv.read(path)
-    return np.asarray(mesh.points, dtype=float), np.asarray(
-        mesh["vorticity_magnitude"], dtype=float
-    )
 
 
 # Aliases for figure scripts outside the package
@@ -830,3 +617,31 @@ set_thesis_style = set_publication_style
 fit_thesis_y_label_margins = fit_y_label_margins
 validate_thesis_figure = validate_figure
 THESIS_FONT_SIZE_PT = BODY_FONT_SIZE_PT
+
+_VIDEO_NAMES = frozenset(
+    (
+        "PRESENTATION_DIR",
+        "PRESENTATION_FPS",
+        "PRESENTATION_SECONDS",
+        "PRESENTATION_SIZE",
+        "PRESENTATION_TEXT_SCALE",
+        "RIFE",
+        "RIFE_MODEL",
+        "VORTICITY_POINTS",
+        "read_vorticity_points",
+        "vorticity_discs",
+        "vorticity_point_states",
+        "vorticity_points",
+        "write_presentation_video",
+        "write_vorticity_points",
+    )
+)
+
+
+def __getattr__(name: str) -> Any:
+    """Forward the names of :mod:`openonda.video` that scripts import from this module."""
+    if name not in _VIDEO_NAMES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from openonda import video
+
+    return getattr(video, name)

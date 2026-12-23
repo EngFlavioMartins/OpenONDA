@@ -26,7 +26,7 @@ import pandas as pd
 from PIL import Image
 import pyvista as pv
 
-from openonda.plotting import (
+from openonda.video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
@@ -60,7 +60,7 @@ FORMATS = {
                          bar=(0.04, 0.62, 0.016, 0.25), inset=(0.72, 0.13, 0.22, 0.12)),
 }
 VIDEO_FRAMES_PER_SECOND = 10  # video: saved states per second
-# Video: the particles as vorticity discs (openonda.plotting), transparent below DISC_CUT and
+# Video: the particles as vorticity discs (openonda.video), transparent below DISC_CUT and
 # opaque from DISC_OPAQUE.
 DISC_RADIUS = 0.8 * 0.012  # [m], 0.8 of the particle spacing
 DISC_CUT, DISC_OPAQUE = 45.0, 120.0  # [1/s]

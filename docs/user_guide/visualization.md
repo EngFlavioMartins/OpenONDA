@@ -25,7 +25,7 @@ Your own plots can share the tutorial style: call `openonda.plotting.set_publica
 
 ## Presentation videos
 
-`docs/assets/presentation/` holds full-HD (1920 × 1080) H.264 versions of the tutorial animations for slides. They show the scenes of the README GIFs, framed for 16:9, with text sized for a 1080p slide. The vorticity is drawn as unlit discs with a soft edge, blended from the farthest to the nearest: transparent below a cut, opaque from a second value and linear in between, so that weak vorticity does not veil the vortex tubes (`openonda.plotting.vorticity_discs`).
+`docs/assets/presentation/` holds full-HD (1920 × 1080) H.264 versions of the tutorial animations for slides. They show the scenes of the README GIFs, framed for 16:9, with text sized for a 1080p slide. The vorticity is drawn as unlit discs with a soft edge, blended from the farthest to the nearest: transparent below a cut, opaque from a second value and linear in between, so that weak vorticity does not veil the vortex tubes (`openonda.video.vorticity_discs`).
 
 Each case's animation script writes its video with the `presentation` argument, from the case folder:
 
@@ -33,7 +33,7 @@ Each case's animation script writes its video with the `presentation` argument, 
 python -m postprocessing.render_cube_flow_animation presentation
 ```
 
-The script keeps one PNG per saved state in `solution/presentation_frames/` and shows one saved state per video frame, without interpolation. A run with at least 600 saved states plays at 60 frames per second; one with fewer plays at 10 per second. The last state is held for one second. [RIFE](https://github.com/nihui/rife-ncnn-vulkan) (`rife-ncnn-vulkan`, MIT licence) can interpolate between sparse states on request (`write_presentation_video(..., interpolate=True)` in `openonda/plotting.py`).
+The script keeps one PNG per saved state in `solution/presentation_frames/` and shows one saved state per video frame, without interpolation. A run with at least 600 saved states plays at 60 frames per second; one with fewer plays at 10 per second. The last state is held for one second. [RIFE](https://github.com/nihui/rife-ncnn-vulkan) (`rife-ncnn-vulkan`, MIT licence) can interpolate between sparse states on request (`write_presentation_video(..., interpolate=True)` in `openonda/video.py`).
 
 | Video | Case | Script |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 
 The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The cube video comes from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second).
 
-Such a render run has its own folder in the case's `solution/`: `render_t98_208/` for the cube, `render_t0_6/` and `render_t48_96/` for the wing (its start-up and its developed flow). The folder holds the run's `setup.py`, `solution/` and `samples/`. The fields take 50 to 150 GB per run, so `samples/vorticity_points.pvd` keeps what the videos draw: the FVM cell centres and the particles outside the FVM box whose $|\omega|$ lies above the disc cut, one lzma-compressed `.vtp` file per state, about 5 % of the fields (`openonda.plotting.write_vorticity_points`). The scripts read it when it is there and give the same frames as from the fields, and ParaView opens it. Only `setup.py`, `samples/` and the videos in `docs/assets/presentation/` are needed to remake a video. The frames go to `solution/presentation_frames/`; `--frames` sends them to another folder. From the case folder:
+Such a render run has its own folder in the case's `solution/`: `render_t98_208/` for the cube, `render_t0_6/` and `render_t48_96/` for the wing (its start-up and its developed flow). The folder holds the run's `setup.py`, `solution/` and `samples/`. The fields take 50 to 150 GB per run, so `samples/vorticity_points.pvd` keeps what the videos draw: the FVM cell centres and the particles outside the FVM box whose $|\omega|$ lies above the disc cut, one lzma-compressed `.vtp` file per state, about 5 % of the fields (`openonda.video.write_vorticity_points`). The scripts read it when it is there and give the same frames as from the fields, and ParaView opens it. Only `setup.py`, `samples/` and the videos in `docs/assets/presentation/` are needed to remake a video. The frames go to `solution/presentation_frames/`; `--frames` sends them to another folder. From the case folder:
 
 ```bash
 python -m postprocessing.render_cube_flow_animation presentation --run solution/render_t98_208

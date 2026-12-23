@@ -169,6 +169,8 @@ listed at the top.
   61 seconds for 500,000 particles of different core radii on four cores.
 - The errors of a backup that does not fit the case, and of wrong settings, name the setting and the
   accepted values in one form.
+- The disc renderer, the reduced point files and the video encoder of the tutorial animations
+  live in `openonda.video`; `openonda.plotting` still offers their names.
 
 ### Fixed
 

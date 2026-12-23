@@ -1,48 +1,51 @@
-"""Frames and videos of the wake and the deforming body of a coupled FVM-VPM run.
+"""Frames and videos of a coupled run with a moving or deforming body.
 
-The vorticity of the FVM cells and of the particles outside the FVM box is drawn as soft discs,
-blended from the farthest to the nearest, around the body drawn as a shaded solid from the wall
-files of the run. A force inset and a vorticity scale are added to every frame. A case script
-describes its scene with :class:`Scene` and calls :func:`main`, which offers three steps::
+A frame shows the body, as a shaded solid from the wall files of the run, in the vorticity of
+the FVM cells and of the particles outside the FVM box, drawn as soft discs. It has a
+vorticity scale and an inset with the forces. A case script describes its scene with
+:class:`Scene` and calls :func:`main`, which has three steps::
 
-    python -m postprocessing.render_<case>_animation pack     # optional, see below
+    python -m postprocessing.render_<case>_animation pack     # optional
     python -m postprocessing.render_<case>_animation frames
     python -m postprocessing.render_<case>_animation video
 
-``pack`` keeps, for every saved state, only the discs that are drawn (about 40 bytes each) in
-``samples/flow_points/``, so that the frames can be rendered again, with another view or colour
-range, in seconds and on a machine that holds the packed folder, the wall files and the force
-history instead of the full fields.
+``pack`` keeps the discs of every saved state in ``samples/flow_points/``, about 40 bytes per
+disc. With that folder, the wall files and the force history, frames with another view or
+colour range take seconds and do not need the full fields.
 """
 
+from __future__ import annotations
+
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-import xml.etree.ElementTree as ET
+from typing import TYPE_CHECKING, Any
 
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FormatStrFormatter
 import numpy as np
 from PIL import Image
 
-from .plotting import (
+from .video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
+    collection_files,
+    disc_actor,
     write_presentation_video,
+    write_state_files,
 )
+
+if TYPE_CHECKING:
+    import pyvista as pv
+    import vtk
 
 PACKED_FOLDER = "flow_points"  # samples/<this>.pvd and samples/<this>/points_<state>.vtp
 FRAMES_FOLDER = "presentation_frames"  # solution/<this>/frame_<state>.png
-TIME_TOLERANCE = 1.0e-9  # relative, between the output times of the three collections
-SPLAT_SHADER = (
-    "//VTK::Color::Impl\n"
-    "float dist = dot(offsetVCVSOutput.xy, offsetVCVSOutput.xy);\n"
-    "if (dist > 1.0) { discard; }\n"
-    "opacity = opacity * (1.0 - smoothstep(0.0, 1.0, dist));\n"
-)
+TIME_TOLERANCE = 1.0e-9  # relative, between the times of the FVM, particle and wall frames
 COLOUR_STEPS = 64  # of the vorticity colour scale
 OVERRIDES = (
     "maximum",
@@ -81,28 +84,80 @@ SIGNED_COLORMAP = LinearSegmentedColormap.from_list(
 
 @dataclass(frozen=True)
 class Force:
-    """One curve of the force inset: the column of samples/forces_history.csv over `divisor`."""
+    """One curve of the force inset.
+
+    Parameters
+    ----------
+    column : str
+        Column of ``samples/forces_history.csv``.
+    label : str
+        Label of the curve, in mathtext.
+    colour : str
+        Matplotlib colour.
+    divisor : float, default=1.0
+        The curve shows the column over this value, in N for a force.
+    """
 
     column: str
-    label: str  # mathtext
+    label: str
     colour: str
-    divisor: float = 1.0  # force over this is the plotted coefficient, for a column in N
+    divisor: float = 1.0
 
 
 @dataclass(frozen=True)
 class Scene:
-    """What a case shows and from where; lengths in m, times in s, vorticity in 1/s.
+    """What the video of a case shows, and from where.
 
-    The vorticity is drawn as discs of `disc_scale` times the local cell size for the FVM cells and
-    `spacing` for the particles outside `fvm_bounds`, transparent at or below `cut` and at
-    `peak_opacity` from `opaque`, coloured over [0, `maximum`] for the magnitude and over [-`maximum`,
-    `maximum`] for the signed `component` ("x", "y" or "z"). `view` is the camera of
-    :func:`camera`; `orbit` degrees is the azimuth that the camera sweeps about the vertical
-    axis through the focal point over all frames. Discs closer than `wall_clearance` to the body
-    are not drawn, which leaves out the boundary layer when it hides the wake. `box_angle` gives the
-    angle in rad at a time by which an FVM box that turns about the z axis has left `fvm_bounds`.
-    `variant` is the folder of the run inside solution/ and samples/. The force inset leaves out the
-    start of the run before `force_start` periods.
+    Parameters
+    ----------
+    name : str
+        Name of the video file.
+    title : str
+        Title in the frame.
+    fvm_bounds : tuple of float
+        FVM box ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m; particles inside it are
+        not drawn.
+    spacing : float
+        Particle spacing in m.
+    period : float
+        Period of the motion in s, the unit of the time axis.
+    view : dict
+        Camera, see :func:`camera`.
+    maximum : float
+        Vorticity in 1/s at the end of the colour scale.
+    cut, opaque : float
+        Discs at or below ``cut`` (1/s) are not drawn; the opacity rises linearly from
+        there to ``peak_opacity`` at ``opaque``.
+    forces : tuple of Force
+        Curves of the force inset.
+    component : {'x', 'y', 'z'}, optional
+        Signed vorticity component to colour by; by default the magnitude.
+    box_angle : callable, optional
+        Angle in rad, as a function of the time in s, by which the FVM box has turned about
+        the z axis.
+    variant : str, default=''
+        Folder of the run inside ``solution/`` and ``samples/``.
+    force_start : float, default=1.0
+        Number of periods at the start that the inset leaves out.
+    orbit : float, default=0.0
+        Angle in degrees by which the camera turns about the vertical axis over the video.
+    wall_clearance : float, default=0.0
+        Discs closer than this to the body, in m, are not drawn: the boundary layer would
+        hide the body.
+    wall_fade : float, default=0.0
+        Distance in m beyond the clearance over which the discs fade in.
+    disc_scale : float, default=1.2
+        Disc radius over the cell size or the particle spacing.
+    peak_opacity : float, default=0.8
+        Largest opacity of a disc; below one the body shows through.
+    body_colour : str
+        Colour of the body.
+    frames_per_second : int, default=30
+        Rate of the video.
+    size : tuple of int
+        Width and height of a frame in px.
+    scale_bar : tuple of float
+        Left, bottom, width and height of the vorticity scale, in figure fractions.
     """
 
     name: str
@@ -110,7 +165,7 @@ class Scene:
     fvm_bounds: tuple[float, ...]
     spacing: float
     period: float
-    view: dict
+    view: dict[str, Any]
     maximum: float
     cut: float
     opaque: float
@@ -121,18 +176,18 @@ class Scene:
     force_start: float = 1.0
     orbit: float = 0.0
     wall_clearance: float = 0.0
-    wall_fade: float = 0.0  # m, the distance over which discs beyond the clearance fade in
-    disc_scale: float = 1.2  # disc radius over the cell size or the particle spacing
-    peak_opacity: float = 0.8  # of a disc at or above `opaque`; below one the body shows through
+    wall_fade: float = 0.0
+    disc_scale: float = 1.2
+    peak_opacity: float = 0.8
     body_colour: str = "#d9c7a6"
     frames_per_second: int = 30
     size: tuple[int, int] = PRESENTATION_SIZE
-    scale_bar: tuple[float, ...] = (0.935, 0.52, 0.014, 0.30)  # figure fractions: x, y, w, h
+    scale_bar: tuple[float, ...] = (0.935, 0.52, 0.014, 0.30)
 
 
 @dataclass(frozen=True)
 class SavedState:
-    """The files of one saved state."""
+    """Time in s of a saved state and its FVM, particle and wall files."""
 
     time: float
     fvm: Path
@@ -142,32 +197,32 @@ class SavedState:
 
 @dataclass(frozen=True)
 class DiscCloud:
-    """Disc centres [m, shape (n, 3)], their vorticity [1/s] and sizes [m].
+    """Discs of one frame.
 
-    The size is the edge of the FVM cell or the particle spacing; the disc radius is `disc_scale`
-    times it.
+    Parameters
+    ----------
+    positions : numpy.ndarray
+        Disc centres in m, of shape ``(N, 3)``.
+    values : numpy.ndarray
+        Vorticity magnitude or signed component in 1/s, of shape ``(N,)``.
+    sizes : numpy.ndarray
+        Cell size or particle spacing in m, of shape ``(N,)``.
+    fade : numpy.ndarray, optional
+        Factor on the opacity, of shape ``(N,)``; by default one.
     """
 
     positions: np.ndarray
     values: np.ndarray
     sizes: np.ndarray
-    fade: np.ndarray | None = None  # opacity factor of each disc, one when None
+    fade: np.ndarray | None = None
 
 
-def collection(path) -> list[tuple[float, Path]]:
-    """Return the (time, file) entries of a ParaView collection, in time order."""
-    path = Path(path)
-    entries = [
-        (float(entry.get("timestep")), path.parent / entry.get("file"))
-        for entry in ET.parse(path).getroot().iter("DataSet")
-    ]
-    return sorted(entries)
-
-
-def saved_states(solution) -> list[SavedState]:
-    """Return the states that fvm.pvd, vpm.pvd and walls.pvd of `solution` all hold."""
+def saved_states(solution: str | Path) -> list[SavedState]:
+    """Return the states with an FVM, a particle and a wall file in a solution folder."""
     solution = Path(solution)
-    fvm, vpm, walls = (collection(solution / f"{name}.pvd") for name in ("fvm", "vpm", "walls"))
+    fvm, vpm, walls = (
+        collection_files(solution / f"{name}.pvd") for name in ("fvm", "vpm", "walls")
+    )
     wall_times = np.array([time for time, _ in walls])
     particle_times = np.array([time for time, _ in vpm])
     states = []
@@ -178,23 +233,23 @@ def saved_states(solution) -> list[SavedState]:
     return states
 
 
-def _nearest(times, time):
-    """Index of the entry of `times` equal to `time` within TIME_TOLERANCE, or None."""
+def _nearest(times: np.ndarray, time: float) -> int | None:
+    """Return the index of the time that equals ``time``, or None if there is none."""
     index = int(np.argmin(np.abs(times - time))) if len(times) else None
     if index is None or abs(times[index] - time) > TIME_TOLERANCE * max(1.0, abs(time)):
         return None
     return index
 
 
-def _vorticity_value(vorticity, component):
-    """|omega|, or the signed component, of an array of vectors."""
+def _vorticity_value(vorticity: np.ndarray, component: str | None) -> np.ndarray:
+    """Return the magnitude, or the signed component, of vorticity vectors."""
     if component is None:
         return np.linalg.norm(vorticity, axis=1)
     return vorticity[:, "xyz".index(component)]
 
 
-def _outside_box(points, scene: Scene, time: float) -> np.ndarray:
-    """Whether each point lies outside the FVM box at `time`."""
+def _outside_box(points: np.ndarray, scene: Scene, time: float) -> np.ndarray:
+    """Whether each point lies outside the FVM box at a time in s."""
     if scene.box_angle is not None:
         cosine, sine = np.cos(scene.box_angle(time)), np.sin(scene.box_angle(time))
         points = points @ np.array([[cosine, -sine, 0.0], [sine, cosine, 0.0], [0.0, 0.0, 1.0]])
@@ -202,8 +257,20 @@ def _outside_box(points, scene: Scene, time: float) -> np.ndarray:
     return np.any((points < bounds[::2]) | (points > bounds[1::2]), axis=1)
 
 
-def disc_cloud(fvm_data, particle_data, scene: Scene, time: float = 0.0) -> DiscCloud:
-    """Return the discs of the FVM cells and of the particles outside the FVM box above the cut."""
+def disc_cloud(
+    fvm_data: pv.DataSet, particle_data: pv.DataSet, scene: Scene, time: float = 0.0
+) -> DiscCloud:
+    """Return the discs above the cut: FVM cells, and particles outside the FVM box.
+
+    Parameters
+    ----------
+    fvm_data, particle_data : pyvista.DataSet
+        FVM and particle frame of one state, with the field ``vorticity`` in 1/s.
+    scene : Scene
+        FVM box, particle spacing, cut and vorticity component.
+    time : float, default=0.0
+        Time in s of the state, for a box that turns.
+    """
     cells = np.asarray(fvm_data.cell_data["vorticity"], dtype=float)
     cell_value = _vorticity_value(cells, scene.component)
     drawn = np.abs(cell_value) > scene.cut
@@ -223,13 +290,13 @@ def disc_cloud(fvm_data, particle_data, scene: Scene, time: float = 0.0) -> Disc
 
 
 def packing_key(scene: Scene) -> str:
-    """The scene values that decide which discs are packed."""
+    """Return the scene values that decide which discs are packed, as text."""
     bounds = ",".join(f"{value:g}" for value in scene.fvm_bounds)
     return f"cut={scene.cut:g};component={scene.component or 'magnitude'};bounds={bounds}"
 
 
-def write_packed(cloud: DiscCloud, time: float, path, scene: Scene) -> None:
-    """Write the discs of one state, lzma-compressed, as a point file."""
+def write_packed(cloud: DiscCloud, time: float, path: str | Path, scene: Scene) -> None:
+    """Write the discs of one state, at ``time`` in s, to a compressed point file."""
     import pyvista as pv
 
     mesh = pv.PolyData(cloud.positions)
@@ -237,14 +304,11 @@ def write_packed(cloud: DiscCloud, time: float, path, scene: Scene) -> None:
     mesh["size"] = cloud.sizes.astype(np.float32)
     mesh.field_data["time"] = [time]
     mesh.field_data["packing"] = [packing_key(scene)]
-    path = Path(path)
-    partial = path.with_suffix(".part.vtp")
-    mesh.save(partial, binary=True, compression="lzma")
-    partial.rename(path)
+    mesh.save(path, binary=True, compression="lzma")
 
 
-def read_packed(path, scene: Scene) -> DiscCloud:
-    """Read the discs of one state written by write_packed with the same cut, component and box."""
+def read_packed(path: str | Path, scene: Scene) -> DiscCloud:
+    """Read the discs of one state; the file must fit the box, cut and component of the scene."""
     import pyvista as pv
 
     mesh = pv.read(path)
@@ -257,44 +321,52 @@ def read_packed(path, scene: Scene) -> DiscCloud:
     )
 
 
-def pack(solution, samples, scene: Scene, *, worker=(0, 1)) -> None:
-    """Keep the discs of every saved state of `solution` in samples/flow_points/.
+def pack(
+    solution: str | Path, samples: str | Path, scene: Scene, *, worker: tuple[int, int] = (0, 1)
+) -> None:
+    """Keep the discs of every saved state in ``samples/flow_points/``.
 
-    `worker` (k, n) writes every n-th state from the k-th and skips files that exist;
-    samples/flow_points.pvd lists the states once all files are there. The files depend on the
-    scene's FVM box, cut and vorticity component: pack again after changing them.
+    The files depend on the FVM box, the cut and the vorticity component of the scene.
+
+    Parameters
+    ----------
+    solution, samples : str or pathlib.Path
+        Folders of the run.
+    scene : Scene
+        Scene of the case.
+    worker : tuple of int, default=(0, 1)
+        ``(k, n)`` writes every n-th state from the k-th.
     """
     import pyvista as pv
 
     states = saved_states(solution)
-    folder = Path(samples) / PACKED_FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
-    rank, workers = worker
-    for index in range(rank, len(states), workers):
-        path = folder / f"points_{index:06d}.vtp"
-        if path.exists():
-            continue
+
+    def write(index: int, path: Path) -> int:
         state = states[index]
         cloud = disc_cloud(pv.read(state.fvm), pv.read(state.vpm), scene, state.time)
         write_packed(cloud, state.time, path, scene)
-        print(f"  {path.name} t = {state.time:g}, {len(cloud.values)} discs", flush=True)
-    files = [folder / f"points_{index:06d}.vtp" for index in range(len(states))]
-    if all(path.exists() for path in files):
-        entries = "\n".join(
-            f'    <DataSet timestep="{state.time!r}" file="{PACKED_FOLDER}/{path.name}"/>'
-            for state, path in zip(states, files, strict=True)
-        )
-        (Path(samples) / f"{PACKED_FOLDER}.pvd").write_text(
-            '<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n  <Collection>\n'
-            f"{entries}\n  </Collection>\n</VTKFile>\n"
-        )
+        return len(cloud.values)
+
+    write_state_files(
+        samples, PACKED_FOLDER, [state.time for state in states], write, worker=worker
+    )
 
 
-def camera(view: dict, azimuth: float = 0.0) -> dict:
-    """Return the camera of a view turned by `azimuth` degrees about the vertical axis.
+def camera(view: dict[str, Any], azimuth: float = 0.0) -> dict[str, Any]:
+    """Return the camera of a view turned about the vertical axis z.
 
-    `view` holds `toward_camera`, the direction from the focal point to the camera, `focal_point`
-    [m], `distance` [m] and `view_angle` [degrees]; z is up.
+    Parameters
+    ----------
+    view : dict
+        ``toward_camera``, the direction from the focal point to the camera,
+        ``focal_point`` and ``distance`` in m, and ``view_angle`` in degrees.
+    azimuth : float, default=0.0
+        Angle in degrees by which the camera turns about the focal point.
+
+    Returns
+    -------
+    dict
+        ``focal_point`` and ``position`` in m, ``view_up`` and ``view_angle``.
     """
     toward = np.asarray(view["toward_camera"], dtype=float)
     angle = np.radians(azimuth)
@@ -313,15 +385,10 @@ def camera(view: dict, azimuth: float = 0.0) -> dict:
     }
 
 
-def disc_actor(cloud: DiscCloud, camera_position, scene: Scene):
-    """Return a VTK actor that draws the discs, the farthest from the camera first."""
-    import vtk
-    from vtk.util.numpy_support import numpy_to_vtk
-
+def scene_discs(cloud: DiscCloud, camera_position: Sequence[float], scene: Scene) -> vtk.vtkActor:
+    """Return the actor of the discs, coloured as in the scene, the farthest first."""
     order = np.argsort(-np.linalg.norm(cloud.positions - np.asarray(camera_position), axis=1))
-    positions, values, sizes = (
-        array[order] for array in (cloud.positions, cloud.values, cloud.sizes)
-    )
+    values = cloud.values[order]
     if scene.component is None:
         position_on_scale = np.clip(values / scene.maximum, 0.0, 1.0)
         colormap = MAGNITUDE_COLORMAP
@@ -337,37 +404,15 @@ def disc_actor(cloud: DiscCloud, camera_position, scene: Scene):
     if cloud.fade is not None:
         opacity = opacity * cloud.fade[order]
     rgba[:, 3] = np.round(opacity * 255)
-    vertices = vtk.vtkPoints()
-    vertices.SetData(numpy_to_vtk(np.ascontiguousarray(positions), deep=True))
-    discs = vtk.vtkPolyData()
-    discs.SetPoints(vertices)
-    colours = numpy_to_vtk(rgba, deep=True, array_type=vtk.VTK_UNSIGNED_CHAR)
-    colours.SetName("rgba")
-    discs.GetPointData().SetScalars(colours)
-    scale = numpy_to_vtk(
-        np.ascontiguousarray(scene.disc_scale * sizes, dtype=np.float32), deep=True
-    )
-    scale.SetName("radius")
-    discs.GetPointData().AddArray(scale)
-
-    mapper = vtk.vtkPointGaussianMapper()
-    mapper.SetInputData(discs)
-    mapper.SetScaleArray("radius")
-    mapper.SetScaleFactor(1.0)
-    mapper.SetColorModeToDirectScalars()
-    mapper.SetScalarModeToUsePointData()
-    mapper.EmissiveOff()
-    mapper.SetSplatShaderCode(SPLAT_SHADER)
-    actor = vtk.vtkActor()
-    actor.SetMapper(mapper)
-    actor.ForceTranslucentOn()
-    return actor
+    return disc_actor(cloud.positions[order], rgba, scene.disc_scale * cloud.sizes[order])
 
 
-def keep_clear_of_wall(cloud: DiscCloud, body, clearance: float, fade: float = 0.0) -> DiscCloud:
-    """Return the discs at least `clearance` [m] from the body's wall vertices.
+def keep_clear_of_wall(
+    cloud: DiscCloud, body: pv.PolyData, clearance: float, fade: float = 0.0
+) -> DiscCloud:
+    """Return the discs at least ``clearance`` (m) from the wall vertices of the body.
 
-    Their opacity rises linearly from zero at `clearance` to full `fade` [m] further out.
+    Their opacity rises linearly from zero at that distance to full ``fade`` (m) further out.
     """
     if clearance <= 0.0 or body.n_points == 0:
         return cloud
@@ -379,11 +424,10 @@ def keep_clear_of_wall(cloud: DiscCloud, body, clearance: float, fade: float = 0
     return DiscCloud(cloud.positions[kept], cloud.values[kept], cloud.sizes[kept], factor)
 
 
-def new_plotter(size):
-    """Return an off-screen plotter with a black background and supersampling.
+def new_plotter(size: tuple[int, int]) -> pv.Plotter:
+    """Return an off-screen plotter of a size in px, with a black background.
 
-    Raises RuntimeError on a machine without an OpenGL context, where VTK would crash the
-    interpreter at the first frame.
+    Raises RuntimeError without an OpenGL context: VTK would crash at the first frame.
     """
     import pyvista as pv
 
@@ -399,12 +443,14 @@ def new_plotter(size):
     return plotter
 
 
-def render_scene(plotter, cloud: DiscCloud, body, scene: Scene, azimuth: float):
-    """Render the discs and the body from the scene's view turned by `azimuth`; return RGB."""
+def render_scene(
+    plotter: pv.Plotter, cloud: DiscCloud, body: pv.PolyData, scene: Scene, azimuth: float
+) -> np.ndarray:
+    """Return the RGB image of the discs and the body, the view turned by ``azimuth`` degrees."""
     view = camera(scene.view, azimuth)
     plotter.clear_actors()
     cloud = keep_clear_of_wall(cloud, body, scene.wall_clearance, scene.wall_fade)
-    plotter.add_actor(disc_actor(cloud, view["position"], scene))
+    plotter.add_actor(scene_discs(cloud, view["position"], scene))
     if body.n_points:
         plotter.add_mesh(
             body.compute_normals(cell_normals=False, split_vertices=False),
@@ -423,8 +469,8 @@ def render_scene(plotter, cloud: DiscCloud, body, scene: Scene, azimuth: float):
     return plotter.screenshot(return_img=True)
 
 
-def read_forces(path) -> dict[str, np.ndarray]:
-    """Read samples/forces_history.csv; a time written again keeps its later row."""
+def read_forces(path: str | Path) -> dict[str, np.ndarray]:
+    """Return the columns of a force history; of rows with equal times the last one counts."""
     data = np.atleast_1d(
         np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
     )
@@ -433,8 +479,10 @@ def read_forces(path) -> dict[str, np.ndarray]:
     return {name: np.asarray(data[name]) for name in data.dtype.names if name != "patch"}
 
 
-def _force_window(curves, periods, start) -> tuple[float, float, float, float]:
-    """Return the first period shown and the padded axis range of the curves from there."""
+def _force_window(
+    curves: Sequence[np.ndarray], periods: np.ndarray, start: float
+) -> tuple[float, float, float, float]:
+    """Return the first and last period and the lowest and highest value of the force inset."""
     first = start if periods[-1] > 2.0 * start else periods[0]
     values = np.concatenate([curve[periods >= first] for curve in curves])
     low, high = np.percentile(values, [0.5, 99.5])
@@ -442,8 +490,22 @@ def _force_window(curves, periods, start) -> tuple[float, float, float, float]:
     return first, periods[-1], low - pad, high + pad
 
 
-def compose(image, time: float, forces, scene: Scene) -> Image.Image:
-    """Add the title, the vorticity scale and the force history to a rendered frame."""
+def compose(
+    image: np.ndarray, time: float, forces: dict[str, np.ndarray], scene: Scene
+) -> Image.Image:
+    """Add the title, the time, the vorticity scale and the force inset to an image.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        RGB image from :func:`render_scene`.
+    time : float
+        Time in s of the state.
+    forces : dict of str to numpy.ndarray
+        Force history from :func:`read_forces`.
+    scene : Scene
+        Scene of the case.
+    """
     width, height = scene.size
     text = PRESENTATION_TEXT_SCALE
     curves = [forces[force.column] / force.divisor for force in scene.forces]
@@ -461,15 +523,15 @@ def compose(image, time: float, forces, scene: Scene) -> Image.Image:
             0.03, 0.865, rf"$t/T$ = {time / scene.period:.2f}", fontsize=24 * text, va="top"
         )
         _scale_bar(figure, scene, text)
-        _force_inset(figure, scene, (periods, now, curves, window), text)
+        _force_inset(figure, scene, periods, now, curves, window, text)
         figure.canvas.draw()
         frame = Image.fromarray(np.asarray(figure.canvas.buffer_rgba())[..., :3].copy())
         plt.close(figure)
     return frame
 
 
-def _scale_bar(figure, scene: Scene, text: float) -> None:
-    """Draw the vorticity colour scale."""
+def _scale_bar(figure: Figure, scene: Scene, text: float) -> None:
+    """Draw the vorticity scale, with fonts scaled by ``text``."""
     bar = figure.add_axes(scene.scale_bar)
     if scene.component is None:
         limits, ticks, colormap = (0.0, scene.maximum), (0.0, scene.maximum), MAGNITUDE_COLORMAP
@@ -483,9 +545,17 @@ def _scale_bar(figure, scene: Scene, text: float) -> None:
     bar.set_title(label, fontsize=24 * text, pad=20 * text, loc="right")
 
 
-def _force_inset(figure, scene: Scene, history, text: float) -> None:
-    """Draw the force coefficients over the tail or wing beats, up to the current time."""
-    periods, now, curves, (first, last, low, high) = history
+def _force_inset(
+    figure: Figure,
+    scene: Scene,
+    periods: np.ndarray,
+    now: np.ndarray,
+    curves: Sequence[np.ndarray],
+    window: tuple[float, float, float, float],
+    text: float,
+) -> None:
+    """Draw the force curves over the periods, bright up to the current time (``now``)."""
+    first, last, low, high = window
     inset = figure.add_axes((0.085, 0.11, 0.23, 0.17))
     inset.set_facecolor("none")
     for force, curve in zip(scene.forces, curves, strict=True):
@@ -521,19 +591,29 @@ def _force_inset(figure, scene: Scene, history, text: float) -> None:
 
 
 class Run:
-    """The folders of one run and the loading of its states."""
+    """Saved states of one run, read from the packed discs if there are any.
 
-    def __init__(self, scene: Scene, folder, frames=None):
+    Parameters
+    ----------
+    scene : Scene
+        Scene of the case.
+    folder : str or pathlib.Path
+        Folder with ``solution/`` and ``samples/``.
+    frames : str or pathlib.Path, optional
+        Folder of the PNG frames, by default ``solution/presentation_frames``.
+    """
+
+    def __init__(self, scene: Scene, folder: str | Path, frames: str | Path | None = None) -> None:
         self.scene = scene
         self.solution = Path(folder) / "solution" / scene.variant
         self.samples = Path(folder) / "samples" / scene.variant
         self.frames = Path(frames) if frames else self.solution / FRAMES_FOLDER
         packed = self.samples / f"{PACKED_FOLDER}.pvd"
-        self.packed = collection(packed) if packed.exists() else None
+        self.packed = collection_files(packed) if packed.exists() else None
         if self.packed is None:
             self.states = saved_states(self.solution)
         else:
-            walls = collection(self.solution / "walls.pvd")
+            walls = collection_files(self.solution / "walls.pvd")
             wall_times = np.array([time for time, _ in walls])
             self.states = [
                 SavedState(time, Path(), Path(), walls[self._wall_index(wall_times, time)][1])
@@ -541,15 +621,15 @@ class Run:
             ]
 
     @staticmethod
-    def _wall_index(wall_times, time: float) -> int:
-        """Index of the wall file saved at `time`."""
+    def _wall_index(wall_times: np.ndarray, time: float) -> int:
+        """Return the index of the wall file at a time in s."""
         index = _nearest(wall_times, time)
         if index is None:
             raise FileNotFoundError(f"walls.pvd has no state at t = {time:g}")
         return index
 
-    def load(self, index: int):
-        """Return the discs and the body of state `index`."""
+    def load(self, index: int) -> tuple[DiscCloud, pv.PolyData]:
+        """Return the discs and the body of one state."""
         import pyvista as pv
 
         state = self.states[index]
@@ -559,8 +639,11 @@ class Run:
         return disc_cloud(pv.read(state.fvm), pv.read(state.vpm), self.scene, state.time), body
 
 
-def render_frames(run: Run, indices, *, overwrite=False) -> list[Path]:
-    """Render the frames of the states `indices` into run.frames and return their paths."""
+def render_frames(run: Run, indices: Iterable[int], *, overwrite: bool = False) -> list[Path]:
+    """Render the frames of some states and return their files.
+
+    Frames that exist are kept unless ``overwrite`` is set.
+    """
     scene = run.scene
     forces = read_forces(run.samples / "forces_history.csv")
     run.frames.mkdir(parents=True, exist_ok=True)
@@ -583,8 +666,8 @@ def render_frames(run: Run, indices, *, overwrite=False) -> list[Path]:
     return paths
 
 
-def _arguments(argv):
-    """Parse the command line of main."""
+def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
+    """Return the parsed command line."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--run", type=Path, help="folder with solution/ and samples/")
     parser.add_argument("--frames", type=Path, help="folder of the PNG frames")
@@ -605,8 +688,8 @@ def _arguments(argv):
     return parser.parse_args(argv)
 
 
-def _with_overrides(scene: Scene, arguments) -> Scene:
-    """The scene with the values that the command line sets."""
+def _with_overrides(scene: Scene, arguments: argparse.Namespace) -> Scene:
+    """Return the scene with the values that the command line sets."""
     values = {
         name: getattr(arguments, name) for name in OVERRIDES if getattr(arguments, name) is not None
     }
@@ -615,8 +698,18 @@ def _with_overrides(scene: Scene, arguments) -> Scene:
     return replace(scene, **values)
 
 
-def main(scene: Scene, case_dir, argv=None) -> None:
-    """Run the pack, frames or video step of `scene` for the run in `case_dir` (or --run)."""
+def main(scene: Scene, case_dir: str | Path, argv: Sequence[str] | None = None) -> None:
+    """Run one step, ``pack``, ``frames`` or ``video``, of the command line of a case.
+
+    Parameters
+    ----------
+    scene : Scene
+        Scene of the case.
+    case_dir : str or pathlib.Path
+        Folder with ``solution/`` and ``samples/``; ``--run`` gives another one.
+    argv : sequence of str, optional
+        Arguments, by default those of the process.
+    """
     arguments = _arguments(argv)
     run = Run(scene, arguments.run or case_dir, arguments.frames)
     if arguments.step == "pack":

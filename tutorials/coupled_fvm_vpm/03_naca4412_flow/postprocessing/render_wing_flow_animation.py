@@ -19,7 +19,7 @@ import pandas as pd
 from PIL import Image
 import pyvista as pv
 
-from openonda.plotting import (
+from openonda.video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
@@ -59,7 +59,7 @@ VIDEO_FRAMES_PER_SECOND = 10  # video: saved states per second
 # where the run has it, else the coupled backups (every 0.48 s).
 VIDEO_SPACINGS = ((0.08, 8.0), (0.48, 0.0))  # [s], spacing and first time
 VORTICITY_MAX = 3.0  # [1/s]
-# Video: the FVM cells and the particles outside the FVM box as vorticity discs (openonda.plotting)
+# Video: the FVM cells and the particles outside the FVM box as vorticity discs (openonda.video)
 DISC_RADIUS = 0.8 * 0.04  # [m], 0.8 of the cell and particle spacing
 DISC_CUT, DISC_OPAQUE = 0.6, VORTICITY_MAX  # [1/s]
 # Opacity of the 16 colour steps: the weak vorticity of the wake sheet, which fills a long volume,

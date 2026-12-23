@@ -8,6 +8,7 @@ import pytest
 import pyvista as pv
 
 from openonda import flow_render as render
+from openonda.video import collection_files
 
 FVM_BOX = (0.0, 4.0, 0.0, 4.0, 0.0, 4.0)
 
@@ -135,7 +136,7 @@ def test_pack_lists_the_states_when_all_workers_are_done(tmp_path):
     render.pack(tmp_path / "solution", samples, _scene(), worker=(0, 2))
     assert not (samples / "flow_points.pvd").exists()
     render.pack(tmp_path / "solution", samples, _scene(), worker=(1, 2))
-    states = render.collection(samples / "flow_points.pvd")
+    states = collection_files(samples / "flow_points.pvd")
     assert [time for time, _ in states] == [0.0, 0.5]
     assert all(path.exists() for _, path in states)
 

@@ -23,7 +23,7 @@ import pandas as pd
 from PIL import Image
 import pyvista as pv
 
-from openonda.plotting import (
+from openonda.video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,

@@ -19,7 +19,7 @@ import pandas as pd
 from PIL import Image
 import pyvista as pv
 
-from openonda.plotting import (
+from openonda.video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
@@ -64,7 +64,7 @@ FORMATS = {
                                    distance=36.0, view_angle=17.0)),
 }
 # Video: the FVM cells and the particles outside the FVM domain as vorticity discs
-# (openonda.plotting), transparent below DISC_CUT and opaque from DISC_OPAQUE.
+# (openonda.video), transparent below DISC_CUT and opaque from DISC_OPAQUE.
 DISC_RADIUS = 0.8 * 0.04  # [m], 0.8 of the cell and particle spacing
 DISC_CUT, DISC_OPAQUE = 0.3, 1.2  # [1/s]
 
