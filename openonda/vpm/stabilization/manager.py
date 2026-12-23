@@ -18,10 +18,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..numerics.moments import particle_moments, restore_moments
 from ..runtime.timing import remainder_section
 from .divergence_relaxation import DivergenceRelaxationError, constrained_divergence_relaxation
 from .filament_refinement import FilamentRefinementError, split_stretched_filaments
-from .moments import particle_moments, restore_moments
 from .operators import add_selective_eddy_viscosity, align_with_vorticity
 from .regularization import regularize
 

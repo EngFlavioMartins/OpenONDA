@@ -27,8 +27,7 @@ import numpy as np
 from ..config.divergence_relaxation import DivergenceRelaxationConfig
 from ..diagnostics.resolution import particle_resolution_metrics
 from ..numerics.fourier_integrals import _grid_for_particles, gaussian_fourier_integrals
-from .divergence_relaxation import constrained_divergence_relaxation
-from .moments import (
+from ..numerics.moments import (
     MomentConstraint,
     ParticleMoments,
     impulse_scales,
@@ -36,6 +35,7 @@ from .moments import (
     particle_moments,
     restore_moments,
 )
+from .divergence_relaxation import constrained_divergence_relaxation
 from .remeshing import gaussian_core_remesh, label_masks
 
 if TYPE_CHECKING:

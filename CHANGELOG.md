@@ -165,6 +165,8 @@ listed at the top.
   `velocity_gradient` or `strain_rate`, which the next step evaluates.
 - A VPM backup that does not fit the case is refused before anything of the solver changes, with
   all missing and unknown entries in one message.
+- The flow integrals of more than 10,000 particles are found about seven times sooner: 8 instead of
+  61 seconds for 500,000 particles of different core radii on four cores.
 
 ### Fixed
 

@@ -1,43 +1,47 @@
-"""Spectral flow integrals of Gaussian particle clouds on Cartesian grids."""
+"""Energy, enstrophy and helicity of Gaussian particles, from the Fourier transform of a lattice."""
 
-from __future__ import annotations
-
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+import math
 
 import numpy as np
 from scipy import fft
 from scipy.special import erf
 
+from openonda.core._numba import cacheable_njit as njit
 from openonda.core.m4_kernel import m4_axis_weights
 from openonda.core.slip_slab_images import slab_period_images, slab_period_lattice
+
+from .helmholtz import wave_numbers
+
+# Lattice modes of one block of the spectral sums, to bound their work arrays.
+_BLOCK_SHAPE = (16, 32, 128)
 
 
 @dataclass(frozen=True)
 class FourierIntegrals:
-    """Quadratic flow-integral diagnostics reconstructed from a Fourier grid.
+    """Integrals over the flow of a particle cloud, per unit density.
 
     Attributes
     ----------
-    total_kinetic_energy, previous_order_total_kinetic_energy : float
-        ``0.5 * integral(|u|^2 dV)`` and the value from the penultimate core
-        expansion order.  These are mass-normalized kinetic integrals with
-        units m^5/s^2; multiply by density for physical kinetic energy.
-    total_enstrophy, test_filtered_enstrophy,
-    previous_order_total_enstrophy : float
-        Vorticity-square integrals in m^3/s^2, with the test-filtered value using
-        a filter width of ``2*h``.
-    total_helicity, previous_order_total_helicity : float
-        ``integral(u dot omega dV)`` in m^4/s^2.
+    total_kinetic_energy : float
+        ``0.5 * integral(|u|^2)`` in m^5/s^2.
+    total_enstrophy, test_filtered_enstrophy : float
+        ``integral(|omega|^2)`` in m^3/s^2, of the whole vorticity and of the vorticity behind a
+        Gaussian filter of twice the lattice spacing.
+    total_helicity : float
+        ``integral(u . omega)`` in m^4/s^2.
+    previous_order_total_kinetic_energy, previous_order_total_enstrophy : float
+    previous_order_total_helicity : float
+        The same integrals with one term less in the expansion of the core radii; the difference
+        shows whether the expansion has converged.
     radius_expansion_order : int
-        Number of terms used for variable-core Gaussian reconstruction.
+        Order of that expansion.
     viscous_kinetic_energy_rate : float or None
-        Viscous rate associated with the energy integral, in m^5/s^3, or None
-        when viscosity was not supplied.
+        Rate at which the viscosity changes the energy, in m^5/s^3; None without a viscosity.
     energy_measurement : str
-        ``"periodic_fourier_energy"`` or ``"unbounded_energy"``; the label is
-        part of the diagnostic identity and must be considered when comparing
-        histories.
+        ``"periodic_fourier_energy"`` or ``"unbounded_energy"``. Energies of different
+        measurements must not be compared.
     """
 
     total_kinetic_energy: float
@@ -54,11 +58,21 @@ class FourierIntegrals:
 
 @dataclass(frozen=True)
 class CartesianGrid:
-    """Temporary grid used only to audit particle-field integrals.
+    """Lattice that carries the strength of a particle cloud.
 
-    With ``slip_slab`` planes the z axis spans exactly one image period and is
-    periodic: particles and their reflections deposited on it carry the field
-    of every slab image.
+    With ``slip_slab`` planes the z axis is periodic and spans one image period: particles and
+    reflections deposited on it carry the field of every image.
+
+    Attributes
+    ----------
+    origin : ndarray, shape (3,)
+        First node in m.
+    spacing : float
+        Lattice spacing in m.
+    shape : tuple[int, int, int]
+        Nodes per axis.
+    slip_slab : tuple[float, float] or None
+        Free-slip planes ``(z_min, z_max)`` in m.
     """
 
     origin: np.ndarray
@@ -73,7 +87,7 @@ def _grid_for_particles(
     padding: int = 3,
     slip_slab: tuple[float, float] | None = None,
 ) -> CartesianGrid:
-    """Grid holding ``padding`` nodes around the particles, or one slab period in z."""
+    """Return a lattice with ``padding`` nodes around the particles, or one slab period in z."""
     position = np.asarray(position, dtype=np.float64)
     if position.ndim != 2 or position.shape[1] != 3 or len(position) == 0:
         raise ValueError("position must have shape (N, 3) with N > 0")
@@ -89,15 +103,43 @@ def _grid_for_particles(
     return CartesianGrid(origin, float(spacing), tuple(shape), slip_slab)
 
 
-def _scatter_vortex_strength_m4(
-    position: np.ndarray,
-    vortex_strength: np.ndarray,
-    grid: CartesianGrid,
-) -> np.ndarray:
-    """M4' deposit of particle strengths on ``grid``, shape (*grid.shape, 3).
+@njit(cache=True)
+def _deposit(
+    base: np.ndarray,
+    weights: tuple[np.ndarray, np.ndarray, np.ndarray],
+    strength: np.ndarray,
+    periodic_z: bool,
+    nodes: np.ndarray,
+) -> None:
+    """Add particle strengths to the 4 x 4 x 4 nodes around ``base``, on the lattice only."""
+    nx, ny, nz, _ = nodes.shape
+    for particle in range(len(base)):
+        for i in range(4):
+            ix = base[particle, 0] + i - 1
+            if not 0 <= ix < nx:
+                continue
+            for j in range(4):
+                iy = base[particle, 1] + j - 1
+                if not 0 <= iy < ny:
+                    continue
+                weight_xy = weights[0][particle, i] * weights[1][particle, j]
+                for k in range(4):
+                    iz = base[particle, 2] + k - 1
+                    if periodic_z:
+                        iz %= nz
+                    if 0 <= iz < nz:
+                        weight = weight_xy * weights[2][particle, k]
+                        for axis in range(3):
+                            nodes[ix, iy, iz, axis] += weight * strength[particle, axis]
 
-    Deposits beyond the grid are dropped. On a slip-slab grid the reflection of
-    every particle is deposited as well, wrapping periodically in z.
+
+def _scatter_vortex_strength_m4(
+    position: np.ndarray, vortex_strength: np.ndarray, grid: CartesianGrid
+) -> np.ndarray:
+    """Return the M4' deposit of particle strengths in m^3/s, shape ``(*grid.shape, 3)``.
+
+    Deposits beyond the lattice are dropped. A slab lattice also takes the reflection of every
+    particle and is periodic in z.
     """
     position = np.asarray(position, dtype=np.float64)
     vortex_strength = np.asarray(vortex_strength, dtype=np.float64)
@@ -105,160 +147,174 @@ def _scatter_vortex_strength_m4(
         raise ValueError("position and vortex_strength must both have shape (N, 3)")
     if grid.slip_slab is not None:
         position, vortex_strength = slab_period_images(position, vortex_strength, grid.slip_slab)
-
     coordinates = (position - grid.origin) / grid.spacing
     base = np.floor(coordinates).astype(np.int64)
-    fractions = coordinates - base
-    offsets = np.arange(-1, 3, dtype=np.int64)
-    weights = m4_axis_weights(fractions)
-
-    result = np.zeros((*grid.shape, 3), dtype=np.float64)
-    flat = result.reshape(-1, 3)
-    _, ny, nz = grid.shape
-    for oi, di in enumerate(offsets):
-        ix = base[:, 0] + di
-        for oj, dj in enumerate(offsets):
-            iy = base[:, 1] + dj
-            wxy = weights[0][:, oi] * weights[1][:, oj]
-            for ok, dk in enumerate(offsets):
-                iz = base[:, 2] + dk
-                if grid.slip_slab is not None:
-                    iz = np.mod(iz, nz)
-                valid = (
-                    (ix >= 0)
-                    & (ix < grid.shape[0])
-                    & (iy >= 0)
-                    & (iy < grid.shape[1])
-                    & (iz >= 0)
-                    & (iz < grid.shape[2])
-                )
-                linear = (ix[valid] * ny + iy[valid]) * nz + iz[valid]
-                weight = wxy[valid] * weights[2][valid, ok]
-                np.add.at(flat, linear, weight[:, None] * vortex_strength[valid])
-    return result
+    nodes = np.zeros((*grid.shape, 3), dtype=np.float64)
+    weights = m4_axis_weights(coordinates - base)
+    _deposit(base, weights, vortex_strength, grid.slip_slab is not None, nodes)
+    return nodes
 
 
-def _wave_numbers(
-    shape: tuple[int, int, int],
-    spacing: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    frequencies = [
-        2.0 * np.pi * fft.fftfreq(shape[0], d=spacing),
-        2.0 * np.pi * fft.fftfreq(shape[1], d=spacing),
-        2.0 * np.pi * fft.rfftfreq(shape[2], d=spacing),
-    ]
-    # These are physical wave numbers for Gaussian filtering and quadratic
-    # integrals, not a real-grid first-derivative stencil. Zeroing Nyquist here
-    # makes high-frequency aliases look like k=0 and leaves them unsmoothed.
-    kx = frequencies[0][:, None, None]
-    ky = frequencies[1][None, :, None]
-    kz = frequencies[2][None, None, :]
-    return np.broadcast_arrays(kx, ky, kz)
+def _add_transform(
+    spectrum: list[np.ndarray],
+    deposit: np.ndarray,
+    multiplier: np.ndarray,
+    padded_shape: tuple[int, int, int],
+) -> None:
+    """Add the filtered transform of a deposit to ``spectrum``, component by component."""
+    for axis in range(3):
+        component = fft.rfftn(deposit[..., axis], s=padded_shape, workers=-1)
+        component *= multiplier
+        spectrum[axis] += component
 
 
 def _spectral_blocks(shape: tuple[int, int, int]) -> Iterator[tuple[slice, slice, slice]]:
-    """Bound quadratic-reduction scratch to 65,536 spectral cells."""
-    for i in range(0, shape[0], 16):
-        for j in range(0, shape[1], 32):
-            for k in range(0, shape[2], 128):
-                yield (slice(i, i + 16), slice(j, j + 32), slice(k, k + 128))
+    """Yield the blocks of a spectrum."""
+    (nx, ny, nz), (bx, by, bz) = shape, _BLOCK_SHAPE
+    for i in range(0, nx, bx):
+        for j in range(0, ny, by):
+            for k in range(0, nz, bz):
+                yield slice(i, i + bx), slice(j, j + by), slice(k, k + bz)
 
 
-def _quadratic_integrals(
-    spectrum: list[np.ndarray],
-    wave_numbers: tuple[np.ndarray, np.ndarray, np.ndarray],
+def _spectral_integrals(
+    spectrum: Sequence[np.ndarray],
+    waves: Sequence[np.ndarray],
     padded_shape: tuple[int, int, int],
     spacing: float,
-    viscosity_spectrum: list[np.ndarray] | None = None,
-) -> tuple[float, float, float, float, float]:
-    """Reduce the unchanged Fourier quadratic forms using bounded scratch.
+    viscosity_spectrum: Sequence[np.ndarray] | None = None,
+) -> np.ndarray:
+    """Return the integrals of a periodic field from its half spectrum.
 
-    Full-volume curls, velocities and conjugate products can each exceed
-    hundreds of MB for long wakes. Only the spectra need to stay resident.
-    The block reduction changes summation order, not the grid or precision.
+    Parameters
+    ----------
+    spectrum, waves : sequence of ndarray
+        Transform of the three strength components and the wave numbers in rad/m.
+    padded_shape : tuple[int, int, int]
+        Nodes per axis of the transformed lattice.
+    spacing : float
+        Lattice spacing in m.
+    viscosity_spectrum : sequence of ndarray or None
+        Transform of strength times viscosity.
+
+    Returns
+    -------
+    ndarray, shape (5,)
+        Energy, enstrophy, test-filtered enstrophy, helicity and viscous energy rate.
     """
+    # The half spectrum holds one of each pair of conjugate modes
     multiplicity = np.full(spectrum[0].shape[2], 2.0)
     multiplicity[0] = 1.0
     if padded_shape[2] % 2 == 0:
         multiplicity[-1] = 1.0
     totals = np.zeros(5, dtype=np.float64)
     for block in _spectral_blocks(spectrum[0].shape):
-        waves = tuple(component[block] for component in wave_numbers)
-        norm_sq = sum(component * component for component in waves)
+        wave = tuple(component[block] for component in waves)
+        norm_sq = sum(component * component for component in wave)
         inverse = np.divide(1.0, norm_sq, out=np.zeros_like(norm_sq), where=norm_sq > 0.0)
         test_filter = np.exp(-(spacing**2) * norm_sq)
         weight = multiplicity[block[2]][None, None, :]
-        values = tuple(component[block] for component in spectrum)
+        vorticity = tuple(component[block] for component in spectrum)
         for axis in range(3):
-            squared = np.abs(values[axis]) ** 2
-            totals[1] += np.sum(weight * squared, dtype=np.float64)
-            totals[2] += np.sum(weight * squared * test_filter, dtype=np.float64)
             first, second = (axis + 1) % 3, (axis + 2) % 3
-            velocity = (
-                1j * (waves[first] * values[second] - waves[second] * values[first]) * inverse
-            )
-            totals[0] += np.sum(weight * np.abs(velocity) ** 2, dtype=np.float64)
-            totals[3] += np.sum(weight * np.real(velocity * values[axis].conj()), dtype=np.float64)
+            curl = wave[first] * vorticity[second] - wave[second] * vorticity[first]
+            velocity = 1j * curl * inverse
+            squared = np.abs(vorticity[axis]) ** 2
+            totals[0] += np.sum(weight * np.abs(velocity) ** 2)
+            totals[1] += np.sum(weight * squared)
+            totals[2] += np.sum(weight * squared * test_filter)
+            totals[3] += np.sum(weight * np.real(velocity * vorticity[axis].conj()))
             if viscosity_spectrum is not None:
-                totals[4] -= np.sum(
-                    weight * np.real(values[axis] * viscosity_spectrum[axis][block].conj()),
-                    dtype=np.float64,
-                )
+                viscous = viscosity_spectrum[axis][block].conj()
+                totals[4] -= np.sum(weight * np.real(vorticity[axis] * viscous))
     totals /= float(np.prod(padded_shape) * spacing**3)
     totals[0] *= 0.5
-    return tuple(float(value) for value in totals)
+    return totals
 
 
-def _free_space_energy_and_power(
-    compact: np.ndarray, spacing: float, core_radius: float, viscosity: float
-) -> tuple[float, float]:
-    """Linear correlations with the unbounded Gaussian transverse Green tensor.
+def _gaussian_pair_tensors(
+    radius_sq: np.ndarray, sigma: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the tensors that give the energy and the dissipation of a pair of Gaussian blobs.
 
-    Zero padding prevents wraparound of particle pairs. Unlike division by
-    discrete k^2, this includes the far-field energy of a cloud with nonzero
-    net strength and is independent of the FFT box size.
+    ``sigma`` is the convolved width of both blobs in m. Each tensor is ``a I + b r r``; the
+    result is a and b of the energy in 1/m and 1/m^3, then of the dissipation in 1/m^3 and 1/m^5.
     """
-    shape = tuple(fft.next_fast_len(2 * n - 1) for n in compact.shape[:3])
-    offsets = [fft.fftfreq(n) * n * spacing for n in shape]
-    r = np.meshgrid(*offsets, indexing="ij", sparse=True)
-    radius_sq = sum(component**2 for component in r)
-    sigma = np.sqrt(2.0) * core_radius
     rho_sq = radius_sq / sigma**2
     rho = np.sqrt(rho_sq)
+    # Taylor series near the center, where the closed forms cancel
     near = rho < 0.05
-    safe_rho = np.where(near, 1.0, rho)
-    g = erf(safe_rho) / (4.0 * np.pi * safe_rho)
-    zeta = np.exp(-rho_sq) / np.pi**1.5
-    aux = ((2.0 * safe_rho**2 - 1.0) * g + 0.5 * zeta) / (4.0 * safe_rho**2)
-    isotropic = (g - aux) / sigma
-    radial = (-g + 3.0 * aux) / (safe_rho**2 * sigma**3)
-    c = 1.0 / np.pi**1.5
-    isotropic[near] = c / sigma * (1 / 3 - 2 / 15 * rho_sq[near] + 3 / 70 * rho_sq[near] ** 2)
-    radial[near] = c / sigma**3 * (1 / 15 - 1 / 35 * rho_sq[near] + 1 / 126 * rho_sq[near] ** 2)
-    q_over_rho3 = (erf(safe_rho) - 2.0 / np.sqrt(np.pi) * safe_rho * np.exp(-(safe_rho**2))) / (
-        4.0 * np.pi * safe_rho**3
+    rho = np.where(near, 1.0, rho)
+    green = erf(rho) / (4.0 * np.pi * rho)
+    gaussian = np.exp(-rho_sq) / np.pi**1.5
+    part = ((2.0 * rho**2 - 1.0) * green + 0.5 * gaussian) / (4.0 * rho**2)
+    energy_isotropic = (green - part) / sigma
+    energy_radial = (-green + 3.0 * part) / (rho**2 * sigma**3)
+    enclosed = (erf(rho) - 2.0 / np.sqrt(np.pi) * rho * np.exp(-(rho**2))) / (4.0 * np.pi * rho**3)
+    loss_isotropic = (gaussian - enclosed) / sigma**3
+    loss_radial = (-gaussian + 3.0 * enclosed) / (sigma**5 * rho**2)
+
+    c, x = 1.0 / np.pi**1.5, rho_sq[near]
+    energy_isotropic[near] = c / sigma * (1 / 3 - 2 / 15 * x + 3 / 70 * x**2)
+    energy_radial[near] = c / sigma**3 * (1 / 15 - 1 / 35 * x + 1 / 126 * x**2)
+    loss_isotropic[near] = c / sigma**3 * (2 / 3 - 4 / 5 * x + 3 / 7 * x**2)
+    loss_radial[near] = c / sigma**5 * (2 / 5 - 2 / 7 * x + 1 / 9 * x**2)
+    return energy_isotropic, energy_radial, loss_isotropic, loss_radial
+
+
+def _free_space_energy(
+    deposit: np.ndarray, spacing: float, core_radius: float, viscosity: float
+) -> tuple[float, float]:
+    """Return the energy and the viscous energy rate of equal Gaussian blobs in unbounded space.
+
+    The strengths are correlated with the tensors of a pair of blobs. The box is wide enough that
+    no pair wraps around, so the result holds the far field also for a cloud whose total strength
+    is not zero, which a division by k^2 in a periodic box does not.
+    """
+    shape = tuple(fft.next_fast_len(2 * n - 1) for n in deposit.shape[:3])
+    offsets = [fft.fftfreq(n) * n * spacing for n in shape]
+    r = np.meshgrid(*offsets, indexing="ij", sparse=True)
+    energy_isotropic, energy_radial, loss_isotropic, loss_radial = _gaussian_pair_tensors(
+        sum(component**2 for component in r), np.sqrt(2.0) * core_radius
     )
-    diss_iso = (zeta - q_over_rho3) / sigma**3
-    diss_radial = (-zeta + 3.0 * q_over_rho3) / (sigma**5 * safe_rho**2)
-    diss_iso[near] = c / sigma**3 * (2 / 3 - 4 / 5 * rho_sq[near] + 3 / 7 * rho_sq[near] ** 2)
-    diss_radial[near] = c / sigma**5 * (2 / 5 - 2 / 7 * rho_sq[near] + 1 / 9 * rho_sq[near] ** 2)
-    active = [axis for axis in range(3) if np.any(compact[..., axis])]
-    spectra = {axis: fft.rfftn(compact[..., axis], s=shape, workers=-1) for axis in active}
+    active = [axis for axis in range(3) if np.any(deposit[..., axis])]
+    spectra = {axis: fft.rfftn(deposit[..., axis], s=shape, workers=-1) for axis in active}
     energy = power = 0.0
     for i in active:
         for j in active:
             if j < i:
                 continue
             correlation = fft.irfftn(spectra[i] * spectra[j].conj(), s=shape, workers=-1)
-            tensor = radial * r[i] * r[j]
-            diss_tensor = diss_radial * r[i] * r[j]
+            energy_tensor = energy_radial * r[i] * r[j]
+            loss_tensor = loss_radial * r[i] * r[j]
             if i == j:
-                tensor = tensor + isotropic
-                diss_tensor = diss_tensor + diss_iso
-            multiplicity = 1 if i == j else 2
-            energy += 0.5 * multiplicity * float(np.sum(correlation * tensor))
-            power -= viscosity * multiplicity * float(np.sum(correlation * diss_tensor))
+                energy_tensor = energy_tensor + energy_isotropic
+                loss_tensor = loss_tensor + loss_isotropic
+            pairs = 1 if i == j else 2
+            energy += 0.5 * pairs * float(np.sum(correlation * energy_tensor))
+            power -= viscosity * pairs * float(np.sum(correlation * loss_tensor))
     return energy, power
+
+
+def _checked_particles(
+    position: np.ndarray, vortex_strength: np.ndarray, **scalars: np.ndarray | None
+) -> list[np.ndarray | None]:
+    """Return the particle arrays in double precision after a check of shapes and signs."""
+    position = np.asarray(position, dtype=np.float64)
+    vortex_strength = np.asarray(vortex_strength, dtype=np.float64)
+    if position.shape != vortex_strength.shape or position.ndim != 2 or position.shape[1] != 3:
+        raise ValueError("position and vortex_strength must both have shape (N, 3)")
+    checked: list[np.ndarray | None] = [position, vortex_strength]
+    for name, values in scalars.items():
+        if values is not None:
+            values = np.asarray(values, dtype=np.float64)
+            if values.shape != (len(position),):
+                raise ValueError(f"{name} must have shape (N,)")
+            zero_allowed = name == "effective_viscosity"
+            if not np.all(values >= 0.0 if zero_allowed else values > 0.0):
+                raise ValueError(f"{name} must be {'non-negative' if zero_allowed else 'positive'}")
+        checked.append(values)
+    return checked
 
 
 def gaussian_fourier_integrals(
@@ -274,201 +330,125 @@ def gaussian_fourier_integrals(
     free_space: bool = False,
     slip_slab: tuple[float, float] | None = None,
 ) -> FourierIntegrals:
-    """Audit Gaussian-blob quadratic integrals on a padded Fourier grid.
+    """Return the energy, enstrophy and helicity of a cloud of Gaussian particles.
 
-    Each particle keeps its own core radius. For a fixed reference variance
-    ``s0`` the exact blob multiplier is expanded as
+    The strengths are deposited on a lattice and transformed. Particles of different core radii
+    are taken together by an expansion about the middle ``s`` of the range of ``sigma^2``:
 
-    ``exp(-sigma_p^2 k^2/4) = exp(-s0 k^2/4)
-       sum_n [-(sigma_p^2-s0) k^2/4]^n / n!``.
+    ``exp(-sigma^2 k^2/4) = exp(-s k^2/4) sum_n [-(sigma^2 - s) k^2/4]^n / n!``
 
-    The midpoint of the core-radius variance range minimizes the largest expansion
-    argument and, unlike a vortex-strength-weighted effective core radius, is unchanged
-    when a relaxation candidate changes particle vortex strength.  The resulting
-    energy is therefore a genuine quadratic form in vortex strength. Integrals
-    from the penultimate order are returned so transfer convergence can be
-    checked without another set of FFTs.
-
-    ``free_space=True`` replaces periodic energy and viscous power with linear
-    correlations against the unbounded transverse Gaussian tensors. This mode
-    requires a common core radius and uniform viscosity; the default spectral
-    quadratic form remains available for variable-core transfer audits.
+    The middle does not depend on the strengths, so the energy is a quadratic form of them.
 
     Parameters
     ----------
     position, vortex_strength : ndarray, shape (N, 3)
-        Particle centres in metres and vector strengths ``Gamma`` in m^3/s.
+        Particle centers in m and strengths in m^3/s.
     core_radius, particle_volume : ndarray, shape (N,)
-        Particle core radii in metres and quadrature volumes in m^3.
-    effective_viscosity : ndarray, shape (N,), optional
-        Per-particle viscosity in m^2/s.  Its absence omits the viscous-rate
-        diagnostic.
-    spacing : float, optional
-        Fourier/M4 grid spacing ``h`` in metres.  If omitted, the median
-        cube-root particle volume is used.
-    grid : CartesianGrid, optional
-        Precomputed audit grid.  When supplied, its spacing takes precedence
-        and any explicit ``spacing`` must match.
+        Core radii in m and volumes in m^3.
+    effective_viscosity : ndarray, shape (N,), or None
+        Viscosity of each particle in m^2/s, for the viscous energy rate.
+    spacing : float or None
+        Lattice spacing in m; the median of ``V^(1/3)`` by default.
+    grid : CartesianGrid or None
+        Lattice to use instead of one that is fitted to the particles.
     radius_expansion_order : int, default=3
-        Number of variable-core Gaussian expansion terms used for the primary
-        and penultimate-order estimates.
+        Order of the expansion of the core radii.
     free_space : bool, default=False
-        Use unbounded correlation tensors instead of the periodic spectral
-        form.  Requires common core radii and uniform effective viscosity.
-    slip_slab : tuple of float, optional
-        Free-slip planes ``(z_min, z_max)``. The integrals then cover the
-        slab only, with the field of every particle image: the z axis spans
-        one image period, which holds the slab twice. Ignored when ``grid``
-        is supplied; a slip-slab grid carries its own planes.
+        Take the energy and the viscous rate of the unbounded flow instead of the periodic box.
+        All particles then need the same core radius and the same viscosity.
+    slip_slab : tuple[float, float] or None
+        Free-slip planes ``(z_min, z_max)`` in m: the integrals cover the slab only, with the
+        field of every image. A given ``grid`` carries its own planes.
 
     Returns
     -------
     FourierIntegrals
-        Immutable energy, enstrophy, helicity, convergence, and viscous-rate
-        diagnostics.
-
-    Raises
-    ------
-    ValueError
-        If array shapes, positivity, grid spacing, expansion order, or
-        free-space prerequisites are invalid.
+        The integrals per unit density.
     """
-
     if radius_expansion_order < 1:
         raise ValueError("radius_expansion_order must be at least one")
-    position = np.asarray(position, dtype=np.float64)
-    vortex_strength = np.asarray(vortex_strength, dtype=np.float64)
-    core_radius = np.asarray(core_radius, dtype=np.float64)
-    particle_volume = np.asarray(particle_volume, dtype=np.float64)
-    if effective_viscosity is not None:
-        effective_viscosity = np.asarray(effective_viscosity, dtype=np.float64)
-    if position.shape != vortex_strength.shape or position.ndim != 2 or position.shape[1] != 3:
-        raise ValueError("position and vortex_strength must both have shape (N, 3)")
-    if core_radius.shape != (len(position),) or particle_volume.shape != (len(position),):
-        raise ValueError("core_radius and particle_volume must have shape (N,)")
-    if effective_viscosity is not None and effective_viscosity.shape != (len(position),):
-        raise ValueError("effective_viscosity must have shape (N,)")
-    if np.any(core_radius <= 0.0) or np.any(particle_volume <= 0.0):
-        raise ValueError("all particle core_radius and particle_volume values must be positive")
-    if effective_viscosity is not None and (
-        not np.isfinite(effective_viscosity).all() or np.any(effective_viscosity < 0.0)
-    ):
-        raise ValueError("all effective_viscosity values must be finite and non-negative")
-    if grid is not None:
-        if spacing is not None and not np.isclose(spacing, grid.spacing):
-            raise ValueError("spacing must match the supplied Cartesian grid")
-        spacing = grid.spacing
-    elif spacing is None:
-        spacing = float(np.median(np.cbrt(particle_volume)))
-    if spacing <= 0.0:
-        raise ValueError("particle spacing and Gaussian core radius must be positive")
-
+    position, vortex_strength, core_radius, particle_volume, viscosity = _checked_particles(
+        position,
+        vortex_strength,
+        core_radius=core_radius,
+        particle_volume=particle_volume,
+        effective_viscosity=effective_viscosity,
+    )
     if grid is None:
+        if spacing is None:
+            spacing = float(np.median(np.cbrt(particle_volume)))
         grid = _grid_for_particles(position, spacing, slip_slab=slip_slab)
-    if free_space and grid.slip_slab is not None:
-        raise ValueError("free-space integrals have no slip-slab images")
-    # Zero padding separates periodic copies in an unbounded direction; the
-    # z axis of a slip-slab grid is periodic by construction.
-    padded_shape = tuple(2 * size for size in grid.shape)
-    if grid.slip_slab is not None:
-        padded_shape = (*padded_shape[:2], grid.shape[2])
-    kx, ky, kz = _wave_numbers(padded_shape, spacing)
-    norm_sq = kx * kx + ky * ky + kz * kz
+    elif spacing is not None and not np.isclose(spacing, grid.spacing):
+        raise ValueError("spacing must match the supplied Cartesian grid")
     radius_sq = core_radius * core_radius
-    reference_variance = 0.5 * (float(radius_sq.min()) + float(radius_sq.max()))
-    variance_offset = radius_sq - reference_variance
-    common_radius = bool(np.all(variance_offset == 0.0))
-    uniform_viscosity = effective_viscosity is not None and bool(
-        np.all(effective_viscosity == effective_viscosity[0])
-    )
-    if free_space and not (common_radius and uniform_viscosity):
-        raise ValueError("free-space Fourier integrals require common cores and uniform viscosity")
-    reference_gaussian = np.exp(-0.25 * reference_variance * norm_sq)
-    transformed = [np.zeros(norm_sq.shape, dtype=np.complex128) for _ in range(3)]
-    viscosity_transformed = (
-        [np.zeros(norm_sq.shape, dtype=np.complex128) for _ in range(3)]
-        if effective_viscosity is not None and not uniform_viscosity
-        else None
-    )
-    previous_integrals = None
-    factorial = 1
-    for order in range(1 if common_radius else radius_expansion_order + 1):
-        if order > 0:
-            factorial *= order
-        compact = _scatter_vortex_strength_m4(
-            position,
-            vortex_strength * variance_offset[:, None] ** order,
-            grid,
+    mean_radius_sq = 0.5 * (float(radius_sq.min()) + float(radius_sq.max()))
+    radius_sq_offset = radius_sq - mean_radius_sq
+    common_radius = not np.any(radius_sq_offset)
+    uniform_viscosity = viscosity is not None and bool(np.all(viscosity == viscosity[0]))
+    if free_space and (grid.slip_slab or not (common_radius and uniform_viscosity)):
+        raise ValueError(
+            "free-space integrals require one core radius, one viscosity and no slip planes"
         )
-        viscosity_compact = None
-        if viscosity_transformed is not None:
-            viscosity_compact = _scatter_vortex_strength_m4(
-                position,
-                vortex_strength * effective_viscosity[:, None] * variance_offset[:, None] ** order,
-                grid,
-            )
-        multiplier = reference_gaussian * (-0.25 * norm_sq) ** order / factorial
-        for axis in range(3):
-            # Let the FFT pad one component at a time. Centering all three
-            # padded components explicitly consumes eight times the compact
-            # grid storage. The omitted translation is one common spectral
-            # phase, which cancels from every quadratic integral below.
-            component = fft.rfftn(compact[..., axis], s=padded_shape, workers=-1)
-            component *= multiplier
-            transformed[axis] += component
-            del component
-            if viscosity_transformed is not None and viscosity_compact is not None:
-                component = fft.rfftn(viscosity_compact[..., axis], s=padded_shape, workers=-1)
-                component *= multiplier
-                viscosity_transformed[axis] += component
-                del component
-        if not common_radius and order == radius_expansion_order - 1:
-            # Retain five scalars instead of copying three full complex grids.
-            previous_integrals = _quadratic_integrals(
-                transformed, (kx, ky, kz), padded_shape, spacing
-            )
 
-    del multiplier, reference_gaussian, viscosity_compact, norm_sq
-    integrals = _quadratic_integrals(
-        transformed, (kx, ky, kz), padded_shape, spacing, viscosity_transformed
+    # Zeros separate the periodic copies; the z axis of a slab lattice is periodic by itself
+    padded_shape = (
+        2 * grid.shape[0],
+        2 * grid.shape[1],
+        grid.shape[2] if grid.slip_slab else 2 * grid.shape[2],
     )
+    waves = np.broadcast_arrays(*wave_numbers(padded_shape, grid.spacing))
+    norm_sq = waves[0] * waves[0] + waves[1] * waves[1] + waves[2] * waves[2]
+    mean_gaussian = np.exp(-0.25 * mean_radius_sq * norm_sq)
+
+    spectrum = [np.zeros(norm_sq.shape, dtype=np.complex128) for _ in range(3)]
+    viscosity_spectrum = None
+    if viscosity is not None and not uniform_viscosity:
+        viscosity_spectrum = [np.zeros_like(component) for component in spectrum]
+    previous = None
+    for order in range(1 if common_radius else radius_expansion_order + 1):
+        weight = radius_sq_offset[:, None] ** order
+        multiplier = mean_gaussian * (-0.25 * norm_sq) ** order / math.factorial(order)
+        deposit = _scatter_vortex_strength_m4(position, vortex_strength * weight, grid)
+        _add_transform(spectrum, deposit, multiplier, padded_shape)
+        if viscosity_spectrum is not None:
+            deposit = _scatter_vortex_strength_m4(
+                position, vortex_strength * viscosity[:, None] * weight, grid
+            )
+            _add_transform(viscosity_spectrum, deposit, multiplier, padded_shape)
+        if not common_radius and order == radius_expansion_order - 1:
+            previous = _spectral_integrals(spectrum, waves, padded_shape, grid.spacing)
+    del multiplier, mean_gaussian, norm_sq
+
+    totals = _spectral_integrals(spectrum, waves, padded_shape, grid.spacing, viscosity_spectrum)
+    if previous is None:
+        previous = totals.copy()
     if grid.slip_slab is not None:
-        # One image period holds the slab and its reflection.
-        integrals = tuple(0.5 * value for value in integrals)
-        if previous_integrals is not None:
-            previous_integrals = tuple(0.5 * value for value in previous_integrals)
-    total_kinetic_energy, total_enstrophy, test_filtered_enstrophy, total_helicity, power = (
-        integrals
-    )
-    viscous_kinetic_energy_rate = None
-    if uniform_viscosity:
-        viscous_kinetic_energy_rate = -float(effective_viscosity[0]) * total_enstrophy
-    elif viscosity_transformed is not None:
-        viscous_kinetic_energy_rate = power
-    if common_radius:
-        previous_integrals = integrals
-    assert previous_integrals is not None
-    (
-        previous_order_total_kinetic_energy,
-        previous_order_total_enstrophy,
-        _,
-        previous_order_total_helicity,
-        _,
-    ) = previous_integrals
+        # One image period holds the slab and its reflection
+        totals *= 0.5
+        previous *= 0.5
+    energy, enstrophy, test_filtered_enstrophy, helicity, power = totals.tolist()
+    previous_energy, previous_enstrophy, _, previous_helicity, _ = previous.tolist()
+    if viscosity is None:
+        power = None
+    elif uniform_viscosity:
+        power = -float(viscosity[0]) * enstrophy
     if free_space:
-        total_kinetic_energy, viscous_kinetic_energy_rate = _free_space_energy_and_power(
-            compact, spacing, float(core_radius[0]), float(effective_viscosity[0])
+        energy, power = _free_space_energy(
+            deposit, grid.spacing, float(core_radius[0]), float(viscosity[0])
         )
-        previous_order_total_kinetic_energy = total_kinetic_energy
+        previous_energy = energy
     return FourierIntegrals(
-        total_kinetic_energy=total_kinetic_energy,
-        total_enstrophy=total_enstrophy,
+        total_kinetic_energy=energy,
+        total_enstrophy=enstrophy,
         test_filtered_enstrophy=test_filtered_enstrophy,
-        total_helicity=total_helicity,
-        previous_order_total_kinetic_energy=previous_order_total_kinetic_energy,
-        previous_order_total_enstrophy=previous_order_total_enstrophy,
-        previous_order_total_helicity=previous_order_total_helicity,
+        total_helicity=helicity,
+        previous_order_total_kinetic_energy=previous_energy,
+        previous_order_total_enstrophy=previous_enstrophy,
+        previous_order_total_helicity=previous_helicity,
         radius_expansion_order=radius_expansion_order,
-        viscous_kinetic_energy_rate=viscous_kinetic_energy_rate,
+        viscous_kinetic_energy_rate=power,
         energy_measurement="unbounded_energy" if free_space else "periodic_fourier_energy",
     )
+
+
+__all__ = ["CartesianGrid", "FourierIntegrals", "gaussian_fourier_integrals"]

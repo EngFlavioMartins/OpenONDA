@@ -6,6 +6,7 @@ import pytest
 from openonda.vpm.config.divergence_relaxation import DivergenceRelaxationConfig
 from openonda.vpm.config.filament_refinement import FilamentRefinementConfig
 from openonda.vpm.config.stabilization import StabilizationConfig
+from openonda.vpm.numerics.moments import impulse_scales, particle_moments, restore_moments
 from openonda.vpm.stabilization.divergence_relaxation import (
     DivergenceRelaxationError,
     GaussianParticleGridOperator,
@@ -16,7 +17,6 @@ from openonda.vpm.stabilization.filament_refinement import (
     split_stretched_filaments,
 )
 from openonda.vpm.stabilization.manager import outflow_fringe_damping_rate
-from openonda.vpm.stabilization.moments import impulse_scales, particle_moments, restore_moments
 from openonda.vpm.stabilization.remeshing import gaussian_core_remesh
 
 SPACING = 0.08

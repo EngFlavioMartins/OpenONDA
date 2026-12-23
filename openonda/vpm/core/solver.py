@@ -297,9 +297,7 @@ class VPMSolver:
             numerics.integrator, max_n_particles=capacity, dtype=self.accumulator_dtype
         )
         self.field_diagnostics = ParticleFieldEvaluation(
-            particle_kernel=self.particle_kernel,
-            max_n_particles=capacity,
-            accumulator_dtype=self.accumulator_dtype,
+            self.particle_kernel, self.accumulator_dtype, self.logger
         )
 
     def _initialize_diffusion(self) -> None:

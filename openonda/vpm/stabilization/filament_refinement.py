@@ -15,7 +15,7 @@ import numpy as np
 from openonda.core.slip_slab_images import fold_into_slab
 
 from ..config.filament_refinement import FilamentRefinementConfig
-from .moments import ParticleMoments, impulse_scales, particle_moments
+from ..numerics.moments import ParticleMoments, impulse_scales, particle_moments
 
 
 class FilamentRefinementError(RuntimeError):

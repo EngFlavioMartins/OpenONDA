@@ -40,7 +40,7 @@ from ..numerics.fourier_integrals import (
     gaussian_fourier_integrals,
 )
 from ..numerics.helmholtz import helmholtz_project, projection_padding
-from .moments import (
+from ..numerics.moments import (
     MomentConstraint,
     ParticleMoments,
     impulse_scales,
