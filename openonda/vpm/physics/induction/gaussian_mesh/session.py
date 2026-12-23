@@ -1,20 +1,13 @@
-"""Host validation and immutable source storage for Gaussian slab fields.
+"""Settings and reuse of the slab image field.
 
-This is not a particle integrator or a solver dispatch. Particle induction must
-still use its physical pair-mean-core primary operator; ``source_only=True``
-is exclusively the coherent primary-plus-image *query* operator. Image rows
-beyond the retained shells are added in closed form, so a thin slab needs as
-few shells as a thick one. One session owns at most one finite field, even
-when its role or source snapshot changes. No caller-visible field is returned
-until both mathematical truncation checks and the complete finite-field
-evaluation succeed. Finite-grid and floating
-point accuracy require independent qualification in addition to these checks.
+A session keeps one image field for the last sources it was given. It chooses the number of
+image shells and the correction cutoff so that the bounds on what both leave out meet the
+tolerance, and only then computes the field. The error of the lattice and of floating-point
+arithmetic is not part of these bounds; it follows from the mesh settings.
 """
 
 from dataclasses import dataclass, field
-from functools import partial
 import math
-from numbers import Integral
 from threading import current_thread
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
@@ -30,18 +23,10 @@ from ..gaussian_tail import prepare_tail_source, query_tail_bound, validate_sour
 from ..gaussian_tail.error_bounds import ImageTailSeparationError, axis_bounds
 from ..gaussian_tail.float_bounds import upper_bound
 from .error_bounds import finite_image_correction_bound, omitted_distance_lower
-
-# A kernel with an algebraic core defect may need a wider local correction
-# than the Gaussian one; it grows by this factor up to this limit.
-_CUTOFF_GROWTH = 1.25
-_MAX_CUTOFF_GROWTH = 8.0
-
 from .parameters import GaussianMeshParameters
-from .runtime import Diagnostics
+from .runtime import Diagnostics, positive_integer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from ..gaussian_tail.error_bounds import PreparedTailSource
     from .execution import PortableGaussianImageFields
     from .fields import GaussianImageFields
@@ -49,26 +34,18 @@ if TYPE_CHECKING:
 
     SessionField = GaussianHostImageFields | PortableGaussianImageFields | GaussianImageFields
 
-
-def _positive_int(value: int, name: str, maximum: int | None = None) -> int:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, Integral)
-        or value <= 0
-        or (maximum is not None and value > maximum)
-    ):
-        limit = "" if maximum is None else f" no larger than {maximum}"
-        raise ValueError(f"{name} must be a positive integer{limit} (got {value!r})")
-    return int(value)
+# The kernels with algebraic cores may need a wider correction than the Gaussian one. The
+# cutoff grows by this factor up to this limit.
+_CUTOFF_GROWTH = 1.25
+_MAX_CUTOFF_GROWTH = 8.0
 
 
 @dataclass(frozen=True, slots=True)
 class GaussianSlabSettings:
-    """Explicit, case-independent operator and resource controls.
+    """Mesh resolution, device and memory limits of the slab image field.
 
-    The whole-tail remainder test and mesh resolution belong in the
-    numerical identity. Resource caps select bounded storage and never permit
-    coarsening the field or loosening the truncation tolerance.
+    The limits decide how many blocks a field is divided into, never its resolution or its
+    tolerance.
 
     Parameters
     ----------
@@ -76,15 +53,15 @@ class GaussianSlabSettings:
         Broadening, spacing, correction radius and interpolation order of the
         auxiliary Gaussian mesh.
     tail_error_method : {'gaussian_interval_remainder_v1'}
-        Test that bounds the omitted image tail; one method exists.
+        Name of the bound on the omitted image rows; one method exists.
     backend : {'auto', 'cpu', 'cupy_cuda'}, default='auto'
         Where the image fields run. ``'auto'`` follows the particles: CUDA
         particles use CuPy on the GPU and stop if it is missing; particles on
         another device use the CPU.
     max_sources, max_query_points : int
         Largest number of source particles and of evaluation points in one
-        field, each at most 2**30. The default source cap is above the particle
-        count a 80 GB GPU holds; a run with more particles stops here.
+        field, each at most 2**30. The default source limit is above the number of
+        particles an 80 GB GPU holds; a run with more particles stops here.
     max_scratch_bytes : int, default=2 GiB
         Memory for the smooth (FFT) field; larger fields are split into blocks.
     max_correction_bytes : int, default=256 MiB
@@ -106,6 +83,7 @@ class GaussianSlabSettings:
     max_total_bytes: int = 2304 * 1024**2
 
     def __post_init__(self) -> None:
+        """Check the settings and store the limits as ints."""
         if type(self.mesh) is not GaussianMeshParameters:
             raise TypeError("an explicit GaussianMeshParameters value is required")
         if self.tail_error_method != "gaussian_interval_remainder_v1" or self.backend not in {
@@ -127,7 +105,7 @@ class GaussianSlabSettings:
             "max_total_bytes",
         ):
             maximum = 2**30 if name in ("max_sources", "max_query_points") else None
-            object.__setattr__(self, name, _positive_int(getattr(self, name), name, maximum))
+            object.__setattr__(self, name, positive_integer(getattr(self, name), name, maximum))
         if self.max_plan_bytes >= self.max_scratch_bytes:
             raise ValueError(
                 f"max_plan_bytes ({self.max_plan_bytes}) must be smaller than "
@@ -141,6 +119,7 @@ class GaussianSlabSettings:
 
 
 def _query_snapshot(targets: np.ndarray, maximum: int) -> np.ndarray:
+    """Return a read-only copy of finite float32 or float64 targets, shape (M, 3)."""
     raw = np.asarray(targets)
     if (
         raw.dtype.kind != "f"
@@ -150,7 +129,7 @@ def _query_snapshot(targets: np.ndarray, maximum: int) -> np.ndarray:
         or len(raw) > maximum
     ):
         raise ValueError("bounded binary32/binary64 target coordinates (M,3) required")
-    # Immutable bytes also protect against caller mutation during a device call.
+    # An array over a bytes object stays unchanged when the caller reuses its buffer.
     result = np.frombuffer(np.ascontiguousarray(raw).tobytes(), dtype=raw.dtype).reshape(raw.shape)
     if not np.isfinite(result).all():
         raise ValueError("finite query coordinates required")
@@ -158,6 +137,7 @@ def _query_snapshot(targets: np.ndarray, maximum: int) -> np.ndarray:
 
 
 def _source_arrays(snapshot: "PreparedTailSource") -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the position, strength and core arrays stored in ``snapshot``."""
     position, strength, radius = (
         np.frombuffer(item.data_bytes, dtype=np.dtype(item.dtype)).reshape(item.shape)
         for item in snapshot.source_data.arrays
@@ -166,7 +146,7 @@ def _source_arrays(snapshot: "PreparedTailSource") -> tuple[np.ndarray, np.ndarr
 
 
 class _FieldConstructionError(RuntimeError):
-    """Internal cleanup result; the original numerical error stays primary."""
+    """A field failed to build; carries the original error and the result of its release."""
 
     def __init__(
         self, failure: BaseException, field: object, cleanup_failure: BaseException | None = None
@@ -178,47 +158,44 @@ class _FieldConstructionError(RuntimeError):
 def _new_field(
     *args: Any, execution_backend: str = "cupy_cuda", portable: bool = False, **kwargs: Any
 ) -> "SessionField":
-    # Importing settings/session support must not import CuPy or choose a device.
-    # Retain a handle even when __init__ fails, so its cleanup result is
-    # established rather than guessed from the exception type or message.
-    field: SessionField
-    initialize: Callable[[], None]
+    """Build an image field; raise ``_FieldConstructionError`` when that fails.
+
+    A ``portable`` field divides itself into blocks when GPU memory is short.
+    """
+    # CuPy is imported only with the class that needs it. The field exists before its
+    # construction starts, so a failed construction can release what it allocated.
+    field_class: type[Any]
     if portable:
         from .execution import PortableGaussianImageFields
 
+        field_class = PortableGaussianImageFields
         kwargs["execution_backend"] = execution_backend
-        field = PortableGaussianImageFields.__new__(PortableGaussianImageFields)
-        initialize = partial(PortableGaussianImageFields.__init__, field, *args, **kwargs)
     elif execution_backend == "cpu":
         from .host_fields import GaussianHostImageFields
 
-        field = GaussianHostImageFields.__new__(GaussianHostImageFields)
-
-        initialize = partial(GaussianHostImageFields.__init__, field, *args, **kwargs)
+        field_class = GaussianHostImageFields
     else:
         from .fields import GaussianImageFields
 
-        field = GaussianImageFields.__new__(GaussianImageFields)
+        field_class = GaussianImageFields
+    field = field_class.__new__(field_class)
 
-        initialize = partial(GaussianImageFields.__init__, field, *args, **kwargs)
-
-    def wrap(failure: BaseException) -> None:
+    def release(failure: BaseException) -> None:
         cleanup_failure = FailureCollector().run(field.close)
         raise _FieldConstructionError(failure, field, cleanup_failure) from failure
 
-    with on_failure(wrap):
-        initialize()
+    with on_failure(release):
+        field.__init__(*args, **kwargs)
     return field
 
 
 class GaussianSlabFieldSession:
-    """Serial, exact-content field reuse with explicit mathematical validation.
+    """One slab image field, reused while the sources stay the same.
 
-    Caller supplies complete physical source snapshots, not mutable device
-    identities or epoch guesses. Source/role changes or queries outside the
-    prepared logical interpolation domain close old private GPU storage BEFORE
-    allocating a replacement. A failed evaluation
-    revokes the field; it cannot be reused as a successful cached field.
+    The particles are compared by value with those of the stored field. Other particles, a
+    change between images only and particles plus images, or targets outside its lattice
+    window release the field before a new one is built. A failed evaluation also releases
+    it. A session belongs to the thread that made it.
     """
 
     def __init__(
@@ -246,7 +223,7 @@ class GaussianSlabFieldSession:
             or gradient_scale <= 0
         ):
             raise ValueError("finite ordered slab, positive scales and tail tolerance required")
-        self.max_shells = _positive_int(max_shells, "max_shells", 1024)
+        self.max_shells = positive_integer(max_shells, "max_shells", 1024)
         if self.max_shells < 3 or dtype not in ("float32", "float64"):
             raise ValueError("at least three shells and float32/float64 outputs required")
         if settings is not None and type(settings) is not GaussianSlabSettings:
@@ -261,8 +238,8 @@ class GaussianSlabFieldSession:
         self.tolerance = float(tail_tolerance)
         self.velocity_scale, self.gradient_scale = float(velocity_scale), float(gradient_scale)
         self.dtype = dtype
-        # The mesh carries the kernel's Gaussian partner; sources are given
-        # with their actual cores and evaluated with the partner widths.
+        # The mesh carries the Gaussian partner of the kernel. Sources come with their actual
+        # cores and are evaluated with the partner widths.
         definition = kernel_definition(kernel)
         self.kernel, self._split = definition.name, definition.slab_split
         if self.settings.mesh.broadening_ratio < self._split.partner_ratio:
@@ -284,6 +261,7 @@ class GaussianSlabFieldSession:
         self._configuration = self._configuration_key()
 
     def _configuration_key(self) -> tuple:
+        """Return every setting that changes the field."""
         return (
             self.z_min,
             self.z_max,
@@ -298,15 +276,17 @@ class GaussianSlabFieldSession:
         )
 
     def _check_thread(self) -> None:
+        """Raise when called from a thread other than the one that made the session."""
         if current_thread() is not self._thread:
             raise RuntimeError("Gaussian slab field session belongs to another thread")
 
     @property
     def cleanup_uncertain(self) -> bool:
-        """Whether a failed drain or construction forbids resetting the host runtime."""
+        """Whether a failed release may have left device memory in use."""
         return self._cleanup_uncertain
 
     def _close_field(self) -> None:
+        """Release the stored field."""
         field, self._field = self._field, None
         self._role = self._bounds = None
         self._shells = self._cutoff = None
@@ -315,32 +295,29 @@ class GaussianSlabFieldSession:
                 field.close()
 
     def _mark_cleanup_uncertain(self, field: object = None) -> None:
-        """Refuse further GPU fields after a failed or unknown device release.
-
-        A failed field is kept for diagnosis.
-        """
+        """Refuse new fields after a failed release; keep the failed field for diagnosis."""
         if field is not None:
             self._failed_field = field
         self._cleanup_uncertain = True
         self.closed = True
 
     def _uncertain_unless_wrapped(self, error: BaseException) -> None:
-        """Mark cleanup uncertain when construction failed outside its own cleanup."""
+        """Refuse new fields when construction failed without releasing its memory."""
         if not isinstance(error, _FieldConstructionError):
             self._mark_cleanup_uncertain()
 
     def _source(
         self, position: np.ndarray, strength: np.ndarray, radius: np.ndarray
     ) -> tuple["PreparedTailSource", bool]:
+        """Return the snapshot of these sources and whether it is the stored one."""
         if self._snapshot is not None:
             try:
                 validate_source_values(
                     self._snapshot, position, strength, radius, z_min=self.z_min, z_max=self.z_max
                 )
             except ValueError:
-                # A changed particle count can fail the old snapshot's shape
-                # cap before value comparison. Fresh preparation below still
-                # validates every new source against this session's real cap.
+                # Another particle count fails the shape check before the values are compared. The
+                # new snapshot below checks every source.
                 pass
             else:
                 return self._snapshot, True
@@ -366,12 +343,11 @@ class GaussianSlabFieldSession:
         *,
         source_only: bool = False,
     ) -> tuple[np.ndarray, np.ndarray, Diagnostics]:
-        """Bounded image field at ``targets``: images only, or primary plus images.
+        """Return velocity, gradient and a report of the images at ``targets``.
 
-        The shells and correction radius are chosen so that the proven bounds
-        on the omitted image rows and the omitted core correction meet the
-        tolerance before any field is computed. Returns velocity, velocity
-        gradient and a report of the bounds and the work.
+        With ``source_only`` the field also holds the particles themselves. The number of
+        shells and the cutoff are raised until the bounds on the omitted rows and the omitted
+        correction meet the tolerance; no field is computed before that.
         """
         self._check_thread()
         if self.closed:
@@ -396,8 +372,7 @@ class GaussianSlabFieldSession:
             )
         source = _source_arrays(snapshot)
         lower, upper = axis_bounds(query)
-        # Select complete reflected shells with the same completed-tail and
-        # local correction bounds. The explicit maximum remains a hard ceiling.
+        # Take the fewest shells whose bounds meet the tolerance, up to ``max_shells``.
         shells = min(3, self.max_shells - 1)
         if self._field is not None and self._role == source_only and self._shells is not None:
             shells = max(shells, self._shells)
@@ -414,13 +389,13 @@ class GaussianSlabFieldSession:
                 if source_only or (k, odd) != (0, False)
             )
             try:
-                # The broadening covers the actual cores, not the partners.
+                # The broadening ratio refers to the actual cores, not to the partner widths.
                 resolved = self.settings.mesh.resolve(
                     source[2] if ratio == 1.0 else source[2] / ratio
                 )
                 cutoff = resolved.correction_cutoff * cutoff_growth
-                # The completed tail stays smooth over the cardinal stencils
-                # only when it lies a few broadened cores beyond their reach.
+                # The closed-form rows are smooth on the lattice only when they start a few
+                # broadened cores beyond the stencils.
                 separation = 3.0 * resolved.tau + resolved.order * resolved.spacing
                 tail = query_tail_bound(
                     snapshot,
@@ -445,13 +420,13 @@ class GaussianSlabFieldSession:
                 )
                 velocity_error = float(upper_bound(tail.velocity_upper + correction.velocity_upper))
                 gradient_error = float(upper_bound(tail.gradient_upper + correction.gradient_upper))
-                # Step one ulp down because the product of two floats is rounded.
+                # One unit in the last place lower, because the product above is rounded.
                 velocity_limit = math.nextafter(self.tolerance * self.velocity_scale, 0.0)
                 gradient_limit = math.nextafter(self.tolerance * self.gradient_scale, 0.0)
                 if velocity_error <= velocity_limit and gradient_error <= gradient_limit:
                     break
-                # A wider correction removes the near part of an algebraic
-                # defect that more shells cannot; Gaussian runs never widen.
+                # A wider correction removes the near part of an algebraic core defect, which more
+                # shells cannot. A Gaussian kernel never needs it.
                 correction_share = max(
                     correction.velocity_upper / velocity_limit,
                     correction.gradient_upper / gradient_limit,
@@ -537,22 +512,22 @@ class GaussianSlabFieldSession:
                         outcome.failure.add_note(
                             f"Gaussian field cleanup failed: {outcome.cleanup_failure!r}"
                         )
-                    # Preserve the numerical cause, not a wrapper -> primary
-                    # -> wrapper exception cycle or a secondary close error.
+                    # Raise the original numerical error, not the wrapper, whose cause would point
+                    # back to it, and not a later error of the release.
                     raise outcome.failure from outcome.failure.__cause__
                 phase_started = Stopwatch()
                 self._field.prepare(images)
                 self._shells, self._cutoff = shells, cutoff
                 self._cutoff_growth = cutoff_growth
                 field_prepare_seconds = phase_started.seconds
-                # The field's retained stencil domain decides reuse; these
-                # initial query bounds are descriptive only.
+                # The lattice window decides whether the field can be reused. The box of the first
+                # targets is stored for the report only.
                 self._role, self._bounds = source_only, (lower.copy(), upper.copy())
             field = self._field
             if field is None:
                 raise RuntimeError("Gaussian slab field was not built")
             velocity, gradient, finite = field.evaluate_prepared(query)
-            # Explicit transfers; no undocumented Taichi/CuPy pointer interop.
+            # Copy through the host; Taichi and CuPy share no documented pointer interface.
             velocity = field.cp.asnumpy(velocity)
             gradient = field.cp.asnumpy(gradient)
             if not np.isfinite(velocity).all() or not np.isfinite(gradient).all():
@@ -590,7 +565,7 @@ class GaussianSlabFieldSession:
         )
 
     def close(self) -> None:
-        """Close the cached field and source snapshot; idempotent."""
+        """Release the stored field and sources; idempotent."""
         self._check_thread()
         if self.cleanup_uncertain:
             raise RuntimeError(
@@ -602,6 +577,7 @@ class GaussianSlabFieldSession:
             self.closed = True
 
     def __enter__(self) -> "GaussianSlabFieldSession":
+        """Return the open session."""
         if self.closed:
             raise RuntimeError("Gaussian slab field session is closed")
         return self
@@ -612,6 +588,7 @@ class GaussianSlabFieldSession:
         failure: BaseException | None,
         _traceback: TracebackType | None,
     ) -> None:
+        """Close the session."""
         if failure is None:
             self.close()
         else:

@@ -1,4 +1,4 @@
-"""Validated host inputs and settings shared by the Gaussian image fields."""
+"""Checked host inputs and settings shared by the Gaussian image fields."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ _PRECISIONS = (np.dtype("float32"), np.dtype("float64"))
 
 
 def host_snapshot(values: object, name: str, *, vector: bool = True) -> np.ndarray:
-    """Return a bytes-backed float64 copy of finite host values, shape (N, 3) or (N,)."""
+    """Return a read-only float64 copy of finite host values, shape (N, 3) or (N,)."""
     if hasattr(values, "__cuda_array_interface__") or np.iscomplexobj(values):
         raise ValueError(f"{name} requires real host values")
     array = np.array(values, dtype=np.float64, copy=True, order="C")
@@ -24,8 +24,8 @@ def host_snapshot(values: object, name: str, *, vector: bool = True) -> np.ndarr
         or not np.isfinite(array).all()
     ):
         raise ValueError(f"{name} requires finite matching host values")
-    # A write-disabled ndarray can be made writable again; a bytes buffer cannot,
-    # so cached fields and the correction always see the same sources.
+    # An array over a bytes object cannot be made writable again, so a cached field and its
+    # correction always see the same sources.
     return np.frombuffer(array.tobytes(), dtype=array.dtype).reshape(array.shape)
 
 
@@ -53,7 +53,7 @@ def check_field_settings(
 
 @dataclass(frozen=True)
 class FieldLimits:
-    """Memory caps in bytes and the image and query-point counts of one field."""
+    """Memory limits in bytes and the largest number of images and targets of one field."""
 
     max_scratch_bytes: int
     max_correction_bytes: int
@@ -89,9 +89,9 @@ def host_sources(
     zmin: float,
     zmax: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return host snapshots of the source positions, strengths and cores.
+    """Return read-only copies of the source positions, strengths and cores.
 
-    Cores must lie in (0, tau] and positions inside the slip slab [zmin, zmax].
+    Cores must lie in (0, tau] and positions between the slip planes.
     """
     host_x = host_snapshot(source_x, "source")
     host_gamma = host_snapshot(source_gamma, "strength")
@@ -110,7 +110,7 @@ def host_sources(
 
 
 def host_targets(targets: object, max_query_points: int) -> np.ndarray:
-    """Return a host snapshot of at most ``max_query_points`` target points."""
+    """Return a read-only copy of at most ``max_query_points`` target points."""
     query = host_snapshot(targets, "target")
     if len(query) > max_query_points:
         raise ValueError("target count exceeds explicit capacity")
@@ -121,10 +121,7 @@ def image_descriptors(
     images: object,
     field: object,
 ) -> tuple[tuple, tuple, tuple, dict[bool, tuple[int, int]]]:
-    """Return the saved, world and integer image descriptors and the tail edges of ``field``.
-
-    ``field`` supplies the slab, cell count, image cap and the two image switches.
-    """
+    """Return the image rows, their shifts in m and in cells, and the tail edges of ``field``."""
     saved, world, integer = finite_images(
         images,
         field.zmin,

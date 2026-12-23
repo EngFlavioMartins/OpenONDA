@@ -63,7 +63,7 @@ Check the fast methods against `DirectInduction` on a small case before trusting
 
 The grid schemes (`dvh`, `gbd`) need a `padding` around the particles, in grid cells, and a vorticity `threshold` below which regenerated particles are dropped (`threshold_mode="absolute"` in m³/s, or a `"budget"` fraction of the total).
 
-Remeshing an advected particle set onto the GBD lattice leaves a small divergent part in the vorticity, which the stretching term can amplify. `gbd(solenoidal_projection=True)` removes it before each regeneration: it transforms the lattice vorticity and subtracts $\mathbf{k}(\mathbf{k}\cdot\hat{\boldsymbol\omega})/k^2$ from every mode. The transverse part $\mathbf{k}\times\hat{\boldsymbol\omega}$ is unchanged, and with it the induced velocity, the kinetic energy and the total vorticity. The result is kept only on the nodes that held vorticity, so the projection adds no particles. The share of $\sum|\hat{\boldsymbol\omega}|^2$ removed in the last step is written to `flow_integrals.csv` as `solenoidal_projection_longitudinal_fraction`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, as the spectral cusp does: the projection commutes with the reflections, so the projected field is again the field of a slab. Next to walls the solid nodes hold no vorticity and the correction leaves them empty. In the three-dimensional coupled cases without it, the divergence error grew from 0.003 to 0.1 over the wake transition and the stretching then ended the run.
+Remeshing an advected particle set onto the GBD lattice leaves a small divergent part in the vorticity, which the stretching term can amplify. `gbd(solenoidal_projection=True)` removes it before each regeneration: it transforms the lattice vorticity and subtracts $\mathbf{k}(\mathbf{k}\cdot\hat{\boldsymbol\omega})/k^2$ from every mode. The transverse part $\mathbf{k}\times\hat{\boldsymbol\omega}$ is unchanged, and with it the induced velocity, the kinetic energy and the total vorticity. The result is kept only on the nodes that held vorticity, so the projection adds no particles. The share of $\sum|\hat{\boldsymbol\omega}|^2$ removed in the last step is written to `flow_integrals.csv` as `solenoidal_projection_longitudinal_fraction`. Between slip planes it transforms one image period, twice the slab width, built from the slab nodes with the parity of the images, as the spectral cusp does: the projection commutes with the reflections, so the projected field is again the field of a slab. Next to walls the solid nodes hold no vorticity and the correction leaves them empty. Without it the divergence error of a three-dimensional wake can grow until the stretching ends the run.
 
 `TurbulenceConfig.dns()` and `inviscid()` add no model. The LES is `spectral_cusp()`, which acts on the GBD lattice rather than on the particles. After the molecular Laplacian of each step it multiplies every Fourier mode of the lattice vorticity by $\exp[-\nu_t(k|k_c)k^2\Delta t]$, with the eddy viscosity of eddy-damped quasi-normal theory for the transfer across a sharp cut-off (Chollet & Lesieur, 1981),
 
@@ -132,7 +132,42 @@ Place the particles on $z=0$ with volume $h^3$ and spanwise strength $\Gamma_z=\
 - with `dvh()`, set `padding` to at least `dvh_support_radius_ratio`; LES uses `gbd()`;
 - for the algebraic Winckelmans kernel, use $\sigma\ge2h$: a discrete layer of algebraic cores ripples along the span.
 
-`Numerics` rejects inconsistent settings with a message naming both values. The distant images are summed in closed form with a rigorous error bound checked against `tail_tolerance`, so even one layer needs only a few image shells. Thicker slabs model a spanwise-periodic segment between free-slip walls.
+`Numerics` rejects inconsistent settings with a message naming both values. Even one layer needs only a few image shells, because the distant images are summed in closed form. Thicker slabs model a spanwise-periodic segment between free-slip walls.
+
+### Image sum
+
+The images repeat with the period $P=2(z_\mathrm{max}-z_\mathrm{min})$, once for the particles and once for their reflections. The induction adds three parts:
+
+1. a mesh carries every image as a Gaussian of width $\tau$, larger than the particle cores, and an FFT convolution gives its velocity and gradient (`GaussianMeshParameters` sets $\tau$, the spacing and the interpolation order);
+2. a local correction replaces that Gaussian by the particle kernel for pairs closer than a cutoff $r_c$;
+3. the image rows beyond $K$ shells on either side are added in closed form.
+
+Before a field is computed, `K` and `r_c` are raised until the bounds on what parts 2 and 3 leave out, relative to `velocity_scale` and `gradient_scale`, are below `tail_tolerance`. The bounds cover the truncation; the interpolation error of the mesh follows from its settings.
+
+**Correction beyond the cutoff.** The velocity factor of a Gaussian of width $\tau$ differs from Biot–Savart by $T(r)/r^3$ with $T=\left[\mathrm{erfc}(r/\tau)+2(r/\tau)e^{-(r/\tau)^2}/\sqrt\pi\right]/4\pi$. A core $\sigma\le\tau$ differs less, so one source of strength $\boldsymbol\Gamma$ leaves at most
+
+$$
+|\delta\mathbf{u}|\le\frac{|\boldsymbol\Gamma|\,T(r_c)}{r_c^2},\qquad
+\lVert\delta\nabla\mathbf{u}\rVert_F\le\sqrt2\,|\boldsymbol\Gamma|\left[\frac{2T(r_c)}{r_c^3}+\frac{e^{-(r_c/\tau)^2}}{\pi^{3/2}\tau^3}\right].
+$$
+
+A kernel that is not Gaussian is split into its Gaussian partner and a residual, whose deviation from Biot–Savart is bounded by the envelope in the kernel definition and added. The pairs are found with rounded cell indices, so a pair closer than $r_c$ by up to $1032\,\epsilon G$ can be missed, with $\epsilon=2^{-52}$ and $G$ the largest coordinate, image shift or cutoff. This allowance covers the rounded image shift ($2\epsilon G$), the box exclusion ($32\epsilon G$) and the cell quotients of sources and targets ($8\epsilon G$ and $64\epsilon G$); the bound is evaluated at the reduced distance.
+
+**Rows beyond the last shell.** On each side the omitted rows lie at $t_j=Z+(j+\tfrac12)P$, where $Z$ is the distance from the target to the midpoint between the last summed and the first omitted row. For the Biot–Savart kernel $f(t)$ without a core, the midpoint rule with its first Euler–Maclaurin correction gives
+
+$$
+\sum_{j\ge0}f(t_j)=\frac1P\int_Z^\infty f\,dt+\frac{P}{24}f'(Z)+R,\qquad
+|R|\le\frac{P^3}{384}\int_Z^\infty|f''''|\,dt.
+$$
+
+The derivatives of $1/4\pi r$ of order five and six are at most $5!/4\pi r^6$ and, for the trace-free gradient in the Frobenius norm, $\sqrt2\,6!/4\pi r^7$. With $S=\sum_p\lVert\boldsymbol\Gamma_p\rVert_1$, each side of each family therefore leaves at most
+
+$$
+|\delta\mathbf{u}|\le\frac{S P^3}{64\pi Z^5},\qquad
+\lVert\delta\nabla\mathbf{u}\rVert_F\le\frac{5\sqrt2\,S P^3}{64\pi Z^6},
+$$
+
+plus the effect of the cores in the omitted rows, which decays like a Gaussian or like the envelope of the kernel. The bounds are evaluated in double precision and raised by a factor $1+10^{-10}$, which exceeds the rounding error of their longest evaluation more than 200 times.
 
 ## VLM surfaces and wakes
 

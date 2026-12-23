@@ -194,6 +194,7 @@ class SlipSlabInduction:
 
     @property
     def _bound_physics(self) -> "PhysicsEngine":
+        """Return the physics the backend is bound to; raise before ``bind``."""
         if self.physics is None:
             raise RuntimeError("SlipSlabInduction must be bound before evaluation")
         return self.physics

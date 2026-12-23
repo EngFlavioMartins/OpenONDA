@@ -1,4 +1,4 @@
-"""Slab-commensurate auxiliary coordinates, without physical source snapping."""
+"""Coordinates of the auxiliary lattice, whose z spacing divides the slab height exactly."""
 
 from collections.abc import Iterable, Sequence
 from itertools import islice
@@ -15,7 +15,10 @@ from .runtime import positive_integer
 def slab_coordinates(
     position: np.ndarray, zmin: float, zmax: float, spacing: float
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """Lattice coordinates, step sizes and slab cells of physical sources."""
+    """Return the lattice coordinates of ``position``, the lattice steps in m and the slab cells.
+
+    The z coordinate counts from the middle of the slab.
+    """
     if np.iscomplexobj(position):
         raise ValueError("real positions required")
     points = np.asarray(position, dtype=np.float64)
@@ -45,8 +48,8 @@ def slab_coordinates(
     return result, steps, count
 
 
-# Saved (index, reflected), world (z shift, reflected) and lattice (z shift,
-# reflected) image descriptors.
+# (index, reflected), (z shift in m, reflected) and (z shift in lattice cells, reflected)
+# of every image row.
 ImageDescriptors = tuple[
     tuple[tuple[int, bool], ...], tuple[tuple[float, bool], ...], tuple[tuple[int, bool], ...]
 ]
@@ -61,7 +64,7 @@ def finite_images(
     *,
     include_primary: bool = False,
 ) -> ImageDescriptors:
-    """Bounded immutable descriptors plus exact integer/world image shifts."""
+    """Check the image rows and return them with their z shifts in m and in lattice cells."""
     if type(include_primary) is not bool:
         raise ValueError("primary permission must be an explicit boolean")
     cells = positive_integer(cells, "slab cells")
@@ -94,11 +97,11 @@ def finite_images(
 def image_tail_edges(
     integer: Sequence[tuple[int, bool]], cells: int, *, include_primary: bool
 ) -> dict[bool, tuple[int, int]]:
-    """Lattice z positions beyond which each source family's image rows are omitted.
+    """Return the lattice z positions beyond which each family's image rows are omitted.
 
-    Retained rows of a family must be consecutive, one period apart; the even
-    family may lack only the physical primary. Rows beyond these midpoint
-    edges are added by the closed-form image tail completion.
+    The kept rows of a family must be consecutive, one period apart; only the row of the
+    particles themselves may be missing. The rows beyond the edges, midway between the
+    last kept and the first omitted row, are added in closed form.
     """
     edges: dict[bool, tuple[int, int]] = {}
     for odd in (False, True):

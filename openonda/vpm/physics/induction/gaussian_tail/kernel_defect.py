@@ -1,22 +1,14 @@
-"""Bounds on a non-Gaussian kernel's deviation from Biot-Savart.
+"""Bounds on how far a kernel that is not Gaussian deviates from Biot-Savart.
 
-A kernel's definition carries an envelope of its core defect
-T(x) = 1/(4 pi) - q and of the gradient defect 3T + x^3 zeta, in the partner
-coordinate x = r/s, valid and decreasing for x >= minimum_ratio. One source
-of strength |Gamma| at distance r then perturbs the velocity by at most
-|Gamma| E_T/r^2 and the full Jacobian, in the Frobenius norm, by at most
-sqrt(2) |Gamma| (E_T + E_J)/r^3. Because E(r/s)/r^k grows with s once
-x >= minimum_ratio, the largest partner width bounds every source.
+The kernel definition gives envelopes E_T and E_J of the deviation of the velocity and
+gradient factors, in x = r/s with s the width of the Gaussian partner. They decrease for x
+above ``minimum_ratio``. One source of strength Gamma at distance r then changes the velocity
+by at most |Gamma| E_T / r^2 and the gradient, in the Frobenius norm, by at most
+sqrt(2) |Gamma| (E_T + E_J) / r^3. The largest width bounds every source.
 
-Omitted image rows lie at g, g + P, g + 2P, ... on each side. When x^4 E is
-non-increasing, r^6 E_T(r/s)/r^2 and r^7 E_J(r/s)/r^3 do not increase, so
-sum_j f(g + jP) <= f(g) + (1/P) int_g^inf f <= f(g) (1 + g/((m - 1) P)),
-with m = 6 for the velocity and m = 7 for the Jacobian.
-
-The exponential is bounded by a positive series, pi^1.5 > 5 and
-sqrt(2) < 99/70; no libm accuracy is assumed. The helpers return float64
-evaluations of the bounds; ``row_defect_upper`` applies the safety factor of
-``float_bounds``, the callers of the others apply it to what they sum.
+Omitted rows lie at g, g + P, g + 2P and so on. Their sum is at most the first row times
+1 + g / ((m - 1) P), with m = 6 for the velocity and 7 for the gradient, when x^4 E does not
+increase with x.
 """
 
 import math
@@ -30,17 +22,13 @@ _SQRT_TWO_UPPER = 99.0 / 70.0
 
 
 class KernelCoreSeparationError(ValueError):
-    """A defect envelope was asked for inside the kernel's minimum partner ratio."""
+    """The envelope was asked for closer to the core than it is valid."""
 
 
 def defect_upper(
     envelope: "AlgebraicDefectEnvelope | GaussianDefectEnvelope", ratio_lower: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Upper bounds of E_T and E_J at partner ratios at least ``ratio_lower``.
-
-    ``ratio_lower`` must be lower bounds of r/s_max, all at least the
-    envelope's ``minimum_ratio``; the envelopes decrease beyond it.
-    """
+    """Return the bounds E_T and E_J at distances of at least ``ratio_lower`` partner widths."""
     x = np.asarray(ratio_lower, dtype=np.float64)
     if np.any(x < envelope.minimum_ratio):
         raise KernelCoreSeparationError(
@@ -54,6 +42,7 @@ def defect_upper(
     weight = exponential_upper(x * x) / 5.0
 
     def polynomial(terms: tuple[tuple[int, float], ...]) -> np.ndarray:
+        """Return exp(-x^2) times a polynomial envelope, bounded from above."""
         total = np.zeros_like(x)
         for power, coefficient in terms:
             total = total + coefficient * x**power
@@ -68,7 +57,7 @@ def source_defect_upper(
     core_upper: float,
     strength_upper: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Velocity and Jacobian bounds of sources at ``distance_lower`` or beyond."""
+    """Return the velocity and gradient bounds of sources at ``distance_lower`` or beyond."""
     distance = np.asarray(distance_lower, dtype=np.float64)
     velocity, gradient = defect_upper(envelope, distance / core_upper)
     r2 = distance * distance
@@ -86,7 +75,7 @@ def row_defect_upper(
     period_lower: float,
     strength_upper: float,
 ) -> tuple[float, float]:
-    """One source family, both sides: omitted rows from ``gap_lower`` outward."""
+    """Return the bounds of the omitted rows of one family, on both sides, from ``gap_lower``."""
     velocity, gradient = source_defect_upper(envelope, gap_lower, core_upper, strength_upper)
     rows = gap_lower / period_lower
     velocity = velocity * (1.0 + rows / 5.0)

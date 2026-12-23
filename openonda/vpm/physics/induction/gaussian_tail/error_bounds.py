@@ -1,17 +1,11 @@
-"""Immutable source snapshots and conservative bounds on the completed image tail.
+"""Stored sources of an image field and the bound on its omitted image rows.
 
-Preparation captures exact source dtype, shape and bytes, then computes the
-absolute strength and both source-family boxes once. The field operator keeps
-the image shells |k| <= K and replaces every omitted image row by its
-closed-form integral with the first Euler-Maclaurin end correction. A query
-bounds what that completion leaves over a continuous target AABB in constant
-work.
-
-This module does not select a solver stopping settings or publish induction
-fields. Its bounds are float64 evaluations with the safety factor of
-``float_bounds``. Callers must validate an explicit source epoch before
-reusing a snapshot; which sources produced it is never inferred from object identity.
-Finite-image interpolation, FFT and GPU accuracy remain separate obligations.
+The field sums the image shells |k| <= K one by one and replaces every row beyond them by its
+integral and the first Euler-Maclaurin end correction. ``query_tail_bound`` bounds the error of
+that replacement over a box of targets, at a cost that does not depend on the number of
+particles. The sources are stored by value, so a later call can tell whether they changed.
+docs/theory/vpm.md gives the derivation. The errors of the mesh, the FFT and the GPU are not
+part of the bound.
 """
 
 from dataclasses import dataclass, field
@@ -31,7 +25,7 @@ if TYPE_CHECKING:
 
 
 class CoreDefectBound(TypedDict):
-    """Velocity and Jacobian bounds of one source family's core defect."""
+    """Bounds on what the cores of one source family change in the omitted rows."""
 
     velocity_upper: float
     gradient_frobenius_upper: float
@@ -43,17 +37,17 @@ class CoreDefectBound(TypedDict):
 
 @dataclass(frozen=True)
 class SourceBox:
-    """Immutable lower and upper corner of an axis-aligned box."""
+    """Lower and upper corner of an axis-aligned box in m."""
 
     lower: tuple
     upper: tuple
 
 
 def axis_bounds(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Lowest and highest coordinate per axis of nonempty points (N, 3).
+    """Return the lowest and highest coordinate per axis of nonempty points (N, 3).
 
-    Reducing one column at a time is several times faster than a reduction over
-    the short axis. A NaN carries over to both bounds.
+    Reducing one column at a time is several times faster than a reduction over the short
+    axis. A NaN carries over to both bounds.
     """
     columns = [points[:, axis] for axis in range(3)]
     return np.array([c.min() for c in columns]), np.array([c.max() for c in columns])
@@ -62,11 +56,10 @@ def axis_bounds(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def gaussian_defect_upper(
     *, gap_lower: float, sigma_upper: float, period_lower: float, absolute_strength_upper: float
 ) -> CoreDefectBound:
-    """One source-family +/- infinite-tail defect of Gaussian cores.
+    """Bound the effect of Gaussian cores in the omitted rows of one family, on both sides.
 
-    Inputs must themselves be valid one-sided bounds. A safe source strength
-    is sum_j ||Gamma_j||_1, rather than assuming a rounded L2 norm is an upper
-    bound. The caller separately sums the original and reflected families.
+    The rows start at a distance ``gap_lower`` and repeat every ``period_lower``;
+    ``absolute_strength_upper`` is the sum of the absolute strength components.
     """
     values = (gap_lower, sigma_upper, period_lower, absolute_strength_upper)
     if not all(math.isfinite(v) and v > 0 for v in values):
@@ -75,7 +68,7 @@ def gaussian_defect_upper(
     q = (gap / sigma) ** 2
     if q < 1.5:
         raise ValueError("uniform-core Gaussian density monotonicity not checked")
-    # exp(-q) <= order!/q^order for every order; the largest useful one is taken.
+    # exp(-q) <= order!/q^order for every order. The largest order up to 96 is the sharpest.
     order = min(96, math.floor(q))
     exponential = 1.0
     for k in range(1, order + 1):
@@ -84,7 +77,7 @@ def gaussian_defect_upper(
     gap2, sigma2 = gap * gap, sigma * sigma
     gap3, sigma3 = gap2 * gap, sigma2 * sigma
     gap4 = gap2 * gap2
-    # pi**1.5>5 and sqrt(5)<3 give loose rational constants.
+    # 1/20 and 1/5 are above the exact constants, because pi^1.5 > 5 and sqrt(5) < 3.
     cu = (sigma / gap3 + 2.0 / (sigma * gap)) / 20.0
     cj = 3.0 * (sigma / gap4 + 2.0 / (sigma * gap2)) / 20.0 + 1.0 / (5.0 * sigma3)
     common = strength * (sigma2 * exponential_bound) / (period * gap)
@@ -100,14 +93,14 @@ def gaussian_defect_upper(
 
 @dataclass(frozen=True)
 class SourceFamily:
-    """Bounding box of one image family of the sources, about z_min."""
+    """Bounding box of the original or the reflected sources, relative to the snapshot origin."""
 
     source_box: SourceBox
 
 
 @dataclass(frozen=True)
 class SourceArrayData:
-    """Original source metadata and immutable owned bytes, in logical C order."""
+    """Type, shape and bytes of one source array."""
 
     dtype: str
     shape: tuple
@@ -116,14 +109,14 @@ class SourceArrayData:
 
 @dataclass(frozen=True)
 class GaussianSourceData:
-    """Owned bytes of the source arrays and slab planes of a snapshot."""
+    """Bytes of the source arrays and of the slip-plane positions."""
 
     arrays: tuple[SourceArrayData, SourceArrayData, SourceArrayData]
     slab_bytes: bytes
 
 
 class SourceValueMismatchError(ValueError):
-    """A prepared mathematical snapshot no longer matches supplied sources."""
+    """The given sources differ from those of the snapshot."""
 
 
 def _capture_source_data(
@@ -134,6 +127,7 @@ def _capture_source_data(
     z_max: float,
     max_sources: int,
 ) -> "GaussianSourceData":
+    """Copy the source arrays into immutable bytes after checking shapes and precision."""
     x, gamma, sigma = (np.asarray(v) for v in (position, strength, radius))
     if (
         x.ndim != 2
@@ -155,6 +149,7 @@ def _capture_source_data(
 
 
 def _source_data_hash(source_data: "GaussianSourceData") -> str:
+    """Return the SHA-256 of the slip planes and source arrays, for the run report."""
     digest = hashlib.sha256(b"gaussian-tail-source-v1")
     digest.update(source_data.slab_bytes)
     for item in source_data.arrays:
@@ -175,11 +170,10 @@ def validate_source_values(
     z_min: float,
     z_max: float,
 ) -> None:
-    """Require exact original dtype, shape, signed zeros and values.
+    """Raise unless the given sources equal the stored ones bit for bit.
 
-    This does not refresh or rebuild a mismatched snapshot. A caller must
-    prepare a new snapshot after a source or slab change. SHA256 is source information
-    only; validation compares the retained immutable bytes directly.
+    The stored bytes are compared, not the hash. A mismatch leaves the snapshot unchanged;
+    the caller prepares a new one.
     """
     if type(snapshot) is not PreparedTailSource:
         raise TypeError("prepared immutable source snapshot required")
@@ -190,11 +184,10 @@ def validate_source_values(
 
 @dataclass(frozen=True)
 class PreparedTailSource:
-    """Immutable source snapshot with its strength, boxes and largest core.
+    """Sources of an image field with their total strength, boxes and largest core.
 
-    ``period`` is 2 (z_max - z_min) and ``absolute_strength`` the sum of the
-    absolute strength components, both float64 evaluations whose rounding the
-    bounds of ``float_bounds`` absorb. The boxes are relative to ``origin``.
+    ``period`` is 2 (z_max - z_min) and ``absolute_strength`` the sum of the absolute
+    strength components. The boxes are relative to ``origin``.
     """
 
     source_count: int
@@ -217,11 +210,9 @@ def prepare_tail_source(
     z_max: float,
     max_sources: int = 400_000,
 ) -> "PreparedTailSource":
-    """Capture owned exact source values, their absolute strength and family boxes.
+    """Copy the sources and compute their total strength, boxes and largest core.
 
-    Only binary32/binary64 source fields are checked. The retained immutable
-    bytes are intentional: later validation compares values exactly, not hashes.
-    No caller arrays, views or device fields are retained.
+    The arrays must hold float32 or float64 values.
     """
     if (
         isinstance(max_sources, bool)
@@ -257,7 +248,7 @@ def prepare_tail_source(
     origin = 0.5 * lower + 0.5 * upper
     origin[2] = z_min
     box_lower, box_upper = lower - origin, upper - origin
-    # Odd images reflect about z_min, the origin of the local z axis.
+    # Reflected images are mirrored about z_min, the origin of the local z axis.
     reflected_lower, reflected_upper = box_lower.copy(), box_upper.copy()
     reflected_lower[2], reflected_upper[2] = -box_upper[2], -box_lower[2]
     return PreparedTailSource(
@@ -280,7 +271,7 @@ def prepare_tail_source(
 
 @dataclass(frozen=True)
 class QueryTailBound:
-    """Bounds on what the completed image tail leaves over a query box."""
+    """Velocity and gradient bounds of the omitted rows over a target box."""
 
     velocity_upper: float
     gradient_upper: float
@@ -288,7 +279,7 @@ class QueryTailBound:
 
 
 class ImageTailSeparationError(ValueError):
-    """The retained images do not separate the omitted rows from the query box."""
+    """The summed shells do not reach far enough beyond the target box."""
 
 
 def query_tail_bound(
@@ -300,27 +291,31 @@ def query_tail_bound(
     minimum_separation: float = 0.0,
     kernel_defect: "AlgebraicDefectEnvelope | GaussianDefectEnvelope | None" = None,
 ) -> "QueryTailBound":
-    """Enclose what the completed image tail leaves over a whole query box.
+    """Bound what the closed-form image rows leave out over a box of targets.
 
-    Each source family repeats with period P in z. The field keeps the rows
-    |k| <= K and adds, on each side, the omitted rows t_j = Z + (j + 1/2) P
-    as (1/P) int_Z^inf f dt + (P/24) f'(Z) of the singular Biot-Savart
-    kernel f, where Z is the distance from the query to the midpoint boundary
-    of the omitted rows. The midpoint Euler-Maclaurin remainder is at most
-    (P^3/384) int_Z^inf |d4f/dt4| dt, because |B4(x) - B4(1/2)| <= 1/16.
+    With P the period, S the total strength and Z the distance from the targets to the
+    midpoint between the last summed and the first omitted row, each side of each family
+    leaves at most
 
-    The fourth z derivatives are fifth and sixth derivatives of 1/(4 pi R).
-    Banach's theorem for symmetric multilinear forms and |P_n| <= 1 bound
-    them by 5!/(4 pi R^6) for the velocity and, for the trace-free gradient,
-    by sqrt(2) 6!/(4 pi R^7) in the Frobenius norm. With S the summed L1
-    vortex strength, each side of each family therefore leaves at most
+      |du| <= S P^3 / (64 pi Z^5),   ||dJ||_F <= 5 sqrt(2) S P^3 / (64 pi Z^6),
 
-      |du| <= S P^3/(64 pi Z^5),   ||dJ||_F <= 5 sqrt(2) S P^3/(64 pi Z^6),
+    plus the effect of the particle cores in the omitted rows. docs/theory/vpm.md gives the
+    derivation.
 
-    plus the core defect of the omitted images: the Gaussian one, or the
-    ``kernel_defect`` envelope of another kernel, whose cores are then the
-    snapshot's partner widths. The completion is smooth on the auxiliary mesh
-    only when Z exceeds ``minimum_separation``.
+    Parameters
+    ----------
+    snapshot : PreparedTailSource
+        Sources of the field.
+    query_lower, query_upper : numpy.ndarray
+        Corners of the target box in m.
+    shells : int
+        Number K of image shells summed on each side.
+    minimum_separation : float, default=0.0
+        Smallest accepted Z in m; the closed form is smooth on the auxiliary mesh only
+        beyond a few broadened cores.
+    kernel_defect : optional
+        Defect envelope of a kernel that is not Gaussian; the snapshot then holds the
+        widths of its Gaussian partner.
     """
     if type(snapshot) is not PreparedTailSource:
         raise TypeError("prepared immutable source snapshot required")
@@ -347,9 +342,7 @@ def query_tail_bound(
         "query_lower": lower.tolist(),
         "query_upper": upper.tolist(),
         "families": [],
-        "runtime_admissible": False,
         "scope": "omitted image rows after their closed-form midpoint completion",
-        "finite_image_error_bounded": False,
     }
     if snapshot.identically_zero:
         return QueryTailBound(0.0, 0.0, diagnostics)
@@ -357,7 +350,7 @@ def query_tail_bound(
     target_z_lower, target_z_upper = float(lower[2] - origin[2]), float(upper[2] - origin[2])
     period, strength = snapshot.period, snapshot.absolute_strength
     retained = period * (shells + 0.5)
-    # Both sides of one family; 99/70 exceeds sqrt(2).
+    # Both sides of one family. 99/70 is above sqrt(2).
     velocity_coefficient = 2.0 * (strength * (period * period * period)) / (64.0 * math.pi)
     gradient_coefficient = (495.0 / 70.0) * velocity_coefficient
     ru = rj = gu = gj = 0.0
@@ -373,7 +366,7 @@ def query_tail_bound(
             raise ImageTailSeparationError(
                 "retained shells must separate the omitted image rows from the query box"
             )
-        # The nearest omitted image lies one period beyond this Gaussian gap.
+        # The nearest omitted image is half a period farther than the midpoint.
         gap = retained - reach - 0.5 * period - lost
         ratio = max(gap, 0.0) / snapshot.core_max
         if kernel_defect is None:

@@ -1,30 +1,28 @@
-"""Optional finite Gaussian slab-image mesh components.
+"""Gaussian mesh evaluation of the slab images, on the CPU or with CuPy.
 
-Importing this package never imports CuPy or selects a GPU. The components
-are selected explicitly through SlipSlabInduction and confer no automatic
-image-tail or particle state validation. A system CUDA 12 toolkit is located
-here, before any component can import CuPy.
+``SlipSlabInduction`` selects the parts it needs, and importing this package does not import
+CuPy. It does locate a system CUDA 12 toolkit, which must happen before CuPy is imported.
 """
+
+from importlib import import_module
 
 from .availability import use_system_cuda_toolkit
 
 use_system_cuda_toolkit()
 
 
+_MODULE_OF = {
+    "GaussianImageFields": ".fields",
+    "GaussianMeshParameters": ".parameters",
+    "GaussianSlabSettings": ".session",
+}
+
+
 def __getattr__(name: str) -> type:
-    if name == "GaussianImageFields":
-        from .fields import GaussianImageFields
-
-        return GaussianImageFields
-    if name == "GaussianMeshParameters":
-        from .parameters import GaussianMeshParameters
-
-        return GaussianMeshParameters
-    if name == "GaussianSlabSettings":
-        from .session import GaussianSlabSettings
-
-        return GaussianSlabSettings
-    raise AttributeError(name)
+    """Import a public name from its module on first use."""
+    if name not in _MODULE_OF:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(_MODULE_OF[name], __name__), name)
 
 
 __all__ = ["GaussianImageFields", "GaussianMeshParameters", "GaussianSlabSettings"]

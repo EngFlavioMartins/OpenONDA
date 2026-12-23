@@ -1,11 +1,9 @@
-"""Portable, bounded FFT evaluation of the finite Gaussian image operator.
+"""Evaluation of the slab image field with FFTs on the CPU.
 
-Each source/target block has its own integer lattice origin. The convolution
-kernel carries their origin difference, so a remote query never allocates the
-empty space between source and query. Splitting blocks changes accumulation
-order only: cardinal weights, spacing, image descriptors and radial kernels
-are unchanged. This solver validates neither the infinite image tail nor
-the omitted local correction; the enclosing session performs those checks.
+Sources and targets are divided into blocks until the grids of one pair of blocks fit the
+memory limit. Source and target blocks have separate lattice origins and the kernel carries
+their offset, so the space between them is never allocated. The blocks change the order of
+additions only. The session bounds the omitted image rows and the omitted correction.
 """
 
 from collections.abc import Iterator, Sequence
@@ -33,12 +31,18 @@ from .field_inputs import (
     host_targets,
     image_descriptors,
 )
+from .planning import CHANNEL_DERIVATIVES
 from .runtime import Diagnostics
 
-_COMPONENTS = ((0, -1), (1, -1), (2, -1), (0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
+_COMPONENTS = tuple(pairs[0] for pairs in CHANNEL_DERIVATIVES)
 
 
 def _routes(column: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """Return the two (axis, derivative, strength component, sign) products of one output column.
+
+    Columns 0 to 2 are the velocity, column 3 + 3 i + j the derivative of component i in
+    direction j. A derivative of -1 stands for the velocity.
+    """
     row = column if column < 3 else (column - 3) // 3
     derivative = -1 if column < 3 else (column - 3) % 3
     a, b = ((1, 2), (2, 0), (0, 1))[row]
@@ -46,7 +50,7 @@ def _routes(column: int) -> tuple[tuple[int, int, int, int], tuple[int, int, int
 
 
 def _stencil(points: np.ndarray, order: int, dtype: np.dtype) -> tuple[np.ndarray, np.ndarray]:
-    """Global integer first nodes and the same ordered cardinal products."""
+    """Return the first lattice node and the Lagrange weights of every point per direction."""
     if not np.isfinite(points).all() or np.any(np.abs(points) > 2**52 - order):
         raise ValueError("normalized coordinates exceed exact lattice range")
     first = np.floor(points).astype(np.int64) - order // 2 + 1
@@ -64,6 +68,7 @@ def _stencil(points: np.ndarray, order: int, dtype: np.dtype) -> tuple[np.ndarra
 
 
 def _geometry(points: np.ndarray, order: int) -> tuple[np.ndarray, tuple[int, ...]]:
+    """Return the lowest first node of the stencils and the shape of the lattice they need."""
     if not np.isfinite(points).all() or np.any(np.abs(points) > 2**52 - order):
         raise ValueError("normalized coordinates exceed exact lattice range")
     first = np.floor(points).astype(np.int64) - order // 2 + 1
@@ -75,17 +80,16 @@ def _geometry(points: np.ndarray, order: int) -> tuple[np.ndarray, tuple[int, ..
 def _field_bytes(
     shape: tuple[int, ...], source_count: int, target_count: int, order: int, itemsize: int
 ) -> tuple[tuple[int, ...], int]:
+    """Return the padded FFT shape and the memory in bytes of one block pair."""
     fft_shape = tuple(next_fast_len(2 * n - 1) for n in shape)
     volume = math.prod(fft_shape)
     spectrum = math.prod((*fft_shape[:2], fft_shape[2] // 2 + 1))
-    # Three density and nine kernel spectra, one result and one product.
-    # Include twelve real grids for fused radial channels and FFT workspace.
-    # Radial arithmetic is streamed by x planes rather than allocating Vx3
-    # coordinates or Vx3x3 derivatives. PocketFFT has no retained plan pool.
+    # Three source and nine kernel spectra, one result and one product, and twelve real grids
+    # for the kernel and the FFT workspace. The kernel itself is built plane by plane.
     grid_bytes = itemsize * (28 * spectrum + 12 * volume)
     plane_bytes = 8 * 32 * fft_shape[1] * fft_shape[2]
-    # First nodes, coordinates, geometry-generator copies, ordered cardinal
-    # products and scatter/gather index/value temporaries are all included.
+    # First nodes, coordinates and their copies, weights, and the temporaries of the transfer
+    # between points and lattice.
     stencil_bytes = (source_count + target_count) * (24 * order + 192)
     query_bytes = target_count * 12 * 8
     return fft_shape, grid_bytes + plane_bytes + stencil_bytes + query_bytes
@@ -100,13 +104,14 @@ def _scatter(
     dtype: np.dtype | type,
     component: int,
 ) -> np.ndarray:
+    """Return one strength component of the sources on the padded lattice."""
     grid = np.zeros(fft_shape, dtype=dtype)
     _scatter_into(grid, first, weights, strength[:, component].astype(dtype))
     return grid
 
 
 def _check_stencil_bounds(grid_shape: tuple[int, ...], first: np.ndarray, order: int) -> None:
-    # The compiled scatter and gather loops skip per-access bounds checks; one
+    # The compiled loops do not check their indices; the first nodes bound every access.
     # check of the first nodes covers every access.
     if len(first) and (
         first.min() < 0 or np.any(first.max(axis=0) + order > np.asarray(grid_shape[:3]))
@@ -117,6 +122,7 @@ def _check_stencil_bounds(grid_shape: tuple[int, ...], first: np.ndarray, order:
 def _scatter_into(
     grid: np.ndarray, first: np.ndarray, weights: np.ndarray, values: np.ndarray
 ) -> None:
+    """Add ``values`` times the stencil weights to ``grid``."""
     _check_stencil_bounds(grid.shape, first, weights.shape[-1])
     _scatter_into_compiled(grid, first, weights, values)
 
@@ -125,7 +131,6 @@ def _scatter_into(
 def _scatter_into_compiled(
     grid: np.ndarray, first: np.ndarray, weights: np.ndarray, values: np.ndarray
 ) -> None:
-    # Particle by particle, so each particle's stencil is read once and its grid
     # nodes are close in memory; serial, because stencils overlap.
     order = weights.shape[-1]
     for i in range(len(first)):
@@ -138,13 +143,13 @@ def _scatter_into_compiled(
 
 
 def _gather(field: np.ndarray, first: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Interpolate ``field`` at the points of the stencils."""
     _check_stencil_bounds(field.shape, first, weights.shape[-1])
     return _gather_compiled(field, first, weights)
 
 
 @njit(cache=True, parallel=True)
 def _gather_compiled(field: np.ndarray, first: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    # Same products and the same summation order per particle as a node-major
     # loop, so the result does not depend on the thread count.
     values = np.zeros(len(first), dtype=np.float64)
     order = weights.shape[-1]
@@ -175,11 +180,12 @@ def _kernels(
     edges: tuple[int, int] | None = None,
     cells: int = 0,
 ) -> np.ndarray:
-    """Nine fused radial channels, with plane temporaries and exact origins.
+    """Return the nine kernel derivatives on the padded lattice, summed over the images.
 
-    ``edges`` bound the omitted image rows of this family in lattice z units;
-    when given, the closed-form image tail completion is added beyond them.
-    Image rows repeat every ``2 * cells`` lattice z intervals.
+    ``offset`` is the distance in nodes from the source to the target origin and ``shifts``
+    are the image rows in lattice z cells. ``edges`` are the ends of the kept rows of this
+    family; when given, the rows beyond them are added in closed form. The rows repeat
+    every ``2 * cells``.
     """
     rows = (*shifts, *(edges or ()))
     if any(
@@ -215,12 +221,11 @@ def _kernels(
 def _image_tail_completion(
     values: np.ndarray, rx: float, ry: float, above: float, below: float, period: float
 ) -> None:
-    """Add one family's omitted image rows at lags t >= above and t <= below.
+    """Add the omitted image rows of one family, at lags t >= above and t <= below.
 
-    The rows t = s (z + (j + 1/2) period), j >= 0, on each side s are summed
-    by their integral plus the first Euler-Maclaurin end correction, using
-    the singular Biot-Savart kernel. The session's tail bound encloses what
-    this leaves.
+    The rows t = s (z + (j + 1/2) period), j >= 0, on each side s are replaced by their
+    integral and the first Euler-Maclaurin end correction, for the kernel without a core.
+    ``gaussian_tail.query_tail_bound`` bounds the difference.
     """
     for z, s in ((above, 1.0), (-below, -1.0)):
         if z <= 0.0:
@@ -274,6 +279,7 @@ def _kernel_channels(
     upper_edge: int,
     period: float,
 ) -> None:
+    """Fill the kernel grids with the image sum, one x plane after the other."""
     pi15 = math.pi**-1.5
     for ix in prange(len(axes[0])):
         lag_x = axes[0][ix]
@@ -347,6 +353,11 @@ def _accumulate_correction(
     single_precision: bool,
     residual: int,
 ) -> int:
+    """Add the core correction of the candidate sources to one target; return the pair count.
+
+    Only pairs strictly closer than ``cutoff`` count. ``odd`` images are reflected, which
+    reverses the in-plane strength.
+    """
     displacement = np.empty(3, dtype=np.float64)
     cross = np.zeros((3, 3), dtype=np.float64)
     accepted = 0
@@ -395,12 +406,10 @@ def _accumulate_correction(
 
 
 class GaussianHostImageFields:
-    """Immutable finite image solver using source/target blocked convolution.
+    """Slab image field of a fixed set of sources, evaluated on the CPU.
 
-    The scratch cap bounds one FFT job including conservative FFT workspace
-    and plane arithmetic. Returned query storage and immutable source identity
-    are reported separately, just as host snapshots are outside CUDA pools.
-    No allocation proportional to a source/query separation is performed.
+    ``max_scratch_bytes`` limits the grids and FFT workspace of one block pair. The copies
+    of the sources and the returned arrays come on top of it.
     """
 
     def __init__(
@@ -435,7 +444,7 @@ class GaussianHostImageFields:
         self._prepared_world_images: tuple[tuple[float, bool], ...] | None = None
         self._integer_images: tuple[tuple[int, bool], ...] | None = None
         self._tail_edges: dict[bool, tuple[int, int]] = {}
-        # Source cores are the kernel's Gaussian partner widths.
+        # The source cores are the widths of the kernel's Gaussian partner.
         self.kernel, self._residual = kernel, residual_family(kernel)
         self.cp = SimpleNamespace(asnumpy=np.asarray)
         check_field_settings(
@@ -490,16 +499,22 @@ class GaussianHostImageFields:
         )
 
     def _check_context(self) -> None:
+        """Raise when the field is closed or used from another thread."""
         if self.closed:
             raise RuntimeError("finite Gaussian host solver is closed")
         if threading.get_ident() != self._thread:
             raise RuntimeError("Gaussian host solver belongs to another thread")
 
     def _query(self, targets: np.ndarray) -> np.ndarray:
+        """Return a read-only copy of the targets."""
         return host_targets(targets, self.max_query_points)
 
     def can_evaluate_targets(self, targets: np.ndarray) -> bool:
-        """Whether the prepared field's stencil domain covers ``targets``."""
+        """Return whether the prepared field covers ``targets``.
+
+        The lattice of the CPU field follows the targets, so only coordinates too large for
+        exact lattice indices are refused.
+        """
         self._check_context()
         if self._prepared_images is None:
             raise RuntimeError("no successfully prepared finite image field")
@@ -508,7 +523,7 @@ class GaussianHostImageFields:
         return bool(not len(lattice) or np.all(np.abs(lattice) <= 2**52 - self.order))
 
     def prepare(self, images: Sequence[tuple[int, bool]]) -> Diagnostics:
-        """Validate and store the image descriptors the field will sum."""
+        """Check and store the image rows to sum."""
         self._check_context()
         self._prepared_images = self._prepared_world_images = self._integer_images = None
         saved, world, integer, self._tail_edges = image_descriptors(images, self)
@@ -522,7 +537,6 @@ class GaussianHostImageFields:
             "execution_plan": "blocked_linear_convolution",
             "finite_image_count": len(self._prepared_images),
             "image_tail_completed": self.complete_image_tail,
-            "tail_bound_checked": False,
         }
 
     def _blocks(
@@ -534,7 +548,11 @@ class GaussianHostImageFields:
     ) -> Iterator[
         tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[int, ...], tuple[int, ...], int]
     ]:
-        """Recursively partition point sets; every point pair remains present."""
+        """Yield pairs of source and target blocks whose grids fit the memory limit.
+
+        A pair that does not fit is halved along the longest axis of its more extended side.
+        Together the blocks hold every source and target pair once.
+        """
         stack = [(source_ids, target_ids)]
         cap = self._effective_scratch_bytes
         while stack:
@@ -551,7 +569,7 @@ class GaussianHostImageFields:
                 continue
             source_spread = np.ptp(sx, axis=0) if len(source) > 1 else np.full(3, -1.0)
             target_spread = np.ptp(tq, axis=0) if len(target) > 1 else np.full(3, -1.0)
-            # A count-only split also bounds coincident-cloud stencil memory.
+            # Splitting by count also works for points that lie on top of each other.
             split_source = len(source) > 1 and (
                 len(target) == 1
                 or source_spread.max() > target_spread.max()
@@ -569,6 +587,7 @@ class GaussianHostImageFields:
                 stack.extend(((source, sorted_ids[middle:]), (source, sorted_ids[:middle])))
 
     def _smooth(self, query: np.ndarray, report: Diagnostics) -> np.ndarray:
+        """Return velocity and gradient of the broadened image field at the targets."""
         if self._integer_images is None:
             raise RuntimeError("no successfully prepared finite image field")
         lattice_q, _, _ = slab_coordinates(query, self.zmin, self.zmax, self.spacing)
@@ -637,11 +656,12 @@ class GaussianHostImageFields:
         return output
 
     def _correction(self, query: np.ndarray, report: Diagnostics) -> np.ndarray:
+        """Return the core correction of velocity and gradient at the targets."""
         if self._prepared_world_images is None:
             raise RuntimeError("no successfully prepared finite image field")
         output = np.zeros((len(query), 12), dtype=self.correction_dtype)
-        # One tree and one candidate list are live. The conservative per-source
-        # reserve includes tree nodes, copied coordinates and candidate indices.
+        # One search tree and one candidate list exist at a time. 512 bytes per source cover the
+        # tree nodes, the coordinates and the candidate indices.
         if not len(query):
             return output
         block_size = max(1, min(len(self.host_x), self._effective_correction_bytes // 512))
@@ -674,8 +694,8 @@ class GaussianHostImageFields:
                         shift - transformed[:, 2] if odd else transformed[:, 2] - shift
                     )
                     counts = tree.query_ball_point(transformed, search_radius, return_length=True)
-                    # Bound the aggregate Python neighbor-list storage before
-                    # allocating it, even for a dense coincident cloud.
+                    # Count the candidates before their lists are built, which limits the memory
+                    # when many particles lie close together.
                     first = 0
                     while first < len(transformed):
                         last, total = first, 0
@@ -709,15 +729,15 @@ class GaussianHostImageFields:
         return output
 
     def evaluate_prepared(self, targets: np.ndarray) -> tuple[np.ndarray, np.ndarray, Diagnostics]:
-        """Velocity and gradient of the prepared images at ``targets``."""
+        """Return velocity, gradient and a report of the prepared images at ``targets``."""
         self._check_context()
         if self._prepared_images is None:
             raise RuntimeError("no successfully prepared finite image field")
         query = self._query(targets)
         started = Stopwatch()
         available_bytes = int(psutil.virtual_memory().available)
-        # Outside the per-job FFT cap: full reflected source coordinates,
-        # global IDs/query lattice, final field and correction field outputs.
+        # Source coordinates of both families, target coordinates, indices and the two output
+        # arrays are outside the limit of the block grids.
         resident_bytes = len(self.host_x) * 32 + len(query) * (
             32 + 12 * self.dtype.itemsize + 12 * self.correction_dtype.itemsize
         )
@@ -743,8 +763,6 @@ class GaussianHostImageFields:
             "correction_candidates": 0,
             "correction_pairs": 0,
             "core_correction_included": True,
-            "tail_bound_checked": False,
-            "runtime_admissible": False,
             "snapshot_bytes": self.snapshot_bytes,
             "query_output_bytes": len(query) * 12 * self.dtype.itemsize,
             "host_available_bytes": available_bytes,
@@ -765,9 +783,8 @@ class GaussianHostImageFields:
                     if self._effective_scratch_bytes <= self._minimum_field_bytes:
                         raise
                     next_cap = max(self._minimum_field_bytes, self._effective_scratch_bytes // 2)
-                # Leave the exception scope before retrying so its traceback
-                # releases every FFT buffer and the discarded partial output.
-                # A fresh attempt accumulates each source contribution once.
+                # Retry only after the exception is gone, because its traceback keeps the FFT grids
+                # and the partial output alive. The new attempt starts from zero.
                 self._effective_scratch_bytes = next_cap
                 report["effective_scratch_bytes"] = next_cap
                 report["host_memory_retries"] += 1
@@ -785,11 +802,11 @@ class GaussianHostImageFields:
         return self.evaluate_prepared(self.host_targets)
 
     def _forget_prepared_images(self, _error: BaseException | None = None) -> None:
-        """Invalidate the prepared images after a failed query."""
+        """Forget the prepared images after a failed evaluation."""
         self._prepared_images = self._prepared_world_images = self._integer_images = None
 
     def close(self) -> None:
-        """Mark the host field closed; it holds no device storage."""
+        """Refuse further use; the field holds no device storage."""
         if self.closed:
             return
         self._check_context()
@@ -797,8 +814,10 @@ class GaussianHostImageFields:
         self.closed = True
 
     def __enter__(self) -> "GaussianHostImageFields":
+        """Return the open field."""
         self._check_context()
         return self
 
     def __exit__(self, *_) -> None:
+        """Close the field."""
         self.close()

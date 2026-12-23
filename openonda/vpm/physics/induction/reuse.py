@@ -91,6 +91,7 @@ class AcceptedStateInduction:
         )
 
     def _ensure_storage(self, capacity: int, dtype: TaichiDataType) -> _InductionStorage:
+        """Allocate the stored fields when they are missing or too small."""
         # Storage spans the full output capacity: reallocating as the particle
         # count grows would compile new copy kernels for every new field.
         storage = self._storage

@@ -1,13 +1,8 @@
-"""Bounded, single-thread/device/stream CuPy memory pools; lazy dependency.
+"""Capped CuPy memory pool and FFT plans of one field, for one thread, device and stream.
 
-No process-global allocator or FFT-plan-cache settings are changed. Explicit
-PlanNd objects avoid get_fft_plan's possible borrowing from the global cache.
-This small adapter supports only dense C-order three-axis FFTs.
-CuPy's PlanNd constructor itself may evict its DEFAULT unused memory pool on
-an internal cuFFT planning allocation failure; that upstream failure-path
-behaviour cannot be disabled through its public plan API. Normal execution,
-our allocation failures and teardown never clear an unrelated pool/cache.
-CUDA context/JIT driver allocations are outside the private array cap.
+CuPy's global allocator and FFT plan cache are left alone: the plans are built directly with
+``PlanNd``. When cuFFT runs out of memory while planning, CuPy itself may still empty its
+default pool. Memory of the CUDA context and compiler is outside the cap.
 """
 
 from collections.abc import Iterator, Sequence
@@ -22,24 +17,29 @@ import numpy as np
 from openonda.core.cleanup import note_cleanup_failure, on_failure
 from openonda.core.profiling import Stopwatch
 
-# CuPy is an optional GPU dependency without type information; its device
-# arrays and cuFFT plans are dynamic values.
+# CuPy has no type information; its arrays, pools and plans are typed as Any.
 CuPyArray = Any
 CuPyMemoryPool = Any
 
-# Heterogeneous run report of counters, timings, sizes and settings.
+# Counters, timings, sizes and settings of one evaluation.
 Diagnostics = dict[str, Any]
 
 
-def positive_integer(value: int, name: str) -> int:
-    """Return ``value`` as an int, rejecting booleans and non-positive values."""
-    if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
+def positive_integer(value: object, name: str, maximum: int | None = None) -> int:
+    """Return ``value`` as an int after checking that it is positive and at most ``maximum``."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, Integral)
+        or value <= 0
+        or (maximum is not None and value > maximum)
+    ):
+        limit = "" if maximum is None else f" no larger than {maximum}"
+        raise ValueError(f"{name} must be a positive integer{limit} (got {value!r})")
     return int(value)
 
 
 class CUDAMemoryPool:
-    """Own a capped allocation pool without selecting a device or stream."""
+    """Memory pool with a cap in bytes, tied to the device, stream and thread that made it."""
 
     def __init__(self, max_bytes: int):
         import cupy as cp
@@ -54,7 +54,7 @@ class CUDAMemoryPool:
         self.pool.set_limit(size=self.max_bytes)
 
     def check_context(self) -> None:
-        """Require the pool's device, stream and an open pool before use."""
+        """Raise unless the pool is open and its thread, device and stream are current."""
         if self.closed:
             raise RuntimeError("Gaussian mesh memory_pool is closed")
         if threading.get_ident() != self.thread_id:
@@ -73,19 +73,22 @@ class CUDAMemoryPool:
             yield
 
     def close(self) -> None:
-        """Free this pool's blocks after its stream drains; idempotent."""
+        """Wait for the stream and free the pool's blocks; idempotent."""
         if self.closed:
             return
         self.check_context()
         self.stream.synchronize()
         self.closed = True
-        # Only unused blocks belonging to THIS memory pool are released. Caller
-        # results keep their own MemoryPointers valid after memory-pool teardown.
+        # Free only the unused blocks of this pool. Arrays that a caller still holds keep their
+        # memory after the pool is closed.
         self.pool.free_all_blocks()
 
 
 class FFTPlanPair:
-    """Owned FFT directions, simultaneous or streamed, under one work cap."""
+    """Forward and inverse cuFFT plans whose workspaces share one memory cap.
+
+    With ``single_workspace`` only one direction exists at a time.
+    """
 
     def __init__(
         self,
@@ -99,7 +102,7 @@ class FFTPlanPair:
         memory_pool.check_context()
         self.memory_pool = memory_pool
         self.cp = memory_pool.cp
-        # cuFFT PlanNd objects, None until the direction is built.
+        # cuFFT plans, None until built.
         self.forward: Any = None
         self.inverse: Any = None
         self.closed = False
@@ -120,8 +123,8 @@ class FFTPlanPair:
         self.plan_build_seconds = 0.0
         self.alignment_copies = 0
         self.alignment_copy_bytes = 0
-        # CuPy exposes PlanNd as its supported returned plan type; invoking
-        # its constructor, unlike get_fft_plan, never borrows cached plans.
+        # The PlanNd constructor never takes a plan from CuPy's global cache, whereas
+        # get_fft_plan does.
         from cupy.cuda import cufft
 
         self.cufft = cufft
@@ -131,6 +134,7 @@ class FFTPlanPair:
                 self._ensure_direction(False)
 
     def _check_work(self) -> None:
+        """Raise MemoryError when the plan workspaces exceed their cap."""
         self.work_bytes = sum(
             int(plan.work_area.mem.size)
             for plan in (self.forward, self.inverse)
@@ -141,14 +145,14 @@ class FFTPlanPair:
         self.peak_work_bytes = max(self.peak_work_bytes, self.work_bytes)
 
     def _ensure_direction(self, forward: bool) -> None:
+        """Build the plan of one direction, first releasing the other in single-workspace mode."""
         if self.closed:
             raise RuntimeError("FFT plans are closed")
         if (self.forward if forward else self.inverse) is not None:
             return
         if self.single_workspace:
-            # PlanNd does not expose a public workspace-rebind API. Retire
-            # only our opposite plan, after draining our stream, before
-            # constructing the replacement under the same private cap.
+            # A cuFFT plan cannot give its workspace to another plan. Wait for the stream and
+            # release the opposite plan, so that both never exist under one cap.
             self.memory_pool.stream.synchronize()
             self.forward = self.inverse = None
             self.work_bytes = 0
@@ -199,12 +203,7 @@ class FFTPlanPair:
             self.plan_build_seconds += started.seconds
 
     def measure_directional_work(self) -> tuple[int, int]:
-        """Measure one owned direction at a time for low-memory validation.
-
-        Configured plan bytes remain an upper bound. Retired idle workspaces
-        are released only from this memory pool; unrelated caches are never
-        touched. The inverse plan remains live for the selected execution.
-        """
+        """Build each direction once and record its workspace; the inverse plan stays."""
         if not self.single_workspace:
             raise ValueError("directional measurement requires a single workspace")
         self._release_idle_workspaces = True
@@ -216,7 +215,7 @@ class FFTPlanPair:
         return forward_bytes, inverse_bytes
 
     def retain_both_directions(self) -> None:
-        """Retain both already-measured directions after sum-based validation."""
+        """Keep both directions from now on; the caller has checked that they fit together."""
         self.single_workspace = False
         with self.memory_pool.allocation_scope():
             self._ensure_direction(True)
@@ -229,6 +228,7 @@ class FFTPlanPair:
         *,
         require_complex_alignment: bool = True,
     ) -> None:
+        """Check shape, layout, precision and alignment of a transform array."""
         self.memory_pool.check_context()
         if (
             not isinstance(array, self.cp.ndarray)
@@ -238,9 +238,8 @@ class FFTPlanPair:
             or array.device.id != self.memory_pool.device_id
         ):
             raise ValueError("FFT array shape/dtype/layout/device mismatch")
-        # CuFFT R2C/C2R requires complex-element alignment even for REAL
-        # pointers. A C-contiguous odd-volume channel slice only guarantees
-        # scalar alignment and native cufftExecR2C then returns INVALID_VALUE.
+        # cuFFT needs complex alignment for real arrays too. One channel of a grid with an odd
+        # number of cells is only aligned to a real number, and cuFFT then fails.
         if require_complex_alignment and array.data.ptr % self.complex_dtype.itemsize:
             raise ValueError(
                 "FFT pointer requires complex-element alignment: "
@@ -250,6 +249,7 @@ class FFTPlanPair:
     def _execution_failed(
         self, error: BaseException, *, direction: str, source: CuPyArray, destination: CuPyArray
     ) -> None:
+        """Add the transform's settings to ``error`` and release both plans."""
         error.add_note(
             f"Owned CuFFT {direction}: shape={self.shape}, dtype={self.dtype}, "
             f"input_pointer={source.data.ptr}, output_pointer={destination.data.ptr}, "
@@ -259,20 +259,16 @@ class FFTPlanPair:
         note_cleanup_failure(error, self.close, "FFT cleanup")
 
     def rfft(self, array: CuPyArray, *, aligned_scratch: CuPyArray | None = None) -> CuPyArray:
-        """Transform real data without allocating an implicit alignment copy.
+        """Return the forward transform of a real array.
 
-        An odd-volume channel view may be scalar- but not complex-aligned.
-        Its caller must supply a distinct, already-budgeted real workspace.
-        Copying on the owned stream changes no bits or transform dimensions.
-        The field's memory pool lends its inverse grid after the prior crop is done.
+        ``aligned_scratch`` is a second real array of the same shape. It receives a copy when
+        ``array`` lacks complex alignment, which happens for a channel of an odd-sized grid.
         """
         self._array(array, self.shape, self.dtype, require_complex_alignment=False)
         if aligned_scratch is not None:
             self._array(aligned_scratch, self.shape, self.dtype)
-            # Both arrays have already passed exact dense C-order validation.
-            # Their byte intervals therefore decide overlap exactly. CuPy's
-            # general shares_memory enumerates element addresses on the GPU
-            # and can allocate multiple full-grid temporaries here.
+            # Both arrays are dense, so their address ranges decide whether they overlap. CuPy's
+            # shares_memory compares every element on the GPU and allocates several grids for it.
             start, scratch_start = array.data.ptr, aligned_scratch.data.ptr
             if (
                 start < scratch_start + aligned_scratch.nbytes
@@ -302,7 +298,7 @@ class FFTPlanPair:
             return result
 
     def irfft(self, array: CuPyArray, output: CuPyArray) -> CuPyArray:
-        """Inverse real FFT with the cached plan, into pool memory."""
+        """Write the normalized inverse transform of ``array`` into ``output`` and return it."""
         self._array(array, self.spectrum_shape, self.complex_dtype)
         self._array(output, self.shape, self.dtype)
         with self.memory_pool.allocation_scope():

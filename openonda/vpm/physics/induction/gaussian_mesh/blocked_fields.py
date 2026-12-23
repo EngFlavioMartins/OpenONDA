@@ -1,4 +1,4 @@
-"""Bounded CUDA blocks of the unchanged finite Gaussian image operator."""
+"""Evaluation of the slab image field in blocks, for fields larger than the GPU memory."""
 
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -22,11 +22,11 @@ if TYPE_CHECKING:
 
 
 class GaussianBlockedCUDAFields:
-    """Stream disjoint source/query products through one CUDA leaf at a time.
+    """Slab image field evaluated as a sum of smaller CUDA fields, one at a time.
 
-    Each leaf includes its own source-core correction. Source splits add
-    fields; target splits write disjoint query rows. Cardinal weights retain
-    the common origin of the entire request, including reflected sources.
+    Each block pair is a complete field with its own core correction. Blocks of sources add
+    up; blocks of targets fill separate rows. All blocks use one lattice origin, so the
+    interpolation weights are those of the undivided field.
     """
 
     execution_backend = "cupy_cuda"
@@ -101,7 +101,7 @@ class GaussianBlockedCUDAFields:
         self._lattice_x, self.steps, self.cells = slab_coordinates(
             self.host_x, self.zmin, self.zmax, self.spacing
         )
-        # Keyword arguments shared by every CUDA leaf field.
+        # Settings shared by every block.
         self._options: dict[str, Any] = {
             "zmin": self.zmin,
             "zmax": self.zmax,
@@ -129,6 +129,7 @@ class GaussianBlockedCUDAFields:
         )
 
     def _check_context(self) -> None:
+        """Raise when the field is unusable or belongs to another thread."""
         if self._failed_field is not None:
             raise RuntimeError("Blocked Gaussian CUDA cleanup remains uncertain")
         if self.closed:
@@ -137,10 +138,11 @@ class GaussianBlockedCUDAFields:
             raise RuntimeError("Blocked Gaussian CUDA solver belongs to another thread")
 
     def _query(self, values: np.ndarray) -> np.ndarray:
+        """Return a read-only copy of the targets."""
         return host_targets(values, self.max_query_points)
 
     def can_evaluate_targets(self, targets: np.ndarray) -> bool:
-        """Whether the prepared field's stencil domain covers ``targets``."""
+        """Return whether the prepared field covers ``targets``; new blocks cover every point."""
         self._check_context()
         if self._prepared_images is None:
             raise RuntimeError("no successfully prepared finite image field")
@@ -149,7 +151,7 @@ class GaussianBlockedCUDAFields:
         return True
 
     def prepare(self, images: Sequence[tuple[int, bool]]) -> Diagnostics:
-        """Validate and store the image descriptors the field will sum."""
+        """Check and store the image rows to sum."""
         self._check_context()
         self._prepared_images = self._prepared_world_images = self._integer_images = None
         self._cached_query = self._cached_values = self._cached_report = None
@@ -170,10 +172,10 @@ class GaussianBlockedCUDAFields:
             "backend": "cupy_cuda",
             "execution_plan": "blocked_linear_convolution",
             "finite_image_count": len(saved),
-            "tail_bound_checked": False,
         }
 
     def _retire_leaf(self) -> None:
+        """Release the current block; a failure makes the field unusable."""
         leaf, self._leaf = self._leaf, None
         if leaf is None:
             return
@@ -183,13 +185,14 @@ class GaussianBlockedCUDAFields:
             raise RuntimeError("Blocked Gaussian CUDA leaf cleanup remains uncertain") from failure
 
     def _forget_prepared_images(self, _error: BaseException | None = None) -> None:
-        """Invalidate the prepared images after a failed query."""
+        """Forget the prepared images after a failed evaluation."""
         self._prepared_images = self._prepared_world_images = self._integer_images = None
 
     @staticmethod
     def _split(
         source: np.ndarray, target: np.ndarray, source_points: np.ndarray, target_points: np.ndarray
     ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
+        """Halve a block pair along the longest axis of its more extended side."""
         sx, tq = source_points[source], target_points[target]
         se = np.ptp(sx, axis=0) if len(source) > 1 else np.full(3, -1.0)
         te = np.ptp(tq, axis=0) if len(target) > 1 else np.full(3, -1.0)
@@ -210,6 +213,7 @@ class GaussianBlockedCUDAFields:
     def _evaluate_leaf(
         self, source: np.ndarray, target: np.ndarray, query: np.ndarray, origin: np.ndarray
     ) -> tuple[np.ndarray, Diagnostics]:
+        """Return velocity and gradient, shape (M, 12), and the report of one block pair."""
         from .fields import GaussianImageFields
 
         if self._prepared_images is None:
@@ -264,7 +268,7 @@ class GaussianBlockedCUDAFields:
             self._retire_leaf()
 
     def evaluate_prepared(self, targets: np.ndarray) -> tuple[np.ndarray, np.ndarray, Diagnostics]:
-        """Velocity and gradient at ``targets``, evaluated block by block."""
+        """Return velocity, gradient and a report at ``targets``, block by block."""
         self._check_context()
         if self._prepared_images is None:
             raise RuntimeError("no successfully prepared finite image field")
@@ -322,8 +326,6 @@ class GaussianBlockedCUDAFields:
             "target_count": len(query),
             "finite_image_count": len(self._prepared_images),
             "core_correction_included": True,
-            "tail_bound_checked": False,
-            "runtime_admissible": False,
             "exact_query_output_hit": False,
             "snapshot_bytes": self.snapshot_bytes,
             "query_output_bytes": len(query) * 12 * self.dtype.itemsize,
@@ -390,7 +392,7 @@ class GaussianBlockedCUDAFields:
         return self.evaluate_prepared(self.host_targets)
 
     def close(self) -> None:
-        """Release every block's device storage; idempotent."""
+        """Release the current block and refuse further use; idempotent."""
         if self._failed_field is not None:
             raise RuntimeError("Blocked Gaussian CUDA cleanup remains uncertain")
         if self.closed:
@@ -402,8 +404,10 @@ class GaussianBlockedCUDAFields:
         self.closed = True
 
     def __enter__(self) -> "GaussianBlockedCUDAFields":
+        """Return the open field."""
         self._check_context()
         return self
 
     def __exit__(self, *_) -> None:
+        """Close the field."""
         self.close()

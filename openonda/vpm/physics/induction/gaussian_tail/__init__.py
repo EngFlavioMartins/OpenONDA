@@ -1,9 +1,6 @@
-"""Gaussian infinite-image tail error_bounds; no solver-settings integration.
+"""Bounds on the image rows that the slab image field sums in closed form.
 
-The bounds are float64 evaluations with one safety factor (``float_bounds``),
-valid under round-to-nearest with or without flush-to-zero.
-Snapshots retain original immutable source bytes for explicit exact validation.
-Their error_bounds do not validate finite-image interpolation or GPU fields.
+docs/theory/vpm.md gives the derivation.
 """
 
 from .error_bounds import (

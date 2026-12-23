@@ -1,27 +1,15 @@
-"""Mathematical envelope for an omitted finite core correction.
+"""Bound on the part of the core correction beyond its cutoff.
 
-For Gaussian source cores sigma <= tau and omitted distances r >= r_c,
-  |du| <= |Gamma| T_tau(r_c)/r_c**2,
-  ||dJ||_F <= sqrt(2)|Gamma| (2*T_tau(r_c)/r_c**3 + Z_tau(r_c)).
-Here T=(erfc(r/tau)+2*(r/tau)*exp(-(r/tau)**2)/sqrt(pi))/(4*pi).
-The bounds follow from the positive integral for narrow-minus-broad radial
-factors. They include the full Jacobian, not only its symmetric part.
+The correction replaces the broadened Gaussian of the mesh, of width ``tau``, by the particle
+kernel within the cutoff ``r_c``. Beyond it the difference is left out; for one source of
+strength ``Gamma`` it is at most
 
-As sigma -> 0 the same bounds hold for Biot-Savart minus the broad Gaussian.
-Another kernel K differs from the broad Gaussian by that plus its own core
-defect, Biot-Savart minus K, which its definition's envelope bounds in the
-partner coordinate; the source cores are then the partner widths.
+  |du| <= |Gamma| T(r_c) / r_c^2,
+  ||dJ||_F <= sqrt(2) |Gamma| (2 T(r_c) / r_c^3 + Z(r_c)),
 
-Use erfc(q) <= exp(-q*q)/(sqrt(pi)*q), pi**1.5 > 5, sqrt(2)<3/2,
-and a positive lower sum for exp(q*q). The bounds are float64 evaluations
-raised by the safety factor of ``float_bounds``. The source L1 norm dominates
-its Euclidean norm, without a sqrt assumption.
-
-This bounds mathematical correction truncation ONLY. The caller must provide
-a true lower bound on omitted physical distances (accounting for its cutoff
-classification, see ``omitted_distance_lower``), and separately qualify
-finite-grid, GPU and roundoff errors. It is not permission to change a
-physical source core or discard an image.
+with Z the broadened Gaussian and T its tail integral divided by 4 pi. A kernel that is not
+Gaussian adds the bound of ``gaussian_tail.kernel_defect``. docs/theory/vpm.md gives the
+derivation. The errors of the mesh, the FFT and the GPU arithmetic are not part of it.
 """
 
 from collections.abc import Sequence
@@ -49,7 +37,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class FiniteCorrectionTailBound:
-    """Upper bounds of the finite-image sum; immutable per-image evidence, no cancellation."""
+    """Upper bounds on the omitted correction of all images together."""
 
     velocity_upper: float
     gradient_upper: float
@@ -61,11 +49,9 @@ class FiniteCorrectionTailBound:
 def _vector_correction_envelopes(
     distance: np.ndarray, tau: float, strength_upper: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Same bound as the scalar one, vectorized over ALL images.
+    """Return the velocity and gradient bounds of every image from its distance.
 
-    A single 128-term positive exponential series operates on the image
-    vector. No libm exponential, rounded norm, or cancellation is used.
-    ``distance`` and ``strength_upper`` are already validated one-sided inputs.
+    The Gaussian tail is replaced by exp(-q^2) with rational constants above the exact ones.
     """
     rho = distance / tau
     squared = rho * rho
@@ -89,38 +75,18 @@ def omitted_distance_lower(
     cutoff: float,
     images: Sequence[tuple[int, bool]],
 ) -> float:
-    """Lower bound on the distance of every pair the correction omits.
+    """Return a lower bound on the distance of every pair the correction leaves out.
 
-    The correction (``correction.py``) omits the pairs its cell classifier
-    puts beyond ``cutoff``. The classifier works in binary64. Let e = 2**-52
-    and let G >= 1 bound the absolute original coordinates, origins, image
-    shifts and the cutoff. A pair strictly closer than cutoff - D is never
-    omitted, with D = 1024 e G plus the error of the represented image shift:
+    The correction finds its pairs with float64 cell indices, so rounding can leave out a
+    pair slightly closer than ``cutoff``. The bound is ``cutoff - 1032 eps G``, with G at
+    least 1 and at least every coordinate, image shift and the cutoff; docs/theory/vpm.md
+    lists the rounding errors it covers. It holds for the images, sources and targets
+    given here and for the cell search of ``correction.py``.
 
-    * An image shift is at most four rounded operations, each below e/2 of a
-      quantity at most G, so its error is below 2 e G.
-    * Host box subtraction and the unpadded device far-grid return discard a
-      pair only at distance >= cutoff - 32 e G. The upper grid endpoint
-      n = floor(fl(fl(max - origin)/cutoff)) + 1 gives n cutoff at least the
-      true source extent minus 6 e G.
-    * The cell quotients are multiplied by the cutoff back, so the source key
-      errs by less than 8 e G and the padded query end by less than 64 e G.
-      The computed lower quotient is below the computed source quotient, which
-      is below the computed upper one, and a monotone floor keeps the source key.
-    * A rounded squared norm that passes the exclusion test gives
-      ||computed d|| >= cutoff (1 - 8 e), so the distance exceeds cutoff - 32 e G.
-
-    These constants are below 1024 even with the grid endpoint products and
-    the padding. D = 1032 e G covers the shift error and the rounding of
-    ``cutoff - D``, which is at most e G / 2 because G >= cutoff. D is below
-    1e-9 cutoff whenever G < 4.3e3 cutoff. The slab tests and the tutorial
-    settings (domains of 35 m by 10 m, cutoffs of 0.3 m to 1.8 m) have G/cutoff
-    of at most 100, where D is below 2.4e-11 cutoff. Beyond D >= cutoff/8, or
-    G > 2**250, the cutoff is unresolved at the coordinate scale and the call
-    raises. This is NOT a bound on the radial
-    evaluation, FFT or interpolation arithmetic. The correction call must use
-    these images and the same cutoff, source values matching ``snapshot`` and
-    targets inside the query box; a different classifier voids the bound.
+    Raises
+    ------
+    ValueError
+        If the cutoff cannot be resolved at this coordinate scale.
     """
     zmin, zmax = struct.unpack("!dd", snapshot.source_data.slab_bytes)
     origin = np.asarray(snapshot.origin, np.float64)
@@ -176,26 +142,30 @@ def finite_image_correction_bound(
     max_images: int = 4096,
     kernel_defect: "AlgebraicDefectEnvelope | GaussianDefectEnvelope | None" = None,
 ) -> "FiniteCorrectionTailBound":
-    """Bound the omitted source-only core correction for an explicit finite set.
+    """Bound the omitted core correction summed over ``images``.
 
-    ``snapshot`` must be produced by ``prepare_tail_source``. Its owned exact
-    source bytes, max actual core, L1 strength and both source-family
-    AABBs are reused; no second particle reduction or mutable array is retained.
-    The caller MUST validate the snapshot's source epoch before using this
-    result with device fields. A hash alone is not that validation.
+    Each ``(k, odd)`` is a shift by ``k`` periods, after a reflection about ``z_min`` when
+    ``odd``. Every image is charged its bound at the distance between the boxes of its
+    sources and the targets, or at ``omitted_distance_lower`` when that is larger.
 
-    Each ``(k, odd)`` denotes translation 2*k*(zmax-zmin), plus reflection about
-    zmin when odd. Source and query boxes are expressed relative to the same
-    frozen origin; this avoids loss from reconstructing large world offsets.
-    The displacement box contains every source-target pair, to the coordinate
-    slack of ``float_bounds``. Its maximum axis separation is a LOWER bound on
-    all Euclidean distances. We take its maximum with the supplied TRUE
-    omitted-distance lower bound.
-
-    Every supplied image is charged independently, including duplicates and
-    primary(0,False) if supplied. Empty sets are allowed. This does not select
-    images, validate a primary particle operator, infer a cutoff-classification
-    error bound, or validate FFT/interpolation/device arithmetic errors.
+    Parameters
+    ----------
+    snapshot : PreparedTailSource
+        Sources with their strength, boxes and largest core. The caller checks that they
+        are still the current particles.
+    query_lower, query_upper : numpy.ndarray
+        Corners of a box around the targets in m.
+    images : sequence of (int, bool)
+        Image rows of the field.
+    tau : float
+        Broadened Gaussian width in m.
+    omitted_distance_lower : float
+        Lower bound in m on the distance of the omitted pairs.
+    max_images : int, default=4096
+        Largest accepted number of images.
+    kernel_defect : optional
+        Defect envelope of a kernel that is not Gaussian; the snapshot then holds the
+        widths of its Gaussian partner.
     """
     if type(snapshot) is not PreparedTailSource:
         raise TypeError("prepared immutable source snapshot required")

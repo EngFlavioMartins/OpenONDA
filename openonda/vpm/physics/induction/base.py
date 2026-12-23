@@ -1,8 +1,7 @@
-"""Interface shared by VPM induction backends.
+"""Interface shared by the VPM induction backends.
 
-The interface describes rates rather than a particular numerical
-algorithm.  A caller supplies the complete temporary RK stage state and owns
-the output fields.  Implementations must read only that supplied state.
+An evaluation gets the complete particle state of one Runge-Kutta stage and writes into
+fields that the caller owns. A backend reads nothing but that state.
 """
 
 from __future__ import annotations
@@ -27,9 +26,8 @@ def validate_stretching_scheme(scheme: str) -> StretchingScheme:
     Parameters
     ----------
     scheme : str
-        ``"direct"``, ``"transposed"``, or ``"mixed"``, in lower case. The value
-        selects the discrete representation of ``dGamma/dt``; it does not select a
-        velocity-induction backend.
+        ``"direct"``, ``"transposed"`` or ``"mixed"``, in lower case: the discrete form of
+        ``dGamma/dt``. It does not select an induction backend.
 
     Returns
     -------
@@ -39,7 +37,7 @@ def validate_stretching_scheme(scheme: str) -> StretchingScheme:
     Raises
     ------
     ValueError
-        If ``scheme`` is not one of the three supported formulations.
+        If ``scheme`` is not one of the three formulations.
     """
     if scheme not in STRETCHING_MODES:
         raise ValueError(
@@ -50,40 +48,29 @@ def validate_stretching_scheme(scheme: str) -> StretchingScheme:
 
 @dataclass(frozen=True, slots=True)
 class StageState:
-    """Immutable view of the particle source state at one RK stage.
+    """Particle sources of one Runge-Kutta stage; the caller keeps the fields alive.
 
     Attributes
     ----------
     position : ti.Field
-        Taichi vector field with logical shape ``(count, 3)`` in metres.
+        Vector field with logical shape ``(count, 3)`` in m.
     vortex_strength : ti.Field
-        Taichi vector field with logical shape ``(count, 3)`` in m^3/s. This
-        is the particle-strength vector ``Gamma = omega * V``.
+        Vector field with logical shape ``(count, 3)`` in m^3/s, the particle strength
+        ``Gamma = omega * V``.
     core_radius : ti.Field
-        Taichi scalar field with logical shape ``(count,)`` in metres.
+        Scalar field with logical shape ``(count,)`` in m.
     count : int
-        Number of active entries in the fixed-capacity fields. Only the prefix
-        ``[0:count)`` may be read or written by an evaluator.
+        Number of active particles. The fields are longer; an evaluator reads and writes
+        only the entries ``[0:count)``.
     time : float, default=0.0
-        Physical stage time in seconds, used by time-dependent closures or
-        diagnostics. Induction itself is otherwise autonomous.
+        Physical stage time in s, for time-dependent closures and diagnostics.
     stage_index : int or None, default=None
-        Explicit zero-based RK stage identity within the current trial.  The
-        value is ``None`` for ad-hoc field queries outside an integrator.  It
-        is separate from physical time because equal-time RK
-        stages may carry different temporary particle states.
+        Zero-based stage within the trial step, ``None`` outside the integrator. Two stages
+        at the same time can hold different particles, so the time does not identify a stage.
     accepted_revision : int or None, default=None
-        ``Particles.state_revision`` when these sources are exactly the
-        accepted particle sources at that revision, for example the first RK
-        stage or a refresh of the accepted fields. The self-induced field of
-        such a state may be reused until the revision changes. ``None`` marks
-        a temporary state.
-
-    Notes
-    -----
-    These fields are temporary RK-stage values and are not necessarily the
-    solver's accepted particle state. The caller keeps the supplied arrays alive and must
-    not assume that an evaluator copies them.
+        ``Particles.state_revision`` when these sources are the accepted particles at that
+        revision, as in the first stage. Their self-induced field may be reused until the
+        revision changes. ``None`` marks a temporary state.
     """
 
     position: TaichiField
@@ -97,22 +84,20 @@ class StageState:
 
 @dataclass(frozen=True, slots=True)
 class StageRates:
-    """Device fields receiving rates from one induction evaluation.
+    """Fields that receive the rates of one induction evaluation.
 
     Attributes
     ----------
     velocity : ti.Field
-        Output field with logical shape ``(count, 3)`` in m/s.
+        Output with logical shape ``(count, 3)`` in m/s.
     vortex_strength_rate : ti.Field
-        Output field with logical shape ``(count, 3)`` in m^3/s^2. It is the
-        selected stretching formulation's rate for particle strength.
+        Output with logical shape ``(count, 3)`` in m^3/s^2, the stretching rate of the
+        particle strength in the selected formulation.
     velocity_gradient : ti.Field or None, default=None
-        Optional output tensor field with logical shape ``(count, 3, 3)`` in
-        1/s. ``None`` means no gradient is requested.
+        Optional output with logical shape ``(count, 3, 3)`` in 1/s.
     strength_rate_enabled : bool, default=True
-        Whether the caller expects a non-zero strength rate. Backends must
-        write zeros when this is false so stale stage data cannot leak into an
-        RK update.
+        Whether the caller uses the strength rate. A backend writes zeros when it is false,
+        so that no values of an earlier stage remain.
     """
 
     velocity: TaichiField
@@ -124,12 +109,10 @@ class StageRates:
 class InductionMethod(Protocol):
     """Protocol implemented by every VPM velocity-induction backend.
 
-    A backend reads only the explicitly supplied source stage and writes only
-    the caller-owned output fields. ``evaluate_stage`` is used for particles
-    advected by the RK integrator; ``evaluate_targets`` is used for probes,
-    coupling points, and boundary elements. The class attributes let the case
-    validation reject an unsupported kernel, device or precision before a run begins.
-    ``method`` is the name of the backend in logs and restart records.
+    ``evaluate_stage`` serves the particles advected by the Runge-Kutta integrator;
+    ``evaluate_targets`` serves probes, coupling points and boundary elements. The class
+    attributes let the case validation reject an unsupported kernel, device or precision
+    before a run begins. ``method`` is the name of the backend in logs and restart records.
     """
 
     method: str
@@ -174,46 +157,37 @@ class InductionMethod(Protocol):
         velocity_gradient_out: TaichiField | None = None,
         strength_rate_enabled: bool = True,
     ) -> None:
-        """Evaluate particle velocity and stretching rates for one stage.
+        """Evaluate particle velocity and stretching rate for one stage.
 
-        The Jacobian includes the finite skew contribution at every regularized
-        source centre, including self. Self velocity and self stretching vanish;
-        the curl used by vorticity diagnostics and relaxation does not.
+        The velocity gradient includes the skew part that a regularized particle induces at its
+        own centre, which the vorticity diagnostics and the relaxation need. A particle's own
+        velocity and stretching are zero.
 
         Parameters
         ----------
-        position, vortex_strength, core_radius : object
-            Caller-owned Taichi fields containing the stage sources with
-            logical shapes ``(count, 3)``, ``(count, 3)``, and ``(count,)``;
-            units are m, m^3/s, and m.
+        position, vortex_strength, core_radius : ti.Field
+            Stage sources with logical shapes ``(count, 3)``, ``(count, 3)`` and ``(count,)``
+            in m, m^3/s and m. They are not modified.
         count : int
-            Active source count. Capacity entries after this prefix are
-            ignored and must not affect the result.
+            Number of active particles; later entries of the fields are ignored.
         velocity_out : ti.Field
-            ``(count, 3)`` output field in m/s.
+            ``(count, 3)`` output in m/s.
         vortex_strength_rate_out : ti.Field
-            ``(count, 3)`` output field in m^3/s^2.
+            ``(count, 3)`` output in m^3/s^2.
         velocity_gradient_out : ti.Field or None, default=None
-            Optional ``(count, 3, 3)`` output in 1/s. Backends that do not
-            support gradients must reject a non-``None`` request during case
-            validation rather than silently returning unrelated data.
+            Optional ``(count, 3, 3)`` output in 1/s.
         strength_rate_enabled : bool, default=True
-            If false, write a zero strength-rate field while still computing
-            velocity and any requested gradient.
+            If false, the strength rate is written as zero.
 
         Notes
         -----
-        The method mutates only the supplied output fields and any documented
-        backend cache. It must not mutate the source stage. Requesting the
-        gradient in addition must leave velocity and strength rate unchanged
-        bit for bit, so one evaluation of an accepted state can answer every
-        later request at that state.
+        Asking for the gradient leaves velocity and strength rate unchanged bit for bit, so
+        one evaluation of an accepted state can answer every later request at that state.
 
         Raises
         ------
         ValueError
-            If counts, field shapes, precision, kernel, or device settings
-            violate the backend's declared capabilities.
+            If a count, shape, precision, kernel or device is not supported.
         """
 
     def evaluate_targets(
@@ -230,32 +204,31 @@ class InductionMethod(Protocol):
         include_freestream: bool,
         background_velocity: TaichiField,
     ) -> None:
-        """Evaluate source-induced velocity/gradient at arbitrary targets.
+        """Evaluate the velocity and velocity gradient of the sources at arbitrary targets.
 
         Parameters
         ----------
         target_position : ti.Field
             Target coordinates with logical shape ``(target_count, 3)`` in m.
-        source_position, source_vortex_strength, source_core_radius : object
-            Source fields with logical shapes ``(source_count, 3)``,
-            ``(source_count, 3)``, and ``(source_count,)`` in m, m^3/s, and m.
+        source_position, source_vortex_strength, source_core_radius : ti.Field
+            Sources with logical shapes ``(source_count, 3)``, ``(source_count, 3)`` and
+            ``(source_count,)`` in m, m^3/s and m.
         target_velocity : ti.Field or None
             Optional ``(target_count, 3)`` output in m/s.
         target_velocity_gradient : ti.Field or None
             Optional ``(target_count, 3, 3)`` output in 1/s.
         target_count, source_count : int
-            Active target and source counts. Fixed-capacity tails are ignored.
+            Number of active targets and sources; later entries of the fields are ignored.
         include_freestream : bool
-            Add ``background_velocity`` to velocity output when true.
+            Whether to add ``background_velocity`` to the velocity.
         background_velocity : array_like
-            Three-vector freestream in m/s; ignored when
-            ``include_freestream`` is false.
+            Freestream velocity vector in m/s.
 
         Raises
         ------
         ValueError
-            If no output is requested, counts are invalid, or the backend does
-            not support arbitrary targets or the requested gradient.
+            If no output is requested, a count is invalid, or the backend does not support the
+            request.
         """
 
     def fixed_source_targets(

@@ -1,10 +1,8 @@
-"""Dimensionless controls for the optional Gaussian field mesh.
+"""Resolution of the auxiliary mesh, in units of the particle core.
 
-The auxiliary broadening is an algorithmic split, not a physical core change:
-local correction restores actual source cores. These controls contain no body
-size or case name. Resolving them is NOT an accuracy tail error bound. Finite
-interpolation, omitted local correction and omitted images require separate
-checks; no mesh ratio substitutes for those checks or solver particle state limits.
+The mesh carries Gaussian particles of a larger width ``tau``; a local correction restores
+the actual cores. These parameters set the resolution of that split. The error of the
+omitted image rows and of the omitted part of the correction is bounded separately.
 """
 
 from dataclasses import dataclass
@@ -14,7 +12,8 @@ from numbers import Integral, Real
 import numpy as np
 
 
-def _ratio(value: object, name: str) -> float | None:
+def _ratio(value: object, name: str) -> float:
+    """Return ``value`` as a float after checking that it is a positive finite number."""
     if isinstance(value, bool) or not isinstance(value, Real):
         raise ValueError(f"{name} must be a positive finite real number (got {value!r})")
     value = float(value)
@@ -25,7 +24,7 @@ def _ratio(value: object, name: str) -> float | None:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedGaussianMesh:
-    """Auxiliary lengths derived from an actual core snapshot."""
+    """Lengths of the auxiliary mesh in m for one set of particle cores."""
 
     tau: float
     spacing: float
@@ -35,12 +34,10 @@ class ResolvedGaussianMesh:
 
 @dataclass(frozen=True, slots=True)
 class GaussianMeshParameters:
-    """Case-independent, explicit discretization controls.
+    """Dimensionless parameters of the auxiliary mesh.
 
-    Four auxiliary cells per broadened core is the conservative resolution
-    used in finite-field refinement qualification. Increasing spacing/tau
-    changes accuracy, not just performance. Correction radius alone is not
-    validation of its omitted tail. No automatic tolerance changes occur here.
+    They set the accuracy of the image field together: a larger ``spacing_over_tau``, a
+    smaller ``correction_radius_over_tau`` or a lower ``order`` is cheaper and less accurate.
 
     Parameters
     ----------
@@ -52,7 +49,7 @@ class GaussianMeshParameters:
     correction_radius_over_tau : float, default=5.0
         Radius of the local core correction divided by ``tau``.
     order : {4, 6, 8, 10}, default=10
-        Order of the mesh interpolation.
+        Number of mesh nodes per direction of the interpolation.
     """
 
     broadening_ratio: float = 3.0
@@ -77,11 +74,10 @@ class GaussianMeshParameters:
         object.__setattr__(self, "order", int(self.order))
 
     def resolve(self, source_core: np.ndarray) -> "ResolvedGaussianMesh":
-        """Derive lengths from ALL cores without retaining or modifying them.
+        """Return the mesh lengths for these particle cores.
 
-        Resolve again after core mutation. This result is not an identity for
-        a mutable source set. Empty fields need no mesh; the solver handles
-        them before resolution.
+        The lengths follow the largest core, so they are resolved again when the cores
+        change. At least one particle is required.
         """
         original = np.asarray(source_core)
         if original.ndim != 1 or not len(original) or original.dtype.kind not in "fiu":

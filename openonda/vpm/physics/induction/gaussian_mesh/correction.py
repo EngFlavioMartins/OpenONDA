@@ -1,18 +1,15 @@
-"""Bounded source-only image-core correction.
+"""Local correction that restores the particle kernel near every image.
 
-Within the cutoff, the broad Gaussian of the mesh is replaced by the actual
-particle kernel. A kernel K of core sigma is its Gaussian partner G_s of width
-s = c sigma plus a residual R_s, so the correction is the narrow-minus-broad
-Gaussian G_s - G_tau plus R_s; a Gaussian kernel has no residual. Sorted
-source cells, finite coincidences and the strict cutoff are kernel-agnostic.
-This component does not validate the omitted correction or infinite image
-tail. It owns no solver/primary fields.
+Within the cutoff, the broadened Gaussian G_tau of the mesh is replaced by the particle
+kernel. A kernel of core sigma is its Gaussian partner G_s, of width s = c sigma, plus a
+residual R_s, so the correction is G_s - G_tau + R_s; a Gaussian kernel has no residual. The
+sources are sorted into cells, and only pairs strictly closer than the cutoff count. The part
+beyond the cutoff is bounded in ``error_bounds.py``.
 """
 
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 import math
-from numbers import Integral
 
 import numpy as np
 
@@ -24,7 +21,7 @@ from openonda.core.profiling import Stopwatch
 from ....kernels.high_order_gaussian import corrected_gaussian_residual
 from ....kernels.registry import kernel_definition
 from ....kernels.winckelmans import winckelmans_residual
-from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics
+from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics, positive_integer
 
 _QUAD_X, _QUAD_W = np.polynomial.legendre.leggauss(8)
 _PI15 = math.pi**-1.5
@@ -32,7 +29,11 @@ _PI15 = math.pi**-1.5
 
 @njit(cache=True)
 def _correction_factors(radius: float, sigma: float, tau: float) -> tuple[float, float]:
-    """Shared scalar arithmetic after source/radius validation; no fast math."""
+    """Return the two radial factors of ``G_sigma - G_tau`` at distance ``radius``.
+
+    The velocity is ``a Gamma x r`` and the gradient adds ``-b (Gamma x r) r``. A series
+    near the centre and a quadrature for nearly equal widths avoid cancellation.
+    """
     if sigma == tau:
         return 0.0, 0.0
     rho = radius / sigma
@@ -59,14 +60,13 @@ def _correction_factors(radius: float, sigma: float, tau: float) -> tuple[float,
     return a, (3 * a - z) / radius**2
 
 
-# Residual families compiled into the host correction loop. Numba cannot
-# cache a loop that receives a function argument, so each family has a
-# branch in _residual_factors; residual_family rejects an unlisted residual.
+# Residuals known to the compiled loop. Numba cannot cache a loop that takes a function
+# as argument, so each residual has a branch in _residual_factors.
 _RESIDUAL_FAMILIES = (corrected_gaussian_residual, winckelmans_residual)
 
 
 def residual_family(kernel: str) -> int:
-    """Host branch of a registered kernel's slab residual; zero for none."""
+    """Return the number of a kernel's residual in the compiled loop; 0 for none."""
     residual = kernel_definition(kernel).slab_split.residual
     if residual is None:
         return 0
@@ -80,6 +80,7 @@ def residual_family(kernel: str) -> int:
 
 @njit(cache=True)
 def _residual_factors(family: int, radius: float, width: float) -> tuple[float, float]:
+    """Return the two radial factors of the numbered residual at distance ``radius``."""
     if family == 1:
         return corrected_gaussian_residual(radius, width)
     if family == 2:
@@ -87,13 +88,8 @@ def _residual_factors(family: int, radius: float, width: float) -> tuple[float, 
     return 0.0, 0.0
 
 
-def _positive_integer(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
-    return int(value)
-
-
 def _image_list(images: Iterable[tuple[float, bool]], max_images: int) -> list[tuple[float, bool]]:
+    """Return the checked ``(z shift in m, reflected)`` pairs, at most ``max_images``."""
     result: list[tuple[float, bool]] = []
     for shift, odd in images:
         if len(result) >= max_images:
@@ -113,7 +109,10 @@ def _possibly_near(
     odd: bool,
     cutoff: float,
 ) -> bool:
-    """Conservative host AABB exclusion only; exact strict cutoff is on device."""
+    """Return whether an image of the source box may lie within the cutoff of the target box.
+
+    The answer errs on the side of true; the device applies the exact cutoff.
+    """
     lo, hi = np.array(source_min, copy=True), np.array(source_max, copy=True)
     if odd:
         lo[2], hi[2] = shift - hi[2], shift - lo[2]
@@ -125,11 +124,13 @@ def _possibly_near(
     scale = max(1.0, float(np.max(np.abs(np.concatenate((lo, hi, target_min, target_max))))))
     margin = 64 * np.finfo(float).eps * scale
     distance = np.maximum(np.maximum(lo - target_max, target_min - hi) - margin, 0.0)
-    # A single safely separated axis suffices; not squaring avoids overflow.
+    # One axis farther apart than the cutoff is enough. Comparing without squares avoids
+    # overflow.
     return bool(np.max(distance) <= cutoff)
 
 
 def _kernel_source(dtype: str, residual_source: str | None = None) -> str:
+    """Return the CUDA source of the correction for the given precisions and residual."""
     real = "double" if dtype == "float64" else "float"
     suffix = "" if dtype == "float64" else "f"
     quad_x = ",".join(format(float(v), ".18e") for v in _QUAD_X)
@@ -292,7 +293,10 @@ def _kernel_source(dtype: str, residual_source: str | None = None) -> str:
 
 
 class GaussianCoreCorrectionGPU:
-    """Reusable, private, capped source index; no solver/runtime allocation lifetime."""
+    """Cell index of the sources and the CUDA kernels that correct their images.
+
+    The index is built once and serves every later query. It has its own memory pool.
+    """
 
     def __init__(
         self,
@@ -314,8 +318,8 @@ class GaussianCoreCorrectionGPU:
         self.device_id = self._memory_pool.device_id
         self.stream = self._memory_pool.stream
         self.closed = False
-        self.max_scratch_bytes = _positive_integer(max_scratch_bytes, "max_scratch_bytes")
-        self.max_images = _positive_integer(max_images, "max_images")
+        self.max_scratch_bytes = positive_integer(max_scratch_bytes, "max_scratch_bytes")
+        self.max_images = positive_integer(max_images, "max_images")
         self.tau, self.cutoff = float(tau), float(cutoff)
         if not all(math.isfinite(v) and v > 0 for v in (self.tau, self.cutoff)):
             raise ValueError("finite positive tau and cutoff required")
@@ -326,11 +330,7 @@ class GaussianCoreCorrectionGPU:
         self.dtype = np.dtype(accumulation_dtype)
         self.pool = self._memory_pool.pool
         self.diagnostics: Diagnostics = {
-            "production_qualified": False,
-            "source_only_cores": True,
             "dtype": accumulation_dtype,
-            "cutoff_strict": True,
-            "pair_storage": False,
             "max_scratch_bytes": self.max_scratch_bytes,
             "build_seconds": 0.0,
             "pool_high_water_bytes": 0,
@@ -427,6 +427,7 @@ class GaussianCoreCorrectionGPU:
 
     @contextmanager
     def _allocation_scope(self) -> Iterator[None]:
+        """Route CuPy allocations to the index's own pool inside a ``with`` block."""
         if self.closed:
             raise RuntimeError("correction solver is closed")
         self._memory_pool.check_context()
@@ -434,7 +435,7 @@ class GaussianCoreCorrectionGPU:
             yield
 
     def release_build_scratch(self) -> None:
-        """Drop this index's idle construction blocks after local arrays retire."""
+        """Free the memory that only the construction of the index needed."""
         if self.closed:
             raise RuntimeError("correction solver is closed")
         self._memory_pool.check_context()
@@ -444,7 +445,7 @@ class GaussianCoreCorrectionGPU:
     def evaluate(
         self, target_x: np.ndarray, images: Iterable[tuple[float, bool]]
     ) -> tuple[CuPyArray, CuPyArray, Diagnostics]:
-        """Complete finite-image correction; strict cutoff, private publication."""
+        """Return the corrections of velocity and gradient at ``target_x`` and a report."""
         cp = self.cp
         images = _image_list(images, self.max_images)
         start = Stopwatch()
@@ -520,15 +521,15 @@ class GaussianCoreCorrectionGPU:
             return u, j, report
 
     def close(self) -> None:
-        """Release the source index and its private memory pool; idempotent."""
+        """Free the source index and its memory pool; idempotent."""
         if self._cleanup_failure is not None:
             raise RuntimeError(
                 "Gaussian correction GPU cleanup remains uncertain"
             ) from self._cleanup_failure
         if self.closed:
             return
-        # No implicit cross-stream allocation lifetime protocol: drain the recorded
-        # stream before releasing our allocation references on every path.
+        # CuPy does not track use across streams. Wait for the stream of the index before its
+        # arrays are freed.
         with on_failure(self._latch_cleanup_failure):
             self._memory_pool.check_context()
             self.stream.synchronize()
@@ -539,14 +540,16 @@ class GaussianCoreCorrectionGPU:
             self._memory_pool.close()
 
     def _latch_cleanup_failure(self, error: BaseException) -> None:
-        """Record a failed device release so the index refuses later use."""
+        """Record a failed release so that the index refuses later use."""
         self._cleanup_failure = error
         self.closed = True
 
     def __enter__(self) -> "GaussianCoreCorrectionGPU":
+        """Return the open index."""
         if self.closed:
             raise RuntimeError("correction solver is closed")
         return self
 
     def __exit__(self, *_) -> None:
+        """Free the index."""
         self.close()
