@@ -123,7 +123,8 @@ listed at the top.
 - The vortex ring tutorial gives its results at two spacings, and its analysis covers every run in
   `solution/`. The renders show the strongest vorticity along each line of sight instead of the
   particle groups, and `azimuthal_modes.csv` holds one row per time over all particles: after the
-  rings touch, a group is no longer one ring.
+  rings touch, a group is no longer one ring. The animation compares the runs without and
+  with the closure at one spacing and ends both sides at the same time.
 
 ### Fixed
 

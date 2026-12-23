@@ -1,15 +1,15 @@
-# Interacting vortex rings: DNS against the spectral-cusp LES
+# Interacting vortex rings, without and with the spectral-cusp closure
 
 ## Problem
 
-Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large Widnall disturbance, either collide head-on or leapfrog. Each flow runs twice, as a DNS and with the spectral-cusp LES of the coupled cases:
+Two Gaussian vortex rings at $Re_\Gamma=2\times10^4$, each seeded with a large Widnall disturbance, either collide head-on or leapfrog. Each flow runs twice, without a closure and with the spectral-cusp LES closure of the coupled cases:
 
 | Run | Closure |
 | --- | --- |
-| `dns` | Molecular viscosity only. |
+| `dns` | None: molecular viscosity only. |
 | `les_cusp` | Spectral eddy viscosity with the Kraichnan cusp, applied to the GBD lattice in Fourier space, as in the coupled cases ([LES](../../../docs/theory/vpm.md#diffusion-and-les)). |
 
-The particle spacing resolves the initial cores but not the secondary vortices that the instability creates, so the DNS is under-resolved once the rings break down. The case measures what the closure then does: where in wavenumber it removes energy, how much, and how far each run gets before the lattice fills.
+The particle spacing resolves the initial cores but not the secondary vortices that the instability creates, so the run without a closure is under-resolved once the rings break down and is no DNS from then on. The case measures what the closure then does: where in wavenumber it removes energy, how much, and how far each run gets before the lattice fills.
 
 ## Parameters
 
@@ -31,7 +31,7 @@ There is no body. `initial_conditions.py` places each ring's particles on a toro
 
 ## Boundary and initial conditions
 
-The rings are in unbounded space. Above $m=8$ every mode bends the centreline as much as $m=8$ does. The radius of curvature stays above $1.7a_0$, and the largest displacement is $0.034R_0$, a third of the core. An equal amplitude up to $m=48$ would bend the centreline more tightly than the core and fold it, and in the DNS the folded cores create kinetic energy.
+The rings are in unbounded space. Above $m=8$ every mode bends the centreline as much as $m=8$ does. The radius of curvature stays above $1.7a_0$, and the largest displacement is $0.034R_0$, a third of the core. An equal amplitude up to $m=48$ would bend the centreline more tightly than the core and fold it, and without a closure the folded cores create kinetic energy.
 
 The rings are listed as groups 0 and 1. GBD regenerates the particles on its lattice every step and gives each new particle the group that holds most of the strength at its node. The border between two touching groups does not move with the flow, so the rows per group in `ring_diagnostics.csv` describe the two rings only until these touch.
 
@@ -75,11 +75,11 @@ python setup.py collision_les_cusp --spacing 0.05 --tag _r20
 
 ## Results
 
-No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ in the DNS and 9.8 in the LES, where a default run ends; the results below use a limit of 4 million. The leapfrogging pair needs at most 0.84 million.
+No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ without the closure and 9.8 with it, where a default run ends; the results below use a limit of 4 million. The leapfrogging pair needs at most 0.84 million.
 
 Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 
-| | DNS, $R_0/40$ | LES, $R_0/40$ | DNS, $R_0/20$ | LES, $R_0/20$ |
+| | No closure, $R_0/40$ | Closure, $R_0/40$ | No closure, $R_0/20$ | Closure, $R_0/20$ |
 | --- | --- | --- | --- | --- |
 | Collision, $t\Gamma_0/R_0^2=8$ | 0.74 | 0.73 | 0.66 | 0.63 |
 | Collision, 10 | 0.41 | 0.42 | 0.47 | 0.43 |
@@ -91,13 +91,13 @@ Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 
 The coarse collision needs the closure. Without it, the energy rises from $t\Gamma_0/R_0^2=11$, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and they differ by at most 0.015$E_0$.
 
-In the coarse leapfrogging pair both energies fall, and the LES keeps more of its energy than the DNS: the closure damps the smallest scales, and the lattice then removes less.
+In the coarse leapfrogging pair both energies fall, and the run with the closure keeps more of its energy: the closure damps the smallest scales, and the lattice then removes less.
 
 ### Where the closure removes energy
 
 From `energy_transfer.csv`, each sink is written as an effective viscosity, $\nu_x(k)=D_x(k)/(2k^2E(k))$. The values are at $t\Gamma_0/R_0^2=8$ in the collision and 19.5 in the leapfrogging pair.
 
-The closure removes energy where it was built to. Its effective viscosity is flat below a quarter of the cut-off $k_c=\pi/h$ and 2.4 times larger at $0.95k_c$, as in the shape of Chollet & Lesieur (1981). In the collision at $h=R_0/40$, the LES holds 4 % less energy than the DNS at $kR_0=10$, where the rings hold their energy, and 2.4 times less at $0.95k_c$.
+The closure removes energy where it was built to. Its effective viscosity is flat below a quarter of the cut-off $k_c=\pi/h$ and 2.4 times larger at $0.95k_c$, as in the shape of Chollet & Lesieur (1981). In the collision at $h=R_0/40$, the run with the closure holds 4 % less energy than the run without it at $kR_0=10$, where the rings hold their energy, and 2.4 times less at $0.95k_c$.
 
 The closure follows the energy that reaches the cut-off. At $h=R_0/40$ it removes 0.10 times the molecular dissipation in the collision at $t\Gamma_0/R_0^2=6$, while the rings are smooth, and 1.3 times at 8, after they break down. In the leapfrogging pair the ratio grows from 0.02 at 10 to 0.29 at 19.5. The closure also weakens as the spacing falls: from $h=R_0/20$ to $R_0/40$ the flat part of its viscosity drops from $3.6\nu$ to $1.2\nu$ in the collision and from $2.2\nu$ to $0.28\nu$ in the leapfrogging pair.
 
@@ -107,23 +107,23 @@ Shares of the energy loss at $h=R_0/40$:
 
 | | Molecular viscosity | Closure | Lattice |
 | --- | --- | --- | --- |
-| Collision, DNS, $t\Gamma_0/R_0^2=8$ | 11 % | – | 89 % |
-| Collision, LES, 8 | 11 % | 13 % | 76 % |
-| Collision, LES, 12 | 19 % | 22 % | 59 % |
-| Leapfrogging, LES, 10 | 43 % | 0.9 % | 56 % |
-| Leapfrogging, LES, 19.5 | 24 % | 6.9 % | 69 % |
+| Collision, no closure, $t\Gamma_0/R_0^2=8$ | 11 % | – | 89 % |
+| Collision, closure, 8 | 11 % | 13 % | 76 % |
+| Collision, closure, 12 | 19 % | 22 % | 59 % |
+| Leapfrogging, closure, 10 | 43 % | 0.9 % | 56 % |
+| Leapfrogging, closure, 19.5 | 24 % | 6.9 % | 69 % |
 
 The regeneration on the lattice removes most of the energy once the rings break down, with the closure as well as without it. The decay of the broken rings is therefore not converged at this spacing.
 
 ### Structure of the flow
 
-The joint PDFs of the velocity-gradient invariants show the breakdown. In the collision at $t\Gamma_0/R_0^2=6$ both runs gather along $R=0$, as in a flow that is locally two-dimensional: the cores are still smooth. At 8 both spread into the teardrop of developed turbulence, with a tail along the right branch of the zero-discriminant line. The leapfrogging LES at $h=R_0/40$ still gathers along $R=0$ at 10 and forms the teardrop at 20.
+The joint PDFs of the velocity-gradient invariants show the breakdown. In the collision at $t\Gamma_0/R_0^2=6$ both runs gather along $R=0$, as in a flow that is locally two-dimensional: the cores are still smooth. At 8 both spread into the teardrop of developed turbulence, with a tail along the right branch of the zero-discriminant line. With the closure, the leapfrogging pair at $h=R_0/40$ still gathers along $R=0$ at 10 and forms the teardrop at 20.
 
-The renders show the strongest vorticity along each line of sight. The colliding rings meet and stretch into one thin ring, which has broken into small vortices by $t\Gamma_0/R_0^2=8$ at $h=R_0/40$ and by 10 at $R_0/20$. At 12, straight spikes stand out of the ring in both DNS runs. They follow the $y$ and $z$ axes of the lattice, so they are numerical. The LES has none at $h=R_0/40$ and two short ones at $R_0/20$.
+The renders show the strongest vorticity along each line of sight. The colliding rings meet and stretch into one thin ring, which has broken into small vortices by $t\Gamma_0/R_0^2=8$ at $h=R_0/40$ and by 10 at $R_0/20$. At 12, straight spikes stand out of the ring in both runs without the closure. They follow the $y$ and $z$ axes of the lattice, so they are numerical. With the closure, one short spike is left at $h=R_0/40$ and one group at $R_0/20$, both at the top of the ring.
 
 ![Collision](media/collision_scenes.png)
 
-At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, touch at 15 and by 20 break down where they touched. At $h=R_0/20$ they shed a wake of weak vorticity by 10, and at 20 the DNS holds no ring any more.
+At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, touch at 15 and by 20 break down where they touched. At $h=R_0/20$ they shed a wake of weak vorticity by 10, and at 20 no ring is left without the closure.
 
 ![Leapfrogging](media/leapfrog_scenes.png)
 

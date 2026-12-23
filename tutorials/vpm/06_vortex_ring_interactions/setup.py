@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Leapfrogging and colliding vortex rings at Re_Gamma = 2e4: DNS against the spectral-cusp LES.
+"""Leapfrogging and colliding vortex rings at Re_Gamma = 2e4, without and with the LES closure.
 
 Examples (from this case directory)::
 

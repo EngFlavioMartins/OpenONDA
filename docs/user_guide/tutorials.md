@@ -51,7 +51,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Tandem heaving wings](../../tutorials/vpm/03_heaving_wings/README.md) | Two heaving and pitching wings of aspect ratio 4, $St=0.4$ | Prescribed motion, wake–wing interaction, phase between the wings |
 | [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$ | Rotating blades, power, thrust and wake traverses against measurements and the coupled rotor |
 | [Quadcopter](../../tutorials/vpm/05_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
-| [Interacting vortex rings](../../tutorials/vpm/06_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion with the spectral-cusp LES against DNS, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
+| [Interacting vortex rings](../../tutorials/vpm/06_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion without and with the spectral-cusp LES, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
 
 ## Coupled FVM–VPM
 
