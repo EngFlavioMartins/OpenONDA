@@ -208,3 +208,7 @@ listed at the top.
 - A moving or deforming wall that overtakes a particle moves it back to the face it came from. On a
   body thinner than twice the travel of its walls in one coupling interval the particle was put on
   the opposite face, and the particle step was retried with ever smaller steps.
+- A plane FVM case with `empty` planes on three or more MPI ranks conserves mass on the faces
+  between the ranks. A rank that touched no other patch left out the old-time part of the
+  Rhie-Chow flux, which changed the drag of an impulsively started cylinder by about 1 % after
+  eight steps. Runs on one or two ranks, and runs with slip or periodic planes, were not affected.

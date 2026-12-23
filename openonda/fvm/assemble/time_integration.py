@@ -8,8 +8,7 @@ import numpy as np
 
 from openonda.core._numba import cacheable_njit as njit
 
-from ..mesh.data import BoundaryPatchData, GeometryData, MeshData
-from ..schemes.boundaries import BoundaryStrategy, boundary_strategy
+from ..mesh.data import GeometryData, MeshData
 
 
 def backward_coefficients(
@@ -137,7 +136,6 @@ def face_flux_correction(
     time_levels: TimeLevels,
     mesh_data: MeshData,
     geo_data: GeometryData,
-    boundaries: list[BoundaryPatchData],
     mesh_face_flux: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return the correction that puts the old face flux into the Rhie-Chow flux, in m^3/s^2.
@@ -148,10 +146,7 @@ def face_flux_correction(
     flux, so that a steady state does not depend on the time step. It is
     limited where the two differ by more than the flux itself.
 
-    It is zero on boundary faces without a paired cell, and everywhere in a
-    fully periodic domain: there the difference between face flux and
-    interpolated velocity accumulates from step to step and, on a periodic
-    Taylor-Green vortex, multiplies the velocity error.
+    It is zero on boundary faces without a paired cell.
 
     Parameters
     ----------
@@ -159,17 +154,10 @@ def face_flux_correction(
         Earlier time levels and the step size.
     mesh_data, geo_data : dict
         Mesh topology and geometry.
-    boundaries : list of dict
-        Boundary patches with their velocity conditions.
     mesh_face_flux : numpy.ndarray, shape (n_faces,), optional
         Flux swept by the moving faces in m^3/s. The limiter then uses the
         relative flux, which a uniform frame velocity does not change.
     """
-    periodic = (BoundaryStrategy.CYCLIC, BoundaryStrategy.EMPTY)
-    if boundaries and all(
-        boundary_strategy(patch["velocity_type"], "velocity") in periodic for patch in boundaries
-    ):
-        return np.zeros(mesh_data["n_faces"])
     weights = time_levels.cell_weights(geo_data)
     flux_old = time_levels.face_flux_old
     flux_older = time_levels.face_flux_older

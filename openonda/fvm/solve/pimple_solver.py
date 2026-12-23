@@ -18,6 +18,7 @@ from ..fields.boundary_values import (
     update_velocity_boundaries,
 )
 from ..mesh.data import BoundaryPatchData, GeometryData, MeshData
+from ..schemes.boundaries import BoundaryStrategy, boundary_strategy
 from .linear_interface import LinearSolveResult, LinearSolveSettings, solve_linear_system
 from .pressure_equation import PressureEquation, fixed_pressure_faces
 
@@ -80,6 +81,14 @@ class PIMPLESolver:
         self._workspace = MatrixAssemblyWorkspace(mesh_data)
         self._petsc_workspaces: dict[_Equation, PartitionedLinearWorkspace] = {}
         self._n_owned = parallel.n_owned if parallel.is_partitioned else mesh_data["n_cells"]
+        # One rank may hold faces of the empty planes only, so all ranks decide together.
+        periodic = (BoundaryStrategy.CYCLIC, BoundaryStrategy.EMPTY)
+        self._fully_periodic = parallel.global_all(
+            all(
+                boundary_strategy(patch["velocity_type"], "velocity") in periodic
+                for patch in boundaries
+            )
+        )
         self.last_linear_results: tuple[LinearSolveResult, ...] = ()
         self.last_outer_diagnostics: tuple[OuterCorrectorDiagnostics, ...] = ()
 
@@ -214,8 +223,12 @@ class PIMPLESolver:
         ):
             velocity_gradient = None
         update_pressure_boundaries(kinematic_pressure, mesh_data, geo_data, boundaries)
-        flux_correction = face_flux_correction(
-            time_levels, mesh_data, geo_data, boundaries, mesh_face_flux
+        # In a fully periodic domain the difference between face flux and interpolated
+        # velocity accumulates from step to step and spoils the velocity.
+        flux_correction = (
+            np.zeros(mesh_data["n_faces"])
+            if self._fully_periodic
+            else face_flux_correction(time_levels, mesh_data, geo_data, mesh_face_flux)
         )
         fixed_pressure = fixed_pressure_faces(mesh_data, geo_data, boundaries)
         constraint = None

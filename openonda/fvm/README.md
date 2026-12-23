@@ -10,7 +10,7 @@ The implementation is organized by numerical task:
   output and turbulence settings.
 - `mesh/`: mesh generation, import, geometry, and partitioning.
 - `fields/`: gradients and boundary-face values of the fields.
-- `schemes/`: TVD flux limiters and boundary-condition checks.
+- `schemes/`: treatment of each boundary-condition type by the operators.
 - `assemble/`: the momentum equation and its convection, diffusion and
   time-integration terms, and the sparse matrix assembly.
 - `solve/`: the PIMPLE algorithm, the pressure equation, and linear solvers.
