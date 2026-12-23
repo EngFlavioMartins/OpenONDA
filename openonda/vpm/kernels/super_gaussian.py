@@ -1,5 +1,7 @@
-"""
-Factory for the super-Gaussian (high-order) regularization kernel set.
+"""Super-Gaussian kernel: the corrected Gaussian of ``high_order_gaussian`` with wider cores.
+
+A core sigma gives the density of a corrected Gaussian with core sqrt(2) sigma, so its
+exponential is exp(-rho^2 / 2).
 """
 
 from collections.abc import Callable
@@ -23,39 +25,26 @@ WIDTH_RATIO = math.sqrt(2.0)
 
 
 def create_super_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
-    """Create Super-Gaussian kernel functions with specified precision.
-
-    Parameters
-    ----------
-    dtype
-        Taichi data type (ti.f32 or ti.f64)
-
-    Returns
-    -------
-    dict[str, Callable]
-        Dictionary with the selected q, density, energy and diffusion functions, plus finite
-        ``radial_factors_`` for velocity and its Jacobian.
-    """
-
+    """Return the Taichi functions of the kernel; see ``create_gaussian_kernels``."""
     corrected = create_high_order_gaussian_kernels(dtype)
     corrected_q, corrected_g, corrected_zeta = corrected["q_"], corrected["g_"], corrected["zeta_"]
     corrected_radial_factors = corrected["radial_factors_"]
-    inverse_sqrt_two = 1.0 / math.sqrt(2.0)
+    inverse_sqrt_two = 1.0 / WIDTH_RATIO
 
     @ti.func
-    def zeta_(density: ti.template()) -> ti.template():
-        """Corrected Gaussian density rescaled to exp(-rho^2/2)."""
-        return ti.cast(corrected_zeta(density * inverse_sqrt_two) * 0.5 * inverse_sqrt_two, dtype)
+    def zeta_(rho: ti.template()) -> ti.template():
+        """Return the normalized vorticity density."""
+        return ti.cast(corrected_zeta(rho * inverse_sqrt_two) * 0.5 * inverse_sqrt_two, dtype)
 
     @ti.func
-    def q_(density: ti.template()) -> ti.template():
-        """Enclosed circulation is invariant under the core-coordinate rescaling."""
-        return ti.cast(corrected_q(density * inverse_sqrt_two), dtype)
+    def q_(rho: ti.template()) -> ti.template():
+        """Return the enclosed circulation factor, equal at equal r."""
+        return ti.cast(corrected_q(rho * inverse_sqrt_two), dtype)
 
     @ti.func
-    def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return corrected Gaussian factors after the sqrt(2) core rescaling."""
-        factors = corrected_radial_factors(density * inverse_sqrt_two, sigma, with_gradient)
+    def radial_factors_(rho: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
+        """Return the velocity and gradient factors in m^-3 and m^-5."""
+        factors = corrected_radial_factors(rho * inverse_sqrt_two, sigma, with_gradient)
         first = factors[0] * 0.5 * inverse_sqrt_two
         second = ti.cast(0.0, dtype)
         if ti.static(with_gradient):
@@ -63,24 +52,14 @@ def create_super_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]
         return ti.Vector([first, second])
 
     @ti.func
-    def g_(density: ti.template()) -> ti.template():
-        """Rescale the potential with its required inverse-length factor."""
-        return ti.cast(corrected_g(density * inverse_sqrt_two) * inverse_sqrt_two, dtype)
+    def g_(rho: ti.template()) -> ti.template():
+        """Return the energy factor, an inverse length in units of the core."""
+        return ti.cast(corrected_g(rho * inverse_sqrt_two) * inverse_sqrt_two, dtype)
 
     @ti.func
     def diffusivity_constant_():
+        """Return the core growth rate d(sigma^2)/dt divided by the viscosity."""
         return ti.cast(2.0, dtype)
-
-    @ti.func
-    def angular_impulse_correction_constant_():
-        """Second moment m2 = int |q|^2 zeta(|q|) d^3q of the regularization kernel.
-
-        The (2.5 - rho^2/2) polynomial makes this kernel second-order accurate, so
-        its second moment vanishes identically, as it does for the
-        high-order Gaussian: a moment-cancelling polynomial gives 0, not a value
-        between the Gaussian and Winckelmans moments.
-        """
-        return ti.cast(SECOND_MOMENT, dtype)
 
     return {
         "q_": q_,
@@ -88,17 +67,16 @@ def create_super_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]
         "radial_factors_": radial_factors_,
         "g_": g_,
         "diffusivity_constant_": diffusivity_constant_,
-        "angular_impulse_correction_constant_": angular_impulse_correction_constant_,
     }
 
 
 def q_host(rho: np.ndarray | float) -> np.ndarray:
-    """Return the corrected Gaussian q at the rescaled core coordinate rho/sqrt(2)."""
+    """Return the enclosed circulation factor in float64."""
     return corrected_q_host(np.asarray(rho, dtype=np.float64) / WIDTH_RATIO)
 
 
 def zeta_host(rho: np.ndarray | float) -> np.ndarray:
-    """Corrected Gaussian density rescaled to exp(-rho^2/2), in float64."""
+    """Return the normalized vorticity density in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     return (
         math.sqrt(2.0 / math.pi)

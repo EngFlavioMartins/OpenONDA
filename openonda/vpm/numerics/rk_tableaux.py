@@ -1,4 +1,4 @@
-"""Butcher tableaus for the coupled VPM Runge--Kutta schemes."""
+"""Butcher tableaux of the explicit Runge-Kutta schemes of the particle solver."""
 
 from __future__ import annotations
 
@@ -7,38 +7,26 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class RKTableau:
-    """Validated explicit Runge--Kutta Butcher tableau.
+    """Butcher tableau of an explicit scheme, for particle position and strength alike.
 
     Parameters
     ----------
     name : str
-        Stable configuration/reporting name.
+        Name in the configuration record.
     order : int
-        Formal temporal order of accuracy.
-    a : tuple[tuple[float, ...], ...]
-        Square lower-triangular stage coefficient matrix. ``a[i][j]`` weights
-        rate ``j`` when constructing stage ``i``.
-    b : tuple[float, ...]
-        Final-combination weights, one per stage.
-    c : tuple[float, ...]
-        Stage-time fractions; stage ``i`` is evaluated at ``t + c[i] * dt``.
-
-    Attributes
-    ----------
-    stages : int
-        Number of right-hand-side evaluations per accepted step.
-
-    Notes
-    -----
-    The VPM integrator applies the same tableau to particle position and
-    vortex strength. ``a`` must be explicit (zero diagonal and upper triangle)
-    and all three coefficient arrays must have the same non-zero length.
+        Formal order of accuracy in time.
+    a : tuple of tuple of float
+        Stage coefficients: ``a[i][j]`` weights the rate of stage ``j`` in the state
+        of stage ``i``. Only entries below the diagonal can be non-zero.
+    b : tuple of float
+        Weights of the stage rates in the step.
+    c : tuple of float
+        Stage ``i`` is evaluated at ``t + c[i] * dt``.
 
     Raises
     ------
     ValueError
-        If dimensions are inconsistent, the tableau is not explicit, or
-        ``order`` is not positive.
+        If the lengths disagree, the scheme is not explicit, or the order is not positive.
     """
 
     name: str
@@ -61,20 +49,14 @@ class RKTableau:
 
     @property
     def stages(self) -> int:
-        """Number of right-hand-side evaluations per step."""
+        """Number of rate evaluations per step."""
         return len(self.b)
 
 
 class RK2(RKTableau):
-    """Heun's two-stage explicit second-order Runge--Kutta tableau.
-
-    Construct without arguments. The VPM integrator evaluates rates at
-    ``t`` and ``t + dt`` and combines them with equal weights. Position and
-    vortex strength are advanced together; construction has no side effects.
-    """
+    """Heun's scheme: two stages, second order."""
 
     def __init__(self) -> None:
-        """Create the immutable two-stage Heun tableau."""
         super().__init__(
             name="RK2",
             order=2,
@@ -85,15 +67,9 @@ class RK2(RKTableau):
 
 
 class SSPRK3(RKTableau):
-    """Three-stage, third-order strong-stability-preserving RK tableau.
-
-    Construct without arguments. Stage times are ``0``, ``dt``, and
-    ``0.5 * dt``; the final weights are ``(1/6, 1/6, 2/3)``. The tableau is
-    shared by VPM position and vortex-strength integration.
-    """
+    """Strong-stability-preserving scheme: three stages, third order."""
 
     def __init__(self) -> None:
-        """Create the immutable three-stage SSPRK3 tableau."""
         super().__init__(
             name="SSPRK3",
             order=3,
@@ -104,15 +80,9 @@ class SSPRK3(RKTableau):
 
 
 class RK4(RKTableau):
-    """Classical four-stage, fourth-order explicit Runge--Kutta tableau.
-
-    Construct without arguments. It evaluates two midpoint stages and one
-    endpoint stage before the classical ``(1, 2, 2, 1) / 6`` combination.
-    Position and vortex strength use the same temporary stage state.
-    """
+    """Classical scheme: four stages, fourth order."""
 
     def __init__(self) -> None:
-        """Create the immutable classical RK4 tableau."""
         super().__init__(
             name="RK4",
             order=4,

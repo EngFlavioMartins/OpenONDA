@@ -1,5 +1,6 @@
-"""
-Factory for the Winckelmans-Leonard algebraic regularization kernel set.
+"""Algebraic kernel of Winckelmans & Leonard (1993).
+
+The vorticity density is zeta(rho) = 15 / (8 pi (rho^2 + 1)^(7/2)).
 """
 
 from collections.abc import Callable
@@ -22,56 +23,43 @@ SECOND_MOMENT = 1.5
 
 
 def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
-    """Create Winckelmans kernel functions with specified precision.
+    """Return the Taichi functions of the kernel; see ``create_gaussian_kernels``."""
 
-    Parameters
-    ----------
-    dtype
-        Taichi data type (ti.f32 or ti.f64)
-
-    Returns
-    -------
-    dict[str, Callable]
-        Dictionary with q, density, energy and diffusion functions, plus finite ``radial_factors_``
-        for velocity and its Jacobian.
-    """
-
-    # Half-integer powers of (rho^2+1) are written as muls + one sqrt instead of the
-    # generic ``pow`` (~ exp+log): (rho^2+1) > 0 always, so x**2.5 = x^2*sqrtx etc.  This
-    # is algebraically exact (and slightly *more* accurate than pow) and drops two
-    # transcendentals to one sqrt on the velocity/gradient hot path.
+    # The half-integer powers are products and one square root, which costs less than a
+    # general power.
     @ti.func
-    def zeta_(density: ti.template()) -> ti.template():
-        base = density * density + 1.0
+    def zeta_(rho: ti.template()) -> ti.template():
+        """Return the normalized vorticity density."""
+        base = rho * rho + 1.0
         return ti.cast(7.5 / (base * base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI, dtype)
 
     @ti.func
-    def zeta_prime_(density: ti.template()) -> ti.template():
-        base = density * density + 1.0
-        return -7.0 * density * zeta_(density) / base
+    def zeta_prime_(rho: ti.template()) -> ti.template():
+        """Return the first derivative of the vorticity density."""
+        base = rho * rho + 1.0
+        return -7.0 * rho * zeta_(rho) / base
 
     @ti.func
-    def zeta_double_prime_(density: ti.template()) -> ti.template():
-        d2 = density * density
+    def zeta_double_prime_(rho: ti.template()) -> ti.template():
+        """Return the second derivative of the vorticity density."""
+        d2 = rho * rho
         base = d2 + 1.0
-        return zeta_(density) * (56.0 * d2 - 7.0) / (base * base)
+        return zeta_(rho) * (56.0 * d2 - 7.0) / (base * base)
 
     @ti.func
-    def q_(density: ti.template()) -> ti.template():
-        d2 = density * density
+    def q_(rho: ti.template()) -> ti.template():
+        """Return the enclosed circulation factor."""
+        d2 = rho * rho
         base = d2 + 1.0
         return ti.cast(
-            density * d2 * (d2 + 2.5) / (base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI,
+            rho * d2 * (d2 + 2.5) / (base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI,
             dtype,
         )
 
     @ti.func
-    def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return exact algebraic blob factors ``q/r^3`` and its radial derivative.
-
-        The outputs have units m^-3 and m^-5; both are finite at ``density=0``.
-        """
-        d2 = density * density
+    def radial_factors_(rho: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
+        """Return the velocity and gradient factors in m^-3 and m^-5."""
+        d2 = rho * rho
         base = d2 + 1.0
         root = ti.sqrt(base)
         first = ONE_OVER_FOUR_PI * (d2 + 2.5) / (sigma**3 * base * base * root)
@@ -81,32 +69,19 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         return ti.Vector([first, second])
 
     @ti.func
-    def g_(density: ti.template()) -> ti.template():
-        base = density * density + 1.0
+    def g_(rho: ti.template()) -> ti.template():
+        """Return the energy factor."""
+        base = rho * rho + 1.0
         return ti.cast((base + 0.5) / (base * ti.sqrt(base)) * ONE_OVER_FOUR_PI, dtype)
 
     @ti.func
     def diffusivity_constant_():
-        """Core-spreading rate d(sigma^2)/dt = C kinematic_viscosity, with C = 4.
+        """Return the core growth rate d(sigma^2)/dt divided by the viscosity, 6/m2 = 4.
 
-        A self-similar blob w = (vortex_strength/sigma^3) zeta(r/sigma) has <r^2> = m2 sigma^2,
-        and the heat equation gives d<r^2>/dt = 6 kinematic_viscosity, so C = 6/m2.  This kernel has
-        m2 = 3/2 exactly -- the same as the Gaussian, which is the property that makes
-        it a second-order match -- hence C = 4, identical to the Gaussian.
-
-        Core spreading is an exact self-similar solution of the heat equation only for the
-        Gaussian (Leonard 1980); for an algebraic kernel it is a model.
+        The heat equation raises the second moment m2 sigma^2 of a blob at the rate 6 nu.
+        Only a Gaussian keeps its shape while it spreads; for this kernel it is a model.
         """
         return ti.cast(4.0, dtype)
-
-    @ti.func
-    def angular_impulse_correction_constant_():
-        """Angular impulse correction constant for second moment correction.
-
-        For Winckelmans kernel: C = 1.5 (Winckelmans 1993)
-        Used in: A = (1/3) Sigma x x (x x Gamma) - (2/9) C sigma^2 Gamma_total
-        """
-        return ti.cast(SECOND_MOMENT, dtype)
 
     return {
         "q_": q_,
@@ -116,12 +91,11 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         "radial_factors_": radial_factors_,
         "g_": g_,
         "diffusivity_constant_": diffusivity_constant_,
-        "angular_impulse_correction_constant_": angular_impulse_correction_constant_,
     }
 
 
 def q_host(rho: np.ndarray | float) -> np.ndarray:
-    """Enclosed circulation factor rho^3 (rho^2 + 5/2)/(4 pi (rho^2 + 1)^(5/2))."""
+    """Return the enclosed circulation factor in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     d2 = rho * rho
     base = d2 + 1.0
@@ -129,7 +103,7 @@ def q_host(rho: np.ndarray | float) -> np.ndarray:
 
 
 def zeta_host(rho: np.ndarray | float) -> np.ndarray:
-    """Normalized density 15/(8 pi (rho^2 + 1)^(7/2)) in float64."""
+    """Return the normalized vorticity density in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     base = rho * rho + 1.0
     return 7.5 / (base * base * base * np.sqrt(base)) / (4.0 * math.pi)
@@ -137,7 +111,7 @@ def zeta_host(rho: np.ndarray | float) -> np.ndarray:
 
 @njit(cache=True)
 def winckelmans_residual(radius: float, width: float) -> tuple[float, float]:
-    """Winckelmans minus Gaussian factors at equal width.
+    """Return the radial factors of this kernel minus those of a Gaussian of equal width.
 
     Below rho = 2 the two factors differ by more than 7 %, so their difference
     is direct. Beyond it both are written through the core defects

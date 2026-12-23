@@ -1,6 +1,4 @@
-"""
-Factory for the Gaussian vortex-blob regularization kernel set.
-"""
+"""Gaussian kernel, with vorticity density zeta(rho) = exp(-rho^2) / pi^(3/2)."""
 
 from collections.abc import Callable
 import math
@@ -16,9 +14,8 @@ from .definition import KernelDefinition, SlabImageSplit
 # Second moment m2 = int |x|^2 zeta d^3x of exp(-|x|^2)/pi^1.5.
 SECOND_MOMENT = 1.5
 
-# Gaussian q uses its integrated series below this radius to avoid
-# small-radius cancellation. Host, direct/FMM and LBVH share the coefficients
-# below; the number of terms depends on precision.
+# Below this radius q is a series, because the two terms of its closed form cancel. The
+# number of terms depends on the precision.
 GAUSSIAN_Q_SERIES_CROSSOVER = 1.0
 
 # Integrating q'(rho) = rho**2 exp(-rho**2) / pi**1.5 gives these
@@ -57,23 +54,23 @@ _ERFC_DENOMINATOR = (
 
 
 def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
-    """Create Gaussian kernel functions with specified precision.
-
-    Convention: exp(-r^2 / sigma^2)
-    Normalization: 1 / (pi^1.5 * sigma^3)
+    """Return the Taichi functions of the kernel.
 
     Parameters
     ----------
-    dtype
-        Taichi data type (ti.f32 or ti.f64)
+    dtype : Taichi data type, default=ti.f32
+        ``ti.f32`` or ``ti.f64``.
 
     Returns
     -------
     dict[str, Callable]
-        Dictionary containing q, density, energy and diffusion functions, plus ``radial_factors_``
-        for finite velocity/Jacobian coefficients.
+        Functions of ``rho = r / sigma``: ``q_``, the enclosed circulation factor with the
+        1/(4 pi) of Biot-Savart; ``zeta_``, the normalized vorticity density; ``g_``, the
+        energy factor, with -g' = q / rho^2; ``radial_factors_``, the factors q / r^3 in
+        m^-3 and (3 q - rho^3 zeta) / r^5 in m^-5 of velocity and gradient, finite at the
+        centre. ``diffusivity_constant_`` is d(sigma^2)/dt divided by the viscosity. Kernels
+        for the treecode add the first two derivatives of ``zeta_``.
     """
-
     ONE_OVER_PI_15 = math.pi**-1.5
     TWO_OVER_SQRT_PI = 2.0 / math.sqrt(math.pi)
     ONE_OVER_FOUR_PI = 1.0 / (4.0 * math.pi)
@@ -83,6 +80,7 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
 
     @ti.func
     def err_func(x):
+        """Return erf(x) to the selected precision."""
         radius = ti.abs(x)
         result = ti.cast(1.0, dtype)
         if radius < 1.0:
@@ -103,53 +101,50 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         return result
 
     @ti.func
-    def zeta_(density: ti.template()) -> ti.template():
-        # Gaussian distribution zeta = (1/pi^1.5) * exp(-density^2)
-        return ti.cast(ONE_OVER_PI_15 * ti.exp(-density * density), dtype)
+    def zeta_(rho: ti.template()) -> ti.template():
+        """Return the normalized vorticity density."""
+        return ti.cast(ONE_OVER_PI_15 * ti.exp(-rho * rho), dtype)
 
     @ti.func
-    def zeta_prime_(density: ti.template()) -> ti.template():
-        return -2.0 * density * zeta_(density)
+    def zeta_prime_(rho: ti.template()) -> ti.template():
+        """Return the first derivative of the vorticity density."""
+        return -2.0 * rho * zeta_(rho)
 
     @ti.func
-    def zeta_double_prime_(density: ti.template()) -> ti.template():
-        d2 = density * density
-        return (4.0 * d2 - 2.0) * zeta_(density)
+    def zeta_double_prime_(rho: ti.template()) -> ti.template():
+        """Return the second derivative of the vorticity density."""
+        d2 = rho * rho
+        return (4.0 * d2 - 2.0) * zeta_(rho)
 
     @ti.func
-    def q_(density: ti.template()) -> ti.template():
-        # Enclosed-circulation fraction of the Gaussian blob, with the 1/4pi of
-        # the Biot-Savart law folded in:
-        #     q(r) = [erf(r) - (2/sqrt(pi)) r exp(-r^2)] / (4 pi)
-        #
-        # Avoid the cancellation of two O(r) terms to obtain an O(r^3)
-        # difference. The integrated Gaussian series and accurate erf agree
-        # to the selected precision at the crossover. LBVH uses this factory.
-        res = ti.cast(0.0, dtype)
-        if density < GAUSSIAN_Q_SERIES_CROSSOVER:
-            d2 = density * density
+    def q_(rho: ti.template()) -> ti.template():
+        """Return q = [erf(rho) - 2 rho exp(-rho^2) / sqrt(pi)] / (4 pi)."""
+        # Near the centre two terms of order rho leave a difference of order rho^3, so the
+        # integrated series of the density is used there.
+        result = ti.cast(0.0, dtype)
+        if rho < GAUSSIAN_Q_SERIES_CROSSOVER:
+            d2 = rho * rho
             polynomial = ti.cast(GAUSSIAN_Q_SERIES_COEFFICIENTS[series_terms - 1], dtype)
             for n in ti.static(range(series_terms - 2, -1, -1)):
                 polynomial = polynomial * d2 + GAUSSIAN_Q_SERIES_COEFFICIENTS[n]
-            res = ONE_OVER_PI_15 * density * d2 * polynomial
+            result = ONE_OVER_PI_15 * rho * d2 * polynomial
         else:
-            erf_term = err_func(density)
-            exp_term = TWO_OVER_SQRT_PI * density * ti.exp(-density * density)
-            res = (erf_term - exp_term) * ONE_OVER_FOUR_PI
-        return ti.cast(res, dtype)
+            erf_term = err_func(rho)
+            exp_term = TWO_OVER_SQRT_PI * rho * ti.exp(-rho * rho)
+            result = (erf_term - exp_term) * ONE_OVER_FOUR_PI
+        return ti.cast(result, dtype)
 
     @ti.func
-    def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return Gaussian ``q/r^3`` [m^-3] and ``3q/r^5-zeta/(sigma^3r^2)`` [m^-5].
+    def radial_factors_(rho: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
+        """Return the velocity and gradient factors in m^-3 and m^-5.
 
-        ``density=r/sigma`` is dimensionless. The integrated-density series
-        evaluates both finite core limits without an f32 inverse fifth power.
-        The second entry is zero for velocity-only calls.
+        The second is zero without ``with_gradient``. Near the centre the series avoids
+        dividing by r^5, which single precision cannot represent.
         """
         first = ti.cast(0.0, dtype)
         second = ti.cast(0.0, dtype)
-        if density < 1.0:
-            d2 = density * density
+        if rho < 1.0:
+            d2 = rho * rho
             polynomial = ti.cast(GAUSSIAN_Q_SERIES_COEFFICIENTS[series_terms - 1], dtype)
             for n in ti.static(range(series_terms - 2, -1, -1)):
                 polynomial = polynomial * d2 + GAUSSIAN_Q_SERIES_COEFFICIENTS[n]
@@ -163,38 +158,27 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
                     derivative = derivative * d2 - 2.0 * n * GAUSSIAN_Q_SERIES_COEFFICIENTS[n]
                 second = ONE_OVER_PI_15 * derivative / (sigma**5)
         else:
-            q_value = q_(density)
-            first = q_value / (sigma**3 * density**3)
+            q_value = q_(rho)
+            first = q_value / (sigma**3 * rho**3)
             if ti.static(with_gradient):
-                second = (3.0 * q_value / density**5 - zeta_(density) / density**2) / sigma**5
+                second = (3.0 * q_value / rho**5 - zeta_(rho) / rho**2) / sigma**5
         return ti.Vector([first, second])
 
     @ti.func
-    def g_(density: ti.template()) -> ti.template():
-        # Energy kernel g = int _density^inf q(s)/s^2 ds
-        #                 = erf(density)/(4*pi*density).
-        # The explicit origin limit is the finite vortex-blob self energy.
-        res = ti.cast(0.0, dtype)
-        if density < 1e-4:
-            res = ONE_OVER_PI_15 * (0.5 - density * density / 6.0)
+    def g_(rho: ti.template()) -> ti.template():
+        """Return the energy factor erf(rho) / (4 pi rho)."""
+        result = ti.cast(0.0, dtype)
+        if rho < 1e-4:
+            result = ONE_OVER_PI_15 * (0.5 - rho * rho / 6.0)
         else:
-            safe_density = ti.max(density, 1e-12)
-            res = err_func(density) / safe_density * ONE_OVER_FOUR_PI
-        return ti.cast(res, dtype)
+            safe_rho = ti.max(rho, 1e-12)
+            result = err_func(rho) / safe_rho * ONE_OVER_FOUR_PI
+        return ti.cast(result, dtype)
 
     @ti.func
     def diffusivity_constant_():
-        # d(sigma^2)/dt = 4.0 * kinematic_viscosity for exp(-r^2/sigma^2)
+        """Return the core growth rate d(sigma^2)/dt divided by the viscosity."""
         return ti.cast(4.0, dtype)
-
-    @ti.func
-    def angular_impulse_correction_constant_():
-        """Second moment m2 = int |q|^2 zeta(|q|) d^3q of the regularization kernel.
-
-        Used in: A = (1/3) Sigma x x (x x Gamma) - (2/9) m2 sigma^2 Gamma, which follows from
-        int x x (x x omega) dV = d x (d x Gamma) - (2/3) m2 sigma^2 Gamma for a blob at d.
-        """
-        return ti.cast(SECOND_MOMENT, dtype)
 
     return {
         "q_": q_,
@@ -204,12 +188,11 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         "radial_factors_": radial_factors_,
         "g_": g_,
         "diffusivity_constant_": diffusivity_constant_,
-        "angular_impulse_correction_constant_": angular_impulse_correction_constant_,
     }
 
 
 def q_host(rho: np.ndarray | float) -> np.ndarray:
-    """Enclosed circulation factor in float64, with the 1/(4 pi) included."""
+    """Return the enclosed circulation factor in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     result = (erf(rho) - 2.0 / math.sqrt(math.pi) * rho * np.exp(-rho * rho)) / (4.0 * math.pi)
     small = rho < GAUSSIAN_Q_SERIES_CROSSOVER
@@ -224,17 +207,16 @@ def q_host(rho: np.ndarray | float) -> np.ndarray:
 
 
 def zeta_host(rho: np.ndarray | float) -> np.ndarray:
-    """Normalized radial vorticity density exp(-rho^2)/pi^1.5 in float64."""
+    """Return the normalized vorticity density in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     return np.exp(-rho * rho) / math.pi**1.5
 
 
 @njit(cache=True)
 def radial_factors_host(radius: float, width: float) -> tuple[float, float]:
-    """Float64 Gaussian factors q/r^3 [m^-3] and (3q - rho^3 zeta)/r^5 [m^-5].
+    """Return the velocity and gradient factors in m^-3 and m^-5, in float64.
 
-    The same branches as the Taichi ``radial_factors_``: the integrated
-    density series below rho = 1 keeps both finite core limits exact.
+    The branches are those of the Taichi function ``radial_factors_``.
     """
     rho = radius / width
     pi15 = math.pi**-1.5

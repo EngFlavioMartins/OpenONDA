@@ -1,8 +1,7 @@
 """Every radial vortex kernel the solver can run, by name.
 
-Each kernel module defines its equations once, in a ``KernelDefinition``;
-this registry is the only list of kernels. Configuration checks, induction
-backends, diagnostics and slip-slab images all read it.
+The configuration checks, induction backends, diagnostics and slab images read the kernels from
+this list only.
 """
 
 from . import gaussian, high_order_gaussian, super_gaussian, winckelmans

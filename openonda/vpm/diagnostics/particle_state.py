@@ -1,25 +1,18 @@
-"""Device reductions for the accepted-step particle state limits.
+"""Extrema of the particle state after a step, and the limits they must respect.
 
-After every accepted step the solver measures, over all active particles,
-whether the particle fields are finite, the largest Lagrangian strain
-increment ``dt * ||S||`` in the infinity and spectral norms, and the largest
-particle strength ``|Gamma|`` and vorticity ``|Gamma| / V``. The reductions
-run where the particle fields live; only the extrema, the indices of the
-particles that attain the strain extrema, and the position of the particle
-limiting the Lagrangian CFL number reach the host. The strain extrema may
-skip the particles inside one axis-aligned box: the coupler excludes the
-particles that the FVM vorticity replaces after every interval.
+One pass over the active particles on the device finds non-finite fields, the
+largest strain increment ``dt * ||S||`` in the infinity and spectral norms, the
+largest particle strength ``|Gamma|`` and the largest vorticity ``|Gamma| / V``.
+The strain extrema may leave out the particles inside a few boxes: the coupler
+excludes those that the FVM vorticity replaces after every interval.
 
-All metric arithmetic is float64. The strain ``S = 0.5 * (J + J^T)`` and its
-infinity norm (largest absolute row sum) are formed exactly as in a float64
-host evaluation. The spectral norm of the symmetric strain is its largest
-absolute eigenvalue, obtained with cyclic Jacobi rotations; it agrees with a
-singular value decomposition to round-off, including for repeated eigenvalues.
-A NaN value makes the corresponding maximum NaN and the first NaN particle its
-argument, as for ``numpy.max`` and ``numpy.argmax``; ties report the lowest
-particle index.
+The arithmetic is float64. The spectral norm of the strain ``S = (J + J^T) / 2``
+is its largest absolute eigenvalue, from cyclic Jacobi rotations. A NaN value
+makes its maximum NaN and the first NaN particle the argument, as in
+``numpy.max`` and ``numpy.argmax``; ties report the lowest particle index.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -49,8 +42,8 @@ _CHECKED_FIELDS = (
 # Cyclic Jacobi converges quadratically; a 3x3 symmetric matrix reaches round-off
 # in about five sweeps. The cap only bounds non-finite input.
 _MAXIMUM_JACOBI_SWEEPS = 16
-# Stop once the off-diagonal energy is below (1e-18)^2 of the diagonal energy:
-# further rotations no longer change any diagonal entry in float64.
+# Below this ratio of off-diagonal to diagonal energy, (1e-18)^2, further rotations
+# do not change any diagonal entry in float64.
 _JACOBI_TOLERANCE = 1.0e-36
 
 # Volume floor of the particle vorticity. Kernels must use it as ti.f64: with a
@@ -66,7 +59,7 @@ MAX_STRAIN_EXCLUDED_BOXES = 8
 
 @dataclass(frozen=True, slots=True)
 class ParticleStateMetrics:
-    """Measured accepted-step field values used by :class:`ParticleStateLimits`."""
+    """Extrema of one particle state, compared with :class:`ParticleStateLimits`."""
 
     strain_increment_infinity: float
     strain_increment_spectral: float
@@ -78,7 +71,7 @@ class ParticleStateMetrics:
 
 @dataclass(frozen=True, slots=True)
 class MeasuredParticleState:
-    """Device-reduced accepted particle state used to enforce the limits.
+    """Particle state measured on the device.
 
     Parameters
     ----------
@@ -86,7 +79,7 @@ class MeasuredParticleState:
         Particle fields holding non-finite values, or non-positive core radii
         and volumes.
     metrics : ParticleStateMetrics
-        Accepted-step extrema and the particles attaining the strain extrema.
+        Extrema, and the particles that attain the strain extrema.
     strain_limiting_position : tuple of float
         Position in m of the particle with the largest infinity-norm strain
         increment.
@@ -98,26 +91,17 @@ class MeasuredParticleState:
 
 
 class ParticleStateError(RuntimeError):
-    """An accepted VPM particle state violates its declared particle state limits."""
+    """A particle state exceeds its configured limits.
+
+    Parameters
+    ----------
+    message : str
+        Which limit is exceeded, and by how much.
+    restartable : bool, default=True
+        Whether a backup of this state can be continued; False for non-finite states.
+    """
 
     def __init__(self, message: str, *, restartable: bool = True) -> None:
-        """Report an accepted particle field outside its configured limits.
-
-        Parameters
-        ----------
-        message : str
-            Human-readable description of the violated particle state check. It is
-            passed unchanged to :class:`RuntimeError`.
-        restartable : bool, default=True
-            Whether the caller may safely write or resume from the state that
-            triggered the error. Non-finite accepted states should pass
-            ``False``.
-
-        Notes
-        -----
-        The exception carries the advisory :attr:`restartable` attribute; it
-        does not roll back or mutate particle state.
-        """
         super().__init__(message)
         self.restartable = bool(restartable)
 
@@ -131,7 +115,34 @@ def check_accepted_particle_state(
     resolution: dict[str, float],
     previous: ParticleStateMetrics | None,
 ) -> ParticleStateMetrics:
-    """Enforce ``limits`` on one fully refreshed and measured accepted state."""
+    """Compare a measured particle state with its limits.
+
+    Parameters
+    ----------
+    limits : ParticleStateLimits
+        Configured limits; a limit of None is not checked.
+    step : int
+        Step index, for the error message.
+    time_step_size : float
+        Step size in s.
+    state : MeasuredParticleState
+        Result of :func:`measure_particle_state`.
+    resolution : dict of str to float
+        Particle resolution record with ``vorticity_divergence_error`` and
+        ``vortex_strength_misalignment_degrees``; a missing value fails its check.
+    previous : ParticleStateMetrics or None
+        Metrics of the previous step, for the growth limits.
+
+    Returns
+    -------
+    ParticleStateMetrics
+        Metrics of this state.
+
+    Raises
+    ------
+    ParticleStateError
+        If a field is not finite or a limit is exceeded.
+    """
     if limits.finite_state.enabled and state.invalid_fields:
         raise ParticleStateError(
             f"VPM accepted state at step {step} is invalid: "
@@ -220,7 +231,7 @@ def check_accepted_particle_state(
 
 @ti.func
 def _symmetric_spectral_norm(a):
-    """Largest absolute eigenvalue of a symmetric float64 3x3 matrix."""
+    """Return the largest absolute eigenvalue of a symmetric float64 3x3 matrix."""
     for _ in range(_MAXIMUM_JACOBI_SWEEPS):
         off_diagonal = a[0, 1] ** 2 + a[0, 2] ** 2 + a[1, 2] ** 2
         diagonal = a[0, 0] ** 2 + a[1, 1] ** 2 + a[2, 2] ** 2
@@ -280,8 +291,11 @@ def _particle_strength_and_vorticity(strength, volume):
 
 @ti.func
 def _accumulate_maximum(value, maximum: ti.template(), nan_mask: ti.template(), bit: ti.template()):
-    # ``maximum`` holds the bit pattern of a non-negative float64 as an int64, whose
-    # order is that of the values: Vulkan has no float64 atomic maximum.
+    """Raise ``maximum`` to ``value``, or set ``bit`` of the NaN mask.
+
+    ``maximum`` holds the bit pattern of a non-negative float64 as an int64, whose
+    order is that of the values: Vulkan has no float64 atomic maximum.
+    """
     if ti.math.isnan(value):
         ti.atomic_or(nan_mask, bit)
     else:
@@ -290,6 +304,7 @@ def _accumulate_maximum(value, maximum: ti.template(), nan_mask: ti.template(), 
 
 @ti.func
 def _attains_maximum(value, maximum, nan_mask, bit: ti.template()):
+    """Whether ``value`` is the maximum, or a NaN where the maximum is NaN."""
     return (ti.math.isnan(value) and (nan_mask & bit) != 0) or (
         (nan_mask & bit) == 0 and value == maximum
     )
@@ -297,8 +312,10 @@ def _attains_maximum(value, maximum, nan_mask, bit: ti.template()):
 
 @ti.func
 def _strain_counted(position, lower, upper, box_count):
-    # Unrolled over every box slot: the SPIR-V backends cannot index a matrix
-    # argument with a loop variable.
+    """Whether a position lies outside every excluded box.
+
+    The loop is unrolled: SPIR-V cannot index a matrix argument with a loop variable.
+    """
     counted = True
     for box in ti.static(range(MAX_STRAIN_EXCLUDED_BOXES)):
         if box < box_count:
@@ -321,6 +338,7 @@ def _reduce_particle_state(
     excluded_upper: ti.types.matrix(MAX_STRAIN_EXCLUDED_BOXES, 3, ti.f64),
     box_count: ti.i32,
 ) -> ti.types.vector(_RESULT_SIZE, ti.f64):
+    """Return the masks, maxima, limiting particles and limiting position of the state."""
     invalid_mask = 0
     nan_mask = 0
     # Bit patterns of the non-negative maxima; 0 is that of 0.0.
@@ -390,18 +408,17 @@ def _reduce_particle_state(
 def measure_particle_state(
     particles,
     time_step_size: float,
-    strain_excluded_bounds: tuple[float, ...] | None = None,
+    strain_excluded_bounds: Sequence[Sequence[float]] | None = None,
 ) -> MeasuredParticleState:
-    """Reduce the active particle fields to the accepted-state limit metrics.
+    """Measure the particle state for the configured limits.
 
     Parameters
     ----------
     particles : Particles
-        Particle container whose velocity and velocity gradient were refreshed
-        for the accepted state.
+        Particles whose velocity and velocity gradient belong to their positions.
     time_step_size : float
-        Accepted step size in s that scales the strain rate to an increment.
-    strain_excluded_bounds : sequence of tuple of float or None
+        Step size in s that turns the strain rate into an increment.
+    strain_excluded_bounds : sequence of six floats each, optional
         Boxes ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m, at most
         ``MAX_STRAIN_EXCLUDED_BOXES``. Particles inside a box do not enter the
         strain extrema; every other metric covers all particles.
@@ -424,7 +441,6 @@ def measure_particle_state(
             f"at most {MAX_STRAIN_EXCLUDED_BOXES} strain-excluded boxes are supported "
             f"(got {len(boxes)})"
         )
-    # Lower and upper corners as two matrices of at most 32 entries each.
     lower = np.zeros((MAX_STRAIN_EXCLUDED_BOXES, 3), dtype=np.float64)
     upper = np.zeros((MAX_STRAIN_EXCLUDED_BOXES, 3), dtype=np.float64)
     lower[: len(boxes)] = boxes[:, ::2]

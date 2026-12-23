@@ -1,4 +1,4 @@
-"""Typed, immutable array conditions used by VPM initial conditions."""
+"""Particle arrays of an initial condition, checked and read-only."""
 
 from __future__ import annotations
 
@@ -6,43 +6,40 @@ from dataclasses import dataclass
 from typing import Protocol, TypeAlias
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 FloatArray: TypeAlias = NDArray[np.float64]
 IntArray: TypeAlias = NDArray[np.int32]
 
 
-def _immutable_float(value: object, name: str, shape: tuple[int, ...]) -> FloatArray:
-    """Copy a finite floating array with an exact shape."""
-    array = np.array(value, dtype=np.float64, copy=True, order="C")
-    if array.shape != shape:
-        raise ValueError(f"{name} must have shape {shape}")
+def _read_only(array: np.ndarray, name: str) -> np.ndarray:
+    """Return a finite array after making it read-only."""
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{name} must contain only finite values")
     array.setflags(write=False)
     return array
 
 
-def _immutable_vector_field(value: object, name: str, count: int | None = None) -> FloatArray:
-    """Copy a finite ``(N, 3)`` field."""
-    array = np.array(value, dtype=np.float64, copy=True, order="C")
+def _vector_field(value: ArrayLike, name: str, count: int | None = None) -> FloatArray:
+    """Return a read-only copy of a finite ``(N, 3)`` field."""
+    array = np.array(value, dtype=np.float64, order="C")
     if array.ndim != 2 or array.shape[1] != 3:
         raise ValueError(f"{name} must have shape (N, 3)")
     if count is not None and len(array) != count:
         raise ValueError(f"{name} must contain {count} particles")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} must contain only finite values")
-    array.setflags(write=False)
-    return array
+    return _read_only(array, name)
 
 
-def _immutable_scalar_field(value: object, name: str, count: int) -> FloatArray:
-    """Copy a finite ``(N,)`` scalar field."""
-    return _immutable_float(value, name, (count,))
+def _scalar_field(value: ArrayLike, name: str, count: int) -> FloatArray:
+    """Return a read-only copy of a finite ``(N,)`` field."""
+    array = np.array(value, dtype=np.float64, order="C")
+    if array.shape != (count,):
+        raise ValueError(f"{name} must have shape {(count,)}")
+    return _read_only(array, name)
 
 
-def _immutable_integer_field(value: object | None, name: str, count: int) -> IntArray | None:
-    """Copy an integral ID field without silently truncating values."""
+def _label_field(value: ArrayLike | None, name: str, count: int) -> IntArray | None:
+    """Return a read-only int32 copy of a label field, rejecting fractional values."""
     if value is None:
         return None
     source = np.asarray(value)
@@ -56,46 +53,31 @@ def _immutable_integer_field(value: object | None, name: str, count: int) -> Int
     info = np.iinfo(np.int32)
     if np.any(source < info.min) or np.any(source > info.max):
         raise ValueError(f"{name} values must fit in int32")
-    array = np.array(source, dtype=np.int32, copy=True, order="C")
-    array.setflags(write=False)
-    return array
+    return _read_only(np.array(source, dtype=np.int32, order="C"), name)
 
 
 @dataclass(frozen=True, slots=True)
 class ParticleDistribution:
-    """Immutable particle geometry and quadrature.
+    """Particle positions, radii and volumes, without vorticity.
 
-    This is the geometry-only product of a distribution builder and can be
-    reused by multiple analytical flow initializers. Constructor inputs are
-    copied into C-contiguous ``float64`` arrays and marked read-only.
+    A distribution builder returns it, and several flow initializers can share it.
+    The inputs are copied to read-only float64 arrays.
 
     Parameters
     ----------
     position : array-like, shape (N, 3)
-        Cartesian particle coordinates in m.
+        Particle positions in m.
     core_radius : array-like, shape (N,)
-        Positive regularization radii ``sigma`` in m.
+        Core radii ``sigma`` in m, positive.
     particle_volume : array-like, shape (N,)
-        Positive quadrature volumes in m^3.
+        Particle volumes in m^3, positive.
     spacing : float
-        Positive nominal particle spacing ``h`` in m.
-
-    Attributes
-    ----------
-    position : numpy.ndarray
-        Immutable ``(N, 3)`` coordinates in m.
-    core_radius : numpy.ndarray
-        Immutable ``(N,)`` regularization radii in m.
-    particle_volume : numpy.ndarray
-        Immutable ``(N,)`` quadrature weights in m^3.
-    spacing : float
-        Nominal spacing ``h`` in m; :attr:`core_radius_ratio` is ``mean(sigma)/h``.
+        Nominal particle spacing ``h`` in m, positive.
 
     Raises
     ------
     ValueError
-        If shapes/counts disagree, any value is non-finite, radii/volumes are
-        non-positive, or spacing is non-positive.
+        If the shapes disagree, or a value is not finite or not positive.
     """
 
     position: FloatArray
@@ -106,10 +88,10 @@ class ParticleDistribution:
     def __post_init__(self) -> None:
         if not np.isfinite(self.spacing) or self.spacing <= 0.0:
             raise ValueError("spacing must be finite and positive")
-        position = _immutable_vector_field(self.position, "position")
+        position = _vector_field(self.position, "position")
         count = len(position)
-        core_radius = _immutable_scalar_field(self.core_radius, "core_radius", count)
-        particle_volume = _immutable_scalar_field(self.particle_volume, "particle_volume", count)
+        core_radius = _scalar_field(self.core_radius, "core_radius", count)
+        particle_volume = _scalar_field(self.particle_volume, "particle_volume", count)
         if np.any(core_radius <= 0.0):
             raise ValueError("core_radius must be positive")
         if np.any(particle_volume <= 0.0):
@@ -124,48 +106,32 @@ class ParticleDistribution:
 
     @property
     def core_radius_ratio(self) -> float:
-        """Return the mean particle ``sigma / h`` ratio."""
+        """Mean core radius over the particle spacing."""
         return float(np.mean(self.core_radius) / self.spacing)
 
 
 @dataclass(frozen=True, slots=True)
 class VortexParticleSet:
-    """Immutable solver-ready vortex-particle arrays.
-
-    Vector fields use shape ``(N, 3)``; scalar and ID fields use ``(N,)``.
-    Arrays are copied and marked read-only, so a frozen container cannot be
-    mutated through an input-array alias.
+    """Particles of an initial condition. The inputs are copied to read-only arrays.
 
     Parameters
     ----------
     position, velocity, vortex_strength : array-like, shape (N, 3)
-        Cartesian position in m, velocity in m/s, and vortex strength
-        ``Gamma=omega*particle_volume`` in m^3/s.
+        Position in m, velocity in m/s, and vortex strength, the vorticity
+        times the particle volume, in m^3/s.
     core_radius, particle_volume, kinematic_viscosity : array-like, shape (N,)
-        Positive core radius in m, positive quadrature volume in m^3, and
-        non-negative molecular viscosity in m^2/s.
+        Core radius in m and particle volume in m^3, positive, and molecular
+        viscosity in m^2/s, not negative.
     spacing : float
-        Positive nominal particle spacing ``h`` in m.
-    group_id, zone_id : array-like of int or None, shape (N,)
-        Optional labels copied to int32 without fractional truncation.
-
-    Attributes
-    ----------
-    position, velocity, vortex_strength : numpy.ndarray
-        ``(N, 3)`` fields in m, m/s, and m^3/s. `vortex_strength` is the vector
-        vortex strength ``Gamma = omega * particle_volume``.
-    core_radius, particle_volume, kinematic_viscosity : numpy.ndarray
-        ``(N,)`` fields in m, m^3, and m^2/s.
-    spacing : float
-        Nominal particle spacing in m.
-    group_id, zone_id : numpy.ndarray or None
-        Optional immutable int32 labels with shape ``(N,)``.
+        Nominal particle spacing ``h`` in m, positive.
+    group_id, zone_id : array-like of int, shape (N,), optional
+        Labels, stored as int32.
 
     Raises
     ------
     ValueError
-        If fields are not finite/aligned, scalar constraints fail, or labels
-        are non-integral or outside the int32 range.
+        If the shapes disagree, a value is not finite or out of range, or a
+        label is not an int32 integer.
     """
 
     position: FloatArray
@@ -186,11 +152,9 @@ class VortexParticleSet:
             spacing=self.spacing,
         )
         count = len(geometry)
-        velocity = _immutable_vector_field(self.velocity, "velocity", count)
-        vortex_strength = _immutable_vector_field(self.vortex_strength, "vortex_strength", count)
-        kinematic_viscosity = _immutable_scalar_field(
-            self.kinematic_viscosity, "kinematic_viscosity", count
-        )
+        velocity = _vector_field(self.velocity, "velocity", count)
+        vortex_strength = _vector_field(self.vortex_strength, "vortex_strength", count)
+        kinematic_viscosity = _scalar_field(self.kinematic_viscosity, "kinematic_viscosity", count)
         if np.any(kinematic_viscosity < 0.0):
             raise ValueError("kinematic_viscosity must be non-negative")
         object.__setattr__(self, "position", geometry.position)
@@ -200,19 +164,15 @@ class VortexParticleSet:
         object.__setattr__(self, "velocity", velocity)
         object.__setattr__(self, "vortex_strength", vortex_strength)
         object.__setattr__(self, "kinematic_viscosity", kinematic_viscosity)
-        object.__setattr__(
-            self, "group_id", _immutable_integer_field(self.group_id, "group_id", count)
-        )
-        object.__setattr__(
-            self, "zone_id", _immutable_integer_field(self.zone_id, "zone_id", count)
-        )
+        object.__setattr__(self, "group_id", _label_field(self.group_id, "group_id", count))
+        object.__setattr__(self, "zone_id", _label_field(self.zone_id, "zone_id", count))
 
     def __len__(self) -> int:
         return len(self.position)
 
     @property
     def distribution(self) -> ParticleDistribution:
-        """Return the geometry-only immutable view."""
+        """The particles without velocity, strength, viscosity and labels."""
         return ParticleDistribution(
             position=self.position,
             core_radius=self.core_radius,
@@ -222,11 +182,7 @@ class VortexParticleSet:
 
 
 class InitialCondition(Protocol):
-    """Builder consumed by ``VPMCase.initial_conditions``.
-
-    The solver calls :meth:`build` once, when the run starts from the
-    configured initial conditions, and inserts the returned particles.
-    """
+    """Entry of ``VPMCase.initial_conditions``; the solver builds it once, at the start."""
 
     def build(self) -> VortexParticleSet:
-        """Return the solver-ready particle arrays of this initial condition."""
+        """Return the particles of this initial condition."""

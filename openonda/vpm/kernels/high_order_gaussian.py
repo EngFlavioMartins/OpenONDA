@@ -1,18 +1,8 @@
-"""
-High-Order Gaussian kernel module for VPM solver.
-==================================================
-Second-order corrected Gaussian regularization kernel for Biot-Savart
-velocity induction.  The vorticity density function is
+"""High-order Gaussian kernel: a Gaussian with a polynomial that cancels its second moment.
 
-    zeta(rho) = (1/pi^{3/2}) x (2.5 - rho^2) x exp(-rho^2)
-
-which is a standard Gaussian multiplied by the polynomial correction
-(2.5 - rho^2) that cancels its second moment: the fourth-order Gaussian
-kernel of Beale & Majda (1985).
-
-The moment-cancelling correction changes near-core induction and can take
-negative vorticity-density values. Select and qualify it for the intended
-flow; higher algebraic order alone is not a production-accuracy guarantee.
+The vorticity density is zeta(rho) = (5/2 - rho^2) exp(-rho^2) / pi^(3/2), the fourth-order
+kernel of Beale & Majda (1985). It is negative beyond rho = 1.58, and the velocity near the
+core exceeds that of the Gaussian.
 """
 
 from collections.abc import Callable
@@ -34,35 +24,30 @@ CORRECTION_SCALE = 0.5 * math.pi**-1.5
 
 
 def create_high_order_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
-    """Create High-Order Gaussian kernel functions with specified precision.
-
-    Returns a dict of Taichi-compiled kernel functions compatible with the
-    VPM physics sequence (same interface as all other kernel factories).
-    """
-
+    """Return the Taichi functions of the kernel; see ``create_gaussian_kernels``."""
     gaussian = create_gaussian_kernels(dtype)
     gaussian_q, gaussian_g, gaussian_zeta = gaussian["q_"], gaussian["g_"], gaussian["zeta_"]
     gaussian_radial_factors = gaussian["radial_factors_"]
     coefficient = CORRECTION_SCALE
 
     @ti.func
-    def zeta_(density: ti.template()) -> ti.template():
-        """Normalized corrected density: (2.5-rho^2) exp(-rho^2)/pi^(3/2)."""
-        return ti.cast((2.5 - density * density) * gaussian_zeta(density), dtype)
+    def zeta_(rho: ti.template()) -> ti.template():
+        """Return the normalized vorticity density."""
+        return ti.cast((2.5 - rho * rho) * gaussian_zeta(rho), dtype)
 
     @ti.func
-    def q_(density: ti.template()) -> ti.template():
-        """Integrated corrected density, expressed without small-radius cancellation."""
-        rho_sq = density * density
+    def q_(rho: ti.template()) -> ti.template():
+        """Return the enclosed circulation factor, without cancellation near the centre."""
+        rho_squared = rho * rho
         return ti.cast(
-            gaussian_q(density) + coefficient * density * rho_sq * ti.exp(-rho_sq), dtype
+            gaussian_q(rho) + coefficient * rho * rho_squared * ti.exp(-rho_squared), dtype
         )
 
     @ti.func
-    def radial_factors_(density: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
-        """Return corrected Gaussian radial factors in m^-3 and m^-5."""
-        factors = gaussian_radial_factors(density, sigma, with_gradient)
-        correction = coefficient * ti.exp(-density * density)
+    def radial_factors_(rho: ti.template(), sigma: ti.template(), with_gradient: ti.template()):
+        """Return the velocity and gradient factors in m^-3 and m^-5."""
+        factors = gaussian_radial_factors(rho, sigma, with_gradient)
+        correction = coefficient * ti.exp(-rho * rho)
         first = factors[0] + correction / sigma**3
         second = ti.cast(0.0, dtype)
         if ti.static(with_gradient):
@@ -70,19 +55,14 @@ def create_high_order_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Call
         return ti.Vector([first, second])
 
     @ti.func
-    def g_(density: ti.template()) -> ti.template():
-        """Potential satisfying -g'(rho)=q(rho)/rho^2 and g(infinity)=0."""
-        return ti.cast(gaussian_g(density) + 0.5 * coefficient * ti.exp(-density * density), dtype)
+    def g_(rho: ti.template()) -> ti.template():
+        """Return the energy factor g, with -g' = q / rho^2 and g = 0 at infinity."""
+        return ti.cast(gaussian_g(rho) + 0.5 * coefficient * ti.exp(-rho * rho), dtype)
 
     @ti.func
     def diffusivity_constant_():
+        """Return the core growth rate d(sigma^2)/dt divided by the viscosity."""
         return ti.cast(4.0, dtype)
-
-    @ti.func
-    def angular_impulse_correction_constant_():
-        # The 2nd-order polynomial correction cancels the standard Gaussian
-        # angular-impulse correction term; constant = 0.
-        return ti.cast(SECOND_MOMENT, dtype)
 
     return {
         "q_": q_,
@@ -90,25 +70,24 @@ def create_high_order_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Call
         "radial_factors_": radial_factors_,
         "g_": g_,
         "diffusivity_constant_": diffusivity_constant_,
-        "angular_impulse_correction_constant_": angular_impulse_correction_constant_,
     }
 
 
 def q_host(rho: np.ndarray | float) -> np.ndarray:
-    """Gaussian q plus the correction, without small-radius cancellation."""
+    """Return the enclosed circulation factor in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     return gaussian_q_host(rho) + CORRECTION_SCALE * rho**3 * np.exp(-rho * rho)
 
 
 def zeta_host(rho: np.ndarray | float) -> np.ndarray:
-    """Corrected density (2.5 - rho^2) exp(-rho^2)/pi^1.5 in float64."""
+    """Return the normalized vorticity density in float64."""
     rho = np.asarray(rho, dtype=np.float64)
     return (2.5 - rho * rho) * np.exp(-rho * rho) / math.pi**1.5
 
 
 @njit(cache=True)
 def corrected_gaussian_residual(radius: float, width: float) -> tuple[float, float]:
-    """Corrected-Gaussian minus Gaussian factors at equal width, exactly.
+    """Return the radial factors of this kernel minus those of a Gaussian of equal width.
 
     q - q_G = c rho^3 exp(-rho^2) gives a = c exp(-rho^2)/s^3 and
     b = 2 c exp(-rho^2)/s^5, with c = 1/(2 pi^1.5).

@@ -1,9 +1,7 @@
 """The governing equations of one radial vortex-particle kernel.
 
-Each kernel module ends with one :class:`KernelDefinition`, and
-``kernels.registry`` collects them. Every consumer (induction backends,
-diagnostics, configuration checks and slip-slab images) reads a kernel from
-the registry, so a kernel is written down in exactly one module.
+Each kernel module ends with one :class:`KernelDefinition`, and ``kernels.registry`` collects
+them.
 
 Adding a particle kernel
 ------------------------
@@ -12,9 +10,8 @@ Write a module next to ``gaussian.py`` that provides:
 1. host ``q(rho)`` and ``zeta(rho)`` in float64 NumPy: the enclosed
    circulation factor, including 1/(4 pi), and the normalized radial
    vorticity density, with ``dq/drho = rho**2 zeta`` and ``q(inf) = 1/(4 pi)``;
-2. a Taichi factory returning ``q_``, ``zeta_``, ``radial_factors_``, ``g_``
-   and the diffusivity, energy-equivalence, volume and angular-impulse
-   constants, with series wherever the closed forms cancel;
+2. a Taichi factory returning ``q_``, ``zeta_``, ``radial_factors_``, ``g_`` and
+   ``diffusivity_constant_``, with series wherever the closed forms cancel;
 3. ``second_moment``, the m2 = int |x|^2 zeta d^3x of the density;
 4. a :class:`SlabImageSplit` for free-slip slab images: the kernel written as
    a Gaussian partner of width ``partner_ratio * sigma`` plus a residual, the
