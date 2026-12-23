@@ -28,8 +28,9 @@ when checked on 2026-10-13. Paths are relative to `meshLibrary/`.
 | `patch_assignment.py` | `edgeExtractor` and `meshSurfaceMapper` (`edgeExtraction` stage) | `utilities/surfaceTools/edgeExtraction/edgeExtractor`, `utilities/surfaceTools/meshSurfaceMapper` |
 | `surface_smoothing.py` | `meshSurfaceOptimizer` (`edgeExtraction` stage) | `utilities/smoothers/geometry/meshSurfaceOptimizer` |
 | `surface_search.py` | `meshOctree` searches for the nearest point, patch edge and corner | `utilities/octrees/meshOctree` |
-| `cfmesh_mesh_optimisation.py` | `meshOptimizer` (`meshOptimisation` stage) | `utilities/smoothers/geometry/meshOptimizer` |
-| `cfmesh_volume_optimisation.py` | `volumeOptimizer` | `utilities/smoothers/geometry/meshOptimizer/tetMeshOptimisation/advancedSmoothers/volumeOptimizer` |
+| `volume_smoothing.py` | `meshOptimizer` and `partTetMesh` (`meshOptimisation` stage) | `utilities/smoothers/geometry/meshOptimizer` |
+| `vertex_search.py` | `volumeOptimizer`, `knuppMetric` | `utilities/smoothers/geometry/meshOptimizer/tetMeshOptimisation/advancedSmoothers` |
+| `feasible_region.py` | `meshUntangler::cutRegion` | `utilities/smoothers/geometry/meshOptimizer/tetMeshOptimisation/advancedSmoothers/meshUntangler` |
 
 The other mesher modules (configuration, size fields, wall constraint,
 extrusion and reporting) are OpenONDA's own. OpenONDA has no runtime

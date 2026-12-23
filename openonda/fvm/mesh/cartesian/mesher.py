@@ -24,7 +24,6 @@ from ..validation import (
 )
 from .cfmesh_boundary_layer import add_cfmesh_wrapper_layer
 from .cfmesh_edge_extraction import extract_cfmesh_edges
-from .cfmesh_mesh_optimisation import optimise_cfmesh_mesh
 from .config import (
     BoxDomain,
     BoxRefinement,
@@ -52,6 +51,7 @@ from .report import (
 from .surface import feature_regions
 from .surface_search import PatchSurface
 from .template import build_template
+from .volume_smoothing import smooth_volume
 from .wall_constraint import constrain_wall_points
 
 
@@ -819,7 +819,7 @@ class CartesianMesher:
             if reached("meshOptimisation"):
                 with mesh_stage("mesh optimisation"):
                     mapper.smooth()
-                    optimise_cfmesh_mesh(stage_mesh)
+                    smooth_volume(stage_mesh)
         return stage_mesh
 
     def _apply_exact_sides(self, mesh_data: MeshData) -> MeshData:
