@@ -186,6 +186,9 @@ listed at the top.
   is ready in 0.3 instead of 2.1 seconds, and a deforming mesh updates faster at every step.
   `openonda.fvm.mesh.geometry.compute_mesh_geometry` replaces `compute_geometry`.
 - `box_mesh_3d` stops when its coordinates do not increase strictly.
+- The Cartesian mesher puts the wall vertices on the body about ten times faster: one second for
+  58,000 cells, after 14 seconds of compilation in the first run, instead of 130 seconds. Meshes
+  are the same.
 - The findings of `fvm.check_mesh_motion` name only the harder of two exceeded limits, with the
   value, its time and the limit.
 

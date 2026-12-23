@@ -8,12 +8,14 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
+from vtk import VTK_HEXAHEDRON, vtkCellValidator, vtkGenericCell
+from vtk.util.numpy_support import vtk_to_numpy
 
 from openonda.core._numba import cacheable_njit as njit
 
 from ..fields.least_squares import QR_CONDITION_LIMIT
 from .data import BoundaryPatchData, GeometryData, MeshData
-from .geometry import between, dot, row
+from .geometry import between, cross, dot, row
 from .topology import build_cell_face_csr, pack_face_nodes
 
 if TYPE_CHECKING:
@@ -490,51 +492,83 @@ def validate_cell_area_closure(
     return {"max_normalized_area_closure_error": maximum}
 
 
-def validate_vtk_cell_intersections(
-    dataset: pv.DataSet, *, maximum_intersections: int = 0
-) -> dict[str, int]:
-    """Reject cells whose edges or faces intersect, as VTK's cell validator finds them.
+# Corners of the faces of a VTK hexahedron, counterclockwise seen from outside.
+_HEXAHEDRON_FACES = np.array(
+    [(0, 4, 7, 3), (1, 2, 6, 5), (0, 1, 5, 4), (3, 7, 6, 2), (0, 3, 2, 1), (4, 5, 6, 7)]
+)
+# Smallest height, in m, of a hexahedron that needs no check by VTK, whose own
+# tolerance is an absolute distance of 1.2e-7.
+_CLEAR_HEIGHT = 1.0e-5
+# State bits of VTK's cell validator for intersecting edges and intersecting faces.
+_CROSSING = 0x02 | 0x04
 
-    Concave cut cells are legitimate: VTK reports them as not convex, and
-    :func:`validate_geometry` checks that their faces see the cell centre.
+
+@njit(cache=True)
+def _hexahedra_are_clear(points: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    """Return which hexahedra cannot have crossing edges or faces.
+
+    When the mean of the corners sees every corner triangle of every face from
+    inside, the faces cover each direction once, however they are triangulated.
+    """
+    is_clear = np.zeros(len(corners), dtype=np.bool_)
+    for cell in range(len(corners)):
+        centre = np.zeros(3)
+        for corner in corners[cell]:
+            centre += points[corner]
+        centre /= 8.0
+        height = np.inf
+        for face in _HEXAHEDRON_FACES:
+            for i in range(4):
+                middle = corners[cell, face[i]]
+                first = between(points, corners[cell, face[i - 1]], points, middle)
+                second = between(points, middle, points, corners[cell, face[(i + 1) % 4]])
+                normal = cross(first, second)
+                area, length = np.sqrt(dot(normal, normal)), np.sqrt(dot(first, first))
+                if area == 0.0 or length == 0.0:
+                    height = 0.0
+                    break
+                outward = (
+                    points[middle, 0] - centre[0],
+                    points[middle, 1] - centre[1],
+                    points[middle, 2] - centre[2],
+                )
+                height = min(height, dot(normal, outward) / area, area / length, length)
+        is_clear[cell] = height > _CLEAR_HEIGHT
+    return is_clear
+
+
+def find_intersecting_cells(grid: pv.UnstructuredGrid) -> np.ndarray:
+    """Return the cells whose edges or faces cross, as VTK's cell validator finds them.
+
+    Positive volumes do not exclude such cells. Concave cells are legitimate.
 
     Parameters
     ----------
-    dataset : pyvista.DataSet
-        Cells to check.
-    maximum_intersections : int, default=0
-        Number of intersecting cells to accept, for a comparison with a mesh
-        that has some already.
+    grid : pyvista.UnstructuredGrid
+        Cells to check, coordinates in m.
 
     Returns
     -------
-    dict
-        Numbers of cells and of intersecting, concave and wrongly oriented ones.
+    numpy.ndarray
+        Numbers of the cells, ascending.
     """
-    import vtk
-    from vtk.util.numpy_support import vtk_to_numpy  # pyrefly: ignore[missing-import]
+    is_unsettled = np.ones(grid.n_cells, dtype=bool)
+    hexahedra = np.flatnonzero(grid.celltypes == VTK_HEXAHEDRON)
+    first_corner = vtk_to_numpy(grid.GetCells().GetOffsetsArray())[hexahedra]
+    corners = grid.cell_connectivity[first_corner[:, np.newaxis] + np.arange(8)]
+    points = np.ascontiguousarray(grid.points, dtype=np.float64)
+    is_unsettled[hexahedra] = ~_hexahedra_are_clear(points, corners.astype(np.int64))
 
-    validator = vtk.vtkCellValidator()
-    validator.SetInputData(dataset)
-    validator.Update()
-    state = validator.GetOutput().GetCellData().GetArray("ValidityState")
-    if state is None:
-        raise MeshValidationError("VTK cell validator did not return ValidityState")
-    states = np.asarray(vtk_to_numpy(state), dtype=np.int64)
-    # Bits of vtkCellValidator: 2 and 4 intersecting edges and faces, 16 concave,
-    # 32 inward-facing faces.
-    intersecting = np.flatnonzero(states & (2 | 4))
-    _require(
-        len(intersecting) <= maximum_intersections,
-        f"Mesh contains {len(intersecting)} intersecting VTK cells; first ids: "
-        + ", ".join(map(str, intersecting[:8])),
-    )
-    return {
-        "cell_count": len(states),
-        "intersecting_cells": len(intersecting),
-        "nonconvex_cells": int(np.count_nonzero(states & 16)),
-        "incorrectly_oriented_vtk_cells": int(np.count_nonzero(states & 32)),
-    }
+    # The filter interface of the validator evaluates every cell twice in recent VTK versions.
+    validator = vtkCellValidator()
+    tolerance = validator.GetTolerance()
+    cell = vtkGenericCell()
+    intersecting = []
+    for number in np.flatnonzero(is_unsettled).tolist():
+        grid.GetCell(number, cell)
+        if int(vtkCellValidator.Check(cell, tolerance)) & _CROSSING:
+            intersecting.append(number)
+    return np.array(intersecting, dtype=np.int64)
 
 
 # Body surface
