@@ -9,29 +9,57 @@ from openonda.core._numba import cacheable_njit as njit
 from .data import GeometryData, MeshData
 from .topology import build_cell_face_csr, pack_face_nodes
 
-_Vector = tuple[float, float, float]
+Vector = tuple[float, float, float]
 
 
 @njit(cache=True)
-def row(values: np.ndarray, i: int) -> _Vector:
+def row(values: np.ndarray, i: int) -> Vector:
     """Return the vector in row ``i`` of an array."""
     return values[i, 0], values[i, 1], values[i, 2]
 
 
 @njit(cache=True)
-def dot(a: _Vector, b: _Vector) -> float:
+def dot(a: Vector, b: Vector) -> float:
     """Return the scalar product of two vectors."""
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 @njit(cache=True)
-def cross(a: _Vector, b: _Vector) -> _Vector:
+def dot_xzy(a: Vector, b: Vector) -> float:
+    """Return the scalar product with the last digit of ``numpy.einsum``, which adds y last."""
+    return a[0] * b[0] + a[2] * b[2] + a[1] * b[1]
+
+
+@njit(cache=True)
+def cross(a: Vector, b: Vector) -> Vector:
     """Return the vector product of two vectors."""
     return a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
 
 
 @njit(cache=True)
-def between(start: np.ndarray, i: int, end: np.ndarray, j: int) -> _Vector:
+def plus(a: Vector, b: Vector) -> Vector:
+    """Return the sum of two vectors."""
+    return a[0] + b[0], a[1] + b[1], a[2] + b[2]
+
+
+@njit(cache=True)
+def minus(a: Vector, b: Vector) -> Vector:
+    """Return the difference of two vectors."""
+    return a[0] - b[0], a[1] - b[1], a[2] - b[2]
+
+
+@njit(cache=True)
+def along(start: Vector, direction: Vector, fraction: float) -> Vector:
+    """Return the point at a fraction of a vector from ``start``."""
+    return (
+        start[0] + fraction * direction[0],
+        start[1] + fraction * direction[1],
+        start[2] + fraction * direction[2],
+    )
+
+
+@njit(cache=True)
+def between(start: np.ndarray, i: int, end: np.ndarray, j: int) -> Vector:
     """Return the vector from row ``i`` of ``start`` to row ``j`` of ``end``."""
     return end[j, 0] - start[i, 0], end[j, 1] - start[i, 1], end[j, 2] - start[i, 2]
 

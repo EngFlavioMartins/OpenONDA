@@ -108,7 +108,7 @@ def _section_boundary_names(
     centres = ends.mean(axis=1)
     surface_names = list(indices)
     surface_distances = np.stack(
-        [indices[name].indexed_nearest_points(centres)[1] for name in surface_names], axis=1
+        [indices[name].nearest_points(centres)[1] for name in surface_names], axis=1
     )
     nearest_surface = np.argmin(surface_distances, axis=1)
     rows = np.arange(len(keys))
@@ -186,7 +186,7 @@ def extrude_mesh_section(
 
     edges = _section_edges(polygons)
     names = domain.patches.as_tuple()
-    indices = {surface.patch: SurfaceIndex.build(surface.triangles) for surface in surfaces}
+    indices = {surface.patch: SurfaceIndex(surface.triangles) for surface in surfaces}
     boundary_keys = [key for key, adjacent in edges.items() if len(adjacent) != 2]
     edge_patches = dict(
         zip(
@@ -202,7 +202,7 @@ def extrude_mesh_section(
     for name, ids_set in patch_points.items():
         ids = np.array(sorted(ids_set), dtype=int)
         if name in indices:
-            mapped, _, _ = indices[name].nearest_points(points[ids])
+            mapped, _, _ = indices[name].nearest_triangles(points[ids])
             if np.max(np.abs(mapped[:, 2] - coordinate)) > 1e-8:
                 raise ValueError("Surface projection leaves the selected section plane")
             points[ids, :2] = mapped[:, :2]

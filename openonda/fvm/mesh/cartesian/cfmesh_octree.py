@@ -165,7 +165,11 @@ def refine_selected_leaves(
         return records
     mask = np.zeros(len(records), dtype=np.bool_)
     mask[np.fromiter(selected, dtype=np.int64, count=len(selected))] = True
-    mask = _regularity_closure_kernel(records, mask, max_level)
+    return split_leaves(records, _regularity_closure_kernel(records, mask, max_level), classify)
+
+
+def split_leaves(records: np.ndarray, mask: np.ndarray, classify: LeafClassifier) -> np.ndarray:
+    """Replace the leaves in ``mask`` by their eight children, in Morton order."""
     parents = records[mask]
     child = parents[:, 3] // 2
     if np.any(child < 1):

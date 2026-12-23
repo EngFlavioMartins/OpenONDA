@@ -305,7 +305,7 @@ class _WallConstraint:
             raise ValueError(f"The wall {surface.patch!r} shares a vertex with another surface")
         self.is_on_surface[points] = True
 
-        index = SurfaceIndex.build(surface.triangles)
+        index = SurfaceIndex(surface.triangles)
         is_box = surface.kind == "box"
         facets_of_points = facets_of_wall_points(
             self.points,
@@ -315,7 +315,7 @@ class _WallConstraint:
             index,
             is_box=is_box,
         )
-        target, distance = index.indexed_nearest_points(self.points[points])
+        target, distance = index.nearest_points(self.points[points])
         if is_box:
             planes = _boundary_planes_of_box(
                 self.points, wall_faces, surface.bounds, facets_of_points
@@ -332,7 +332,7 @@ class _WallConstraint:
         self.points[points] = target
         self._move_columns(points, displacement, columns)
         self.max_distance_before = max(self.max_distance_before, float(distance.max()))
-        remaining = index.indexed_nearest_points(target)[1]
+        remaining = index.nearest_points(target)[1]
         self.max_distance_after = max(self.max_distance_after, float(remaining.max()))
 
     def _set_points(self, points: np.ndarray) -> tuple[GeometryData, MeshQualityReport]:
@@ -490,7 +490,7 @@ class _WallConstraint:
             raise MeshValidationError("A wall vertex has left the side of its box")
         for facet, tied in points_by_facet(self.facets_of_points):
             points = self.points[tied]
-            distance = facet.index.indexed_nearest_points(points)[1]
+            distance = facet.index.nearest_points(points)[1]
             height = np.abs(points @ facet.normal - facet.offset)
             if max(distance.max(), height.max()) > _FACET_TOLERANCE:
                 raise MeshValidationError("A wall vertex has left the flat facet of its surface")

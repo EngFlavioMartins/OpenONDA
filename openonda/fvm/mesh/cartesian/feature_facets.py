@@ -185,7 +185,7 @@ def sharp_facets(triangles: np.ndarray, regions: np.ndarray | None = None) -> li
         if width is not None:
             # Coplanar neighbours never meet at a sharp edge, so one region holds the facet.
             region = -1 if regions is None else int(regions[first])
-            index = SurfaceIndex.build(triangles[members])
+            index = SurfaceIndex(triangles[members])
             facets.append(Facet(normals[first], float(offsets[first]), width, index, region))
     return facets
 
@@ -238,7 +238,7 @@ def _facet_of_faces(
     chosen = np.full(n_faces, -1, dtype=np.int64)
     best_distance, best_alignment = np.full(n_faces, np.inf), np.zeros(n_faces)
     if not is_box:
-        _, wall_distance, triangle = surface.nearest_points(faces.centre)
+        _, wall_distance, triangle = surface.nearest_triangles(faces.centre)
         wall_normal = unit_normals(surface.triangles)[triangle]
         accepted_distance = wall_distance + _PLANE_TOLERANCE * surface_scale(surface.triangles)
     for number, facet in enumerate(facets):
@@ -250,7 +250,7 @@ def _facet_of_faces(
         near = np.flatnonzero(is_along)
         if not len(near):
             continue
-        distance = facet.index.indexed_nearest_points(faces.centre[near])[1]
+        distance = facet.index.nearest_points(faces.centre[near])[1]
         is_candidate = distance <= faces.size[near]
         if not is_box:
             across_rim = np.abs(wall_normal[near] @ facet.normal) < _CAP_RIM_COSINE
@@ -312,7 +312,7 @@ def _nearby_features(
     """
     distances: dict[tuple[int, int], float] = {}
     for facet, tied in points_by_facet(incident):
-        nearest = facet.index.indexed_nearest_points(points[tied])[1].tolist()
+        nearest = facet.index.nearest_points(points[tied])[1].tolist()
         distances.update(
             ((point, id(facet.index)), d) for point, d in zip(tied, nearest, strict=True)
         )
@@ -468,7 +468,7 @@ def project_to_facets(
     single = {point: facets for point, facets in facets_of_points.items() if len(facets) == 1}
     for facet, on_facet in points_by_facet(single):
         rows = [row[point] for point in on_facet]
-        projected[rows] = facet.index.indexed_nearest_points(points[on_facet])[0]
+        projected[rows] = facet.index.nearest_points(points[on_facet])[0]
     for point, facets in facets_of_points.items():
         if len(facets) > 1:
             shared = shared_point(points[point], facets, scale)

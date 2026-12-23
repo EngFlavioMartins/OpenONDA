@@ -9,14 +9,21 @@ of geometric primitive names: all decisions use the supplied triangles.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from itertools import combinations
 
 import numpy as np
 
 from openonda.core._numba import cacheable_njit as njit
 
-from ..surface_classification import SurfaceIndex, triangle_box_overlap
+from ..geometry import dot, minus, row
+from ..surface_classification import (
+    SearchMemory,
+    SurfaceIndex,
+    TriangleGrid,
+    search_memory,
+    triangles_in_box,
+)
 from .cfmesh_octree import (
     Leaf,
     LeafClassifier,
@@ -24,6 +31,25 @@ from .cfmesh_octree import (
     leaf_records,
     refine_selected_leaves,
 )
+from .surface_search import nearest_on_triangle
+
+
+@njit(cache=True)
+def _triangles_near(
+    point: np.ndarray, radius: float, grid: TriangleGrid, memory: SearchMemory
+) -> np.ndarray:
+    """Return the ascending numbers of the triangles closer to a point than a radius."""
+    centre = point[0], point[1], point[2]
+    lower = centre[0] - radius, centre[1] - radius, centre[2] - radius
+    upper = centre[0] + radius, centre[1] + radius, centre[2] + radius
+    near = triangles_in_box(grid, lower, upper, memory).copy()
+    is_near = np.empty(len(near), dtype=np.bool_)
+    for i in range(len(near)):
+        corners = grid.triangles[near[i]]
+        a, b, c = row(corners, 0), row(corners, 1), row(corners, 2)
+        gap = minus(nearest_on_triangle(centre, a, b, c), centre)
+        is_near[i] = dot(gap, gap) < radius * radius
+    return near[is_near]
 
 
 @njit(cache=True)
@@ -91,15 +117,15 @@ def _quadric_coefficients(design: np.ndarray, z: np.ndarray) -> np.ndarray:
     matrix = np.zeros((5, 5))
     source = np.zeros(5)
     for i in range(len(z)):
-        for row in range(5):
-            for column in range(row, 5):
-                matrix[row, column] += design[i, row] * design[i, column]
-            source[row] += design[i, row] * z[i]
-    for row in range(1, 5):
-        for column in range(row):
-            matrix[row, column] = matrix[column, row]
-        if abs(matrix[row, row]) < 1.0e-15:
-            matrix[row, row] = 1.0e-15
+        for j in range(5):
+            for k in range(j, 5):
+                matrix[j, k] += design[i, j] * design[i, k]
+            source[j] += design[i, j] * z[i]
+    for j in range(1, 5):
+        for k in range(j):
+            matrix[j, k] = matrix[k, j]
+        if abs(matrix[j, j]) < 1.0e-15:
+            matrix[j, j] = 1.0e-15
     return _foam_lu_solve(matrix, source)
 
 
@@ -156,9 +182,6 @@ class AutomaticSurface:
         Named surface groups.  Each value has shape ``(T, 3, 3)`` and contains
         triangle vertices in metres.  Groups are assigned deterministic integer
         region ids in sorted-name order.
-    nearest_triangles : callable
-        Callback ``nearest_triangles(point, triangles)`` returning the closest
-        point on each candidate triangle; used by proximity tests.
 
     Attributes
     ----------
@@ -181,10 +204,8 @@ class AutomaticSurface:
     def __init__(
         self,
         groups: Mapping[str, np.ndarray],
-        nearest_triangles: Callable[[np.ndarray, np.ndarray], np.ndarray],
     ) -> None:
         """Build connectivity, feature groups, and curvature metadata."""
-        self.nearest_triangles = nearest_triangles
         vertices: list[np.ndarray] = []
         ids: dict[tuple[float, ...], int] = {}
         triangles: list[list[int]] = []
@@ -204,7 +225,8 @@ class AutomaticSurface:
         self.triangles = np.asarray(triangles, dtype=np.int64)
         self.regions = np.asarray(regions, dtype=np.int64)
         self.coordinates = self.points[self.triangles]
-        self.index = SurfaceIndex.build(self.coordinates)
+        self.index = SurfaceIndex(self.coordinates)
+        self._memory = search_memory(len(self.coordinates))
         self.point_faces: list[list[int]] = [[] for _ in vertices]
         self.point_edges: list[list[int]] = [[] for _ in vertices]
         edge_ids: dict[tuple[int, int], int] = {}
@@ -332,8 +354,8 @@ class AutomaticSurface:
 
     def _feature_curvature(self) -> np.ndarray:
         values = np.zeros(len(self.points))
-        for point_id, row in enumerate(self.point_edges):
-            selected = [edge for edge in row if self.feature[edge]]
+        for point_id, edges in enumerate(self.point_edges):
+            selected = [edge for edge in edges if self.feature[edge]]
             if len(selected) != 2:
                 continue
             first, second = self.points[self.edges[selected]]
@@ -356,19 +378,10 @@ class AutomaticSurface:
         ndarray, shape (K,)
             Integer ids of triangles that geometrically overlap the box.
         """
-        ids = self.index.candidate_triangles(lower, upper)
-        if not len(ids):
-            return ids
-        coordinates = self.coordinates[ids]
-        return ids[
-            triangle_box_overlap(
-                0.5 * (lower + upper),
-                0.5 * (upper - lower),
-                coordinates[:, 0],
-                coordinates[:, 1],
-                coordinates[:, 2],
-            )
-        ]
+        found = triangles_in_box(
+            self.index.grid, tuple(lower.tolist()), tuple(upper.tolist()), self._memory
+        )
+        return found.copy()
 
     def edges_in_box(self, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
         """Return feature-edge ids intersecting an axis-aligned box.
@@ -412,9 +425,7 @@ class AutomaticSurface:
         triangles, edges : ndarray
             Integer ids of nearby triangles and feature edges.
         """
-        ids = self.index.candidate_triangles(centre - radius, centre + radius)
-        nearest = self.nearest_triangles(centre, self.coordinates[ids])
-        triangles = ids[np.sum((nearest - centre) ** 2, axis=1) < radius * radius]
+        triangles = _triangles_near(centre, radius, self.index.grid, self._memory)
         edges = self.edges[self.feature_ids]
         inside = (
             _edge_distance_squared(centre, self.points[edges[:, 0]], self.points[edges[:, 1]])

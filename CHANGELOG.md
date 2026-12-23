@@ -191,6 +191,9 @@ listed at the top.
   are the same.
 - The findings of `fvm.check_mesh_motion` name only the harder of two exceeded limits, with the
   value, its time and the limit.
+- The Cartesian mesher searches the surface, assigns the wall faces to patches and smooths them in
+  compiled code: 8 instead of 69 seconds for 377,000 cells. Meshes are the same. The mesh report
+  has no `recovery` record any more; its numbers were always equal.
 
 ### Fixed
 

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -14,10 +14,6 @@ import numpy as np
 from openonda.core._numba import cacheable_njit as njit
 
 from ..data import MeshData
-from .cfmesh_surface_optimisation import (
-    _mag_squared,
-    optimise_cfmesh_surface,
-)
 from .cfmesh_volume_optimisation import _knupp_triangles, _optimise_triangles
 
 _SMALL = 1.0e-15
@@ -26,6 +22,12 @@ _ROOT_VSMALL = 1.0e-150
 
 # cfMesh's fixed number of point-to-cell-centre Laplacian smoothing passes
 LAPLACIAN_ITERATIONS = 5
+
+
+@register_jitable
+def _mag_squared(value: np.ndarray | tuple[float, float, float]) -> float:
+    """Return the squared length of a vector."""
+    return float(value[0] * value[0] + value[1] * value[1] + value[2] * value[2])
 
 
 @register_jitable
@@ -1544,25 +1546,13 @@ def _interior_laplacian_updates(
     return updates
 
 
-def optimise_cfmesh_mesh(
-    mesh_data: MeshData,
-    *,
-    map_edge_points: Callable[[Sequence[int]], None],
-    untangle_surface: Callable[[], list[int]],
-) -> None:
-    """Reproduce cfMesh's active final finite-volume optimization path.
+def optimise_cfmesh_mesh(mesh_data: MeshData) -> None:
+    """Smooth the inner vertices of a mesh whose surface is smooth, after cfMesh.
 
-    This follows ``cartesianMeshGenerator``: surface optimization, point-to-
-    cell-centre Laplacian smoothing, bad-face untangling, low-quality-face
-    optimization, and the final bad-face untangling pass.  The boundary-layer
-    optimizer is intentionally absent because the parity dictionary contains
-    no ``boundaryLayers`` sub-dictionary, matching cfMesh's own early return.
+    The vertices first move to the mean centre of their cells. Then the badly
+    shaped faces are untangled, the faces of low quality improved, and the bad
+    faces untangled again.
     """
-    optimise_cfmesh_surface(
-        mesh_data,
-        map_edge_points=map_edge_points,
-        untangle_surface=untangle_surface,
-    )
     points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)
     faces = [np.asarray(face, dtype=np.int32) for face in mesh_data["faces"]]
     owners = np.asarray(mesh_data["owners"], dtype=np.int32)

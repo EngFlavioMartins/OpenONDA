@@ -99,7 +99,7 @@ def _patch_points(mesh, name):
 
 def test_wall_vertices_are_on_the_body(built):
     _, triangles, mesh = built
-    distance = SurfaceIndex.build(triangles).indexed_nearest_points(_patch_points(mesh, "body"))[1]
+    distance = SurfaceIndex(triangles).nearest_points(_patch_points(mesh, "body"))[1]
     assert distance.max() < 1.0e-12
     record = mesh["mesh_generation"]["surface_constraint"]
     assert record["max_distance_after"] < 1.0e-12 < record["max_distance_before"]

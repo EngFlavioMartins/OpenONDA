@@ -26,14 +26,7 @@ from .cfmesh_boundary_layer import add_cfmesh_wrapper_layer
 from .cfmesh_edge_extraction import extract_cfmesh_edges
 from .cfmesh_mesh_optimisation import optimise_cfmesh_mesh
 from .cfmesh_octree import object_additional_level
-from .cfmesh_surface_optimisation import optimise_cfmesh_surface
-from .cfmesh_template import (
-    _additional_level,
-    assign_cfmesh_patches,
-    build_cfmesh_template,
-    project_cfmesh_template,
-    remap_cfmesh_patch_points,
-)
+from .cfmesh_template import _additional_level, build_cfmesh_template
 from .config import (
     BoxDomain,
     BoxRefinement,
@@ -51,13 +44,14 @@ from .coupling_box import (
     workflow_bounds,
 )
 from .feature_facets import SHARP_RIM_COSINE
+from .patch_assignment import PatchMapper, assign_patches, project_to_surface
 from .report import (
     GenerationReport,
     OptimisationDiagnostics,
-    RecoveryDiagnostics,
     SizeReport,
 )
 from .surface import feature_regions
+from .surface_search import LeafTree, PatchSurface
 from .wall_constraint import constrain_wall_points
 
 
@@ -240,11 +234,7 @@ def _surface_distance_snapshot(
                 [np.asarray(face, dtype=np.int64) for face in mesh_data["faces"][start:stop]]
             )
         )
-        index = SurfaceIndex.build(surface.triangles)
-        distances = np.asarray(
-            [index.nearest_point(points[int(vertex_id)])[1] for vertex_id in vertex_ids],
-            dtype=np.float64,
-        )
+        distances = SurfaceIndex(surface.triangles).nearest_points(points[vertex_ids])[1]
         result[surface.patch] = {
             "max": float(distances.max(initial=0.0)),
             "mean": float(distances.mean() if len(distances) else 0.0),
@@ -808,43 +798,35 @@ class CartesianMesher:
         if not reached("surfaceTopology"):
             return stage_mesh
         stage_mesh["mesh_generation"]["surface_topology_changes"] = topology_trace["changes"]
-        surface_arguments = {
-            "domain": self._workflow_domain.bounds,
-            "domain_patch_names": self.domain.patches.as_tuple(),
-            "surface_triangles": tuple(self._region_triangles),
-            "surface_patch_names": tuple(self._region_surfaces),
-        }
+        surface = PatchSurface(
+            self._workflow_domain.bounds,
+            self.domain.patches.as_tuple(),
+            dict(zip(self._region_surfaces, self._region_triangles, strict=True)),
+            LeafTree.of(
+                stage_mesh["_cfmesh_octree_leaves"], root_box, generation["finest_cell_size"]
+            ),
+        )
         if reached("surfaceProjection"):
             with mesh_stage("surface projection"):
-                project_cfmesh_template(stage_mesh, **surface_arguments)
+                project_to_surface(stage_mesh, surface)
         if reached("patchAssignment"):
             with mesh_stage("patch assignment"):
-                assign_cfmesh_patches(
-                    stage_mesh, **surface_arguments, patch_groups=self._region_groups
-                )
+                assign_patches(stage_mesh, surface, self._region_groups)
         if reached("edgeExtraction"):
             with mesh_stage("edge extraction"):
                 extract_cfmesh_edges(stage_mesh, patch_groups=self._region_groups)
             with mesh_stage("patch point remapping"):
-                edge_mapper, surface_untangler = remap_cfmesh_patch_points(
-                    stage_mesh, **surface_arguments
-                )
+                mapper = PatchMapper(stage_mesh, surface)
+                mapper.map_points()
             with mesh_stage("surface optimisation"):
-                optimise_cfmesh_surface(
-                    stage_mesh,
-                    map_edge_points=edge_mapper,
-                    untangle_surface=surface_untangler,
-                )
+                mapper.smooth()
             if reached("boundaryLayerGeneration"):
                 with mesh_stage("wrapper layer generation"):
                     add_cfmesh_wrapper_layer(stage_mesh, patch_groups=self._region_groups)
             if reached("meshOptimisation"):
                 with mesh_stage("mesh optimisation"):
-                    optimise_cfmesh_mesh(
-                        stage_mesh,
-                        map_edge_points=edge_mapper,
-                        untangle_surface=surface_untangler,
-                    )
+                    mapper.smooth()
+                    optimise_cfmesh_mesh(stage_mesh)
         return stage_mesh
 
     def _apply_exact_sides(self, mesh_data: MeshData) -> MeshData:
@@ -951,12 +933,10 @@ class CartesianMesher:
             surface_conformance[surface.patch] = {**wall, **centres}
         quality["surface_conformance"] = surface_conformance
         quality["surface_distance"] = _surface_distance_snapshot(mesh_data, self.surfaces)
-        recovery = RecoveryDiagnostics.from_mesh(mesh_data)
         optimisation = OptimisationDiagnostics.from_quality(quality)
         sizes = self._cfmesh_size_reports()
         diagnostics = {
             "quality": quality,
-            "recovery": recovery.as_dict(),
             "optimisation": optimisation.as_dict(),
             "surface_count": len(self.surfaces),
             "surface_patches": tuple(surface.patch for surface in self.surfaces),

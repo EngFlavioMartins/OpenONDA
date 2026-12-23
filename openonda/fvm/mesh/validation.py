@@ -607,7 +607,7 @@ def validate_wall_vertex_conformance(
     triangles = np.asarray(surface_triangles, dtype=np.float64)
     limit = 1.0e-8 * max(float(np.ptp(triangles, axis=(0, 1)).max()), 1.0)
     points = np.asarray(mesh_data["vertex_position"], dtype=np.float64)[vertices]
-    _, distances, _ = SurfaceIndex.build(triangles).nearest_points(points)
+    _, distances, _ = SurfaceIndex(triangles).nearest_triangles(points)
     maximum = float(distances.max())
     _require(
         maximum <= limit,
@@ -657,9 +657,9 @@ def validate_no_fluid_cell_centres_inside_surface(
     _require(
         np.isfinite(tolerance) and tolerance >= 0.0, "tolerance must be finite and non-negative"
     )
-    surface = SurfaceIndex.build(np.asarray(surface_triangles, dtype=np.float64))
-    inside = np.flatnonzero(surface.is_inside(centres))
-    _, depth = surface.indexed_nearest_points(centres[inside])
+    surface = SurfaceIndex(np.asarray(surface_triangles, dtype=np.float64))
+    inside = np.flatnonzero(surface.contains(centres))
+    _, depth = surface.nearest_points(centres[inside])
     deepest = float(np.max(depth, initial=0.0))
     refused = inside[depth > tolerance]
     _require(

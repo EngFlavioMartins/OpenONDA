@@ -22,14 +22,20 @@ from openonda.core._numba import cacheable_njit as njit
 
 from ..data import BoundaryPatchData, MeshData
 from ..topology import face_vertex_keys, last_key_matches, pack_face_nodes, renumbered_rows
-from .cfmesh_surface_optimisation import (
-    _dot,
-    _face_area_vector,
-    _mag_squared,
-    inverted_cfmesh_boundary_points,
-)
+from .boundary_faces import BoundaryFaces, face_normal
+from .surface_smoothing import inverted_points
 
 _VSMALL = 1.0e-300
+
+
+def _dot(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """Return the scalar product of the rows of an array with a vector."""
+    return first[..., 0] * second[0] + first[..., 1] * second[1] + first[..., 2] * second[2]
+
+
+def _mag_squared(value: np.ndarray) -> float:
+    """Return the squared length of a vector."""
+    return float(_dot(value, value))
 
 
 @njit(cache=True, fastmath=False)
@@ -187,10 +193,10 @@ def _cfmesh_patch_keys(
     face_patch_ids = [
         face_patch[face_id] for face_id in range(int(mesh_data["n_interior_faces"]), len(faces))
     ]
-    inverted = inverted_cfmesh_boundary_points(mesh_data, face_patch_ids)
+    inverted = inverted_points(points, BoundaryFaces.of(mesh_data), np.asarray(face_patch_ids))
     concave_pairs: set[tuple[int, int]] = set()
     for edge, attached in edge_faces.items():
-        if len(attached) != 2 or edge[0] in inverted or edge[1] in inverted:
+        if len(attached) != 2 or inverted[list(edge)].any():
             continue
         patch_i = face_patch[attached[0]]
         patch_j = face_patch[attached[1]]
@@ -283,7 +289,7 @@ def _wrapper_displacements(
 ):
     """Return the displaced position and the displacement of each boundary point for each patch key."""
     face_normals: dict[int, np.ndarray] = {
-        face_id: _face_area_vector(source_points[source_faces[face_id]])
+        face_id: np.asarray(face_normal(source_points, source_faces[face_id]))
         for face_id in range(n_internal, len(source_faces))
     }
     penetration: dict[tuple[int, int], np.ndarray] = {}
@@ -728,7 +734,7 @@ def _wrapper_faces(
             if neighbour is not None
             else centre - cell_references[owner]
         )
-        if float(np.dot(_face_area_vector(points[face]), direction)) < 0.0:
+        if float(np.dot(face_normal(points, face), direction)) < 0.0:
             return face[::-1].copy()
         return face.copy()
 

@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from ..data import MeshData
-
 
 def _freeze(value: Any) -> Any:
     if isinstance(value, Mapping):
@@ -59,35 +57,6 @@ class SizeReport:
             "requested": self.requested,
             "effective": self.effective,
             "level": self.level,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class RecoveryDiagnostics:
-    """Wall-point counts from the template surface projection."""
-
-    attempted: int
-    accepted: int
-    rejected: int
-    partial_accepted: int = 0
-
-    @classmethod
-    def from_mesh(cls, mesh_data: MeshData) -> RecoveryDiagnostics:
-        """Read the projection counts recorded in ``mesh_generation``."""
-        projection = mesh_data.get("mesh_generation", {}).get("surface_projection", {})
-        attempted = int(projection.get("attempted_points", 0))
-        accepted = int(projection.get("accepted_points", 0))
-        partial = int(projection.get("partial_accepted_points", 0))
-        rejected = max(0, attempted - accepted)
-        return cls(attempted, accepted, rejected, partial)
-
-    def as_dict(self) -> dict[str, int]:
-        """Return a serialisable diagnostics snapshot."""
-        return {
-            "attempted": self.attempted,
-            "accepted": self.accepted,
-            "rejected": self.rejected,
-            "partial_accepted": self.partial_accepted,
         }
 
 
@@ -169,4 +138,4 @@ class GenerationReport:
         }
 
 
-__all__ = ["GenerationReport", "OptimisationDiagnostics", "RecoveryDiagnostics", "SizeReport"]
+__all__ = ["GenerationReport", "OptimisationDiagnostics", "SizeReport"]

@@ -17,10 +17,8 @@ import numpy as np
 
 from ..data import BoundaryPatchData, MeshData
 from ..topology import last_key_matches, pack_face_nodes, sorted_vertex_keys
-from .cfmesh_surface_optimisation import (
-    _face_centre,
-    inverted_cfmesh_boundary_points,
-)
+from .boundary_faces import BoundaryFaces, face_centre
+from .surface_smoothing import inverted_points
 
 _VSMALL = 1.0e-300
 
@@ -90,7 +88,7 @@ def _topology_plan(
     n_internal = int(mesh_data["n_interior_faces"])
     face_patch, edge_faces, face_patch_ids = _boundary_addressing(mesh_data, faces, patch_groups)
 
-    problematic = inverted_cfmesh_boundary_points(mesh_data, face_patch_ids)
+    problematic = inverted_points(points, BoundaryFaces.of(mesh_data), np.asarray(face_patch_ids))
     edge_patch: dict[tuple[int, int], int] = {}
     feature_edges: set[tuple[int, int]] = set()
     concave_points: set[int] = set()
@@ -109,8 +107,8 @@ def _topology_plan(
         feature_count[edge[1]] += 1
         edge_face0, edge_face1 = _ordered_edge_faces(edge, attached, faces)
         start, end = edge
-        face_centre0 = _face_centre(points[faces[edge_face0]])
-        face_centre1 = _face_centre(points[faces[edge_face1]])
+        face_centre0 = face_centre(points, faces[edge_face0])
+        face_centre1 = face_centre(points, faces[edge_face1])
         signed_tet_volume = float(
             np.dot(
                 np.cross(points[end] - points[start], face_centre0 - points[start]),
@@ -118,7 +116,7 @@ def _topology_plan(
             )
             / 6.0
         )
-        if start in problematic or end in problematic or signed_tet_volume > -_VSMALL:
+        if problematic[start] or problematic[end] or signed_tet_volume > -_VSMALL:
             concave_points.update(edge)
 
     split_internal: set[int] = set()
@@ -208,7 +206,7 @@ def _split_faces(
             continue
         centre_id = n_points
         n_points += 1
-        point_values.append(_face_centre(source_points[face])[None, :])
+        point_values.append(np.asarray([face_centre(source_points, face)]))
         for first, second in zip(face, np.roll(face, -1), strict=True):
             face_replacements[face_id].append(len(faces))
             faces.append(np.asarray((first, second, centre_id), dtype=np.int32))
@@ -221,7 +219,7 @@ def _split_faces(
         if face_id in split_boundary and len(face) > 4:
             centre_id = n_points
             n_points += 1
-            point_values.append(_face_centre(source_points[face])[None, :])
+            point_values.append(np.asarray([face_centre(source_points, face)]))
             new_faces = tuple(
                 np.asarray((first, second, centre_id), dtype=np.int32)
                 for first, second in zip(face, np.roll(face, -1), strict=True)
