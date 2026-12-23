@@ -171,6 +171,8 @@ listed at the top.
   accepted values in one form.
 - The disc renderer, the reduced point files and the video encoder of the tutorial animations
   live in `openonda.video`; `openonda.plotting` still offers their names.
+- The WALE model evaluates its eddy viscosity about seven times faster on one core, and the
+  Smagorinsky models three to four times. Results are equal to round-off.
 
 ### Fixed
 

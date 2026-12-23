@@ -849,11 +849,8 @@ class DeformingMeshMotion(RigidMeshMotion):
         self._written_rotation = None
         solver = self._solver
         solver._geometry = None
-        turbulence = getattr(solver, "turbulence", None)
-        if turbulence is not None and hasattr(turbulence, "filter_width"):
-            from ..turbulence.smagorinsky import _filter_width
-
-            turbulence.filter_width = _filter_width(mesh_data, geo_data)
+        if solver.turbulence is not None:
+            solver.turbulence.update_filter_width(geo_data)
         self._check_quality()
         return points
 

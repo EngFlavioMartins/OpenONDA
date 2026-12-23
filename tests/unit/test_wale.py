@@ -84,7 +84,7 @@ def test_model_eddy_viscosity():
     geometry = {"cell_volume": np.array([8e-9, 1e-6])}
     model = WALEModel(mesh, geometry)
     gradient = np.concatenate((gradients[:1], np.zeros((1, 3, 3))))
-    nu_t = model.compute_eddy_viscosity(np.zeros((2, 3)), gradient)
+    nu_t = model.compute_eddy_viscosity(gradient)
     delta = 8e-9 ** (1.0 / 3.0)
     assert np.isclose(nu_t[0], (WALE_COEFFICIENT * delta) ** 2 * _loop_operator(gradients[0]))
     assert nu_t[1] == 0.0

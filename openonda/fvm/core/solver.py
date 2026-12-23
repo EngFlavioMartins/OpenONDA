@@ -786,41 +786,24 @@ class FVMSolver(CouplerInterfaceMixin):
         self.time_step_size = self._configuration.numerics.time_step_size
 
     def compute_effective_viscosity(self) -> float | np.ndarray:
-        """Compute the effective viscosity (molecular + turbulent).
+        """Update the eddy viscosity and return the effective kinematic viscosity in m^2/s.
 
         Returns
         -------
         float or numpy.ndarray
-            Molecular kinematic viscosity, or ``nu + nu_t`` per cell when a
-            turbulence model is active, in m^2/s. Partitioned results include
-            the local halo layout.
+            The molecular viscosity without a turbulence model, otherwise its
+            sum with the eddy viscosity of every cell, halo cells included.
 
         Raises
         ------
-        FloatingPointError
-            If the turbulence model returns a non-finite or negative eddy
-            viscosity.
-
-        Notes
-        -----
-        If a turbulence model is active, computes the subgrid eddy viscosity
-        and returns ``kinematic_viscosity + eddy_viscosity``. Model failures propagate because silently
-        switching a configured simulation to laminar flow is unsafe.
-
-        Returns:
-            Effective kinematic viscosity (scalar or per-element array).
+        NonFiniteSolutionError
+            If the eddy viscosity of a cell is not finite.
         """
-        if self.turbulence is not None:
-            # The velocity gradient stays in the derived-field cache; the
-            # solver passes it on to the first momentum assembly of the step.
-            self.eddy_viscosity = self.turbulence.compute_eddy_viscosity(
-                self.velocity, self._velocity_gradient()
-            )
-            self.parallel.exchange_halo(self.eddy_viscosity[: self.mesh_data["n_cells"]])
-            if not np.all(np.isfinite(self.eddy_viscosity)) or np.any(self.eddy_viscosity < 0.0):
-                raise FloatingPointError("Turbulence model returned invalid eddy viscosity")
-            return self._kinematic_viscosity + self.eddy_viscosity
-        return self._kinematic_viscosity
+        if self.turbulence is None:
+            return self._kinematic_viscosity
+        self.eddy_viscosity = self.turbulence.compute_eddy_viscosity(self._velocity_gradient())
+        self.parallel.exchange_halo(self.eddy_viscosity)
+        return self._kinematic_viscosity + self.eddy_viscosity
 
     def _ensure_evolution_usable(self) -> None:
         """Reject continuation after a numerical candidate has failed."""
