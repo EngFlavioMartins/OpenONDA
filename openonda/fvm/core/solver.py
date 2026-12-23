@@ -247,11 +247,8 @@ class FVMSolver(CouplerInterfaceMixin):
         """Return the cached cell-centred curl of the current velocity."""
         vorticity = self._derived_fields.get("vorticity")
         if vorticity is None:
-            vorticity = diagnostics.compute_vorticity(
-                self.velocity,
-                self.mesh_data,
-                self.geo_data,
-                gradient=self._velocity_gradient(),
+            vorticity = diagnostics.vorticity_from_gradient(
+                self._velocity_gradient()[: self.mesh_data["n_cells"]]
             )
             self._derived_fields["vorticity"] = vorticity
         return vorticity

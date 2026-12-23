@@ -6,6 +6,7 @@ functions here turn the diagnostics of the FVM into its sections.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,7 @@ from openonda.core.profiling import Profiler
 
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
+    from ..diagnostics.wall_loads import WallResolution
 
 _MIB = 1024.0 * 1024.0
 
@@ -95,38 +97,32 @@ def record_courant(
     _record(log, "time control", rows)
 
 
-def record_y_plus(log: log_style.StepLog, statistics: dict[str, dict[str, float]]) -> None:
+def record_y_plus(log: log_style.StepLog, statistics: Mapping[str, WallResolution]) -> None:
     """Record the wall resolution of every wall patch; debug mode only."""
     if not log.debug_enabled:
         return
     rows: list[log_style.Row] = []
-    for name, stats in statistics.items():
+    for name, values in statistics.items():
         rows.extend(
             (
-                (f"{name}, y+ min", f"{stats['min']:.3e}"),
-                (f"{name}, y+ mean", f"{stats['avg']:.3e}"),
-                (f"{name}, y+ max", f"{stats['max']:.3e}"),
+                (f"{name}, y+ min", f"{values.minimum:.3e}"),
+                (f"{name}, y+ mean", f"{values.mean:.3e}"),
+                (f"{name}, y+ max", f"{values.maximum:.3e}"),
             )
         )
     _record(log, "wall resolution", rows)
 
 
-def record_forces(log: log_style.StepLog, forces: dict[str, Any]) -> None:
+def record_forces(log: log_style.StepLog, coefficients: Mapping[str, Mapping[str, float]]) -> None:
     """Record the force coefficients of every patch; the simple layout shows the drag."""
-    rows: list[log_style.Row] = []
-    for patch, values in forces.items():
-        coefficients = values.get("coeffs", {})
-        rows.append((f"{patch}, drag", f"{float(coefficients.get('drag_coefficient', 0.0)):.4f}"))
-        if log.debug_enabled:
-            rows.extend(
-                (
-                    (f"{patch}, lift", f"{float(coefficients.get('lift_coefficient', 0.0)):.4f}"),
-                    (
-                        f"{patch}, pitching moment",
-                        f"{float(coefficients.get('pitching_moment_coefficient', 0.0)):.4f}",
-                    ),
-                )
-            )
+    labels = {"drag": "drag_coefficient"}
+    if log.debug_enabled:
+        labels |= {"lift": "lift_coefficient", "pitching moment": "pitching_moment_coefficient"}
+    rows: list[log_style.Row] = [
+        (f"{patch}, {label}", f"{values[name]:.4f}")
+        for patch, values in coefficients.items()
+        for label, name in labels.items()
+    ]
     _record(log, "aerodynamic loads", rows)
 
 

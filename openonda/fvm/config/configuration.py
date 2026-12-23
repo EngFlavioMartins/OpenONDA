@@ -6,11 +6,16 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from ..motion.mesh_motion import MeshMotion, mesh_motion_to_dict
+from ..sampling.base import FVMSampler
 from .boundaries import BoundaryConfig, VelocityBoundary
 from .case import FVMCase, InitialFields, RunPlan
 from .mesh_quality import MeshQualityConfig
-from .numerics import Numerics
+from .numerics import LinearSolverConfig, Numerics
 from .output import Backup, LoggingConfig, Output
+from .turbulence import TurbulenceConfig
+
+ITERATIVE_TOLERANCE = 1e-10
+"""Largest residual tolerance of an iterative solve that stands in for a direct one."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +37,7 @@ class FVMConfiguration:
     mesh_quality: MeshQualityConfig
     boundaries: tuple[BoundaryConfig, ...]
     velocity_boundaries: tuple[VelocityBoundary, ...]
-    samplers: tuple[object, ...]
+    samplers: tuple[FVMSampler, ...]
     initial_conditions: InitialFields
     mesh_motion: MeshMotion | None
 
@@ -48,34 +53,12 @@ class FVMConfiguration:
                 or any(boundary.velocity_type == "cyclic" for boundary in case.boundaries)
                 else "petsc_partitioned"
             )
-            execution = replace(
-                numerics.execution,
-                linear_backend="petsc",
-                parallel_mode=parallel_mode,
-            )
-            # A direct SciPy solve is serial: use a tightly converged
-            # iterative solve instead (BiCGSTAB for momentum, AMG for pressure)
-            # and never loosen an authored tolerance.
-            linear_options: dict[str, object] = {}
-            for equation, solver_field, replacement in (
-                ("momentum", "linear_solver", "bicgstab"),
-                ("pressure", "pressure_solver", "amg"),
-            ):
-                method = getattr(numerics.linear, solver_field) or numerics.linear.linear_solver
-                if method == "spsolve":
-                    linear_options.update(
-                        {
-                            solver_field: replacement,
-                            f"{equation}_tolerance": min(
-                                getattr(numerics.linear, f"{equation}_tolerance"), 1e-10
-                            ),
-                            f"{equation}_relative_tolerance": 0.0,
-                        }
-                    )
             numerics = replace(
                 numerics,
-                execution=execution,
-                linear=replace(numerics.linear, **linear_options),
+                execution=replace(
+                    numerics.execution, linear_backend="petsc", parallel_mode=parallel_mode
+                ),
+                linear=_without_direct_solves(numerics.linear),
             )
             output = replace(output, asynchronous=False)
         return cls(
@@ -124,10 +107,32 @@ class FVMConfiguration:
         }
 
 
-def _turbulence_digest(turbulence) -> dict:
-    """Return the turbulence settings of the digest: ``wale_coefficient`` only for WALE, so
-    that the backups of the other models written before WALE existed still match."""
+def _without_direct_solves(linear: LinearSolverConfig) -> LinearSolverConfig:
+    """Return ``linear`` with tightly converged iterative solves in place of direct ones.
+
+    The SciPy direct solver runs on one rank only.
+    """
+    pressure_solver = linear.pressure_solver or linear.linear_solver
+    if linear.linear_solver == "spsolve":
+        linear = replace(
+            linear,
+            linear_solver="bicgstab",
+            momentum_tolerance=min(linear.momentum_tolerance, ITERATIVE_TOLERANCE),
+            momentum_relative_tolerance=0.0,
+        )
+    if pressure_solver == "spsolve":
+        linear = replace(
+            linear,
+            pressure_solver="amg",
+            pressure_tolerance=min(linear.pressure_tolerance, ITERATIVE_TOLERANCE),
+            pressure_relative_tolerance=0.0,
+        )
+    return linear
+
+
+def _turbulence_digest(turbulence: TurbulenceConfig) -> dict[str, Any]:
+    """Return the turbulence settings of the digest; only WALE has a ``wale_coefficient``."""
     values = asdict(turbulence)
-    if values.get("model") != "wale":
-        values.pop("wale_coefficient", None)
+    if turbulence.model != "wale":
+        del values["wale_coefficient"]
     return values

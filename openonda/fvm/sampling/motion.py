@@ -8,42 +8,39 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from openonda.core.file_output import append_csv_rows
-from openonda.core.sampling import Sampler
 from openonda.core.schedules import EverySteps, Schedule
+
+from .base import FVMSampler
 
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
 
+_VECTORS = ("position", "displacement", "velocity", "angular_velocity")
 MOTION_SAMPLE_COLUMNS = (
     "time",
     "time_step_size",
-    "position_x",
-    "position_y",
-    "position_z",
-    "displacement_x",
-    "displacement_y",
-    "displacement_z",
-    "velocity_x",
-    "velocity_y",
-    "velocity_z",
-    "angular_velocity_x",
-    "angular_velocity_y",
-    "angular_velocity_z",
+    *(f"{name}_{axis}" for name in _VECTORS for axis in "xyz"),
 )
+"""CSV columns: time and step size in s, position and displacement in m, velocity
+in m/s and angular velocity in rad/s."""
 
 
-class MotionSampler(Sampler):
+class MotionSampler(FVMSampler):
     """Record the position and velocity of the rotation centre of a moving mesh.
 
-    One row per sampled time: the current position of the rotation centre in
-    m, its displacement from the placed position, its velocity in m/s and the
-    angular velocity of the mesh in rad/s. For an elastically mounted body
-    this is the structural response.
+    Every sampled state adds one row to ``samples/<name>.csv`` with the columns
+    :data:`MOTION_SAMPLE_COLUMNS`; the displacement is counted from the position
+    at which the mesh was built. For an elastically mounted body this is the
+    structural response.
 
-    Examples
-    --------
-    >>> MotionSampler().name
-    'motion'
+    Parameters
+    ----------
+    file_name : str or None, default='motion_history'
+        Stem of the CSV file.
+    schedule : EverySteps, EveryTime or FinalOnly, default=EverySteps(1)
+        Accepted states that are sampled.
+    initial : bool, default=True
+        Sample the initial state.
     """
 
     def __init__(
@@ -55,25 +52,26 @@ class MotionSampler(Sampler):
     ) -> None:
         super().__init__(file_name=file_name, schedule=schedule, initial=initial)
 
-    def sample(self, context: FVMSolver) -> dict[str, np.ndarray]:
-        """Return the rotation-centre position, displacement and velocities of the accepted state."""
-        motion = context.mesh_motion
+    def sample(self, solver: FVMSolver) -> dict[str, np.ndarray]:
+        """Return the position, displacement, velocity and angular velocity, shape ``(3,)`` each."""
+        motion = solver.mesh_motion
         if motion is None:
             raise ValueError("MotionSampler needs a case with mesh_motion")
+        kinematics = motion.kinematics
         position = motion.rotation_centre()
-        placed = np.asarray(motion.kinematics.rotation_centre, dtype=np.float64)
         return {
             "position": position,
-            "displacement": position - placed,
-            "velocity": np.asarray(motion.kinematics.get_velocity(context.time), dtype=np.float64),
-            "angular_velocity": np.asarray(
-                motion.kinematics.get_angular_velocity(context.time), dtype=np.float64
-            ),
+            "displacement": position - np.asarray(kinematics.rotation_centre),
+            "velocity": np.asarray(kinematics.get_velocity(solver.time)),
+            "angular_velocity": np.asarray(kinematics.get_angular_velocity(solver.time)),
         }
 
-    def write_csv(self, context: FVMSolver, samples_dir: str | Path, motion: dict) -> None:
-        """Append one row for an already-sampled motion state."""
-        row = [context.time, context._accepted_time_step_size]
-        for name in ("position", "displacement", "velocity", "angular_velocity"):
+    def write(self, solver: FVMSolver, directory: Path) -> None:
+        """Append the row of the accepted state to the CSV file."""
+        motion = self.sample(solver)
+        if not solver.parallel.is_root:
+            return
+        row = [solver.time, solver._accepted_time_step_size]
+        for name in _VECTORS:
             row.extend(float(value) for value in motion[name])
-        append_csv_rows(Path(samples_dir) / f"{self.name}.csv", MOTION_SAMPLE_COLUMNS, [row])
+        append_csv_rows(directory / f"{self.name}.csv", MOTION_SAMPLE_COLUMNS, [row])

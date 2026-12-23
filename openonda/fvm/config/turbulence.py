@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from ._validation import choice, finite_real
+from ._validation import choice, finite_real, set_reals
 
 TURBULENCE_MODELS = frozenset({"dns", "equilibrium_smagorinsky", "smagorinsky", "wale"})
 
@@ -42,22 +42,14 @@ class TurbulenceConfig:
 
     def __post_init__(self) -> None:
         choice("TurbulenceConfig.model", self.model, TURBULENCE_MODELS)
-        for name, strict in (
-            ("smagorinsky_coefficient", False),
-            ("subgrid_kinetic_energy_coefficient", False),
-            ("subgrid_dissipation_coefficient", True),
-            ("wale_coefficient", False),
-        ):
-            object.__setattr__(
-                self,
-                name,
-                finite_real(
-                    f"TurbulenceConfig.{name}",
-                    getattr(self, name),
-                    minimum=0.0,
-                    strict_minimum=strict,
-                ),
-            )
+        set_reals(
+            self,
+            "smagorinsky_coefficient",
+            "subgrid_kinetic_energy_coefficient",
+            "wale_coefficient",
+            minimum=0.0,
+        )
+        set_reals(self, "subgrid_dissipation_coefficient", minimum=0.0, strict_minimum=True)
 
     @staticmethod
     def dns() -> TurbulenceConfig:
@@ -75,10 +67,10 @@ class TurbulenceConfig:
     def wale(wale_coefficient: float = 0.325) -> TurbulenceConfig:
         """Return the WALE closure of Nicoud and Ducros (1999).
 
-               ``nu_t = (C_w Delta)^2 (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4))``, with
-               ``Sd`` the traceless symmetric part of the squared velocity gradient: zero
-        in pure shear, so the eddy viscosity falls as the cube of the distance to
-               a no-slip wall.
+        ``nu_t = (C_w Delta)^2 (Sd:Sd)^(3/2) / ((S:S)^(5/2) + (Sd:Sd)^(5/4))``,
+        with ``Sd`` the traceless symmetric part of the squared velocity gradient.
+        ``Sd`` is zero in pure shear, so the eddy viscosity falls as the cube of
+        the distance to a no-slip wall.
         """
         return TurbulenceConfig(model="wale", wale_coefficient=wale_coefficient)
 

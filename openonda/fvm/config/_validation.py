@@ -35,13 +35,54 @@ def finite_real(
     return normalized
 
 
-def strict_int(name: str, value: Any, *, minimum: int = 0) -> int:
-    """Return an integer count, rejecting booleans and fractional values."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an integer")
-    if value < minimum:
-        raise ValueError(f"{name} must be >= {minimum}")
-    return int(value)
+def set_reals(
+    settings: object,
+    *names: str,
+    minimum: float | None = None,
+    maximum: float | None = None,
+    strict_minimum: bool = False,
+    optional: bool = False,
+) -> None:
+    """Replace the named fields of a frozen settings object by checked floats.
+
+    ``optional`` accepts ``None``, which stays as it is.
+    """
+    for name in names:
+        value = getattr(settings, name)
+        if value is None and optional:
+            continue
+        checked = finite_real(
+            f"{type(settings).__name__}.{name}",
+            value,
+            minimum=minimum,
+            maximum=maximum,
+            strict_minimum=strict_minimum,
+        )
+        object.__setattr__(settings, name, checked)
+
+
+def check_counts(settings: object, *names: str, minimum: int) -> None:
+    """Reject a named field that is not an integer of at least ``minimum``."""
+    for name in names:
+        value = getattr(settings, name)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{type(settings).__name__}.{name} must be an integer")
+        if value < minimum:
+            raise ValueError(f"{type(settings).__name__}.{name} must be >= {minimum}")
+
+
+def check_booleans(settings: object, *names: str) -> None:
+    """Reject a named field that is not a bool."""
+    for name in names:
+        if not isinstance(getattr(settings, name), bool):
+            raise TypeError(f"{type(settings).__name__}.{name} must be a boolean")
+
+
+def check_types(settings: object, expected: dict[str, type]) -> None:
+    """Reject a field that is not an instance of its class in ``expected``."""
+    for name, cls in expected.items():
+        if not isinstance(getattr(settings, name), cls):
+            raise TypeError(f"{type(settings).__name__}.{name} must be a {cls.__name__} instance")
 
 
 def vector_or_field(name: str, value: Any) -> tuple[float, float, float] | np.ndarray:

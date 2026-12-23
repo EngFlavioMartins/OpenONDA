@@ -9,7 +9,7 @@ import numpy as np
 
 from openonda.core.forcing import VelocityRamp
 
-from ._validation import choice, finite_real, vector_or_field
+from ._validation import check_booleans, choice, set_reals, vector_or_field
 
 VELOCITY_BOUNDARY_TYPES = frozenset(
     {
@@ -75,11 +75,7 @@ class BoundaryConfig:
             "velocity_value",
             vector_or_field("BoundaryConfig.velocity_value", self.velocity_value),
         )
-        object.__setattr__(
-            self,
-            "kinematic_pressure_value",
-            finite_real("BoundaryConfig.kinematic_pressure_value", self.kinematic_pressure_value),
-        )
+        set_reals(self, "kinematic_pressure_value")
         if self.neighbour_patch is not None and (
             not isinstance(self.neighbour_patch, str) or not self.neighbour_patch.strip()
         ):
@@ -148,9 +144,16 @@ class BoundaryConfig:
 class VelocityBoundary:
     """Apply a velocity history to named FVM patches.
 
-    ``normal_only`` prescribes the normal velocity with zero tangential
-    normal gradient. A configured slip patch recovers native slip when its
-    prescribed normal velocity reaches zero.
+    Parameters
+    ----------
+    patches : tuple[str, ...]
+        Names of the patches, without repetition.
+    velocity : VelocityRamp
+        Velocity in m/s over the time in s.
+    normal_only : bool, default=False
+        Prescribe only the normal velocity and let the tangential velocity slip
+        freely. A slip patch is an ordinary slip patch again once its normal
+        velocity is zero.
     """
 
     patches: tuple[str, ...]
@@ -165,6 +168,5 @@ class VelocityBoundary:
             raise ValueError("VelocityBoundary patches must be unique")
         if not isinstance(self.velocity, VelocityRamp):
             raise TypeError("VelocityBoundary.velocity must be a VelocityRamp")
-        if not isinstance(self.normal_only, bool):
-            raise TypeError("VelocityBoundary.normal_only must be a bool")
+        check_booleans(self, "normal_only")
         object.__setattr__(self, "patches", patches)

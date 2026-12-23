@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from ._validation import choice, finite_real, strict_int
+from ._validation import check_counts, check_types, choice, set_reals
 from .turbulence import TurbulenceConfig
 
 CONVECTION_SCHEMES = frozenset(
@@ -36,14 +36,7 @@ class TransportConfig:
     kinematic_viscosity: float = 1.5e-5
 
     def __post_init__(self) -> None:
-        for name in ("density", "kinematic_viscosity"):
-            object.__setattr__(
-                self,
-                name,
-                finite_real(
-                    f"TransportConfig.{name}", getattr(self, name), minimum=0.0, strict_minimum=True
-                ),
-            )
+        set_reals(self, "density", "kinematic_viscosity", minimum=0.0, strict_minimum=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,42 +74,26 @@ class DiscretizationConfig:
 
 @dataclass(frozen=True, slots=True)
 class LinearSolverConfig:
-    """Momentum/pressure linear-algebra settings for one FVM case.
+    """Linear solvers of the momentum and pressure equations.
 
     Parameters
     ----------
-    linear_solver : {'bicgstab', 'amg', 'spsolve'}
-        Default method. Momentum cannot use ``amg`` directly.
-    pressure_solver : str or None
-        Pressure method; the default is AMG and ``None`` inherits
-        ``linear_solver``. Momentum always uses ``linear_solver``.
-    pressure_nullspace_method : {'auto', 'reference', 'petsc'}
-        Constant-pressure nullspace treatment for singular incompressible
-        systems. ``reference`` pins a datum; ``petsc`` attaches a nullspace.
+    linear_solver : {'bicgstab', 'spsolve'}, default='bicgstab'
+        Momentum method: BiCGSTAB with a diagonal incomplete LU preconditioner
+        (block Jacobi with PETSc), or a direct solve.
+    pressure_solver : {'amg', 'bicgstab', 'spsolve'} or None, default='amg'
+        Pressure method; ``None`` uses ``linear_solver``.
+    pressure_nullspace_method : {'auto', 'reference', 'petsc'}, default='auto'
+        Treatment of the free pressure constant when no boundary fixes the
+        pressure: ``reference`` pins one cell, ``petsc`` attaches the nullspace.
     momentum_tolerance, pressure_tolerance : float
-        Positive absolute residual tolerances in assembled equation units.
-        The default momentum tolerance of ``1e-9`` converges the predictor
-        well below the discretisation error; DILU keeps it inexpensive.
-    momentum_relative_tolerance, pressure_relative_tolerance : float
-        Non-negative residual reductions relative to each solve's initial norm;
-        the final corrector of a time step solves to the absolute tolerance only.
+        Absolute residual tolerances in the units of the assembled equations,
+        ``1e-9`` for momentum and ``1e-8`` for pressure by default.
+    momentum_relative_tolerance, pressure_relative_tolerance : float, default=0.0
+        Residual reduction relative to the initial residual of a solve; the last
+        corrector of a time step solves to the absolute tolerance only.
     momentum_max_iterations, pressure_max_iterations : int
-        Positive iteration caps.
-
-    Momentum and pressure may select different methods; pressure also has an
-    explicit constant-nullspace settings. Absolute tolerances are in assembled
-    equation residual units and relative tolerances are normalized against the
-    initial residual. A solve that does not converge raises. The momentum
-    solve is BiCGSTAB with a diagonal incomplete LU preconditioner, rebuilt
-    from the current matrix in one sweep (``(D* + L) D*^-1 (D* + U)``); the
-    PETSc backend uses its own block-Jacobi preconditioner.
-
-    Raises
-    ------
-    TypeError
-        If Boolean/integer settings fields have invalid types.
-    ValueError
-        If a method is unsupported or a tolerance/count violates its range.
+        Largest numbers of iterations; a solve that does not converge raises.
     """
 
     linear_solver: Literal["bicgstab", "amg", "spsolve"] = "bicgstab"
@@ -136,45 +113,25 @@ class LinearSolverConfig:
     pressure_max_iterations: int = 500
 
     def __post_init__(self) -> None:
-        valid = {"bicgstab", "amg", "spsolve"}
-        for name in ("linear_solver", "pressure_solver"):
-            value = getattr(self, name)
-            if value is None and name != "linear_solver":
-                continue
-            if value not in valid:
-                raise ValueError(f"Unsupported LinearSolverConfig.{name}={value!r}")
         if self.linear_solver == "amg":
             raise ValueError("LinearSolverConfig.linear_solver drives momentum and cannot be 'amg'")
-        if self.pressure_nullspace_method not in {"auto", "reference", "petsc"}:
-            raise ValueError(
-                "LinearSolverConfig.pressure_nullspace_method must be auto, reference, or petsc"
+        choice("LinearSolverConfig.linear_solver", self.linear_solver, {"bicgstab", "spsolve"})
+        if self.pressure_solver is not None:
+            choice(
+                "LinearSolverConfig.pressure_solver",
+                self.pressure_solver,
+                {"amg", "bicgstab", "spsolve"},
             )
-        for name in (
-            "momentum_tolerance",
-            "pressure_tolerance",
-        ):
-            object.__setattr__(
-                self,
-                name,
-                finite_real(
-                    f"LinearSolverConfig.{name}",
-                    getattr(self, name),
-                    minimum=0.0,
-                    strict_minimum=True,
-                ),
-            )
-        for name in ("momentum_relative_tolerance", "pressure_relative_tolerance"):
-            object.__setattr__(
-                self,
-                name,
-                finite_real(f"LinearSolverConfig.{name}", getattr(self, name), minimum=0.0),
-            )
-        for name in ("momentum_max_iterations", "pressure_max_iterations"):
-            object.__setattr__(
-                self,
-                name,
-                strict_int(f"LinearSolverConfig.{name}", getattr(self, name), minimum=1),
-            )
+        choice(
+            "LinearSolverConfig.pressure_nullspace_method",
+            self.pressure_nullspace_method,
+            {"auto", "petsc", "reference"},
+        )
+        set_reals(
+            self, "momentum_tolerance", "pressure_tolerance", minimum=0.0, strict_minimum=True
+        )
+        set_reals(self, "momentum_relative_tolerance", "pressure_relative_tolerance", minimum=0.0)
+        check_counts(self, "momentum_max_iterations", "pressure_max_iterations", minimum=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,31 +157,16 @@ class PimpleConfig:
     pressure_relaxation: float = 1.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(
+        check_counts(self, "n_correctors", "n_outer_correctors", minimum=1)
+        check_counts(self, "n_nonorthogonal_correctors", minimum=0)
+        set_reals(
             self,
-            "n_nonorthogonal_correctors",
-            strict_int(
-                "PimpleConfig.n_nonorthogonal_correctors",
-                self.n_nonorthogonal_correctors,
-                minimum=0,
-            ),
+            "velocity_relaxation",
+            "pressure_relaxation",
+            minimum=0.0,
+            maximum=1.0,
+            strict_minimum=True,
         )
-        for name in ("n_correctors", "n_outer_correctors"):
-            object.__setattr__(
-                self, name, strict_int(f"PimpleConfig.{name}", getattr(self, name), minimum=1)
-            )
-        for name in ("velocity_relaxation", "pressure_relaxation"):
-            object.__setattr__(
-                self,
-                name,
-                finite_real(
-                    f"PimpleConfig.{name}",
-                    getattr(self, name),
-                    minimum=0.0,
-                    maximum=1.0,
-                    strict_minimum=True,
-                ),
-            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,13 +190,13 @@ class ComputeConfig:
     parallel_mode: Literal["serial", "petsc_replicated", "petsc_partitioned"] = "serial"
 
     def __post_init__(self) -> None:
-        choices = {
-            "operator_backend": {"numba"},
-            "linear_backend": {"scipy", "petsc"},
-            "parallel_mode": {"serial", "petsc_replicated", "petsc_partitioned"},
-        }
-        for name, valid in choices.items():
-            choice(f"ComputeConfig.{name}", getattr(self, name), valid)
+        choice("ComputeConfig.operator_backend", self.operator_backend, {"numba"})
+        choice("ComputeConfig.linear_backend", self.linear_backend, {"petsc", "scipy"})
+        choice(
+            "ComputeConfig.parallel_mode",
+            self.parallel_mode,
+            {"petsc_partitioned", "petsc_replicated", "serial"},
+        )
         if self.parallel_mode == "serial" and self.linear_backend != "scipy":
             raise ValueError("ComputeConfig serial mode requires linear_backend='scipy'")
         if self.parallel_mode != "serial" and self.linear_backend != "petsc":
@@ -267,11 +209,11 @@ class ComputeConfig:
 class MaximumCourantTimeStep:
     """Adaptive time-step size from the maximum cell Courant number.
 
-    Before every transient step the solver measures the Courant number of the
-    current face fluxes and selects the next step with OpenFOAM's damped
-    adjustment: reductions act immediately, increases are limited to twenty
-    percent per accepted step. Physical-time output events shorten the step
-    so they are reached exactly.
+    Before every step the solver measures the Courant number of the current
+    face fluxes and selects the step size with the damped adjustment of
+    OpenFOAM: a reduction acts at once, an increase is limited to twenty percent
+    per step. Output events in physical time shorten the step so that they are
+    reached exactly.
 
     Parameters
     ----------
@@ -285,24 +227,8 @@ class MaximumCourantTimeStep:
     maximum_time_step_size: float | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "maximum",
-            finite_real(
-                "MaximumCourantTimeStep.maximum", self.maximum, minimum=0.0, strict_minimum=True
-            ),
-        )
-        if self.maximum_time_step_size is not None:
-            object.__setattr__(
-                self,
-                "maximum_time_step_size",
-                finite_real(
-                    "MaximumCourantTimeStep.maximum_time_step_size",
-                    self.maximum_time_step_size,
-                    minimum=0.0,
-                    strict_minimum=True,
-                ),
-            )
+        set_reals(self, "maximum", minimum=0.0, strict_minimum=True)
+        set_reals(self, "maximum_time_step_size", minimum=0.0, strict_minimum=True, optional=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,35 +263,18 @@ class RunAcceptanceLimits:
     max_velocity_magnitude_abort: float | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "sustained_steps",
-            strict_int("RunAcceptanceLimits.sustained_steps", self.sustained_steps, minimum=1),
-        )
+        check_counts(self, "sustained_steps", minimum=1)
         for metric in (
             "max_continuity_error",
             "max_equation_residual",
             "max_courant_number",
             "max_velocity_magnitude",
         ):
-            values = {}
-            for level in ("warning", "abort"):
-                name = f"{metric}_{level}"
-                value = getattr(self, name)
-                if value is not None:
-                    value = finite_real(
-                        f"RunAcceptanceLimits.{name}", value, minimum=0.0, strict_minimum=True
-                    )
-                values[level] = value
-                object.__setattr__(self, name, value)
-            if (
-                values["warning"] is not None
-                and values["abort"] is not None
-                and values["warning"] > values["abort"]
-            ):
-                raise ValueError(
-                    f"RunAcceptanceLimits.{metric}_warning cannot exceed {metric}_abort"
-                )
+            levels = (f"{metric}_warning", f"{metric}_abort")
+            set_reals(self, *levels, minimum=0.0, strict_minimum=True, optional=True)
+            warning, abort = (getattr(self, name) for name in levels)
+            if warning is not None and abort is not None and warning > abort:
+                raise ValueError(f"RunAcceptanceLimits.{levels[0]} cannot exceed {levels[1]}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,26 +314,20 @@ class Numerics:
     acceptance: RunAcceptanceLimits = field(default_factory=RunAcceptanceLimits)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "time_step_size",
-            finite_real(
-                "Numerics.time_step_size", self.time_step_size, minimum=0.0, strict_minimum=True
-            ),
-        )
+        set_reals(self, "time_step_size", minimum=0.0, strict_minimum=True)
         if self.time_step_control is not None and not isinstance(
             self.time_step_control, MaximumCourantTimeStep
         ):
             raise TypeError("Numerics.time_step_control must be a MaximumCourantTimeStep or None")
-        expected = {
-            "transport": TransportConfig,
-            "schemes": DiscretizationConfig,
-            "linear": LinearSolverConfig,
-            "pimple": PimpleConfig,
-            "execution": ComputeConfig,
-            "turbulence": TurbulenceConfig,
-            "acceptance": RunAcceptanceLimits,
-        }
-        for name, cls in expected.items():
-            if not isinstance(getattr(self, name), cls):
-                raise TypeError(f"Numerics.{name} must be a {cls.__name__} instance")
+        check_types(
+            self,
+            {
+                "transport": TransportConfig,
+                "schemes": DiscretizationConfig,
+                "linear": LinearSolverConfig,
+                "pimple": PimpleConfig,
+                "execution": ComputeConfig,
+                "turbulence": TurbulenceConfig,
+                "acceptance": RunAcceptanceLimits,
+            },
+        )

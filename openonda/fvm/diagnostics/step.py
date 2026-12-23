@@ -187,9 +187,7 @@ def build_step_diagnostics(
         )
     )
     local_enstrophy_integral = field_diagnostics.enstrophy_from_gradient(
-        solver._velocity_gradient(),
-        solver.geo_data["cell_volume"],
-        n_owned,
+        solver._velocity_gradient(), solver.geo_data["cell_volume"][:n_owned]
     )
     return StepDiagnostics(
         step=solver.step + 1,

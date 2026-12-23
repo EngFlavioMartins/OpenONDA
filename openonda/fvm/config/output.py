@@ -12,7 +12,8 @@ from openonda.core.write_precision import (
     validate_write_precision,
 )
 
-from ._validation import check_schedule, choice
+from ..sampling.base import FVMSampler
+from ._validation import check_booleans, check_schedule, choice
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,8 +51,7 @@ class Output:
         check_schedule("Output.schedule", self.schedule, optional=True)
         validate_write_precision(self.precision, field_name="Output.precision")
         choice("Output.compression", self.compression, {"lz4", "none", "zlib"})
-        if not isinstance(self.asynchronous, bool):
-            raise TypeError("Output.asynchronous must be a boolean")
+        check_booleans(self, "asynchronous")
         if isinstance(self.ghost_layers, bool) or self.ghost_layers not in {0, 1}:
             raise ValueError("Output.ghost_layers must be 0 or 1")
 
@@ -77,8 +77,7 @@ class Backup:
 
     def __post_init__(self) -> None:
         check_schedule("Backup.schedule", self.schedule, optional=True)
-        if not isinstance(self.write_at_end, bool):
-            raise TypeError("Backup.write_at_end must be a boolean")
+        check_booleans(self, "write_at_end")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,14 +92,12 @@ class Samplers:
         :class:`~openonda.fvm.YPlusSampler` objects.
     """
 
-    samples: tuple[object, ...] = ()
+    samples: tuple[FVMSampler, ...] = ()
 
     def __post_init__(self) -> None:
         samples = tuple(self.samples)
-        for sampler in samples:
-            if not callable(getattr(sampler, "sample", None)):
-                raise TypeError(f"FVM sampler {type(sampler).__name__} must implement sample()")
-            check_schedule(f"{type(sampler).__name__}.schedule", getattr(sampler, "schedule", None))
+        if any(not isinstance(sampler, FVMSampler) for sampler in samples):
+            raise TypeError("Samplers.samples must hold samplers of openonda.fvm")
         object.__setattr__(self, "samples", samples)
 
 
@@ -129,6 +126,4 @@ class LoggingConfig:
     def __post_init__(self) -> None:
         choice("LoggingConfig.mode", self.mode, {"simple", "debug"})
         check_schedule("LoggingConfig.schedule", self.schedule)
-        for name in ("console", "detailed_timing"):
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"LoggingConfig.{name} must be a boolean")
+        check_booleans(self, "console", "detailed_timing")

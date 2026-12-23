@@ -173,6 +173,11 @@ listed at the top.
   live in `openonda.video`; `openonda.plotting` still offers their names.
 - The WALE model evaluates its eddy viscosity about seven times faster on one core, and the
   Smagorinsky models three to four times. Results are equal to round-off.
+- `ForceSampler` and `YPlusSampler` stop with the list of wall patches when `patch_names` holds a
+  name that the mesh does not have; an unknown name was skipped before. `ForceSampler` accepts only
+  positive reference values.
+- An FVM sampler derives from `openonda.fvm.sampling.base.FVMSampler` and writes its own rows in
+  `write(solver, directory)`, so a case can bring a sampler of its own.
 
 ### Fixed
 
@@ -214,3 +219,5 @@ listed at the top.
   between the ranks. A rank that touched no other patch left out the old-time part of the
   Rhie-Chow flux, which changed the drag of an impulsively started cylinder by about 1 % after
   eight steps. Runs on one or two ranks, and runs with slip or periodic planes, were not affected.
+- `LineSampler` and `SurfaceSampler` of the FVM solver follow a deforming mesh. They kept the
+  interpolation of the first sample while the first and the last cell of the mesh stood still.

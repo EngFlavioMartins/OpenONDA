@@ -243,13 +243,11 @@ class RigidMeshMotion:
         self.accepted_pose = self.pose
         self.accepted_time = self.time
         if isinstance(self.kinematics, MountedBody) and solver is not None:
-            from ..sampling.forces import wall_forces
+            from ..sampling.forces import wall_loads
 
-            forces = wall_forces(solver, self.kinematics.mount.patch_names)
-            total = np.sum([patch["total_force"] for patch in forces.values()], axis=0)
-            self.kinematics.accept(
-                self.time, np.asarray(total, dtype=np.float64).reshape(3), placed_time
-            )
+            loads = wall_loads(solver, self.kinematics.mount.patch_names)
+            force = sum((load.total_force for load in loads.values()), np.zeros(3))
+            self.kinematics.accept(self.time, force, placed_time)
 
     def state_arrays(self) -> dict[str, np.ndarray]:
         """Accepted structural state of a mounted body for a restart file; empty otherwise."""

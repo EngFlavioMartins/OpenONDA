@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..motion.mesh_motion import MeshMotion
-from ._validation import finite_real, vector_or_field
+from ._validation import check_booleans, check_counts, check_types, set_reals, vector_or_field
 from .boundaries import BoundaryConfig, VelocityBoundary
 from .mesh_quality import MeshQualityConfig
 from .numerics import Numerics
@@ -25,7 +25,7 @@ class BuildableMesh(Protocol):
     """Mesh generator accepted by :class:`FVMCase`."""
 
     def build(self) -> MeshMapping | tuple[MeshMapping, object]:
-        """Return native mesh data, optionally paired with a build report."""
+        """Return the mesh mapping, optionally paired with a build report."""
         ...
 
 
@@ -63,11 +63,7 @@ class InitialFields:
         object.__setattr__(
             self, "velocity", vector_or_field("InitialFields.velocity", self.velocity)
         )
-        object.__setattr__(
-            self,
-            "kinematic_pressure",
-            finite_real("InitialFields.kinematic_pressure", self.kinematic_pressure),
-        )
+        set_reals(self, "kinematic_pressure")
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,13 +88,10 @@ class RunPlan:
     final_output: bool = True
 
     def __post_init__(self) -> None:
-        for name in ("end_time", "start_time"):
-            object.__setattr__(self, name, finite_real(f"RunPlan.{name}", getattr(self, name)))
+        set_reals(self, "end_time", "start_time")
         if self.end_time <= self.start_time:
             raise ValueError("RunPlan.end_time must be greater than start_time")
-        for name in ("initial_output", "final_output"):
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"RunPlan.{name} must be a boolean")
+        check_booleans(self, "initial_output", "final_output")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -133,9 +126,9 @@ class FVMCase:
     logging : LoggingConfig
         Log records.
     mesh : MeshSource
-        Native mesh mapping, a ``.npz`` file relative to
-        ``directory``, or a mesher (an object with ``build()`` or a callable)
-        returning the mesh mapping. Coordinates are in m.
+        Mesh mapping, a ``.npz`` file relative to ``directory``, or a mesher
+        (an object with ``build()`` or a callable) that returns the mapping.
+        Coordinates are in m.
     mesh_quality : MeshQualityConfig
         Mesh-quality limits checked at construction.
     boundaries : tuple[BoundaryConfig, ...]
@@ -167,6 +160,32 @@ class FVMCase:
     mesh_motion: MeshMotion | None = None
 
     def __post_init__(self) -> None:
+        self._check_names()
+        if self.mesh is None:
+            raise TypeError("FVMCase.mesh is required")
+        check_types(
+            self,
+            {
+                "numerics": Numerics,
+                "initial_conditions": InitialFields,
+                "run": RunPlan,
+                "output": Output,
+                "samplers": Samplers,
+                "backup": Backup,
+                "logging": LoggingConfig,
+                "mesh_quality": MeshQualityConfig,
+            },
+        )
+        check_counts(self, "cores", minimum=1)
+        if self.mesh_motion is not None and not isinstance(self.mesh_motion, MeshMotion):
+            raise TypeError("FVMCase.mesh_motion must be a MeshMotion or None")
+        object.__setattr__(self, "directory", Path(self.directory))
+        object.__setattr__(self, "boundaries", tuple(self.boundaries))
+        object.__setattr__(self, "velocity_boundaries", tuple(self.velocity_boundaries))
+        self._check_boundaries()
+
+    def _check_names(self) -> None:
+        """Reject names that cannot be used as file names inside the case directory."""
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("FVMCase.name must be a non-empty string")
         if self.variant is not None and (
@@ -182,47 +201,24 @@ class FVMCase:
             or Path(self.mesh_name).name != self.mesh_name
         ):
             raise ValueError("FVMCase.mesh_name must be None or a file-name stem")
-        if self.mesh is None:
-            raise TypeError("FVMCase.mesh is required")
-        expected = {
-            "numerics": Numerics,
-            "initial_conditions": InitialFields,
-            "run": RunPlan,
-            "output": Output,
-            "samplers": Samplers,
-            "backup": Backup,
-            "logging": LoggingConfig,
-            "mesh_quality": MeshQualityConfig,
-        }
-        for name, cls in expected.items():
-            if not isinstance(getattr(self, name), cls):
-                raise TypeError(f"FVMCase.{name} must be a {cls.__name__} instance")
-        if isinstance(self.cores, bool) or not isinstance(self.cores, int) or self.cores < 1:
-            raise ValueError(f"FVMCase.cores must be a positive integer (got {self.cores!r})")
-        if self.mesh_motion is not None and not isinstance(self.mesh_motion, MeshMotion):
-            raise TypeError("FVMCase.mesh_motion must be a MeshMotion or None")
-        object.__setattr__(self, "directory", Path(self.directory))
-        boundaries = tuple(self.boundaries)
-        if any(not isinstance(item, BoundaryConfig) for item in boundaries):
+
+    def _check_boundaries(self) -> None:
+        """Reject repeated patches and velocity histories of patches without a condition."""
+        if any(not isinstance(item, BoundaryConfig) for item in self.boundaries):
             raise TypeError("FVMCase.boundaries must contain BoundaryConfig objects")
-        names = [boundary.name for boundary in boundaries]
+        names = [boundary.name for boundary in self.boundaries]
         if len(names) != len(set(names)):
             raise ValueError("FVMCase.boundaries must not repeat a patch name")
-        object.__setattr__(self, "boundaries", boundaries)
-        velocity_boundaries = tuple(self.velocity_boundaries)
-        bound_patches: list[str] = []
-        for condition in velocity_boundaries:
-            if not isinstance(condition, VelocityBoundary):
-                raise TypeError("FVMCase.velocity_boundaries must contain VelocityBoundary objects")
-            if unknown := sorted(set(condition.patches) - set(names)):
-                raise ValueError(
-                    f"FVMCase.velocity_boundaries refers to unconfigured patches {unknown}; "
-                    f"configured patches are {names}"
-                )
-            bound_patches.extend(condition.patches)
-        if len(set(bound_patches)) != len(bound_patches):
+        if any(not isinstance(item, VelocityBoundary) for item in self.velocity_boundaries):
+            raise TypeError("FVMCase.velocity_boundaries must contain VelocityBoundary objects")
+        moved = [patch for item in self.velocity_boundaries for patch in item.patches]
+        if unknown := sorted(set(moved) - set(names)):
+            raise ValueError(
+                f"FVMCase.velocity_boundaries refers to unconfigured patches {unknown}; "
+                f"configured patches are {names}"
+            )
+        if len(moved) != len(set(moved)):
             raise ValueError("Each patch may have only one velocity history")
-        object.__setattr__(self, "velocity_boundaries", velocity_boundaries)
 
     @property
     def solution_directory(self) -> Path:
@@ -238,11 +234,11 @@ class FVMCase:
 
     @property
     def mesh_path(self) -> Path:
-        """Return the stored native mesh ``directory/mesh/<mesh_name>_mesh.npz``.
+        """Return the path of the stored mesh, ``directory/mesh/<mesh_name>_mesh.npz``.
 
-        A mesh already stored in the case's ``assets/`` folder is used where it is.
+        A mesh that exists only in the ``assets/`` folder of the case is used there.
         """
         name = f"{self.mesh_name or self.name}_mesh.npz"
         path = self.directory / "mesh" / name
-        legacy = self.directory / "assets" / name
-        return legacy if legacy.is_file() and not path.is_file() else path
+        in_assets = self.directory / "assets" / name
+        return in_assets if in_assets.is_file() and not path.is_file() else path
