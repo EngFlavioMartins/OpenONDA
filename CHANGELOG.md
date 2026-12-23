@@ -152,6 +152,10 @@ listed at the top.
 
 ### Fixed
 
+- On a turning FVM box the coupler reports the boundary mismatch and the iteration residual under
+  the side of the box where they occur, and the largest mismatch in body axes. The side names
+  followed the direction of a face at that instant and changed after a turn of 45 degrees; the
+  values and the limits are unchanged.
 - `SlipSlabInduction` over a `TreecodeInduction` left the images out of the velocity and gradient
   at the coupling faces and at sample points. Runs over a `FMMInduction` were not affected.
 - A run between slip planes no longer stops with "finite sources inside physical slab" when

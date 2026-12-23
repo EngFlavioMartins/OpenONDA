@@ -654,13 +654,15 @@ class BoundaryMismatchError(RuntimeError):
 def _mismatch_location(
     face_centre: np.ndarray, face_normal: np.ndarray, difference: np.ndarray, index: int
 ) -> str:
+    """Describe the face with the largest mismatch, in body coordinates and body axes."""
     normal = face_normal[index]
     axis = int(np.argmax(np.abs(normal)))
     side = ("x", "y", "z")[axis] + ("max" if normal[axis] > 0 else "min")
-    return (
-        f"face at {np.array2string(face_centre[index], precision=4)} m ({side} side), "
-        f"velocity difference {np.array2string(difference[index], precision=4)} m/s"
+    centre, velocity = (
+        np.array2string(values[index], precision=4, suppress_small=True)
+        for values in (face_centre, difference)
     )
+    return f"face at {centre} m ({side} side), velocity difference {velocity} m/s"
 
 
 FACE_SIDES = ("x-", "x+", "y-", "y+", "z-", "z+")
@@ -669,7 +671,8 @@ FACE_SIDES = ("x-", "x+", "y-", "y+", "z-", "z+")
 def face_side_rms(face_normal: np.ndarray, values: np.ndarray) -> dict[str, float]:
     """Return the RMS of a face value on each side of the outer FVM boundary that has faces.
 
-    A face belongs to the side of the axis its normal points along most.
+    A face belongs to the side of the axis its normal points along most; body normals
+    keep the sides of a turning mesh apart.
     """
     normal = np.asarray(face_normal, dtype=np.float64).reshape(-1, 3)
     axis = np.argmax(np.abs(normal), axis=1)
@@ -795,7 +798,9 @@ def _record_root_boundary_data(
     speed = reference_speed(coupler, vpm_target_velocity)
     normal_mismatch = np.abs(np.einsum("ij,ij->i", difference, face_normal))
     assert coupler.fvm_domain_bounds is not None
+    # A side of the box keeps its name while the mesh turns, so sides are found in body axes
     face_centre = getattr(coupler, "face_centre_body", face_centre)
+    face_normal = getattr(coupler, "_face_normal_body", face_normal)
     outflow = outflow_faces(face_centre, coupler.freestream_velocity, coupler.fvm_domain_bounds)
     outflow_magnitude = magnitude[outflow]
     side_rms = face_side_rms(face_normal, magnitude / speed)
@@ -845,6 +850,9 @@ def _record_root_boundary_data(
             ),
         )
     )
+    frame = getattr(coupler, "frame", None)
+    if frame is not None:
+        difference = frame.vectors_to_body(difference)
     return _check_side_rms_mismatch(coupler, side_rms) or _check_boundary_mismatch(
         coupler, face_centre, face_normal, difference, magnitude, speed
     )

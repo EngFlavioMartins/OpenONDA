@@ -123,7 +123,7 @@ def _residual_row(domain, updated: BoundaryData, estimate: BoundaryData, toleran
         "normal_gradient_residual": gradient,
         "scaled_residual": max(normal / tolerance[0], gradient / tolerance[1]),
         "converged": bool(normal <= tolerance[0] and gradient <= tolerance[1]),
-        "scaled_residual_by_side": face_side_rms(domain._face_geometry[1], scaled_change),
+        "scaled_residual_by_side": face_side_rms(domain._face_normal_body, scaled_change),
     }
 
 
