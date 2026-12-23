@@ -1,13 +1,13 @@
-"""Distribution of the global mesh over the ranks of a partitioned run."""
+"""Distribution of the mesh over the ranks of a partitioned run."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from openonda.core.cleanup import on_failure
 from openonda.core.parallel import collective_phase
 
-from ..io.backup import mesh_digest
+from ..io.mesh_storage import mesh_digest
 from ..io.solver_io import mesh_counts
 from ..mesh import geometry
 from ..mesh.partition import localize_mesh_and_geometry
@@ -15,88 +15,98 @@ from ..mesh.validation import enforce_quality_thresholds, validate_geometry, val
 
 if TYPE_CHECKING:
     from ..config.configuration import FVMConfiguration
+    from ..mesh.data import GeometryData, MeshData
+    from ..mesh.partition import CellPartition
+    from ..mesh.validation import MeshQualityReport
     from .parallel import ParallelContext
 
 _PARTITION_TAG = 9131
 
+_LocalMesh = tuple["MeshData", "GeometryData", "CellPartition"]
+
 
 def distribute_mesh(
-    parallel: ParallelContext, global_mesh: dict[str, Any], configuration: FVMConfiguration
-) -> tuple[dict[str, Any], dict[str, Any], Any, ParallelContext]:
-    """Give every rank its partition of the mesh built on rank zero.
+    parallel: ParallelContext, global_mesh: MeshData, configuration: FVMConfiguration
+) -> tuple[MeshData, GeometryData, MeshQualityReport, ParallelContext]:
+    """Check the mesh on rank 0 and give every rank its cells; collective.
 
-    Rank zero validates the global mesh, localizes one partition at a time and
-    sends it to its rank; ``global_mesh`` is only read on rank zero. Returns
-    the local mesh data, local geometry, the mesh quality report of the global
-    mesh (on every rank) and the parallel context that carries the partition.
+    Parameters
+    ----------
+    parallel : ParallelContext
+        Ranks of the run.
+    global_mesh : dict
+        The whole mesh, read on rank 0 only.
+    configuration : FVMConfiguration
+        Configuration of the case.
+
+    Returns
+    -------
+    tuple
+        Mesh and geometry of this rank, the quality of the whole mesh, and the
+        context that holds the partition.
+
+    Raises
+    ------
+    NotImplementedError
+        If the case has periodic patches.
     """
     comm = parallel.comm
-    assert comm is not None
     if any(boundary.velocity_type == "cyclic" for boundary in configuration.boundaries):
-        raise NotImplementedError(
-            "Partitioned cyclic patches require periodic partition adjacency, which is "
-            "not yet implemented"
-        )
-    quality = None
-    global_geo = None
-    global_hash = None
-    global_counts = None
+        raise NotImplementedError("Cyclic patches are not supported on a partitioned mesh")
+    global_geometry = summary = local = None
     with collective_phase(comm, "partitioned mesh preparation"):
         if parallel.is_root:
-            global_counts = mesh_counts(global_mesh)
             validate_topology(global_mesh)
-            global_geo = geometry.compute_mesh_geometry(global_mesh)
-            quality = validate_geometry(global_mesh, global_geo)
+            global_geometry = geometry.compute_mesh_geometry(global_mesh)
+            quality = validate_geometry(global_mesh, global_geometry)
             enforce_quality_thresholds(quality, configuration.mesh_quality)
-            global_hash = mesh_digest(global_mesh)
-
-    # Scatter would force rank zero to retain one complete localized
-    # mesh partition per rank.  Send one partition at a time instead.
-    # A localization failure on rank zero is sent to the ranks still
-    # waiting, so the phase below ends on every rank before solver
-    # construction starts.
-    local_partition_data = None
-    partition_data = None
+            summary = quality, mesh_counts(global_mesh), mesh_digest(global_mesh)
     with collective_phase(comm, "mesh partition distribution"):
         if parallel.is_root:
-            assert global_geo is not None and global_hash is not None
-            # Send worker partitions first and build rank zero last. Drop
-            # each sent mesh partition before localizing the next partition so
-            # rank zero holds at most one local mesh partition beside the global mesh.
-            rank_order = [*range(1, parallel.size), 0]
-            delivered: set[int] = set()
-
-            def refuse_undelivered(_error: BaseException) -> None:
-                for destination in range(1, parallel.size):
-                    if destination not in delivered:
-                        comm.send((False, None), dest=destination, tag=_PARTITION_TAG)
-
-            for rank in rank_order:
-                with on_failure(refuse_undelivered):
-                    partition_data = localize_mesh_and_geometry(
-                        global_mesh,
-                        global_geo,
-                        rank,
-                        parallel.size,
-                        include_visualization_ghosts=configuration.output.ghost_layers == 1,
-                    )
-                    partition_data[0]["global_mesh_hash"] = global_hash
-                if rank == 0:
-                    local_partition_data = partition_data
-                else:
-                    comm.send((True, partition_data), dest=rank, tag=_PARTITION_TAG)
-                    delivered.add(rank)
-                    partition_data = None
+            local = _send_partitions(
+                parallel, global_mesh, global_geometry, configuration.output.ghost_layers == 1
+            )
         else:
-            # After a failure rank zero sends (False, None); the phase
-            # then raises rank zero's error on this rank too.
-            _, local_partition_data = comm.recv(source=0, tag=_PARTITION_TAG)
-    assert local_partition_data is not None
-    mesh_data, geo_data, partition = local_partition_data
-    mesh_quality = parallel.bcast(quality, root=0)
-    # The local mesh holds the owned and halo cells of one rank; the run
-    # metadata reports the cells, faces and points of the whole mesh.
-    mesh_data["_global_mesh_counts"] = parallel.bcast(global_counts, root=0)
+            # After a failure rank 0 sends None and its error is raised here too.
+            local = comm.recv(source=0, tag=_PARTITION_TAG)
+    assert local is not None
+    mesh_data, geo_data, partition = local
+    quality, counts, digest = parallel.bcast(summary)
     parallel = parallel.with_partition(partition)
+    mesh_data["global_mesh_hash"] = digest
+    mesh_data["_global_mesh_counts"] = counts
     mesh_data["_parallel_context"] = parallel
-    return mesh_data, geo_data, mesh_quality, parallel
+    return mesh_data, geo_data, quality, parallel
+
+
+def _send_partitions(
+    parallel: ParallelContext,
+    global_mesh: MeshData,
+    global_geometry: GeometryData,
+    has_visualization_ghosts: bool,
+) -> _LocalMesh:
+    """Send every other rank its part of the mesh and return the part of rank 0.
+
+    The parts are built one after the other, so that rank 0 holds one of them
+    beside the whole mesh. A failure is reported to the ranks still waiting.
+    """
+    waiting = list(range(1, parallel.size))
+
+    def refuse(_error: BaseException) -> None:
+        for rank in waiting:
+            parallel.comm.send(None, dest=rank, tag=_PARTITION_TAG)
+
+    def part(rank: int) -> _LocalMesh:
+        return localize_mesh_and_geometry(
+            global_mesh,
+            global_geometry,
+            rank,
+            parallel.size,
+            include_visualization_ghosts=has_visualization_ghosts,
+        )
+
+    with on_failure(refuse):
+        while waiting:
+            parallel.comm.send(part(waiting[0]), dest=waiting[0], tag=_PARTITION_TAG)
+            del waiting[0]
+        return part(0)

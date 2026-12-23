@@ -438,7 +438,7 @@ def _findings(worst, limits: MotionLimits, travel_limit) -> tuple[str, list[str]
 
 
 def _digest(case, mesh, parameters) -> str:
-    from ..io.backup import mesh_digest
+    from ..io.mesh_storage import mesh_digest
 
     return configuration_digest(
         {

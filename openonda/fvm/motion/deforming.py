@@ -847,10 +847,8 @@ class DeformingMeshMotion(RigidMeshMotion):
             geo_data.update(least_squares_geometry(mesh_data, geo_data))
         geo_data.pop("_boundary_stencils", None)
         self._written_rotation = None
-        solver = self._solver
-        solver._geometry = None
-        if solver.turbulence is not None:
-            solver.turbulence.update_filter_width(geo_data)
+        if self._solver.turbulence is not None:
+            self._solver.turbulence.update_filter_width(geo_data)
         self._check_quality()
         return points
 

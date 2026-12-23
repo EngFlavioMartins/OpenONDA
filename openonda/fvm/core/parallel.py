@@ -1,8 +1,8 @@
-"""MPI execution context for replicated and partitioned FVM execution."""
+"""MPI ranks of an FVM run."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
@@ -13,32 +13,32 @@ if TYPE_CHECKING:
     from ..config.numerics import ComputeConfig
     from ..mesh.partition import CellPartition
 
-_BroadcastValue = TypeVar("_BroadcastValue")
+_Value = TypeVar("_Value")
 
 
 @dataclass(frozen=True)
 class ParallelContext:
-    """MPI rank and communicator state for the FVM solver.
+    """MPI ranks of a run, with global reductions and the halo exchange.
 
-    Carries the parallel mode (``"serial"``, ``"petsc_replicated"``, or
-    ``"petsc_partitioned"``), the ``mpi4py`` communicator, rank and size,
-    and an optional local :class:`~openonda.fvm.mesh.partition.CellPartition`.
+    On one rank every method returns its input without a message. On several
+    ranks the methods are collective: all ranks call them in the same order.
 
-    Use the :meth:`create` factory to validate a :class:`ComputeConfig`
-    and build the appropriate context.  Properties like :attr:`is_root`,
-    :attr:`is_parallel`, and :attr:`is_partitioned` provide safe guards
-    around operations that may differ between serial and parallel modes.
-
-    Examples
-    --------
-    >>> ctx = ParallelContext.create(execution_config)
-    >>> if ctx.is_root:
-    ...     log.info("Running on %d rank(s)", ctx.size)
+    Attributes
+    ----------
+    mode : {"serial", "petsc_replicated", "petsc_partitioned"}
+        Every rank of a replicated run holds the whole mesh; in a partitioned
+        run a rank holds its own cells and a layer of halo cells.
+    comm : mpi4py.MPI.Comm or None
+        Communicator.
+    mpi : module or None
+        ``mpi4py.MPI``, for its reduction operators.
+    rank, size : int
+        Number of this rank and of all ranks.
+    partition : CellPartition or None
+        Cells of this rank in a partitioned run.
     """
 
     mode: str = "serial"
-    # mpi4py communicator and the ``mpi4py.MPI`` module (reduction operators);
-    # both are untyped extension objects.
     comm: Any = None
     mpi: Any = None
     rank: int = 0
@@ -47,40 +47,23 @@ class ParallelContext:
 
     @classmethod
     def create(
-        cls,
-        execution: ComputeConfig,
-        *,
-        comm: Any = None,
-        mpi: Any = None,
+        cls, execution: ComputeConfig, *, comm: Any = None, mpi: Any = None
     ) -> ParallelContext:
-        """Validate execution settings and create the MPI context.
+        """Return the context of the ranks that the launcher started.
 
         Parameters
         ----------
         execution : ComputeConfig
-            FVM execution settings. Supported modes are serial, PETSc replicated,
-            and PETSc partitioned.
-        comm, mpi : object or None, optional
-            Injected communicator/MPI module for tests or an existing runtime.
-            When omitted in a PETSc mode, ``mpi4py`` and ``petsc4py`` are
-            imported and ``MPI.COMM_WORLD`` is used.
-
-        Returns
-        -------
-        ParallelContext
-            Validated rank/size context. Serial mode returns rank zero/size
-            one and performs no MPI import.
+            Execution settings of the case.
+        comm, mpi : object, optional
+            Communicator and ``mpi4py.MPI`` module; ``MPI.COMM_WORLD`` when omitted.
 
         Raises
         ------
         RuntimeError
-            If launcher size disagrees with the communicator or required MPI/
-            PETSc dependencies are unavailable.
-        ValueError
-            If backend, mode, output, or linear-solver combinations are
-            unsupported.
+            If the number of ranks differs from that of the launcher, or
+            ``mpi4py`` or ``petsc4py`` is missing in a parallel mode.
         """
-        # ComputeConfig has already checked each choice and their combinations.
         mode = execution.parallel_mode
         launcher_size = detected_world_size()
         if mode == "serial":
@@ -118,68 +101,48 @@ class ParallelContext:
         return cls(mode=mode, comm=comm, mpi=mpi, rank=rank, size=size)
 
     def with_partition(self, partition: CellPartition) -> ParallelContext:
-        """Return a copy bound to one validated local mesh partition.
-
-        Parameters
-        ----------
-        partition : CellPartition
-            Partition whose rank/size match this context. It stores owned and
-            halo global cell IDs and performs halo exchange.
+        """Return this context with the cells of its rank.
 
         Raises
         ------
         RuntimeError
-            If this context is not partitioned.
+            If the run is not partitioned.
         ValueError
-            If partition rank or size disagrees with the communicator.
+            If ``partition`` belongs to another rank or number of ranks.
         """
-        if self.mode != "petsc_partitioned":
+        if not self.is_partitioned:
             raise RuntimeError("Cell partitions are valid only in petsc_partitioned mode")
-        if partition.rank != self.rank or partition.size != self.size:
+        if (partition.rank, partition.size) != (self.rank, self.size):
             raise ValueError("Partition rank/size does not match the communicator")
-        return ParallelContext(
-            mode=self.mode,
-            comm=self.comm,
-            mpi=self.mpi,
-            rank=self.rank,
-            size=self.size,
-            partition=partition,
-        )
+        return replace(self, partition=partition)
 
     @property
     def is_root(self) -> bool:
-        """Whether this rank is rank zero, the replicated-output owner."""
+        """Whether this rank writes the files of the run."""
         return self.rank == 0
 
     @property
     def is_parallel(self) -> bool:
-        """Whether the communicator contains more than one rank."""
+        """Whether the run has more than one rank."""
         return self.size > 1
 
     @property
     def is_partitioned(self) -> bool:
-        """Whether fields use local owned-plus-halo PETSc partitions."""
+        """Whether each rank holds a part of the mesh."""
         return self.mode == "petsc_partitioned"
 
     @property
     def n_owned(self) -> int | None:
-        """Return local owned-cell count, or ``None`` for unpartitioned modes."""
-        if self.partition is None:
-            return None
-        return len(self.partition.owned_global_ids)
+        """Number of cells this rank owns, ``None`` without a partition."""
+        return None if self.partition is None else len(self.partition.owned_global_ids)
 
     def exchange_halo(self, values: np.ndarray) -> None:
-        """Exchange owned values into local halo rows in place.
+        """Copy the values of the owned cells into the halo rows of the other ranks, in place.
 
         Parameters
         ----------
         values : numpy.ndarray
-            Local field whose leading dimension contains owned cells followed
-            by halo cells. The trailing shape is preserved.
-
-        Notes
-        -----
-        This is an MPI collective in partitioned mode and a no-op otherwise.
+            Field with a row for each owned cell, then for each halo cell.
         """
         if self.is_partitioned:
             if self.partition is None:
@@ -187,140 +150,37 @@ class ParallelContext:
             self.partition.exchange_halo(values, self.comm)
 
     def barrier(self) -> None:
-        """Synchronize all ranks; a no-op in serial mode.
-
-        Raises
-        ------
-        RuntimeError
-            If a parallel context has no communicator.
-        """
+        """Wait until all ranks have made this call."""
         if self.is_parallel:
-            if self.comm is None:
-                raise RuntimeError("Parallel context has no MPI communicator")
             self.comm.Barrier()
 
-    def bcast(self, value: _BroadcastValue, root: int = 0) -> _BroadcastValue:
-        """Broadcast ``value`` from ``root`` and return it on every rank.
-
-        In serial mode the input is returned unchanged. In parallel mode this
-        is an MPI collective and every rank must call it in the same order.
-
-        Parameters
-        ----------
-        value : Any
-            Pickle-compatible value supplied by ``root``.
-        root : int, default=0
-            Source rank.
-
-        Returns
-        -------
-        object
-            Broadcast value on every rank.
-        """
-        if not self.is_parallel:
-            return value
-        if self.comm is None:
-            raise RuntimeError("Parallel context has no MPI communicator")
-        return self.comm.bcast(value, root=root)
+    def bcast(self, value: _Value, root: int = 0) -> _Value:
+        """Return the ``value`` of the rank ``root`` on every rank."""
+        return self.comm.bcast(value, root=root) if self.is_parallel else value
 
     def global_sum(self, value: float) -> float:
-        """Return an MPI sum reduction, or ``value`` in serial mode.
-
-        Scalars and NumPy-compatible reduction values are accepted. The return
-        type follows the communicator's `allreduce` implementation.
-
-        Parameters
-        ----------
-        value : Any
-            Scalar or array-compatible local contribution.
-
-        Returns
-        -------
-        object
-            Global sum, or ``value`` unchanged in serial mode.
-        """
-        if not self.is_parallel:
-            return value
-        if self.comm is None or self.mpi is None:
-            raise RuntimeError("Parallel context has no MPI reduction objects")
-        return self.comm.allreduce(value, op=self.mpi.SUM)
+        """Return the sum of ``value`` over the ranks."""
+        return self.comm.allreduce(value, op=self.mpi.SUM) if self.is_parallel else value
 
     def global_max(self, value: float) -> float:
-        """Return a global maximum reduction over scalar-compatible values.
-
-        Parameters
-        ----------
-        value : Any
-            Local scalar contribution.
-
-        Returns
-        -------
-        object
-            Global maximum, or the input in serial mode.
-        """
-        if not self.is_parallel:
-            return value
-        if self.comm is None or self.mpi is None:
-            raise RuntimeError("Parallel context has no MPI reduction objects")
-        return self.comm.allreduce(value, op=self.mpi.MAX)
+        """Return the largest ``value`` of the ranks."""
+        return self.comm.allreduce(value, op=self.mpi.MAX) if self.is_parallel else value
 
     def global_min(self, value: float) -> float:
-        """Return a global minimum reduction over scalar-compatible values.
-
-        Parameters
-        ----------
-        value : Any
-            Local scalar contribution.
-
-        Returns
-        -------
-        object
-            Global minimum, or the input in serial mode.
-        """
-        if not self.is_parallel:
-            return value
-        if self.comm is None or self.mpi is None:
-            raise RuntimeError("Parallel context has no MPI reduction objects")
-        return self.comm.allreduce(value, op=self.mpi.MIN)
+        """Return the smallest ``value`` of the ranks."""
+        return self.comm.allreduce(value, op=self.mpi.MIN) if self.is_parallel else value
 
     def global_all(self, value: bool) -> bool:
-        """Return whether a boolean condition holds on every rank.
-
-        Parameters
-        ----------
-        value : bool
-            Local condition.
-
-        Returns
-        -------
-        bool
-            Logical AND over ranks.
-        """
-        if not self.is_parallel:
-            return bool(value)
-        if self.comm is None or self.mpi is None:
-            raise RuntimeError("Parallel context has no MPI reduction objects")
-        return bool(self.comm.allreduce(bool(value), op=self.mpi.LAND))
+        """Return whether ``value`` is true on every rank."""
+        value = bool(value)
+        return bool(self.comm.allreduce(value, op=self.mpi.LAND)) if self.is_parallel else value
 
     def root_view(
-        self,
-        values: np.ndarray | None,
-        *,
-        trailing_shape: tuple[int, ...] = (),
+        self, values: np.ndarray | None, *, trailing_shape: tuple[int, ...] = ()
     ) -> np.ndarray:
-        """Return float64 values on root and an empty view elsewhere.
+        """Return ``values`` as ``float64`` on rank 0 and an array without rows elsewhere.
 
-        Parameters
-        ----------
-        values : array-like
-            Values to expose on the root rank.
-        trailing_shape : tuple[int, ...], default=()
-            Shape after the leading empty dimension on non-root ranks.
-
-        Returns
-        -------
-        numpy.ndarray
-            Contiguous root copy, or an empty array on non-root ranks.
+        ``trailing_shape`` is the shape of one row.
         """
         if self.is_root:
             return np.ascontiguousarray(values, dtype=np.float64)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import csv
 from dataclasses import asdict
 import errno
 from pathlib import Path
-from typing import TYPE_CHECKING
+import sys
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -19,23 +21,24 @@ from openonda.core.status import RunStatus
 from openonda.core.vtk_output import add_frame, rewind_collection
 
 from .async_output import BufferedVTKWriter
-from .partitioned import write_partition_vtu
+from .partitioned_frames import write_partition_vtu
 from .vtk_exporter import VTKExporter, mesh_cell_fields
 from .wall_surface import WallSurfaceWriter
 
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
+    from ..mesh.data import MeshData
+
+# A time in s before every recorded one, to rewind a file completely.
+_BEFORE_ALL_TIMES = -sys.float_info.max
 
 
-def mesh_counts(mesh_data: dict) -> dict[str, int]:
+def mesh_counts(mesh_data: Mapping[str, Any]) -> dict[str, int]:
     """Return the numbers of cells, faces and points of ``mesh_data``."""
-    n_points = mesh_data.get("n_points")
-    if n_points is None:
-        n_points = len(mesh_data["vertex_position"])
     return {
         "n_cells": int(mesh_data["n_cells"]),
         "n_faces": int(mesh_data["n_faces"]),
-        "n_points": int(n_points),
+        "n_points": len(mesh_data["vertex_position"]),
     }
 
 
@@ -70,7 +73,7 @@ class SolverIO:
         self.last_vtk_state: tuple[int, float, int] | None = None
         self.run_metadata_written = False
         self.initial_run_selected = False
-        self._rewound_histories: set[Path] = set()
+        self._cleared_histories: set[Path] = set()
 
     def write_step_diagnostics(self) -> None:
         """Append the diagnostics of the accepted step as one JSON line."""
@@ -97,11 +100,11 @@ class SolverIO:
         solver = self.solver
         if not solver.parallel.is_root:
             return
-        samples = Path(solver.samples_dir)
+        samples = solver.samples_dir
         for name in {sampler.name for sampler in solver._samplers}:
             rewind_csv(samples / f"{name}.csv", time)
             rewind_collection(samples / f"{name}.pvd", time)
-        solution = Path(solver.solution_dir)
+        solution = solver.solution_dir
         rewind_jsonl(solution / "diagnostics.jsonl", time)
         rewind_jsonl(solution / "performance.jsonl", time)
         rewind_collection(collection_path(solution, "fvm"), time)
@@ -125,8 +128,7 @@ class SolverIO:
         with collective_phase(solver.parallel.comm, "solver metadata"):
             if solver.parallel.is_root:
                 mesh_data = solver.mesh_data
-                # A partitioned run holds only the owned and halo cells of rank 0 here;
-                # the counts of the whole mesh were kept when it was distributed.
+                # The mesh of a partitioned run holds the cells of rank 0 only.
                 counts = mesh_data.get("_global_mesh_counts") or mesh_counts(mesh_data)
                 write_run_metadata(
                     destination,
@@ -156,62 +158,69 @@ class SolverIO:
     def _write_vtk_local(self) -> None:
         """Write this rank's part of the visualization frame."""
         solver = self.solver
-        frame_dir = component_directory(solver.solution_dir, "fvm")
-        frame_dir.mkdir(parents=True, exist_ok=True)
-        filename = frame_dir / f"fvm_{solver.step:06d}.vtu"
+        directory = component_directory(solver.solution_dir, "fvm")
+        directory.mkdir(parents=True, exist_ok=True)
+        filename = directory / f"fvm_{solver.step:06d}.vtu"
         collection = collection_path(solver.solution_dir, "fvm")
-        output = solver._configuration.output
+        fields = self._frame_fields()
+        action = "written"
+        if solver.parallel.is_partitioned:
+            filename = self._write_partitioned_frame(directory, filename.stem, fields)
+            if solver.parallel.is_root:
+                add_frame(collection, solver.time, filename)
+        elif solver._configuration.output.asynchronous:
+            if self.buffered_vtk_writer is None:
+                self.buffered_vtk_writer = BufferedVTKWriter(
+                    solver.mesh_data, collection, solver._configuration.output
+                )
+            self.buffered_vtk_writer.submit(filename, solver.time, fields)
+            action = "queued"
+        else:
+            self._exporter(solver.mesh_data).export(filename, fields)
+            add_frame(collection, solver.time, filename)
+        if solver.parallel.is_root:
+            solver.logger.event(f"Output {action}: {filename.name}", immediate=True)
+        self._write_walls()
 
+    def _exporter(self, mesh_data: MeshData) -> VTKExporter:
+        """Return the exporter of the synchronous frames, built with the first frame."""
+        if self.vtk_exporter is None:
+            self.vtk_exporter = VTKExporter(mesh_data, self.solver._configuration.output)
+        return self.vtk_exporter
+
+    def _frame_fields(self) -> dict[str, np.ndarray]:
+        """Return the cell fields of a visualization frame."""
+        solver = self.solver
         fields = {
             "velocity": solver.velocity,
             "kinematic_pressure": solver.kinematic_pressure,
             "courant_number": solver._courant_field(solver._accepted_time_step_size),
             "vorticity": solver._vorticity_field(),
+            **mesh_cell_fields(solver.mesh_data, solver.geo_data["cell_volume"]),
         }
-        fields.update(mesh_cell_fields(solver.mesh_data, solver.geo_data["cell_volume"]))
         if solver.eddy_viscosity is not None:
             fields["eddy_viscosity"] = solver.eddy_viscosity
+        return fields
 
-        if solver.parallel.is_partitioned:
-            n_local = solver.mesh_data["n_cells"]
-            if self.vtk_exporter is None:
-                export_mesh = solver.mesh_data["_visualization_mesh"]
-                self.vtk_exporter = VTKExporter(export_mesh, output)
-            frame = write_partition_vtu(
-                frame_dir,
-                filename.stem,
-                solver.mesh_data,
-                solver.parallel.partition,
-                {name: np.asarray(values)[:n_local] for name, values in fields.items()},
-                solver.parallel.comm,
-                output=output,
-                exporter=self.vtk_exporter,
-            )
-            if solver.parallel.is_root:
-                add_frame(collection, solver.time, frame)
-                solver.logger.event(f"Output written: {Path(frame).name}", immediate=True)
-            self._write_walls()
-            return
-
-        if output.asynchronous:
-            if self.buffered_vtk_writer is None:
-                self.buffered_vtk_writer = BufferedVTKWriter(solver.mesh_data, collection, output)
-            self.buffered_vtk_writer.submit(filename, solver.time, fields)
-            action = "queued"
-        else:
-            if self.vtk_exporter is None:
-                self.vtk_exporter = VTKExporter(solver.mesh_data, output)
-            self.vtk_exporter.export(str(filename), fields)
-            add_frame(collection, solver.time, filename)
-            action = "written"
-        solver.logger.event(f"Output {action}: {filename.name}", immediate=True)
-        self._write_walls()
+    def _write_partitioned_frame(
+        self, directory: Path, stem: str, fields: dict[str, np.ndarray]
+    ) -> Path:
+        """Write the piece of this rank and return the file that joins the pieces."""
+        solver = self.solver
+        n_local = solver.mesh_data["n_cells"]
+        return write_partition_vtu(
+            directory,
+            stem,
+            solver.mesh_data,
+            solver.parallel.partition,
+            {name: values[:n_local] for name, values in fields.items()},
+            solver.parallel.comm,
+            output=solver._configuration.output,
+            exporter=self._exporter(solver.mesh_data["_visualization_mesh"]),
+        )
 
     def _write_walls(self) -> None:
-        """Write the wall patches of a moving mesh where the frame shows them.
-
-        Collective on a partitioned mesh; ``solution/walls.pvd`` lists the surfaces.
-        """
+        """Write the wall patches of a moving mesh where the frame shows them; collective."""
         solver = self.solver
         if solver.mesh_motion is None:
             return
@@ -221,28 +230,38 @@ class SolverIO:
                 solver.solution_dir,
                 comm=solver.parallel.comm if solver.parallel.is_partitioned else None,
             )
-        if self.wall_writer.enabled:
+        if self.wall_writer.patch_names:
             self.wall_writer.write(solver.step, solver.time)
 
     def restore_history(self, filename: str | Path) -> bool:
-        """Rewind a case CSV history to the accepted time; return whether it holds that time."""
+        """Delete the rows of a case history after the accepted time; collective.
+
+        A run that starts from the initial state clears the history once.
+
+        Parameters
+        ----------
+        filename : str or pathlib.Path
+            CSV file with a column ``time`` in s, relative to the solution folder.
+
+        Returns
+        -------
+        bool
+            Whether the history already holds a row at the accepted time.
+        """
         solver = self.solver
-        current = False
+        holds_time = False
         with collective_phase(solver.parallel.comm, "history time alignment"):
             if solver.parallel.is_root:
-                path = Path(filename)
-                if not path.is_absolute():
-                    path = solver.solution_dir / path
-                if self.initial_run_selected:
-                    if path not in self._rewound_histories:
-                        rewind_csv(path, -1.0e100)
-                        self._rewound_histories.add(path)
-                else:
+                path = solver.solution_dir / filename
+                if not self.initial_run_selected:
                     rewind_csv(path, solver.time)
+                elif path not in self._cleared_histories:
+                    rewind_csv(path, _BEFORE_ALL_TIMES)
+                    self._cleared_histories.add(path)
                 if path.is_file():
                     with path.open(newline="", encoding="utf-8") as stream:
-                        current = any(
+                        holds_time = any(
                             abs(float(row["time"]) - solver.time) <= time_tolerance(solver.time)
                             for row in csv.DictReader(stream)
                         )
-        return solver.parallel.bcast(current, root=0)
+        return solver.parallel.bcast(holds_time)

@@ -145,12 +145,12 @@ def extrude_mesh_section(
     checked on every extruded wall vertex, including both end planes. No
     recognition of a particular body shape is performed.
     """
-    from ...io.vtk_exporter import VTKExporter
+    from ...io.vtk_exporter import build_grid
 
     levels = _validated_levels(levels, domain)
     if not mesh["vertex_position"][:, 2].min() < coordinate < mesh["vertex_position"][:, 2].max():
         raise ValueError("Section coordinate must lie inside the source mesh")
-    grid = VTKExporter(mesh)._grid
+    grid = build_grid(mesh)
     grid.cell_data["source_cell"] = np.arange(mesh["n_cells"])
     section = grid.slice(normal="z", origin=(0, 0, coordinate)).clean(
         tolerance=1e-10, absolute=True

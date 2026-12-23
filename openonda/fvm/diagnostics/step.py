@@ -1,41 +1,38 @@
-"""Convergence and field records of one FVM time step."""
+"""Record of one FVM time step: convergence, mass conservation and field ranges."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from ..solve.linear_interface import LinearSolveResult
-from . import fields as field_diagnostics
+from .fields import enstrophy_from_gradient
 
 if TYPE_CHECKING:
+    from ..core.parallel import ParallelContext
     from ..core.solver import FVMSolver
 
 
 @dataclass(frozen=True)
 class OuterCorrectorDiagnostics:
-    """Convergence state after one PIMPLE outer corrector pass.
-
-    The outer-corrector loop repeats the momentum-predict and pressure-
-    correct sequence.  Each pass produces the reported residuals and the
-    maximum cell divergence after the correction.
+    """Convergence after one outer corrector of the PIMPLE loop.
 
     Attributes
     ----------
     index : int
-        Zero-based outer-corrector index.
+        Number of the outer corrector, counted from zero.
     velocity_residual : float
-        Dimensionless residual of the momentum equation after the predict.
+        Relative residual of the momentum equation.
     kinematic_pressure_residual : float
-        Dimensionless residual of the pressure Poisson equation.
+        Relative residual of the pressure equation.
     max_continuity_error : float
-        Maximum cell divergence of velocity (|div velocity|) in 1/s.
+        Largest velocity divergence of a cell in 1/s.
     state_update : float
-        Dimensionless maximum normalized change of the velocity and pressure
-        state across this outer corrector.  This is the nonlinear stopping
-        metric; the two residual fields above remain linear-solve telemetry.
+        Relative change of velocity and pressure over the corrector, which
+        ends the outer loop when it falls below the tolerance.
     """
 
     index: int
@@ -47,51 +44,50 @@ class OuterCorrectorDiagnostics:
 
 @dataclass(frozen=True)
 class StepDiagnostics:
-    """Immutable field and convergence record for one solver time step.
+    """Convergence, mass conservation and field ranges of one time step.
 
-    Aggregates convergence metrics, field extrema, CFL number, and
-    turbulence diagnostics for a single accepted (or rejected) step.
-    The solver's diagnostic sequence writes these records to the JSONL
-    output and the acceptance limits evaluate them for abort conditions.
+    ``solution/diagnostics.jsonl`` holds one such record per accepted step, and
+    the acceptance limits of the run are checked against it. All values cover
+    the whole mesh, on any number of ranks.
 
     Attributes
     ----------
     step : int
-        Number of the step just completed, counted from one.
+        Number of the step, counted from one.
     time : float
-        Physical time at the end of the step.
+        Time at the end of the step in s.
     time_step_size : float
-        Time-step size used.
+        Step size in s.
     residuals : dict[str, float]
-        Equation residuals keyed by field name.
-    outer_correctors : tuple[OuterCorrectorDiagnostics, ...]
-        Per-corrector convergence data (PIMPLE/PISO only).
-    linear_solves : tuple[LinearSolveResult, ...]
-        Backend-neutral records for every linear solve in the step.
+        Relative residual of each equation.
+    outer_correctors : tuple of OuterCorrectorDiagnostics
+        Convergence of each outer corrector.
+    linear_solves : tuple of LinearSolveResult
+        Every linear solve of the step.
     max_continuity_error : float
-        Maximum cell divergence in 1/s.
+        Largest velocity divergence of a cell in 1/s.
     sum_absolute_continuity_error : float
-        Sum of absolute cell divergences in 1/s.
+        Sum over the cells of the magnitude of their net outflow in m^3/s.
     net_boundary_volumetric_flux : float
-        Net boundary volumetric flux [m^3/s] (near zero for incompressible flow).
+        Net outflow through the boundary in m^3/s.
     max_courant_number : float
-        Maximum Courant number.
-    min_velocity / max_velocity : tuple[float, float, float]
-        Component-wise velocity extrema.
-    max_velocity_magnitude : float
-        Maximum cell-centred speed over owned cells [m/s].
-    min_kinematic_pressure / max_kinematic_pressure : float
-        Kinematic-pressure extrema.
+        Largest Courant number of a cell.
+    min_velocity, max_velocity : tuple[float, float, float]
+        Smallest and largest value of each velocity component in m/s.
+    min_kinematic_pressure, max_kinematic_pressure : float
+        Range of the pressure over density in m^2/s^2.
     n_nonfinite_values : int
-        Number of non-finite entries detected (zero for a finite step).
+        Number of values that are infinite or not a number.
     total_kinetic_energy : float
-        Volume-integrated kinetic energy.
+        Kinetic energy of the fluid in J.
     total_enstrophy : float
-        Volume-integrated enstrophy.
-    min_eddy_viscosity / max_eddy_viscosity : float or None
-        Eddy-viscosity extrema (``None`` for DNS/ILES).
+        Half the volume integral of the squared vorticity in m^3/s^2.
+    max_velocity_magnitude : float
+        Largest speed in m/s.
+    min_eddy_viscosity, max_eddy_viscosity : float or None
+        Range of the eddy viscosity in m^2/s; ``None`` without a turbulence model.
     warnings : tuple[str, ...]
-        Human-readable warnings that did not trigger an abort.
+        Exceeded warning limits.
     """
 
     step: int
@@ -114,110 +110,83 @@ class StepDiagnostics:
     max_velocity_magnitude: float
     min_eddy_viscosity: float | None = None
     max_eddy_viscosity: float | None = None
-    warnings: tuple[str, ...] = field(default_factory=tuple)
+    warnings: tuple[str, ...] = ()
+
+
+def _global_range(
+    parallel: ParallelContext, values: np.ndarray
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Return the smallest and largest value of each column over all ranks, without the NaNs."""
+    columns = values.reshape(len(values), -1)
+    minimum = np.fmin.reduce(columns, axis=0, initial=np.inf)
+    maximum = np.fmax.reduce(columns, axis=0, initial=-np.inf)
+    return (
+        tuple(float(parallel.global_min(float(value))) for value in minimum),
+        tuple(float(parallel.global_max(float(value))) for value in maximum),
+    )
 
 
 def build_step_diagnostics(
-    solver: FVMSolver, step_time_step_size: float, residuals: dict[str, object]
+    solver: FVMSolver, step_time_step_size: float, residuals: Mapping[str, float]
 ) -> StepDiagnostics:
-    """Build the backend-neutral field and convergence record of the solved candidate step.
+    """Return the record of the solved, not yet accepted step; collective.
 
-    Reads the solved fields of ``solver`` and sets its ``max_courant_number``.
+    Parameters
+    ----------
+    solver : FVMSolver
+        Solver whose fields hold the end of the step. Its
+        ``max_courant_number`` is updated.
+    step_time_step_size : float
+        Step size in s.
+    residuals : mapping
+        Relative residual of each equation.
     """
-    n_cells = solver.mesh_data["n_cells"]
-    n_owned = solver.parallel.n_owned if solver.parallel.is_partitioned else n_cells
-    interior_velocity = np.asarray(solver.velocity[:n_owned])
-    interior_kinematic_pressure = np.asarray(solver.kinematic_pressure[:n_owned])
+    parallel = solver.parallel
+    n_owned = parallel.n_owned if parallel.is_partitioned else solver.mesh_data["n_cells"]
+    velocity = solver.velocity[:n_owned]
+    pressure = solver.kinematic_pressure[:n_owned]
+    volume = solver.geo_data["cell_volume"][:n_owned]
     solver.max_courant_number = solver._measure_maximum_courant_number(step_time_step_size)
-    local_nonfinite = int(
-        np.count_nonzero(~np.isfinite(interior_velocity))
-        + np.count_nonzero(~np.isfinite(interior_kinematic_pressure))
-        + np.count_nonzero(~np.isfinite(solver.volumetric_face_flux))
-    )
-    n_nonfinite_values = int(solver.parallel.global_sum(local_nonfinite))
-    min_eddy_viscosity = None
-    max_eddy_viscosity = None
+
+    checked = [velocity, pressure, solver.volumetric_face_flux]
+    eddy_viscosity_range = {}
     if solver.eddy_viscosity is not None:
-        n_nonfinite_values += int(
-            solver.parallel.global_sum(
-                int(np.count_nonzero(~np.isfinite(solver.eddy_viscosity[:n_owned])))
-            )
-        )
-        local_eddy = np.asarray(solver.eddy_viscosity[:n_owned])
-        min_eddy_viscosity = float(
-            solver.parallel.global_min(float(np.nanmin(local_eddy)) if n_owned else float("inf"))
-        )
-        max_eddy_viscosity = float(
-            solver.parallel.global_max(float(np.nanmax(local_eddy)) if n_owned else float("-inf"))
-        )
-    n_interior = solver.mesh_data["n_interior_faces"]
-    linear_results = tuple(getattr(solver.algorithm, "last_linear_results", ()))
-    local_min_velocity = np.nanmin(interior_velocity, axis=0) if n_owned else np.full(3, np.inf)
-    local_max_velocity = np.nanmax(interior_velocity, axis=0) if n_owned else np.full(3, -np.inf)
-    min_velocity = np.asarray(
-        [solver.parallel.global_min(float(value)) for value in local_min_velocity]
-    )
-    max_velocity = np.asarray(
-        [solver.parallel.global_max(float(value)) for value in local_max_velocity]
-    )
-    if n_owned:
-        finite_velocity = np.where(np.isfinite(interior_velocity), interior_velocity, 0.0)
-        local_max_velocity_magnitude = float(np.max(np.linalg.norm(finite_velocity, axis=1)))
-    else:
-        local_max_velocity_magnitude = 0.0
-    max_velocity_magnitude = float(solver.parallel.global_max(local_max_velocity_magnitude))
-    min_kinematic_pressure = float(
-        solver.parallel.global_min(
-            float(np.nanmin(interior_kinematic_pressure)) if n_owned else float("inf")
-        )
-    )
-    max_kinematic_pressure = float(
-        solver.parallel.global_max(
-            float(np.nanmax(interior_kinematic_pressure)) if n_owned else float("-inf")
-        )
-    )
-    local_kinetic_energy = (
+        eddy_viscosity = solver.eddy_viscosity[:n_owned]
+        checked.append(eddy_viscosity)
+        (minimum,), (maximum,) = _global_range(parallel, eddy_viscosity)
+        eddy_viscosity_range = {"min_eddy_viscosity": minimum, "max_eddy_viscosity": maximum}
+    n_nonfinite = sum(int(np.count_nonzero(~np.isfinite(values))) for values in checked)
+    min_velocity, max_velocity = _global_range(parallel, velocity)
+    (min_pressure,), (max_pressure,) = _global_range(parallel, pressure)
+    speed_squared = np.sum(velocity * velocity, axis=1)
+    finite_speed_squared = np.where(np.isfinite(speed_squared), speed_squared, 0.0)
+    kinetic_energy = (
         0.5
         * solver._configuration.numerics.transport.density
-        * float(
-            np.sum(
-                solver.geo_data["cell_volume"][:n_owned]
-                * np.sum(interior_velocity * interior_velocity, axis=1)
-            )
-        )
+        * float(np.sum(volume * speed_squared))
     )
-    local_enstrophy_integral = field_diagnostics.enstrophy_from_gradient(
-        solver._velocity_gradient(), solver.geo_data["cell_volume"][:n_owned]
-    )
+    enstrophy = enstrophy_from_gradient(solver._velocity_gradient(), volume)
+    boundary_flux = solver.volumetric_face_flux[solver.mesh_data["n_interior_faces"] :]
     return StepDiagnostics(
         step=solver.step + 1,
         time=solver.time + step_time_step_size,
         time_step_size=float(step_time_step_size),
-        residuals={key: float(value) for key, value in residuals.items()},
-        outer_correctors=tuple(getattr(solver.algorithm, "last_outer_diagnostics", ())),
-        linear_solves=linear_results,
+        residuals={name: float(value) for name, value in residuals.items()},
+        outer_correctors=solver.algorithm.last_outer_diagnostics,
+        linear_solves=tuple(solver.algorithm.last_linear_results),
         max_continuity_error=solver.max_continuity_error,
         sum_absolute_continuity_error=solver.sum_absolute_continuity_error,
-        net_boundary_volumetric_flux=float(
-            solver.parallel.global_sum(float(np.sum(solver.volumetric_face_flux[n_interior:])))
-        ),
+        net_boundary_volumetric_flux=float(parallel.global_sum(float(np.sum(boundary_flux)))),
         max_courant_number=solver.max_courant_number,
-        min_velocity=(
-            float(min_velocity[0]),
-            float(min_velocity[1]),
-            float(min_velocity[2]),
+        min_velocity=min_velocity,
+        max_velocity=max_velocity,
+        min_kinematic_pressure=min_pressure,
+        max_kinematic_pressure=max_pressure,
+        n_nonfinite_values=int(parallel.global_sum(n_nonfinite)),
+        total_kinetic_energy=float(parallel.global_sum(kinetic_energy)),
+        total_enstrophy=float(parallel.global_sum(enstrophy)),
+        max_velocity_magnitude=float(
+            parallel.global_max(float(np.sqrt(np.max(finite_speed_squared, initial=0.0))))
         ),
-        max_velocity=(
-            float(max_velocity[0]),
-            float(max_velocity[1]),
-            float(max_velocity[2]),
-        ),
-        max_velocity_magnitude=max_velocity_magnitude,
-        min_kinematic_pressure=min_kinematic_pressure,
-        max_kinematic_pressure=max_kinematic_pressure,
-        n_nonfinite_values=n_nonfinite_values,
-        total_kinetic_energy=float(solver.parallel.global_sum(local_kinetic_energy)),
-        total_enstrophy=float(solver.parallel.global_sum(local_enstrophy_integral)),
-        min_eddy_viscosity=min_eddy_viscosity,
-        max_eddy_viscosity=max_eddy_viscosity,
+        **eddy_viscosity_range,
     )

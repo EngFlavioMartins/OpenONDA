@@ -62,6 +62,9 @@ listed at the top.
   particle method. The VPM runs without a subgrid model or with the spectral cusp LES.
   A backup written with a particle LES cannot be resumed; its unused LES settings
   are ignored when a backup of another model is resumed.
+- `FVMSolver.state`, `FVMSolver.topology`, `FVMSolver.geometry` and `FVMSolver.state_revision`.
+  Read the fields as `velocity`, `kinematic_pressure` and `volumetric_face_flux`, the connectivity
+  as `mesh_data` and the geometry as `geo_data`.
 
 ### Changed
 
@@ -178,6 +181,7 @@ listed at the top.
   positive reference values.
 - An FVM sampler derives from `openonda.fvm.sampling.base.FVMSampler` and writes its own rows in
   `write(solver, directory)`, so a case can bring a sampler of its own.
+- The first visualization frame of a mesh with polyhedra is prepared about eight times faster.
 
 ### Fixed
 
@@ -221,3 +225,7 @@ listed at the top.
   eight steps. Runs on one or two ranks, and runs with slip or periodic planes, were not affected.
 - `LineSampler` and `SurfaceSampler` of the FVM solver follow a deforming mesh. They kept the
   interpolation of the first sample while the first and the last cell of the mesh stood still.
+- A field that becomes infinite or not a number on one MPI rank stops all ranks of an FVM run with
+  `NonFiniteSolutionError`. The error was raised on that rank only, and the others waited for it.
+- The `.pvtu` files of a partitioned run with `Output(ghost_layers=0)` declare the number type
+  that their pieces hold.

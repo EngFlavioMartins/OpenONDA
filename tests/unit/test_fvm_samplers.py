@@ -54,7 +54,7 @@ def _set_fields(solver, velocity, pressure):
     points = np.vstack((solver.geo_data["cell_centre"], faces))
     solver.velocity[:] = velocity(points)
     solver.kinematic_pressure[:] = pressure(points)
-    solver._invalidate_derived_fields()
+    solver._fields_changed()
 
 
 def _rows(path):

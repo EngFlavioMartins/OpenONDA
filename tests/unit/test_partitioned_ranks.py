@@ -12,16 +12,19 @@ from dataclasses import replace
 from functools import reduce
 import pickle
 import queue
+import re
 import sys
 import threading
 import types
 
 import numpy as np
 import pytest
+import pyvista as pv
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
 from openonda import fvm
+from openonda.core.errors import NonFiniteSolutionError
 from openonda.fvm.mesher import box_mesh_3d
 from openonda.fvm.solve import petsc_partitioned
 
@@ -228,3 +231,100 @@ def test_partitioned_step_equals_the_serial_step(tmp_path, run_on_ranks, side, n
         np.testing.assert_allclose(part["velocity"], expected, atol=1e-11)
         expected = serial["face_flux"][part["faces"]]
         np.testing.assert_allclose(part["face_flux"], expected, atol=1e-11)
+
+
+def _outlet_and_cells(snapshot) -> tuple[np.ndarray, np.ndarray]:
+    """Return the velocity of all cells and the outlet pressure of an analysis snapshot."""
+    return snapshot.velocity, snapshot.boundaries["zmax"].kinematic_pressure
+
+
+def test_partitioned_backup_continues_the_run(tmp_path, run_on_ranks):
+    case = replace(_case(tmp_path / "first", fvm.BoundaryConfig.slip), cores=3)
+
+    def first():
+        with fvm.FVMSolver(case) as solver:
+            solver.advance()
+            for _ in range(3):
+                solver.save_backup(tmp_path / "backup")
+            solver.advance()
+            return solver.evaluate(_outlet_and_cells)
+
+    def second():
+        with fvm.FVMSolver(replace(case, directory=tmp_path / "second")) as solver:
+            solver.load_backup(tmp_path / "backup")
+            solver.advance()
+            return solver.evaluate(_outlet_and_cells)
+
+    expected, found = run_on_ranks(3, first), run_on_ranks(3, second)
+    for (velocity, pressure), (velocity_again, pressure_again) in zip(expected, found, strict=True):
+        np.testing.assert_array_equal(velocity, velocity_again)
+        np.testing.assert_array_equal(pressure, pressure_again)
+    # The current backup and the one before it stay on disk.
+    assert len(list((tmp_path / "backup").glob("rank-*.npz"))) == 6
+
+
+def test_damaged_rank_file_stops_every_rank(tmp_path, run_on_ranks):
+    case = replace(_case(tmp_path, fvm.BoundaryConfig.slip), cores=2)
+
+    def save():
+        with fvm.FVMSolver(case) as solver:
+            solver.save_backup(tmp_path / "backup")
+
+    def load():
+        with fvm.FVMSolver(case) as solver:
+            with pytest.raises(Exception, match="rank-00001"):
+                solver.load_backup(tmp_path / "backup")
+            return solver.step
+
+    run_on_ranks(2, save)
+    next((tmp_path / "backup").glob("rank-00001-*.npz")).unlink()
+    assert run_on_ranks(2, load) == [0, 0]
+
+
+@pytest.mark.parametrize("ghost_layers", [0, 1])
+def test_frame_index_declares_the_fields_of_its_pieces(tmp_path, run_on_ranks, ghost_layers):
+    case = replace(
+        _case(tmp_path, fvm.BoundaryConfig.slip),
+        cores=2,
+        output=fvm.Output(schedule=fvm.EverySteps(1), ghost_layers=ghost_layers),
+    )
+
+    def write():
+        with fvm.FVMSolver(case) as solver:
+            solver.advance()
+            return solver.parallel.n_owned
+
+    n_cells = sum(run_on_ranks(2, write))
+    frame = tmp_path / "solution" / "fvm" / "fvm_000001.pvtu"
+    declared = re.findall(r'type="(\w+)" Name="(\w+)"', frame.read_text())
+    assert ("Float32", "velocity") in declared
+    n_shown = 0
+    for rank in range(2):
+        piece = pv.read(frame.with_name(f"fvm_000001-rank-{rank:05d}.vtu"))
+        for vtk_type, name in declared:
+            data = piece.point_data if name == "global_point_id" else piece.cell_data
+            assert data[name].dtype == np.dtype(vtk_type.lower())
+        ghost = piece.cell_data["vtkGhostType"] if ghost_layers else np.zeros(piece.n_cells)
+        n_shown += np.count_nonzero(ghost == 0)
+    assert n_shown == n_cells
+
+
+def test_field_error_on_one_rank_stops_every_rank(tmp_path, run_on_ranks):
+    case = replace(_case(tmp_path, fvm.BoundaryConfig.slip), cores=2)
+
+    def advance():
+        with fvm.FVMSolver(case) as solver:
+            solve = solver.algorithm.step
+
+            def step(velocity, pressure, *args, **kwargs):
+                result = solve(velocity, pressure, *args, **kwargs)
+                if solver.parallel.rank == 1:
+                    pressure[0] = np.nan
+                return result
+
+            solver.algorithm.step = step
+            with pytest.raises(NonFiniteSolutionError):
+                solver.advance()
+            return solver.step
+
+    assert run_on_ranks(2, advance) == [0, 0]

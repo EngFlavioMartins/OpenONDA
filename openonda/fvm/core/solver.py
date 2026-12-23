@@ -39,16 +39,14 @@ from ..diagnostics.step import StepDiagnostics, build_step_diagnostics
 from ..fields import gradients
 from ..fields.boundary_values import update_pressure_boundaries, update_velocity_boundaries
 from ..fields.least_squares import least_squares_geometry
-from ..io import analysis, solver_io
+from ..io import analysis, partitioned_backup, solver_io
 from ..io import backup as backup_io
 from ..io import logging as step_log
-from ..io import partitioned as partitioned_io
-from ..io.backup import mesh_digest
+from ..io.mesh_storage import mesh_digest
 from ..mesh import geometry
 from ..mesh.construction import build_or_load_mesh, save_mesh
 from ..mesh.coupled import configure_cyclic_boundaries
 from ..mesh.progress import mesh_stage, mesher_log_session
-from ..mesh.topology import MeshTopology
 from ..mesh.validation import enforce_quality_thresholds, validate_geometry, validate_topology
 from ..motion.rigid import RigidMeshMotion
 from ..sampling.executor import execute_samplers
@@ -57,7 +55,6 @@ from ..solve.pimple_solver import PIMPLESolver
 from ..turbulence import create_model
 from .distribution import distribute_mesh
 from .parallel import ParallelContext
-from .state import FieldState
 from .time_step import (
     MAXIMUM_STEP_RATIO,
     event_aligned_time_step_size,
@@ -111,8 +108,7 @@ class FVMSolver(CouplerInterfaceMixin):
     The solver constructs the face-based mesh of an :class:`FVMCase`, computes
     its geometry, reconstructs boundary ghost cells, assembles the selected
     SIMPLE, PISO or PIMPLE equations and owns the accepted physical clock and
-    time history. Numerical kernels may replace arrays internally; the public
-    :attr:`state` view is republished so the primary fields stay synchronized.
+    time history.
 
     Attributes
     ----------
@@ -135,8 +131,6 @@ class FVMSolver(CouplerInterfaceMixin):
         Accepted physical time and selected time-step size in s.
     step : int
         Number of accepted time steps.
-    state : FieldState
-        Synchronized view of the three primary fields.
     auto_write : bool
         Write the scheduled visualization frames; ``False`` runs without them.
 
@@ -149,73 +143,15 @@ class FVMSolver(CouplerInterfaceMixin):
     rigidly (arbitrary Lagrangian-Eulerian form); see :attr:`mesh_motion`.
     """
 
-    @property
-    def topology(self) -> "MeshTopology":
-        """Return the cell-face connectivity of the mesh, built on first use.
+    def _fields_changed(self) -> None:
+        """Drop the gradient, vorticity and Courant number of the earlier fields.
 
-        Returns
-        -------
-        MeshTopology
-            Owner/neighbour, patch, and cell-face connectivity without copying
-            the native mesh arrays. The view is cached for this solver.
-        """
-        if self._topology is None:
-            self._topology = MeshTopology.from_mesh_data(self.mesh_data)
-        return self._topology
-
-    @property
-    def geometry(self) -> geometry.MeshGeometry:
-        """Return the lazily constructed read-only geometry facade.
-
-        Returns
-        -------
-        MeshGeometry
-            Cell/face centres, areas, volumes, interpolation weights, wall
-            distances, and optional least-squares conditioning. Arrays use SI
-            units and may share memory with ``geo_data``; write through the
-            facade is prohibited.
-        """
-        if self._geometry is None:
-            self._geometry = geometry.MeshGeometry.from_data(self.mesh_data, self.geo_data)
-        return self._geometry
-
-    def _invalidate_derived_fields(self) -> None:
-        """Clear cached fields derived from the current primary solution.
-
-        The cache contains quantities such as the velocity gradient, vorticity,
-        and Courant number. It is invalid after any velocity, pressure, flux,
-        mesh, or time-step mutation; the next accessor recomputes only what is
-        requested. This operation changes cache state but not the primary
-        numerical arrays.
+        Every change of the velocity, the pressure, the face flux or the mesh
+        ends with this call. The revision tells whether a frame or a backup
+        already holds the current fields.
         """
         self._derived_fields.clear()
-
-    def _publish_state(self) -> FieldState:
-        """Publish the live arrays through one synchronized :class:`FieldState`.
-
-        Numerical kernels are allowed to return replacement arrays.  This
-        helper makes the state object and the solver attributes point at the
-        same contiguous arrays after every such boundary, while preserving an
-        already-issued state object reference for interactive callers.
-        """
-        published = FieldState(
-            self.velocity,
-            self.kinematic_pressure,
-            self.volumetric_face_flux,
-        )
-        current = self.state
-        if current is None:
-            self.state = published
-        else:
-            current.velocity = published.velocity
-            current.kinematic_pressure = published.kinematic_pressure
-            current.volumetric_face_flux = published.volumetric_face_flux
-            self.state = current
-        self.velocity = self.state.velocity
-        self.kinematic_pressure = self.state.kinematic_pressure
-        self.volumetric_face_flux = self.state.volumetric_face_flux
         self._state_revision += 1
-        return self.state
 
     def _velocity_gradient(self) -> np.ndarray:
         """Return the cached gradient for the current solved field state."""
@@ -290,7 +226,6 @@ class FVMSolver(CouplerInterfaceMixin):
         # Runtime coupling may override the molecular viscosity of later
         # equations; the case value stays unchanged.
         self._kinematic_viscosity = float(numerics.transport.kinematic_viscosity)
-        self.state: FieldState | None = None
         self._state_revision = 0
         self._derived_fields: dict[object, np.ndarray] = {}
         self._samplers = configuration.samplers
@@ -349,8 +284,6 @@ class FVMSolver(CouplerInterfaceMixin):
             )
         self.logger.report(log_style.run_header("FVM", "f64"))
 
-        self._topology = None
-        self._geometry = None
         if self.parallel.is_partitioned:
             self.mesh_data, self.geo_data, self.mesh_quality, self.parallel = distribute_mesh(
                 self.parallel, mesh_data, configuration
@@ -378,7 +311,6 @@ class FVMSolver(CouplerInterfaceMixin):
         prepare_matrix_assembly(self.mesh_data)
 
         self._initialize_fields()
-        self.state = FieldState(self.velocity, self.kinematic_pressure, self.volumetric_face_flux)
         self._initialize_algorithm()
         self._initialize_turbulence()
         self._initialize_mesh_motion()
@@ -599,11 +531,9 @@ class FVMSolver(CouplerInterfaceMixin):
         self.mesh_motion.update_boundaries(self)
         self.volumetric_face_flux_old[:] = self.volumetric_face_flux
         self.volumetric_face_flux_older[:] = self.volumetric_face_flux
-        self._invalidate_derived_fields()
-        self._publish_state()
+        self._fields_changed()
         # An elastically mounted body starts from the fluid force of the initial fields.
         self.mesh_motion.accept(self.time, self)
-        self._invalidate_derived_fields()
 
     def _carry_face_fluxes(
         self, previous_surface: np.ndarray, *, include_current: bool = True
@@ -651,8 +581,7 @@ class FVMSolver(CouplerInterfaceMixin):
                 self._carry_face_fluxes(previous_surface, include_current=False)
         with self.profiler.section("update mesh boundaries"):
             self.mesh_motion.update_boundaries(self)
-        self._invalidate_derived_fields()
-        self._publish_state()
+        self._fields_changed()
 
     def _initialize_algorithm(self) -> None:
         """Create the PIMPLE pressure--velocity algorithm."""
@@ -753,7 +682,6 @@ class FVMSolver(CouplerInterfaceMixin):
                     "Initial kinematic_pressure must be finite with one value per interior cell; "
                     f"got {kinematic_pressure.shape}, expected ({n_cells},)"
                 )
-        self._invalidate_derived_fields()
         self.velocity[:n_cells] = velocity
         if self.parallel.is_partitioned:
             self.parallel.exchange_halo(self.velocity[:n_cells])
@@ -770,7 +698,7 @@ class FVMSolver(CouplerInterfaceMixin):
         update_pressure_boundaries(
             self.kinematic_pressure, self.mesh_data, self.geo_data, self.boundaries
         )
-        self._publish_state()
+        self._fields_changed()
 
     def _initialize_turbulence(self) -> None:
         """Create the configured LES model and set the initial clock."""
@@ -887,14 +815,9 @@ class FVMSolver(CouplerInterfaceMixin):
         with on_failure(self._mark_evolution_failure):
             self.move_mesh(step_time_step_size)
 
-            # Diagnostics from the previously completed step cache full-mesh
-            # Courant, velocity-gradient, and vorticity arrays.  None is valid once
-            # a new solve begins, and retaining them through momentum/pressure
-            # assembly adds roughly thirteen float64 values per local cell to the
-            # transient peak.  Release them before turbulence and PIMPLE allocate
-            # their workspaces; the solved state invalidation below remains the
-            # guard for fields requested during a re-entrant/coupled solve.
-            self._invalidate_derived_fields()
+            # The Courant number, gradient and vorticity of the step before take 13 values
+            # per cell, which the assembly needs for its own arrays.
+            self._derived_fields.clear()
 
             with self.profiler.section("effective viscosity"):
                 effective_viscosity = self.compute_effective_viscosity()
@@ -909,8 +832,7 @@ class FVMSolver(CouplerInterfaceMixin):
                 ),
                 velocity_gradient=self._derived_fields.pop("velocity_gradient", None),
             )
-            self._invalidate_derived_fields()
-            self._publish_state()
+            self._fields_changed()
             step_log.record_convergence(self.logger, residuals)
 
             # Continuity (incompressibility) diagnostic: a divergence-free solution
@@ -1528,11 +1450,6 @@ class FVMSolver(CouplerInterfaceMixin):
             self.save_backup()
             self._last_backup_state = state
 
-    @property
-    def state_revision(self) -> int:
-        """Counter increased whenever the published fields change."""
-        return self._state_revision
-
     def save_backup(self, path: str | Path | None = None) -> Path:
         """Flush output and atomically save the accepted state for a restart.
 
@@ -1562,7 +1479,7 @@ class FVMSolver(CouplerInterfaceMixin):
         with collective_phase(self.parallel.comm, "output flush before restart"):
             self.flush_output()
         if self.parallel.is_partitioned:
-            saved = Path(partitioned_io.save_partitioned_solver_backup(self, destination))
+            saved = Path(partitioned_backup.save_partitioned_backup(self, destination))
         else:
             with collective_phase(self.parallel.comm, "restart backup"):
                 if self.parallel.is_root:
@@ -1591,7 +1508,7 @@ class FVMSolver(CouplerInterfaceMixin):
         with collective_phase(self.parallel.comm, "output flush before restart"):
             self.flush_output()
         if self.parallel.is_partitioned:
-            partitioned_io.load_partitioned_solver_backup(self, path)
+            partitioned_backup.load_partitioned_backup(self, path)
         else:
             backup_io.load_backup(self, path)
 

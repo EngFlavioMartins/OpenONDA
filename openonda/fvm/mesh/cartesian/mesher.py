@@ -825,7 +825,7 @@ def _straighten_columns(
     """
     accepted_relaxation: float | None = None
     validation_error: MeshValidationError | None = None
-    from ...io.vtk_exporter import VTKExporter
+    from ...io.vtk_exporter import build_grid
 
     # Only target points move during straightening. Every other cell
     # has identical geometry in the baseline and each trial, so the
@@ -844,7 +844,7 @@ def _straighten_columns(
             validation_mesh, validation_point_ids = extract_cell_subset_mesh(
                 mesh_data, affected_cells, return_point_ids=True
             )
-        validation_grid = VTKExporter(validation_mesh)._grid
+        validation_grid = build_grid(validation_mesh)
         baseline_vtk = validate_vtk_cell_intersections(
             validation_grid,
             maximum_intersections=int(validation_mesh["n_cells"]),

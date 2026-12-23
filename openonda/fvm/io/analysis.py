@@ -1,4 +1,4 @@
-"""Complete, detached fields for application analyses, with one output owner."""
+"""Fields of the whole mesh for the analysis functions of a case."""
 
 from __future__ import annotations
 
@@ -12,13 +12,25 @@ import numpy as np
 
 from openonda.core.parallel import collective_phase
 
+from ..diagnostics.fields import compute_continuity_error
+
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
 
 
 @dataclass(frozen=True)
 class BoundarySnapshot:
-    """Physical boundary faces in global face order (no processor faces)."""
+    """Values on the faces of one patch, in the face order of the whole mesh.
+
+    Attributes
+    ----------
+    face_centre : numpy.ndarray
+        Face centres in m, shape ``(n, 3)``.
+    velocity : numpy.ndarray
+        Velocity in m/s, shape ``(n, 3)``.
+    kinematic_pressure : numpy.ndarray
+        Pressure over density in m^2/s^2, shape ``(n,)``.
+    """
 
     face_centre: np.ndarray
     velocity: np.ndarray
@@ -27,10 +39,28 @@ class BoundarySnapshot:
 
 @dataclass(frozen=True)
 class AnalysisSnapshot:
-    """Global interior-cell fields and physical boundary values in SI units.
+    """Fields of all cells and patches, independent of the partition of the run.
 
-    Arrays are detached from the running solver. Analyses may read these fields
-    and write files without knowing how the numerical domain is partitioned.
+    Attributes
+    ----------
+    step, time : int, float
+        Accepted step and its time in s.
+    cell_centre : numpy.ndarray
+        Cell centres in m, shape ``(n_cells, 3)``.
+    cell_volume : numpy.ndarray
+        Cell volumes in m^3.
+    velocity : numpy.ndarray
+        Velocity in m/s, shape ``(n_cells, 3)``.
+    kinematic_pressure : numpy.ndarray
+        Pressure over density in m^2/s^2.
+    vorticity : numpy.ndarray
+        Vorticity in 1/s, shape ``(n_cells, 3)``.
+    boundaries : dict[str, BoundarySnapshot]
+        Values on every patch.
+    max_courant_number : float
+        Largest Courant number of the step.
+    max_continuity_error : float
+        Largest velocity divergence of a cell in 1/s.
     """
 
     step: int
@@ -45,77 +75,83 @@ class AnalysisSnapshot:
     max_continuity_error: float
 
 
+# Global numbers of cells or faces, followed by fields with one row for each.
+_NumberedFields = tuple[np.ndarray, ...]
+
+
+def _owned_fields(solver: FVMSolver) -> tuple[_NumberedFields, dict[str, _NumberedFields], float]:
+    """Return copies of the cell and patch fields of this rank and its largest divergence."""
+    mesh, geometry, parallel = solver.mesh_data, solver.geo_data, solver.parallel
+    n_cells = mesh["n_cells"]
+    n_owned = parallel.n_owned if parallel.is_partitioned else n_cells
+    boundaries = {}
+    for patch in solver.boundaries:
+        faces = np.arange(patch["n_faces"]) + patch["start_face"]
+        ghosts = n_cells + faces - mesh["n_interior_faces"]
+        boundaries[patch["name"]] = (
+            mesh["global_face_id"][faces] if parallel.is_partitioned else faces,
+            geometry["face_centre"][faces],
+            solver.velocity[ghosts],
+            solver.kinematic_pressure[ghosts],
+        )
+    volume = geometry["cell_volume"][:n_owned]
+    imbalance = compute_continuity_error(solver.volumetric_face_flux, mesh)[:n_owned]
+    cells = (
+        parallel.partition.owned_global_ids if parallel.is_partitioned else np.arange(n_cells),
+        geometry["cell_centre"][:n_owned].copy(),
+        volume.copy(),
+        solver.velocity[:n_owned].copy(),
+        solver.kinematic_pressure[:n_owned].copy(),
+        solver._vorticity_field()[:n_owned].copy(),
+    )
+    return cells, boundaries, float(np.max(np.abs(imbalance) / volume, initial=0.0))
+
+
+def _joined(parts: Sequence[_NumberedFields], description: str) -> list[np.ndarray]:
+    """Join the fields of all ranks in the order of their global numbers."""
+    numbers, *fields = (np.concatenate(column) for column in zip(*parts, strict=True))
+    order = np.argsort(numbers)
+    if np.any(np.diff(numbers[order]) == 0):
+        raise RuntimeError(f"Two ranks own the same {description}")
+    return [values[order] for values in fields]
+
+
 def evaluate(
     solver: FVMSolver, callback: Callable[..., object], *args: object, **kwargs: object
 ) -> object:
-    """Gather owned fields, evaluate once, and share the result or failure."""
-    from ..diagnostics.fields import compute_continuity_error
+    """Call ``callback(snapshot, *args, **kwargs)`` on rank 0; collective.
 
+    Returns
+    -------
+    object
+        The result of ``callback`` on every rank. An error of one rank is
+        raised on all of them.
+    """
     parallel = solver.parallel
-    mesh = solver.mesh_data
-    n_cells = mesh["n_cells"]
-    n_interior = mesh["n_interior_faces"]
-    n_owned = parallel.n_owned if parallel.is_partitioned else n_cells
-    local_fields = None
+    local = result = None
     with collective_phase(parallel.comm, "analysis field preparation"):
-        boundaries = {}
-        for patch in solver.boundaries:
-            start, count = patch["start_face"], patch["n_faces"]
-            faces = np.arange(start, start + count)
-            ghosts = n_cells + faces - n_interior
-            ids = mesh["global_face_id"][faces] if parallel.is_partitioned else faces
-            boundaries[patch["name"]] = (
-                ids,
-                solver.geo_data["face_centre"][faces],
-                solver.velocity[ghosts],
-                solver.kinematic_pressure[ghosts],
-            )
-        continuity = compute_continuity_error(
-            solver.volumetric_face_flux,
-            mesh,
-        )[:n_owned] / (solver.geo_data["cell_volume"][:n_owned] + 1e-30)
-        ids = parallel.partition.owned_global_ids if parallel.is_partitioned else np.arange(n_cells)
-        local_fields = (
-            ids,
-            solver.geo_data["cell_centre"][:n_owned].copy(),
-            solver.geo_data["cell_volume"][:n_owned].copy(),
-            solver.velocity[:n_owned].copy(),
-            solver.kinematic_pressure[:n_owned].copy(),
-            solver._vorticity_field()[:n_owned].copy(),
-            boundaries,
-            float(np.max(np.abs(continuity), initial=0.0)),
-        )
-    parts = parallel.comm.gather(local_fields, root=0) if parallel.is_parallel else [local_fields]
-    result = None
+        local = _owned_fields(solver)
+    # Without a partition every rank holds the whole mesh.
+    parts = parallel.comm.gather(local, root=0) if parallel.is_partitioned else [local]
     with collective_phase(parallel.comm, "application analysis"):
         if parallel.is_root:
-            if not parallel.is_partitioned:
-                parts = parts[:1]
-            cell_ids = np.concatenate([part[0] for part in parts])
-            order = np.argsort(cell_ids)
-            if not np.array_equal(cell_ids[order], np.arange(len(cell_ids))):
-                raise RuntimeError("Analysis requires exactly one owner of every global cell")
-            fields = [np.concatenate([part[i] for part in parts])[order] for i in range(1, 6)]
-            boundaries = {}
-            for name in dict.fromkeys(name for part in parts for name in part[6]):
-                patches = [part[6][name] for part in parts if name in part[6]]
-                face_ids = np.concatenate([patch[0] for patch in patches])
-                face_order = np.argsort(face_ids)
-                if len(np.unique(face_ids)) != len(face_ids):
-                    raise RuntimeError(f"Duplicate rank assignment in boundary {name!r}")
-                boundaries[name] = BoundarySnapshot(
-                    *(
-                        np.concatenate([patch[i] for patch in patches])[face_order]
-                        for i in range(1, 4)
-                    )
-                )
+            cells, boundaries, divergences = zip(*parts, strict=True)
+            names = dict.fromkeys(name for patches in boundaries for name in patches)
             snapshot = AnalysisSnapshot(
                 solver.step,
                 solver.time,
-                *fields,
-                boundaries,
+                *_joined(cells, "cell"),
+                {
+                    name: BoundarySnapshot(
+                        *_joined(
+                            [patches[name] for patches in boundaries if name in patches],
+                            f"face of patch {name!r}",
+                        )
+                    )
+                    for name in names
+                },
                 solver.max_courant_number,
-                max(part[7] for part in parts),
+                max(divergences),
             )
             result = callback(snapshot, *args, **kwargs)
     return parallel.bcast(result)
@@ -129,16 +165,28 @@ def write_csv(
     columns: Sequence[str],
     append: bool = False,
 ) -> None:
-    """Publish an application table once, relative to the solution directory."""
+    """Write a table of the case from rank 0; collective.
+
+    Parameters
+    ----------
+    solver : FVMSolver
+        Solver of the case.
+    filename : str or pathlib.Path
+        File, relative to the solution folder.
+    rows : iterable of sequence
+        Rows of the table.
+    columns : sequence of str
+        Header of a new file.
+    append : bool, default=False
+        Add the rows to an existing file instead of replacing it.
+    """
     with collective_phase(solver.parallel.comm, "application CSV output"):
         if solver.parallel.is_root:
-            path = Path(filename)
-            if not path.is_absolute():
-                path = Path(solver.solution_dir) / path
+            path = Path(solver.solution_dir) / filename
             path.parent.mkdir(parents=True, exist_ok=True)
-            header = not append or not path.exists() or path.stat().st_size == 0
+            is_new = not append or not path.exists() or path.stat().st_size == 0
             with path.open("a" if append else "w", newline="") as stream:
                 writer = csv.writer(stream)
-                if header:
+                if is_new:
                     writer.writerow(columns)
                 writer.writerows(rows)

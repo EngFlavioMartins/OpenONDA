@@ -1,10 +1,8 @@
-"""Wall surfaces of a moving mesh at the pose of each visualization frame.
+"""Wall surfaces of a moving mesh at the place they have in each visualization frame.
 
-A frame of a moving mesh shows the cells at their current place, but a body is easier to follow as
-its own surface. :class:`WallSurfaceWriter` writes the faces of every wall patch as PolyData
-(``solution/walls/walls_<step>.vtp``), listed with their times in ``solution/walls.pvd``. A file
-holds only the wall polygons and a ``patch_id`` per face (the patch names are in the field data), so
-it stays small next to the volume frames.
+A body is easier to follow as its own surface than as the cells around it.
+Each frame of a moving mesh therefore gets a file ``solution/walls/walls_<step>.vtp``
+with the faces of all wall patches, listed with its time in ``solution/walls.pvd``.
 """
 
 from __future__ import annotations
@@ -13,143 +11,121 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import vtk
+from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
 
 from openonda.core.solution_layout import collection_path, component_directory
 from openonda.core.vtk_output import add_frame, write_vtk_dataset
 
+from ..mesh.topology import pack_face_nodes
 
-def wall_patches(mesh_data: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return the wall patches of ``mesh_data`` in their stored order."""
+
+def _wall_patches(mesh_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the wall patches of a mesh in their stored order."""
     return [patch for patch in mesh_data["boundary"] if patch.get("type") == "wall"]
 
 
-def _local_wall_faces(mesh_data: dict[str, Any], names: list[str]):
-    """Return the wall faces of the cells this rank owns.
+def _owned_wall_faces(mesh_data: dict[str, Any], names: list[str]) -> tuple[list, np.ndarray]:
+    """Return the vertices of the wall faces of this rank and the index in ``names`` of each.
 
-    Returns the face vertex lists and the index in ``names`` of each face's patch. A partitioned
-    mesh also holds the faces of its halo cells, which another rank owns, so only the faces whose
-    owner cell is one of the owned cells are kept.
+    The local mesh of a partitioned run also holds wall faces of halo cells,
+    which the rank that owns the cell writes.
     """
-    faces = mesh_data["faces"]
-    owners = np.asarray(mesh_data["owners"])
-    n_owned = int(mesh_data.get("_n_owned", mesh_data["n_cells"]))
-    selected, patch_ids = [], []
-    for patch in wall_patches(mesh_data):
-        first = int(patch["start_face"])
-        face_ids = np.arange(first, first + int(patch["n_faces"]))
-        face_ids = face_ids[owners[face_ids] < n_owned]
-        selected.extend(faces[index] for index in face_ids)
-        patch_ids.append(np.full(len(face_ids), names.index(str(patch["name"])), dtype=np.int32))
-    patch_ids = np.concatenate(patch_ids) if patch_ids else np.zeros(0, dtype=np.int32)
-    return selected, patch_ids
+    n_owned = mesh_data.get("_n_owned", mesh_data["n_cells"])
+    faces, patch_ids = [], [np.zeros(0, dtype=np.int32)]
+    for patch in _wall_patches(mesh_data):
+        patch_faces = np.arange(patch["n_faces"]) + patch["start_face"]
+        patch_faces = patch_faces[mesh_data["owners"][patch_faces] < n_owned]
+        faces.extend(mesh_data["faces"][face] for face in patch_faces)
+        patch_ids.append(np.full(len(patch_faces), names.index(patch["name"]), dtype=np.int32))
+    return faces, np.concatenate(patch_ids)
 
 
 class WallSurfaceWriter:
-    """Write the wall patches of a mesh at its current vertex positions.
-
-    The face topology is taken once; each :meth:`write` reads the current
-    ``mesh_data["vertex_position"]``, so a rigidly moving mesh is written where it is. Under MPI the
-    call is collective over ``comm``: every rank sends its owned wall faces to the root, which
-    writes one file.
+    """Write the wall patches of a mesh where its vertices are.
 
     Parameters
     ----------
     mesh_data : dict
-        The solver's (local) mesh; its vertex positions are read at every write.
+        Mesh of the solver on this rank; each file takes its current vertex positions.
     solution_directory : str or pathlib.Path
-        Case-local solution root.
+        Solution folder of the case.
     comm : mpi4py.MPI.Comm, optional
-        An ``mpi4py`` communicator of a partitioned mesh; construction is then collective too.
+        Communicator of a partitioned mesh. Construction and :meth:`write` are
+        then collective, and rank 0 writes the faces of all ranks.
+
+    Attributes
+    ----------
+    patch_names : list[str]
+        Wall patches of the whole mesh; the cell field ``patch_id`` indexes them.
     """
 
     def __init__(
-        self,
-        mesh_data: dict[str, Any],
-        solution_directory: str | Path,
-        *,
-        comm: Any = None,
+        self, mesh_data: dict[str, Any], solution_directory: str | Path, *, comm: Any = None
     ) -> None:
-        self.mesh_data = mesh_data
-        self.comm = comm
-        self.is_root = comm is None or comm.Get_rank() == 0
-        self.directory = component_directory(solution_directory, "walls")
-        self.collection = collection_path(solution_directory, "walls")
-        names = [str(patch["name"]) for patch in wall_patches(mesh_data)]
+        self._mesh_data = mesh_data
+        self._comm = comm
+        self._directory = component_directory(solution_directory, "walls")
+        self._collection = collection_path(solution_directory, "walls")
+        names = [patch["name"] for patch in _wall_patches(mesh_data)]
         if comm is not None:
-            # A rank without a wall face holds no wall patch: number the patches of all ranks alike.
+            # A rank without a wall face does not know the patch.
             names = [name for rank_names in comm.allgather(names) for name in rank_names]
         self.patch_names = list(dict.fromkeys(names))
-        faces, self.patch_ids = _local_wall_faces(mesh_data, self.patch_names)
-        used = np.unique(np.concatenate(faces)) if faces else np.zeros(0, dtype=np.int64)
-        lookup = np.full(len(mesh_data["vertex_position"]), -1, dtype=np.int64)
-        lookup[used] = np.arange(len(used))
-        self.vertices = used
-        self.offsets = np.concatenate(([0], np.cumsum([len(face) for face in faces]))).astype(
-            np.int64
-        )
-        self.connectivity = lookup[np.concatenate(faces)] if faces else np.zeros(0, dtype=np.int64)
-
-    @property
-    def enabled(self) -> bool:
-        """Whether the mesh has a wall patch anywhere."""
-        return bool(self.patch_names)
+        faces, self._patch_ids = _owned_wall_faces(mesh_data, self.patch_names)
+        nodes, self._offsets = pack_face_nodes(faces)
+        self._vertices, self._connectivity = np.unique(nodes, return_inverse=True)
 
     def write(self, step: int, time: float) -> Path | None:
-        """Write the walls at the current pose as frame ``step`` at ``time``.
+        """Write the walls of the frame ``step`` at ``time`` in s.
 
-        Returns the file written on the root rank, ``None`` on the other ranks.
+        Returns
+        -------
+        pathlib.Path or None
+            The file on rank 0, ``None`` on the other ranks.
         """
-        points = np.asarray(self.mesh_data["vertex_position"], dtype=np.float64)[self.vertices]
-        piece = (points, self.offsets, self.connectivity, self.patch_ids)
-        pieces = [piece] if self.comm is None else self.comm.gather(piece, root=0)
-        if not self.is_root:
+        points = self._mesh_data["vertex_position"][self._vertices]
+        piece = (points, self._offsets, self._connectivity, self._patch_ids)
+        pieces = [piece] if self._comm is None else self._comm.gather(piece, root=0)
+        if pieces is None:
             return None
-        filename = self.directory / f"walls_{int(step):06d}.vtp"
-        self.directory.mkdir(parents=True, exist_ok=True)
+        filename = self._directory / f"walls_{step:06d}.vtp"
+        self._directory.mkdir(parents=True, exist_ok=True)
         write_vtk_dataset(_polydata(pieces, self.patch_names, time), filename)
-        add_frame(self.collection, time, filename)
+        add_frame(self._collection, time, filename)
         return filename
 
 
-def _polydata(pieces, patch_names: list[str], time: float):
-    """Join the per-rank wall pieces into one ``vtkPolyData``."""
-    import vtk
-    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
-
-    point_blocks, offset_blocks, connectivity_blocks, patch_blocks = [], [], [], []
-    n_points = n_corners = 0
-    for points, offsets, connectivity, patch_ids in pieces:
-        point_blocks.append(points)
-        offset_blocks.append(offsets[1:] + n_corners)
-        connectivity_blocks.append(connectivity + n_points)
-        patch_blocks.append(patch_ids)
-        n_points += len(points)
-        n_corners += int(offsets[-1])
-    points = np.ascontiguousarray(np.concatenate(point_blocks).reshape(-1, 3))
-    offsets = np.concatenate([[0], *offset_blocks]).astype(np.int64)
-    connectivity = np.concatenate(connectivity_blocks).astype(np.int64)
-    patch_ids = np.ascontiguousarray(np.concatenate(patch_blocks), dtype=np.int32)
+def _polydata(
+    pieces: list[tuple[np.ndarray, ...]], patch_names: list[str], time: float
+) -> vtk.vtkPolyData:
+    """Join the points, offsets, connectivity and patch numbers of all ranks into one surface."""
+    points, offsets, connectivity, patch_ids = zip(*pieces, strict=True)
+    first_point = np.cumsum([0, *map(len, points)])
+    first_corner = np.cumsum([0, *map(len, connectivity)])
+    all_offsets = [np.zeros(1, dtype=np.int64)]
+    all_offsets += [part[1:] + first for part, first in zip(offsets, first_corner, strict=False)]
+    all_corners = [part + first for part, first in zip(connectivity, first_point, strict=False)]
 
     vtk_points = vtk.vtkPoints()
-    vtk_points.SetData(numpy_to_vtk(points, deep=True))
+    vtk_points.SetData(numpy_to_vtk(np.concatenate(points), deep=True))
     cells = vtk.vtkCellArray()
     cells.SetData(
-        numpy_to_vtkIdTypeArray(offsets, deep=True),
-        numpy_to_vtkIdTypeArray(connectivity, deep=True),
+        numpy_to_vtkIdTypeArray(np.concatenate(all_offsets), deep=True),
+        numpy_to_vtkIdTypeArray(np.concatenate(all_corners), deep=True),
     )
     surface = vtk.vtkPolyData()
     surface.SetPoints(vtk_points)
     surface.SetPolys(cells)
-    patch_array = numpy_to_vtk(patch_ids, deep=True)
+    patch_array = numpy_to_vtk(np.concatenate(patch_ids), deep=True)
     patch_array.SetName("patch_id")
     surface.GetCellData().AddArray(patch_array)
-    time_array = vtk.vtkDoubleArray()
+    time_array = numpy_to_vtk(np.array([time], dtype=np.float64), deep=True)
     time_array.SetName("TimeValue")
-    time_array.InsertNextValue(float(time))
     surface.GetFieldData().AddArray(time_array)
-    names = vtk.vtkStringArray()
-    names.SetName("patch_names")
+    name_array = vtk.vtkStringArray()
+    name_array.SetName("patch_names")
     for name in patch_names:
-        names.InsertNextValue(name)
-    surface.GetFieldData().AddArray(names)
+        name_array.InsertNextValue(name)
+    surface.GetFieldData().AddArray(name_array)
     return surface

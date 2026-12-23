@@ -2,102 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import numpy as np
 
 from .data import GeometryData, MeshData
 from .topology import pack_face_nodes
-
-
-def _readonly(values: np.ndarray) -> np.ndarray:
-    result = np.ascontiguousarray(values, dtype=np.float64).view()
-    result.setflags(write=False)
-    return result
-
-
-@dataclass(frozen=True)
-class MeshGeometry:
-    """Immutable geometric quantities computed from a static mesh.
-
-    Holds the cell centres, volumes, face centres, area vectors,
-    interpolation weights, wall distance, and optional least-squares
-    condition numbers.  All arrays are read-only and should be constructed
-    once through the :meth:`from_data` factory.
-
-    Attributes
-    ----------
-    vertex_position : np.ndarray
-        Vertex coordinates, shape ``(n_points, 3)``.
-    face_centre : np.ndarray
-        Face centre coordinates, shape ``(n_faces, 3)``.
-    face_area_vector : np.ndarray
-        Face area normal vectors, shape ``(n_faces, 3)``.
-    face_area : np.ndarray
-        Face area magnitudes, shape ``(n_faces,)``.
-    cell_centre : np.ndarray
-        Cell centre coordinates, shape ``(n_cells, 3)``.
-    cell_volume : np.ndarray
-        Cell volumes, shape ``(n_cells,)``.
-    face_interpolation_weight : np.ndarray
-        Face interpolation weights (cell-to-face), shape ``(n_faces,)``.
-    cell_connection_vector : np.ndarray
-        Cell-centre-to-face-centre vectors, shape ``(n_faces, 3)``.
-    wall_distance : np.ndarray
-        Owner-cell-centre to boundary-face distance [mesh length unit], stored
-        per face with shape ``(n_faces,)``. Interior-face entries are zero.
-    lsq_condition : np.ndarray or None
-        Least-squares gradient stencil condition numbers (optional).
-    """
-
-    vertex_position: np.ndarray
-    face_centre: np.ndarray
-    face_area_vector: np.ndarray
-    face_area: np.ndarray
-    cell_centre: np.ndarray
-    cell_volume: np.ndarray
-    face_interpolation_weight: np.ndarray
-    cell_connection_vector: np.ndarray
-    wall_distance: np.ndarray
-    lsq_condition: np.ndarray | None = None
-
-    @classmethod
-    def from_data(cls, mesh_data: MeshData, geo_data: GeometryData) -> MeshGeometry:
-        """Create read-only geometry views from native mesh and derived data.
-
-        Parameters
-        ----------
-        mesh_data : mapping
-            Native mesh containing ``vertex_position``.
-        geo_data : mapping
-            Output of :func:`compute_mesh_geometry` containing the derived
-            centres, areas, volumes, weights, and wall distances.
-
-        Returns
-        -------
-        MeshGeometry
-            Typed read-only views. Coordinate/length fields are in m, area
-            fields in m^2, and volume fields in m^3.
-
-        Notes
-        -----
-        The facade shares memory with already-contiguous ``float64`` source
-        arrays, so later source updates remain visible. Only writes through the
-        facade are prohibited.
-        """
-        condition = geo_data.get("lsq_condition")
-        return cls(
-            vertex_position=_readonly(mesh_data["vertex_position"]),
-            face_centre=_readonly(geo_data["face_centre"]),
-            face_area_vector=_readonly(geo_data["face_area_vector"]),
-            face_area=_readonly(geo_data["face_area"]),
-            cell_centre=_readonly(geo_data["cell_centre"]),
-            cell_volume=_readonly(geo_data["cell_volume"]),
-            face_interpolation_weight=_readonly(geo_data["face_interpolation_weight"]),
-            cell_connection_vector=_readonly(geo_data["cell_connection_vector"]),
-            wall_distance=_readonly(geo_data["wall_distance"]),
-            lsq_condition=None if condition is None else _readonly(condition),
-        )
 
 
 def _secondary_geometry(

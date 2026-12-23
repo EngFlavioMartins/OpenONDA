@@ -586,8 +586,7 @@ class CouplerInterfaceMixin:
         b.pop("_freestream_pressure_outflow", None)
         b.pop("_freestream_outflow", None)
         update_mixed_velocity_boundary(self.velocity, b, self.mesh_data, self.geo_data)
-        self._invalidate_derived_fields()
-        self._publish_state()
+        self._fields_changed()
 
     def set_flux_consistent_pressure_boundary_condition(self, patch_name: str) -> None:
         """Pair the prescribed velocity flux of a patch with ``fixed_flux_pressure``.
@@ -602,7 +601,6 @@ class CouplerInterfaceMixin:
         if b["pressure_type"] != "fixed_flux_pressure":
             b["pressure_type"] = "fixed_flux_pressure"
             b.pop("fixed_flux_pressure_delta", None)
-        self._invalidate_derived_fields()
 
     # Helper.
     def _write_patch_ghosts(self, boundary: dict[str, object], field: np.ndarray) -> None:
@@ -617,5 +615,4 @@ class CouplerInterfaceMixin:
         start, nf = boundary["start_face"], boundary["n_faces"]
         idx = n_elem + (start - n_int)
         self.velocity[idx : idx + nf] = field
-        self._invalidate_derived_fields()
-        self._publish_state()
+        self._fields_changed()

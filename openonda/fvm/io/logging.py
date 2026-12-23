@@ -14,11 +14,13 @@ from openonda.core import log_style
 from openonda.core.profiling import Profiler
 
 if TYPE_CHECKING:
+    from ..config.numerics import LinearSolverConfig
     from ..core.solver import FVMSolver
     from ..diagnostics.wall_loads import WallResolution
 
-_MIB = 1024.0 * 1024.0
+_MIB = 1024.0 * 1024.0  # bytes
 
+# Labels of the residuals, in the order of the log.
 _RESIDUAL_LABELS = {
     "velocity": "residual, velocity",
     "velocity_increment": "residual, velocity increment",
@@ -28,15 +30,6 @@ _RESIDUAL_LABELS = {
     "kinematic_pressure": "residual, pressure",
     "initial_kinematic_pressure": "residual, pressure initial",
 }
-_RESIDUAL_ORDER = (
-    "velocity",
-    "velocity_increment",
-    "velocity_x",
-    "velocity_y",
-    "velocity_z",
-    "kinematic_pressure",
-    "initial_kinematic_pressure",
-)
 
 
 def standalone_report(topic: str, *rows: log_style.Row, warning: bool = False) -> None:
@@ -59,7 +52,7 @@ def _record(log: log_style.StepLog, title: str, rows: list[log_style.Row]) -> No
 def record_convergence(log: log_style.StepLog, residuals: dict[str, float]) -> None:
     """Record the nonlinear and linear residuals; the simple layout shows velocity and pressure."""
     if log.debug_enabled:
-        keys = [key for key in _RESIDUAL_ORDER if key in residuals]
+        keys = [key for key in _RESIDUAL_LABELS if key in residuals]
         keys.extend(key for key in residuals if key not in keys)
         rows = [(_RESIDUAL_LABELS.get(key, key), f"{float(residuals[key]):.3e}") for key in keys]
     else:
@@ -72,11 +65,11 @@ def record_convergence(log: log_style.StepLog, residuals: dict[str, float]) -> N
 
 
 def record_continuity(log: log_style.StepLog, maximum: float, total: float) -> None:
-    """Record the global mass-conservation errors."""
+    """Record the largest divergence in 1/s and the summed imbalance of the cells in m^3/s."""
     if log.debug_enabled:
         rows: list[log_style.Row] = [
             ("continuity error, max", f"{maximum:.3e}", "1/s"),
-            ("boundary imbalance", f"{total:.3e}", "m^3/s"),
+            ("cell imbalance, sum", f"{total:.3e}", "m^3/s"),
         ]
     else:
         rows = [("continuity error, max", f"{maximum:.2e}", "1/s")]
@@ -133,22 +126,19 @@ def record_turbulence(
     mean: float,
     kinematic_viscosity: float,
 ) -> None:
-    """Record the eddy viscosity in m^2/s next to the molecular viscosity in m^2/s."""
+    """Record the eddy viscosity and the molecular viscosity it adds to, both in m^2/s."""
+    values = {"min": minimum, "mean": mean, "max": maximum}
     if not log.debug_enabled:
         rows: list[log_style.Row] = [
-            ("eddy viscosity, min", float(minimum), "m^2/s"),
-            ("eddy viscosity, mean", float(mean), "m^2/s"),
-            ("eddy viscosity, max", float(maximum), "m^2/s"),
+            (f"eddy viscosity, {name}", float(value), "m^2/s") for name, value in values.items()
         ]
     else:
-        ratio_min = minimum / kinematic_viscosity if kinematic_viscosity > 0 else float("inf")
-        ratio_max = maximum / kinematic_viscosity if kinematic_viscosity > 0 else float("inf")
         rows = [
-            ("eddy viscosity, min", f"{minimum:.3e}", "m^2/s"),
-            ("eddy viscosity, mean", f"{mean:.3e}", "m^2/s"),
-            ("eddy viscosity, max", f"{maximum:.3e}", "m^2/s"),
-            ("viscosity ratio, min", f"{ratio_min:.3e}"),
-            ("viscosity ratio, max", f"{ratio_max:.3e}"),
+            (f"eddy viscosity, {name}", f"{value:.3e}", "m^2/s") for name, value in values.items()
+        ]
+        rows += [
+            (f"viscosity ratio, {name}", f"{values[name] / kinematic_viscosity:.3e}")
+            for name in ("min", "max")
         ]
     _record(log, "turbulence", rows)
 
@@ -223,150 +213,142 @@ def close_log(
     log.close()
 
 
+def _run_rows(solver: FVMSolver) -> list[log_style.Row]:
+    """Return the case, the ranks and the back ends."""
+    config = solver._configuration
+    execution = config.numerics.execution
+    return [
+        ("case", str(config.case_name)),
+        ("execution mode", execution.parallel_mode),
+        ("mpi ranks", str(solver.parallel.size)),
+        ("operator backend", execution.operator_backend),
+        ("linear backend", execution.linear_backend),
+    ]
+
+
+def _mesh_rows(solver: FVMSolver) -> list[log_style.Row]:
+    """Return the size of the mesh and of the part of rank 0."""
+    mesh = solver.mesh_data
+    partition = solver.parallel.partition
+    if partition is None:
+        return [
+            ("cells", f"{mesh['n_cells']:,}"),
+            ("faces", f"{mesh['n_faces']:,}"),
+            ("faces, interior", f"{mesh['n_interior_faces']:,}"),
+            ("boundary patches", str(len(mesh["boundary"]))),
+        ]
+    return [
+        ("cells, global", f"{partition.n_global_cells:,}"),
+        ("cells, rank 0 owned", f"{solver.parallel.n_owned:,}"),
+        ("faces, rank 0 local", f"{mesh['n_faces']:,}"),
+        ("patches, configured", str(len(solver._configuration.boundaries))),
+    ]
+
+
+def _numerics_rows(solver: FVMSolver) -> list[log_style.Row]:
+    """Return the schemes, solvers and corrector counts."""
+    config = solver._configuration
+    numerics = config.numerics
+    methods = _linear_methods(numerics.linear)
+    # A run on several ranks replaces the direct solves of the case.
+    chosen = _linear_methods(solver.case.numerics.linear)
+    replaced = [equation for equation in methods if methods[equation] != chosen[equation]]
+    rows: list[log_style.Row] = [
+        ("time step", f"{numerics.time_step_size:.3e}", "s"),
+        ("end time", f"{config.run.end_time:.3e}", "s"),
+        ("time scheme", numerics.schemes.time_scheme),
+        ("convection scheme", numerics.schemes.convection_scheme),
+        ("gradient scheme", numerics.schemes.gradient_scheme),
+        *((f"{equation} solver", method) for equation, method in methods.items()),
+    ]
+    if replaced:
+        rows.append(
+            (
+                "direct solves",
+                f"{' and '.join(replaced)} by BiCGSTAB or AMG to 1e-10 under MPI",
+            )
+        )
+    rows += [
+        ("correctors", str(numerics.pimple.n_correctors)),
+        ("outer correctors", str(numerics.pimple.n_outer_correctors)),
+    ]
+    return rows
+
+
+def _linear_methods(linear: LinearSolverConfig) -> dict[str, str]:
+    """Return the linear solver of each equation."""
+    return {
+        "momentum": linear.linear_solver,
+        "pressure": linear.pressure_solver or linear.linear_solver,
+    }
+
+
+def _physics_rows(solver: FVMSolver) -> list[log_style.Row]:
+    """Return the fluid and the turbulence model."""
+    numerics = solver._configuration.numerics
+    return [
+        ("density", f"{numerics.transport.density:.6g}", "kg/m^3"),
+        ("kinematic viscosity", f"{numerics.transport.kinematic_viscosity:.6e}", "m^2/s"),
+        ("turbulence model", numerics.turbulence.model),
+    ]
+
+
+def _boundary_rows(solver: FVMSolver) -> list[log_style.Row]:
+    """Return the conditions of every patch."""
+    return [
+        row
+        for boundary in solver._configuration.boundaries
+        for row in (
+            (f"{boundary.name}, velocity", str(boundary.velocity_type)),
+            (f"{boundary.name}, pressure", str(boundary.pressure_type)),
+            (f"{boundary.name}, value", str(boundary.velocity_value)),
+        )
+    ]
+
+
+def _output_rows(solver: FVMSolver, initialization_seconds: float) -> list[log_style.Row]:
+    """Return the files, their schedules and the construction time in s."""
+    config = solver._configuration
+    output, backup = config.output, config.backup
+    in_background = output.asynchronous and not solver.parallel.is_partitioned
+    return [
+        ("solution directory", str(solver.solution_dir)),
+        ("log file", str(solver.logger.path)),
+        ("log mode", config.logging.mode),
+        ("log interval", config.logging.schedule.describe()),
+        ("visualization", "VTK XML, cell-centred, appended binary"),
+        ("output compression", str(output.compression).upper()),
+        ("output scheduling", "asynchronous" if in_background else "synchronous"),
+        (
+            "visualization cadence",
+            "initial and final" if output.schedule is None else output.schedule.describe(),
+        ),
+        ("restart cadence", "disabled" if backup.schedule is None else backup.schedule.describe()),
+        ("visualization ghost layers", str(output.ghost_layers)),
+        ("initialization time", f"{initialization_seconds:.3e}", "s"),
+    ]
+
+
 def configuration_report(
     solver: FVMSolver, initialization_seconds: float
 ) -> log_style.FormattedText:
-    """Return the solver configuration report written after construction.
+    """Return the report of the configuration, written once the solver is constructed.
 
     Parameters
     ----------
     solver : FVMSolver
         The constructed solver.
     initialization_seconds : float
-        Wall time of the construction, in s.
+        Wall time of the construction in s.
     """
-    config = solver._configuration
-    numerics = config.numerics
-    mesh = solver.mesh_data
-    parallel = solver.parallel
-    partition = getattr(parallel, "partition", None)
-
-    sections: list[tuple[str, list[log_style.Row]]] = [
-        (
-            "RUN",
-            [
-                ("case", str(config.case_name)),
-                ("execution mode", str(numerics.execution.parallel_mode)),
-                ("mpi ranks", str(parallel.size)),
-                ("operator backend", str(numerics.execution.operator_backend)),
-                ("linear backend", str(numerics.execution.linear_backend)),
-            ],
-        )
-    ]
-
-    if partition is None:
-        mesh_items: list[log_style.Row] = [
-            ("cells", f"{int(mesh['n_cells']):,}"),
-            ("faces", f"{int(mesh['n_faces']):,}"),
-            ("faces, interior", f"{int(mesh['n_interior_faces']):,}"),
-            ("boundary patches", str(len(mesh["boundary"]))),
-        ]
-    else:
-        mesh_items = [
-            ("cells, global", f"{int(partition.n_global_cells):,}"),
-            ("cells, rank 0 owned", f"{int(parallel.n_owned):,}"),
-            ("faces, rank 0 local", f"{int(mesh['n_faces']):,}"),
-            ("patches, configured", str(len(config.boundaries))),
-        ]
-    sections.append(("MESH", mesh_items))
-
-    linear_method = numerics.linear.linear_solver
-    pressure_method = numerics.linear.pressure_solver or linear_method
-    authored = solver.case.numerics.linear
-    replaced = [
-        equation
-        for equation, method, authored_method in (
-            ("momentum", linear_method, authored.linear_solver),
-            ("pressure", pressure_method, authored.pressure_solver or authored.linear_solver),
-        )
-        if authored_method != method
-    ]
-    sections.append(
-        (
-            "NUMERICS",
-            [
-                ("time step", f"{numerics.time_step_size:.3e}", "s"),
-                ("end time", f"{config.run.end_time:.3e}", "s"),
-                ("time scheme", str(numerics.schemes.time_scheme)),
-                ("convection scheme", str(numerics.schemes.convection_scheme)),
-                ("gradient scheme", str(numerics.schemes.gradient_scheme)),
-                ("momentum solver", str(linear_method)),
-                ("pressure solver", str(pressure_method)),
-                *(
-                    [
-                        (
-                            "direct solves",
-                            f"{' and '.join(replaced)} by BiCGSTAB or AMG to 1e-10 under MPI",
-                        )
-                    ]
-                    if replaced
-                    else []
-                ),
-                ("correctors", str(numerics.pimple.n_correctors)),
-                ("outer correctors", str(numerics.pimple.n_outer_correctors)),
-            ],
-        )
+    return log_style.block_report(
+        "FVM SOLVER CONFIGURATION",
+        [
+            ("RUN", _run_rows(solver)),
+            ("MESH", _mesh_rows(solver)),
+            ("NUMERICS", _numerics_rows(solver)),
+            ("PHYSICS", _physics_rows(solver)),
+            ("BOUNDARY CONDITIONS", _boundary_rows(solver)),
+            ("MONITORING AND OUTPUT", _output_rows(solver, initialization_seconds)),
+        ],
     )
-    turbulence_name = numerics.turbulence.model
-    sections.append(
-        (
-            "PHYSICS",
-            [
-                ("density", f"{numerics.transport.density:.6g}", "kg/m^3"),
-                (
-                    "kinematic viscosity",
-                    f"{numerics.transport.kinematic_viscosity:.6e}",
-                    "m^2/s",
-                ),
-                ("turbulence model", turbulence_name),
-            ],
-        )
-    )
-    boundary_items: list[log_style.Row] = []
-    for boundary in config.boundaries:
-        boundary_items.extend(
-            (
-                (f"{boundary.name}, velocity", str(boundary.velocity_type)),
-                (f"{boundary.name}, pressure", str(boundary.pressure_type)),
-                (f"{boundary.name}, value", str(boundary.velocity_value)),
-            )
-        )
-    sections.append(("BOUNDARY CONDITIONS", boundary_items))
-    sections.append(
-        (
-            "MONITORING AND OUTPUT",
-            [
-                ("solution directory", str(solver.solution_dir)),
-                ("log file", str(solver.logger.path)),
-                ("log mode", config.logging.mode),
-                ("log interval", config.logging.schedule.describe()),
-                ("visualization", "VTK XML, cell-centred, appended binary"),
-                ("output compression", str(config.output.compression).upper()),
-                (
-                    "output scheduling",
-                    "asynchronous"
-                    if config.output.asynchronous and not parallel.is_partitioned
-                    else "synchronous",
-                ),
-                (
-                    "visualization cadence",
-                    (
-                        config.output.schedule.describe()
-                        if config.output.schedule is not None
-                        else "initial and final"
-                    ),
-                ),
-                (
-                    "restart cadence",
-                    (
-                        config.backup.schedule.describe()
-                        if config.backup.schedule is not None
-                        else "disabled"
-                    ),
-                ),
-                ("visualization ghost layers", str(config.output.ghost_layers)),
-                ("initialization time", f"{initialization_seconds:.3e}", "s"),
-            ],
-        )
-    )
-    return log_style.block_report("FVM SOLVER CONFIGURATION", sections)

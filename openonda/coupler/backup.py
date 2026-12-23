@@ -22,7 +22,7 @@ from openonda.core.configuration_changes import check_configuration_changes
 from openonda.core.digest import configuration_digest
 from openonda.core.file_output import rewind_jsonl, write_json_atomic
 from openonda.core.parallel import collective_phase
-from openonda.fvm.io.backup import decode_state, encode_state
+from openonda.fvm.io.state_encoding import decode_state, encode_state
 
 from .reporting import format_coupler_log
 

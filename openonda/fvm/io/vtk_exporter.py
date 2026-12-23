@@ -1,5 +1,9 @@
-"""VTK unstructured-grid output of FVM cell fields and ParaView ``.pvd`` time series."""
+"""VTU files of FVM cell fields, with one cell of the grid per mesh cell."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -12,162 +16,312 @@ from openonda.core.write_precision import cast_for_write
 
 from ..config.output import Output
 from ..mesh.data import HEXAHEDRON_CODE
-from .mesh_storage import packed_faces
+from ..mesh.topology import build_cell_face_csr, pack_face_nodes
 
-# Suppress non-fatal VTK-m warnings (e.g., unsupported cell types in Viskores)
+# VTK warns about every filter whose accelerated version does not support polyhedra.
 vtk.vtkObject.GlobalWarningDisplayOff()
+
+# Largest distance of a node from an edge that passes through it, relative to the edge length,
+# and its lower limit in m.
+_EDGE_TOLERANCE = 1.0e-10
+_MINIMUM_EDGE_TOLERANCE = 1.0e-12
 
 
 @njit(cache=True)
-def _hexahedron_corners(local_faces: np.ndarray, corners: np.ndarray) -> bool:
-    """Write the legacy VTK hex order of one cell from its six oriented quad faces.
+def _index_of(values: np.ndarray, count: int, value: int) -> int:
+    """Return the position of ``value`` in the first ``count`` entries, or -1."""
+    for index in range(count):
+        if values[index] == value:
+            return index
+    return -1
 
-    Returns false, leaving ``corners`` undefined, unless the faces join eight
-    nodes into a hexahedron.
+
+@njit(cache=True)
+def _reversed_entries(
+    cell_faces: np.ndarray, cell_face_offset: np.ndarray, neighbours: np.ndarray
+) -> np.ndarray:
+    """Return for each face of each cell whether its normal points into the cell."""
+    result = np.zeros(len(cell_faces), dtype=np.bool_)
+    for cell in range(len(cell_face_offset) - 1):
+        for entry in range(cell_face_offset[cell], cell_face_offset[cell + 1]):
+            face = cell_faces[entry]
+            result[entry] = face < len(neighbours) and neighbours[face] == cell
+    return result
+
+
+@njit(cache=True)
+def _hexahedron_corners(faces: np.ndarray, corners: np.ndarray) -> bool:
+    """Write the VTK corner order of a cell with six outward-oriented quad faces.
+
+    The first face gives the base and the edges that leave it the top. Returns
+    false, with ``corners`` undefined, unless the faces form a hexahedron.
     """
-    unique_nodes = np.empty(8, dtype=np.int64)
-    unique_count = 0
-    for local in range(6):
-        for corner in range(4):
-            node = local_faces[local, corner]
-            seen = False
-            for index in range(unique_count):
-                if unique_nodes[index] == node:
-                    seen = True
-                    break
-            if not seen:
-                if unique_count == 8:
-                    return False
-                unique_nodes[unique_count] = node
-                unique_count += 1
-    if unique_count != 8:
+    nodes = np.empty(8, dtype=np.int64)
+    n_nodes = 0
+    for node in faces.ravel():
+        if _index_of(nodes, n_nodes, node) < 0:
+            if n_nodes == 8:
+                return False
+            nodes[n_nodes] = node
+            n_nodes += 1
+    if n_nodes != 8:
         return False
 
-    opposite = -1
-    for local in range(1, 6):
-        disjoint = True
-        for corner in range(4):
-            for base in range(4):
-                if local_faces[local, corner] == local_faces[0, base]:
-                    disjoint = False
-                    break
-            if not disjoint:
-                break
-        if disjoint:
+    base, opposite = faces[0], -1
+    for local in range(5, 0, -1):
+        n_shared = 0
+        for node in faces[local]:
+            n_shared += _index_of(base, 4, node) >= 0
+        if n_shared == 0:
             opposite = local
-            break
     if opposite < 0:
         return False
 
     for corner in range(4):
-        base_node = local_faces[0, 3 - corner]
-        corners[corner] = base_node
-        top_node = -1
+        bottom, top = base[3 - corner], -1
         for local in range(6):
             for edge in range(4):
-                first = local_faces[local, edge]
-                second = local_faces[local, (edge + 1) % 4]
-                if first == base_node:
-                    adjacent = second
-                elif second == base_node:
-                    adjacent = first
-                else:
+                first, second = faces[local, edge], faces[local, (edge + 1) % 4]
+                if bottom not in (first, second):
                     continue
-                on_base = False
-                for base in range(4):
-                    if adjacent == local_faces[0, base]:
-                        on_base = True
-                        break
-                if on_base:
+                adjacent = second if first == bottom else first
+                if _index_of(base, 4, adjacent) >= 0:
                     continue
-                if top_node >= 0 and top_node != adjacent:
+                if top not in (-1, adjacent):
                     return False
-                top_node = adjacent
-        if top_node < 0:
+                top = adjacent
+        if _index_of(faces[opposite], 4, top) < 0 or _index_of(corners[4:], corner, top) >= 0:
             return False
-        corners[corner + 4] = top_node
-    for corner in range(4):
-        top_node = corners[4 + corner]
-        for other in range(corner):
-            if top_node == corners[4 + other]:
-                return False
-        on_opposite = False
-        for opposite_corner in range(4):
-            if top_node == local_faces[opposite, opposite_corner]:
-                on_opposite = True
+        corners[corner], corners[corner + 4] = bottom, top
+    return True
+
+
+@njit(cache=True)
+def _hexahedra(
+    face_nodes: np.ndarray,
+    face_offsets: np.ndarray,
+    cell_faces: np.ndarray,
+    cell_face_offset: np.ndarray,
+    is_reversed: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the corners of every cell and whether the cell is a hexahedron.
+
+    The eight corners of a cell that is none are undefined.
+    """
+    n_cells = len(cell_face_offset) - 1
+    corners = np.empty((n_cells, 8), dtype=np.int64)
+    is_hexahedron = np.zeros(n_cells, dtype=np.bool_)
+    faces = np.empty((6, 4), dtype=np.int64)
+    for cell in range(n_cells):
+        start = cell_face_offset[cell]
+        quads = cell_face_offset[cell + 1] - start == 6
+        for local in range(6 if quads else 0):
+            face = cell_faces[start + local]
+            first = face_offsets[face]
+            if face_offsets[face + 1] - first != 4:
+                quads = False
                 break
-        if not on_opposite:
+            for corner in range(4):
+                faces[local, corner] = face_nodes[
+                    first + (3 - corner if is_reversed[start + local] else corner)
+                ]
+        if quads:
+            is_hexahedron[cell] = _hexahedron_corners(faces, corners[cell])
+    return corners, is_hexahedron
+
+
+@njit(cache=True)
+def _nodes_on_edge(
+    points: np.ndarray, candidates: np.ndarray, first: int, second: int
+) -> np.ndarray:
+    """Return the ``candidates`` strictly between two nodes, from the first to the second."""
+    direction = points[second] - points[first]
+    length_squared = np.sum(direction * direction)
+    if length_squared <= np.finfo(np.float64).tiny:
+        return candidates[:0]
+    tolerance = max(_EDGE_TOLERANCE * np.sqrt(length_squared), _MINIMUM_EDGE_TOLERANCE)
+    found = np.empty(len(candidates), dtype=np.int64)
+    parameters = np.empty(len(candidates))
+    count = 0
+    for node in candidates:
+        offset = points[node] - points[first]
+        parameter = np.sum(offset * direction) / length_squared
+        if not _EDGE_TOLERANCE < parameter < 1.0 - _EDGE_TOLERANCE:
+            continue
+        distance = offset - parameter * direction
+        if np.sqrt(np.sum(distance * distance)) <= tolerance:
+            found[count], parameters[count] = node, parameter
+            count += 1
+    return found[:count][np.argsort(parameters[:count])]
+
+
+@njit(cache=True)
+def _is_closed(first: np.ndarray, second: np.ndarray) -> bool:
+    """Return whether every edge ``(first, second)`` occurs twice, in either direction."""
+    for edge in range(len(first)):
+        count = 0
+        for other in range(len(first)):
+            count += (first[other] == first[edge] and second[other] == second[edge]) or (
+                first[other] == second[edge] and second[other] == first[edge]
+            )
+        if count != 2:
             return False
     return True
 
 
 @njit(cache=True)
-def _hex_vertices_from_faces(
-    face_vertices: np.ndarray,
+def _polyhedron_records(
+    cells: np.ndarray,
+    points: np.ndarray,
+    face_nodes: np.ndarray,
     face_offsets: np.ndarray,
-    cell_face_indices: np.ndarray,
+    cell_faces: np.ndarray,
     cell_face_offset: np.ndarray,
-    cell_face_reversed: np.ndarray,
-    neighbours: np.ndarray,
-    n_internal_faces: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Recover the legacy VTK hex order of every cell that is a hexahedron.
+    is_reversed: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Return the VTK face streams of ``cells``.
 
-    Faces are packed as ``face_vertices`` and ``face_offsets``. The result
-    holds the eight corners of each cell and a mask that is true for the cells
-    with six quad faces that form a hexahedron; the corners of other cells are
-    undefined. The optional reversal array is empty when orientation comes
-    from neighbours.
+    A stream holds its own length, the number of faces, and per face the number
+    of nodes and the nodes. A hanging node of a neighbour face is inserted into
+    the edges through it, because VTK needs faces that share whole edges.
+
+    Returns the streams, the length of each, and the first cell whose faces do
+    not close, or -1.
     """
-    n_cells = len(cell_face_offset) - 1
-    vertices = np.empty((n_cells, 8), dtype=np.int64)
-    is_hexahedron = np.zeros(n_cells, dtype=np.bool_)
-    local_faces = np.empty((6, 4), dtype=np.int64)
-    for cell in range(n_cells):
-        start = int(cell_face_offset[cell])
-        if int(cell_face_offset[cell + 1]) - start != 6:
-            continue
-        quads = True
-        for local in range(6):
-            face_id = int(cell_face_indices[start + local])
-            first = int(face_offsets[face_id])
-            if int(face_offsets[face_id + 1]) - first != 4:
-                quads = False
-                break
-            reverse = (
-                bool(cell_face_reversed[start + local])
-                if len(cell_face_reversed)
-                else face_id < n_internal_faces and int(neighbours[face_id]) == cell
-            )
-            for corner in range(4):
-                local_faces[local, corner] = face_vertices[
-                    first + (3 - corner if reverse else corner)
-                ]
-        if quads:
-            is_hexahedron[cell] = _hexahedron_corners(local_faces, vertices[cell])
-    return vertices, is_hexahedron
+    stream = np.empty(64 * len(cells) + 64, dtype=np.int64)
+    lengths = np.empty(len(cells), dtype=np.int64)
+    position = 0
+    for index, cell in enumerate(cells):
+        entries = np.arange(cell_face_offset[cell], cell_face_offset[cell + 1])
+        n_nodes = 0
+        for entry in entries:
+            n_nodes += face_offsets[cell_faces[entry] + 1] - face_offsets[cell_faces[entry]]
+        nodes = np.empty(n_nodes, dtype=np.int64)
+        n_nodes = 0
+        for entry in entries:
+            for node in face_nodes[
+                face_offsets[cell_faces[entry]] : face_offsets[cell_faces[entry] + 1]
+            ]:
+                nodes[n_nodes] = node
+                n_nodes += 1
+        candidates = np.unique(nodes)
+
+        start = position
+        edge_first = np.empty(n_nodes * len(candidates), dtype=np.int64)
+        edge_second = np.empty_like(edge_first)
+        n_edges = 0
+        while start + 2 + len(entries) + len(edge_first) > len(stream):
+            stream = np.concatenate((stream, np.empty_like(stream)))
+        position += 2
+        for entry in entries:
+            face = face_nodes[face_offsets[cell_faces[entry]] : face_offsets[cell_faces[entry] + 1]]
+            if is_reversed[entry]:
+                face = face[::-1]
+            count_position = position
+            position += 1
+            for corner in range(len(face)):
+                stream[position] = face[corner]
+                position += 1
+                for node in _nodes_on_edge(
+                    points, candidates, face[corner], face[(corner + 1) % len(face)]
+                ):
+                    stream[position] = node
+                    position += 1
+            count = position - count_position - 1
+            stream[count_position] = count
+            for corner in range(count):
+                edge_first[n_edges] = stream[count_position + 1 + corner]
+                edge_second[n_edges] = stream[count_position + 1 + (corner + 1) % count]
+                n_edges += 1
+        if not _is_closed(edge_first[:n_edges], edge_second[:n_edges]):
+            return stream, lengths, cell
+        stream[start] = position - start - 1
+        stream[start + 1] = len(entries)
+        lengths[index] = position - start
+    return stream[:position], lengths, -1
+
+
+def build_grid(mesh_data: dict[str, Any]) -> pv.UnstructuredGrid:
+    """Return the cells of a mesh as a VTK grid in the order of the mesh.
+
+    A cell with six quad faces that join eight nodes is a hexahedron, every
+    other cell a polyhedron.
+
+    Raises
+    ------
+    ValueError
+        If the faces of a cell do not close.
+    """
+    points = mesh_data["vertex_position"]
+    n_cells = mesh_data["n_cells"]
+    corners = mesh_data.get("cell_vertex_indices")
+    cell_types = mesh_data.get("cell_type_code")
+    if (
+        corners is not None
+        and cell_types is not None
+        and np.shape(corners) == (n_cells, 8)
+        and np.all(np.asarray(cell_types) == HEXAHEDRON_CODE)
+    ):
+        cells = np.insert(np.asarray(corners, dtype=np.int64), 0, 8, axis=1)
+        types = np.full(n_cells, pv.CellType.HEXAHEDRON, dtype=np.uint8)
+        return pv.UnstructuredGrid(cells.ravel(), types, points)
+
+    if mesh_data.get("cell_face_indices") is None or mesh_data.get("cell_face_offset") is None:
+        mesh_data["cell_face_indices"], mesh_data["cell_face_offset"] = build_cell_face_csr(
+            mesh_data["owners"], mesh_data["neighbours"], n_cells, mesh_data["n_faces"]
+        )
+    cell_faces = np.asarray(mesh_data["cell_face_indices"], dtype=np.int64)
+    cell_face_offset = np.asarray(mesh_data["cell_face_offset"], dtype=np.int64)
+    is_reversed = mesh_data.get("cell_face_reversed")
+    if is_reversed is None:
+        is_reversed = _reversed_entries(
+            cell_faces, cell_face_offset, np.asarray(mesh_data["neighbours"], dtype=np.int64)
+        )
+    connectivity = (
+        *pack_face_nodes(mesh_data["faces"]),
+        cell_faces,
+        cell_face_offset,
+        np.asarray(is_reversed, dtype=np.bool_),
+    )
+    corners, is_hexahedron = _hexahedra(*connectivity)
+    hexahedra, polyhedra = np.flatnonzero(is_hexahedron), np.flatnonzero(~is_hexahedron)
+    records, record_lengths, open_cell = _polyhedron_records(
+        polyhedra, np.ascontiguousarray(points, dtype=np.float64), *connectivity
+    )
+    if open_cell >= 0:
+        raise ValueError(f"The faces of cell {open_cell} do not close, so VTK cannot show it")
+
+    lengths = np.full(n_cells, 9, dtype=np.int64)
+    lengths[polyhedra] = record_lengths
+    starts = np.cumsum(lengths) - lengths
+    cells = np.empty(int(lengths.sum()), dtype=np.int64)
+    cells[starts[hexahedra]] = 8
+    cells[starts[hexahedra, np.newaxis] + np.arange(1, 9)] = corners[hexahedra]
+    in_polyhedron = np.repeat(~is_hexahedron, lengths)
+    cells[in_polyhedron] = records
+    types = np.where(is_hexahedron, pv.CellType.HEXAHEDRON, pv.CellType.POLYHEDRON)
+    return pv.UnstructuredGrid(cells, types.astype(np.uint8), points)
 
 
 def mesh_cell_fields(
-    mesh_data: dict[str, Any], cell_volume: np.ndarray | None = None
+    mesh_data: Mapping[str, Any], cell_volume: np.ndarray | None = None
 ) -> dict[str, np.ndarray]:
-    """Cell geometry and meshing source information shared by mesh and time-step output.
+    """Return the cell fields that describe the mesh itself.
 
-    ``cell_size`` is the nominal octree edge before surface projection and
-    wrapper insertion. ``cell_volume`` is the solver's physical volume (m^3),
-    and ``cell_equivalent_size`` is its cube root (m), not a maximum edge.
-    Geometry is supplied by the caller so diagnostic export of a rejected
-    mesh does not depend on successful geometric validation.
+    ``cell_size`` is the edge in m of the octree cell before the projection
+    onto the surface, ``cell_volume`` the volume in m^3 and
+    ``cell_equivalent_size`` its cube root in m. A mesh whose geometry has not
+    been computed yet is written without the last two.
     """
-    fields = {}
-    for source_name, output_name in (
-        ("cell_sizes", "cell_size"),
-        ("cell_levels", "refinement_level"),
-        ("boundary_layer_index", "boundary_layer_index"),
-    ):
-        values = mesh_data.get(source_name)
-        if values is not None:
-            fields[output_name] = np.asarray(values)
+    fields = {
+        output_name: np.asarray(mesh_data[name])
+        for name, output_name in (
+            ("cell_sizes", "cell_size"),
+            ("cell_levels", "refinement_level"),
+            ("boundary_layer_index", "boundary_layer_index"),
+        )
+        if mesh_data.get(name) is not None
+    }
     if cell_volume is not None:
         fields["cell_volume"] = np.asarray(cell_volume)
         fields["cell_equivalent_size"] = np.cbrt(cell_volume)
@@ -175,260 +329,69 @@ def mesh_cell_fields(
 
 
 class VTKExporter:
-    """Write FVM cell fields as VTU files, one cell of the grid per mesh cell.
+    """Write cell fields of one mesh as VTU files.
 
-    The grid is built once from the mesh. A cell with six quad faces that join
-    eight nodes is a VTK hexahedron; every other cell is a polyhedron. Fields
-    are stored as cell data at the output precision.
+    The grid is built once; each file takes the vertex positions of its time.
+
+    Parameters
+    ----------
+    mesh_data : dict
+        Mesh of the solver; see :class:`~openonda.fvm.mesh.data.MeshData`.
+    output : Output, optional
+        Precision and compression of the files.
     """
 
-    def __init__(
-        self,
-        mesh_data: dict[str, Any],
-        output: Output | None = None,
-    ) -> None:
-        """Initialise the VTK exporter.
-
-        Builds a :class:`pyvista.UnstructuredGrid` from the mesh data
-        on construction.
-
-        Args:
-            mesh_data: Mesh dictionary (needs ``vertex_position``, ``faces``,
-                       ``owners``, ``neighbours``, ``n_cells``,
-                       ``n_interior_faces``).
-        """
+    def __init__(self, mesh_data: dict[str, Any], output: Output | None = None) -> None:
         self.mesh_data = mesh_data
         self.output = output or Output()
-        self._grid = self._initialize_grid()
-
-    def _set_vertex_position(self, vertex_position: np.ndarray | None) -> None:
-        """Place the grid points at the snapshot's (possibly moving) mesh coordinates."""
-        points = self.mesh_data["vertex_position"] if vertex_position is None else vertex_position
-        if not np.array_equal(self._grid.points, points):
-            self._grid.points = np.array(points, dtype=np.float64)
-
-    def _field_array(self, data: np.ndarray) -> np.ndarray:
-        """Return a contiguous array matching the qualified output precision."""
-        return cast_for_write(data, self.output.precision)
-
-    def _initialize_grid(self) -> Any:
-        """Construct a :class:`pyvista.UnstructuredGrid` from mesh data.
-
-        Uses the explicit cell vertices of an all-hexahedron mesh when the mesh has them. Otherwise
-        the hexahedra are recovered from the faces, cell by cell, and the other cells become
-        polyhedra.
-        """
-        points = self.mesh_data["vertex_position"]
-        cell_vertex_indices = self.mesh_data.get("cell_vertex_indices")
-        cell_types = self.mesh_data.get("cell_type_code")
-        if (
-            cell_vertex_indices is not None
-            and cell_types is not None
-            and np.asarray(cell_vertex_indices).shape == (self.mesh_data["n_cells"], 8)
-            and np.all(np.asarray(cell_types) == HEXAHEDRON_CODE)
-        ):
-            vertices = np.asarray(cell_vertex_indices, dtype=np.int64)
-            cells = np.empty((len(vertices), 9), dtype=np.int64)
-            cells[:, 0] = 8
-            cells[:, 1:] = vertices
-            return pv.UnstructuredGrid(
-                cells.ravel(),
-                np.full(len(vertices), pv.CellType.HEXAHEDRON, dtype=np.uint8),
-                points,
-            )
-
-        faces = self.mesh_data["faces"]
-        owners = self.mesh_data["owners"]
-        neighbours = self.mesh_data["neighbours"]
-        n_cells = self.mesh_data["n_cells"]
-        n_interior_faces = int(self.mesh_data["n_interior_faces"])
-
-        # Group faces by cell
-        cell_face_indices = self.mesh_data.get("cell_face_indices")
-        cell_face_offset = self.mesh_data.get("cell_face_offset")
-        cell_face_reversed = self.mesh_data.get("cell_face_reversed")
-        if cell_face_indices is None or cell_face_offset is None:
-            from ..mesh.topology import build_cell_face_csr
-
-            cell_face_indices, cell_face_offset = build_cell_face_csr(
-                owners, neighbours, n_cells, self.mesh_data["n_faces"]
-            )
-            self.mesh_data["cell_face_indices"] = cell_face_indices
-            self.mesh_data["cell_face_offset"] = cell_face_offset
-
-        # Ordinary six-quad/eight-corner cells are native VTK hexahedra. This
-        # preserves the expected hex-dominant cfMesh appearance in ParaView;
-        # only genuine cut and transition cells need polyhedra.
-        face_vertices, face_offsets = packed_faces(faces)
-        vertices, is_hexahedron = _hex_vertices_from_faces(
-            face_vertices,
-            face_offsets,
-            np.asarray(cell_face_indices),
-            np.asarray(cell_face_offset),
-            np.asarray(cell_face_reversed, dtype=np.bool_)
-            if cell_face_reversed is not None
-            else np.empty(0, dtype=np.bool_),
-            np.asarray(neighbours),
-            n_interior_faces,
-        )
-
-        # VTK Polyhedron format:
-        # [n_ints, n_faces, num_nodes_f1, n1, n2, ..., num_nodes_f2, n1, n2, ...]
-        # ``mesh_data`` permits coarse/fine subfaces whose hanging vertices do
-        # not appear on an adjacent long face edge. Native FVM closure remains
-        # exact, but VTK_POLYHEDRON requires every local edge to be split at
-        # those vertices. Build a compact, cell-local conforming face stream.
-        point_values = np.asarray(points, dtype=np.float64)
-        records: dict[int, np.ndarray] = {}
-        for cell in np.flatnonzero(~is_hexahedron):
-            records[int(cell)] = self._polyhedron_record(
-                int(cell),
-                point_values,
-                face_vertices,
-                face_offsets,
-                cell_face_indices,
-                cell_face_offset,
-                cell_face_reversed,
-                neighbours,
-                n_interior_faces,
-            )
-
-        lengths = np.full(n_cells, 9, dtype=np.int64)
-        for cell, record in records.items():
-            lengths[cell] = len(record)
-        starts = np.cumsum(lengths) - lengths
-        cells = np.empty(int(lengths.sum()), dtype=np.int64)
-        hexahedra = np.flatnonzero(is_hexahedron)
-        cells[starts[hexahedra]] = 8
-        cells[starts[hexahedra, np.newaxis] + 1 + np.arange(8)] = vertices[hexahedra]
-        for cell, record in records.items():
-            cells[starts[cell] : starts[cell] + len(record)] = record
-        cell_types = np.full(n_cells, pv.CellType.POLYHEDRON, dtype=np.uint8)
-        cell_types[hexahedra] = pv.CellType.HEXAHEDRON
-        return pv.UnstructuredGrid(cells, cell_types, points)
-
-    @staticmethod
-    def _polyhedron_record(
-        cell: int,
-        point_values: np.ndarray,
-        face_vertices: np.ndarray,
-        face_offsets: np.ndarray,
-        cell_face_indices: np.ndarray,
-        cell_face_offset: np.ndarray,
-        cell_face_reversed: np.ndarray | None,
-        neighbours: np.ndarray,
-        n_interior_faces: int,
-    ) -> np.ndarray:
-        """Return the VTK polyhedron record of one cell, with every face edge conforming."""
-        start = int(cell_face_offset[cell])
-        stop = int(cell_face_offset[cell + 1])
-        local_faces: list[np.ndarray] = []
-        for local_entry, face_id in enumerate(cell_face_indices[start:stop]):
-            face_id = int(face_id)
-            nodes = face_vertices[face_offsets[face_id] : face_offsets[face_id + 1]].astype(
-                np.int64
-            )
-            if cell_face_reversed is not None:
-                reverse = bool(cell_face_reversed[start + local_entry])
-            else:
-                reverse = face_id < n_interior_faces and int(neighbours[face_id]) == cell
-            if reverse:
-                nodes = nodes[::-1]
-            local_faces.append(nodes)
-
-        candidate_ids = np.unique(np.concatenate(local_faces))
-        candidates = point_values[candidate_ids]
-        expanded_faces: list[np.ndarray] = []
-        for nodes in local_faces:
-            expanded: list[int] = []
-            for edge, first_node in enumerate(nodes):
-                second_node = int(nodes[(edge + 1) % len(nodes)])
-                first_node = int(first_node)
-                first_point = point_values[first_node]
-                direction = point_values[second_node] - first_point
-                length_squared = float(np.dot(direction, direction))
-                expanded.append(first_node)
-                if length_squared <= np.finfo(np.float64).tiny:
-                    continue
-                parameter = (candidates - first_point) @ direction / length_squared
-                projection = first_point + parameter[:, None] * direction
-                distance = np.linalg.norm(candidates - projection, axis=1)
-                tolerance = max(1.0e-10 * np.sqrt(length_squared), 1.0e-12)
-                interior = np.flatnonzero(
-                    (parameter > 1.0e-10) & (parameter < 1.0 - 1.0e-10) & (distance <= tolerance)
-                )
-                for local_id in interior[np.argsort(parameter[interior])]:
-                    expanded.append(int(candidate_ids[local_id]))
-            expanded_faces.append(np.asarray(expanded, dtype=np.int64))
-        edge_use: dict[tuple[int, int], int] = {}
-        for nodes in expanded_faces:
-            for edge, first_node in enumerate(nodes):
-                first = int(first_node)
-                second = int(nodes[(edge + 1) % len(nodes)])
-                pair = (first, second) if first < second else (second, first)
-                edge_use[pair] = edge_use.get(pair, 0) + 1
-        if any(count != 2 for count in edge_use.values()):
-            raise ValueError(f"Cell {cell} cannot be represented as a watertight VTK polyhedron")
-        record_width = 1 + sum(1 + len(nodes) for nodes in expanded_faces)
-        record = [record_width, len(expanded_faces)]
-        for nodes in expanded_faces:
-            record.append(len(nodes))
-            record.extend(int(node) for node in nodes)
-        return np.asarray(record, dtype=np.int64)
+        self._grid = build_grid(mesh_data)
 
     def export(
         self,
-        filename: str,
-        fields: dict[str, np.ndarray],
+        filename: str | Path,
+        fields: Mapping[str, np.ndarray],
         *,
-        point_fields: dict[str, np.ndarray] | None = None,
+        point_fields: Mapping[str, np.ndarray] | None = None,
         vertex_position: np.ndarray | None = None,
-    ) -> str:
-        """Export fields to a ``.vtu`` file (VTK unstructured grid format).
+    ) -> None:
+        """Write one VTU file.
 
-        Fields are stored as cell data. Arrays must contain exactly the cells,
-        or the cells followed by one ghost value per physical boundary face.
+        Parameters
+        ----------
+        filename : str or pathlib.Path
+            File to write.
+        fields : mapping
+            Cell fields; the values of boundary faces after the cells are left out.
+        point_fields : mapping, optional
+            Fields with one value per mesh vertex.
+        vertex_position : numpy.ndarray, optional
+            Vertex positions in m; those of the mesh when omitted.
 
-        Args:
-            filename:              Output ``.vtu`` file path.
-            fields:                Dict mapping field name -> array.
-            point_fields:          Optional dict of per-point arrays.
-            vertex_position:       Vertex coordinates of this snapshot; the
-                                   mesh's current coordinates when omitted.
-
-        Returns:
-            The output file path.
+        Raises
+        ------
+        ValueError
+            If the length of a field fits neither the cells nor the vertices.
         """
-        self._set_vertex_position(vertex_position)
+        mesh, grid = self.mesh_data, self._grid
+        points = mesh["vertex_position"] if vertex_position is None else vertex_position
+        if not np.array_equal(grid.points, points):
+            grid.points = np.array(points, dtype=np.float64)
 
-        self._grid.cell_data.clear()
-        for name, data in fields.items():
-            values = self._field_array(data)
-            n_cells = self.mesh_data["n_cells"]
-            n_with_boundary = (
-                n_cells + self.mesh_data["n_faces"] - self.mesh_data["n_interior_faces"]
-            )
-            if values.shape[0] != n_cells and values.shape[0] != n_with_boundary:
+        n_cells = mesh["n_cells"]
+        n_with_boundary = n_cells + mesh["n_faces"] - mesh["n_interior_faces"]
+        grid.cell_data.clear()
+        for name, values in fields.items():
+            if len(values) not in (n_cells, n_with_boundary):
                 raise ValueError(
-                    f"VTK field {name!r} has {values.shape[0]} rows; expected "
-                    f"{n_cells} cells or {n_with_boundary} cells plus boundary ghosts"
+                    f"VTK field {name!r} has {len(values)} rows; expected {n_cells} cells "
+                    f"or {n_with_boundary} cells and boundary faces"
                 )
-            if values.shape[0] == n_with_boundary:
-                values = values[:n_cells]
-            self._grid.cell_data[name] = values
-
-        self._grid.point_data.clear()
-        for name, data in (point_fields or {}).items():
-            values = self._field_array(data)
-            if values.shape[0] != self._grid.n_points:
+            grid.cell_data[name] = cast_for_write(values[:n_cells], self.output.precision)
+        grid.point_data.clear()
+        for name, values in (point_fields or {}).items():
+            if len(values) != grid.n_points:
                 raise ValueError(
-                    f"VTK point field {name!r} has {values.shape[0]} rows; "
-                    f"expected {self._grid.n_points} points"
+                    f"VTK point field {name!r} has {len(values)} rows; expected {grid.n_points}"
                 )
-            self._grid.point_data[name] = values
-
-        write_vtk_dataset(
-            self._grid, filename, compression=self.output.compression, uint64_header=True
-        )
-
-        return filename
+            grid.point_data[name] = cast_for_write(values, self.output.precision)
+        write_vtk_dataset(grid, filename, compression=self.output.compression, uint64_header=True)
