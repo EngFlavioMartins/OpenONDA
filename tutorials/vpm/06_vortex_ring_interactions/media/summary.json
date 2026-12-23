@@ -1,30 +1,29 @@
 {
   "runs": {
     "collision_dns": {
-      "end_time": 12.6,
+      "end_time": 15.0,
       "energy_ratio": {
-        "7": 0.8482105520597047,
-        "8": 0.7401305785124516,
-        "10": 0.41454177978950263,
-        "12": 0.22750755986201043
+        "8": 0.74055,
+        "10": 0.41786,
+        "12": 0.22789,
+        "15": 0.16767
       },
-      "lowest_energy_time": 12.5,
-      "lowest_energy_ratio": 0.2022319373921238,
-      "largest_particle_count": 3607087,
+      "lowest_energy_time": 15.0,
+      "lowest_energy_ratio": 0.16767,
+      "largest_particle_count": 4887639,
       "time_above_default_particle_limit": 9.5,
-      "largest_divergence_error": 0.05532339197404715
+      "largest_divergence_error": 0.0616384198851637
     },
     "collision_les_cusp": {
       "end_time": 15.0,
       "energy_ratio": {
-        "7": 0.8431098579398563,
-        "8": 0.7254036430290755,
-        "10": 0.4156778247642847,
-        "12": 0.22654156590394597,
-        "15": 0.1286746318306786
+        "8": 0.72597,
+        "10": 0.41568,
+        "12": 0.2274,
+        "15": 0.1295
       },
       "lowest_energy_time": 15.0,
-      "lowest_energy_ratio": 0.1286746318306786,
+      "lowest_energy_ratio": 0.1295,
       "largest_particle_count": 3574100,
       "time_above_default_particle_limit": 9.8,
       "largest_divergence_error": 0.014761104234033592
@@ -32,13 +31,13 @@
     "collision_dns_r20": {
       "end_time": 15.000000000000002,
       "energy_ratio": {
-        "7": 0.7511095060565249,
-        "8": 0.6584508145692102,
-        "10": 0.4713788274907444,
-        "12": 0.5641901564568224
+        "8": 0.665,
+        "10": 0.47706,
+        "12": 0.57377,
+        "15": 2.85401
       },
       "lowest_energy_time": 10.8,
-      "lowest_energy_ratio": 0.4355436188848989,
+      "lowest_energy_ratio": 0.45111,
       "largest_particle_count": 1095328,
       "time_above_default_particle_limit": null,
       "largest_divergence_error": 0.08454357573678639
@@ -46,14 +45,13 @@
     "collision_les_cusp_r20": {
       "end_time": 15.0,
       "energy_ratio": {
-        "7": 0.7415557964001083,
-        "8": 0.6315004211794548,
-        "10": 0.4290473483175997,
-        "12": 0.29032159832670157,
-        "15": 0.18291858627133573
+        "8": 0.63433,
+        "10": 0.43137,
+        "12": 0.29068,
+        "15": 0.18292
       },
       "lowest_energy_time": 15.0,
-      "lowest_energy_ratio": 0.18291858627133573,
+      "lowest_energy_ratio": 0.18292,
       "largest_particle_count": 550160,
       "time_above_default_particle_limit": null,
       "largest_divergence_error": 0.016684070125146055
@@ -61,13 +59,12 @@
     "leapfrog_les_cusp": {
       "end_time": 20.0,
       "energy_ratio": {
-        "5": 0.962955827489099,
-        "10": 0.9372122178071337,
-        "15": 0.9098354344714827,
-        "20": 0.8621807265231505
+        "10": 0.93722,
+        "15": 0.90987,
+        "20": 0.86221
       },
       "lowest_energy_time": 20.0,
-      "lowest_energy_ratio": 0.8621807265231505,
+      "lowest_energy_ratio": 0.86221,
       "largest_particle_count": 835943,
       "time_above_default_particle_limit": null,
       "largest_divergence_error": 0.003930101275474156
@@ -75,13 +72,12 @@
     "leapfrog_dns_r20": {
       "end_time": 20.0,
       "energy_ratio": {
-        "5": 0.9290421980715168,
-        "10": 0.888081677700995,
-        "15": 0.8024455227916012,
-        "20": 0.6131180891355656
+        "10": 0.88852,
+        "15": 0.80355,
+        "20": 0.61502
       },
       "lowest_energy_time": 20.0,
-      "lowest_energy_ratio": 0.6131180891355656,
+      "lowest_energy_ratio": 0.61502,
       "largest_particle_count": 398963,
       "time_above_default_particle_limit": null,
       "largest_divergence_error": 0.043081039767024536
@@ -89,13 +85,12 @@
     "leapfrog_les_cusp_r20": {
       "end_time": 20.0,
       "energy_ratio": {
-        "5": 0.9253957019945783,
-        "10": 0.8818199883883161,
-        "15": 0.8135009192766018,
-        "20": 0.6866271425075556
+        "10": 0.88192,
+        "15": 0.8143,
+        "20": 0.68779
       },
       "lowest_energy_time": 20.0,
-      "lowest_energy_ratio": 0.6866271425075556,
+      "lowest_energy_ratio": 0.68779,
       "largest_particle_count": 259330,
       "time_above_default_particle_limit": null,
       "largest_divergence_error": 0.012747963796999339
@@ -175,168 +170,168 @@
     "collision_dns": [
       {
         "time": 6.0,
-        "energy_loss_rate": 0.10594342559931791,
+        "energy_loss_rate": 0.10460782999999996,
         "molecular": 0.02748236385301211,
         "closure": 0.0,
-        "numerical": 0.0784610617463058,
+        "numerical": 0.07712546614698784,
         "closure_over_molecular": 0.0
       },
       {
         "time": 7.0,
-        "energy_loss_rate": 0.17303072947791986,
+        "energy_loss_rate": 0.17148549000000024,
         "molecular": 0.0419786882746649,
         "closure": 0.0,
-        "numerical": 0.13105204120325498,
+        "numerical": 0.12950680172533535,
         "closure_over_molecular": 0.0
       },
       {
         "time": 8.0,
-        "energy_loss_rate": 0.34234480793687916,
+        "energy_loss_rate": 0.3426949399999999,
         "molecular": 0.039280292210058736,
         "closure": 0.0,
-        "numerical": 0.3030645157268204,
+        "numerical": 0.30341464778994115,
         "closure_over_molecular": 0.0
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.32837841163592063,
+        "energy_loss_rate": 0.3243816999999999,
         "molecular": 0.048132242365118365,
         "closure": 0.0,
-        "numerical": 0.28024616927080226,
+        "numerical": 0.2762494576348815,
         "closure_over_molecular": 0.0
       },
       {
         "time": 12.0,
-        "energy_loss_rate": 0.12092784412698682,
+        "energy_loss_rate": 0.11556790000000006,
         "molecular": 0.03995952957705994,
         "closure": 0.0,
-        "numerical": 0.08096831454992687,
+        "numerical": 0.07560837042294011,
         "closure_over_molecular": 0.0
       }
     ],
     "collision_les_cusp": [
       {
         "time": 6.0,
-        "energy_loss_rate": 0.10829494648334359,
+        "energy_loss_rate": 0.10698560000000024,
         "molecular": 0.027426055352570224,
         "closure": 0.0026871627173916043,
-        "numerical": 0.07818172841338175,
+        "numerical": 0.0768723819300384,
         "closure_over_molecular": 0.09797846182570975
       },
       {
         "time": 7.0,
-        "energy_loss_rate": 0.19801393363765363,
+        "energy_loss_rate": 0.1971904,
         "molecular": 0.0413404318948265,
         "closure": 0.03718891777343787,
-        "numerical": 0.11948458396938925,
+        "numerical": 0.11866105033173562,
         "closure_over_molecular": 0.899577388742565
       },
       {
         "time": 8.0,
-        "energy_loss_rate": 0.34699916848415735,
+        "energy_loss_rate": 0.3458626899999999,
         "molecular": 0.036599164634977005,
         "closure": 0.04593055658947875,
-        "numerical": 0.26446944725970156,
+        "numerical": 0.26333296877554413,
         "closure_over_molecular": 1.2549618836268175
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.30909174416020513,
+        "energy_loss_rate": 0.3102883299999999,
         "molecular": 0.03810462791560266,
         "closure": 0.05346894242301956,
-        "numerical": 0.21751817382158292,
+        "numerical": 0.21871475966137768,
         "closure_over_molecular": 1.4032138705421053
       },
       {
         "time": 12.0,
-        "energy_loss_rate": 0.13266373903212347,
+        "energy_loss_rate": 0.13298097000000003,
         "molecular": 0.024858400385944265,
         "closure": 0.028914315398621993,
-        "numerical": 0.07889102324755722,
+        "numerical": 0.07920825421543377,
         "closure_over_molecular": 1.1631607404220212
       }
     ],
     "collision_dns_r20": [
       {
         "time": 6.0,
-        "energy_loss_rate": 0.14781046840422318,
+        "energy_loss_rate": 0.14201599999999992,
         "molecular": 0.017520285770803907,
         "closure": 0.0,
-        "numerical": 0.13029018263341927,
+        "numerical": 0.12449571422919602,
         "closure_over_molecular": 0.0
       },
       {
         "time": 7.0,
-        "energy_loss_rate": 0.19524879095902192,
+        "energy_loss_rate": 0.18935500000000016,
         "molecular": 0.0222166208013155,
         "closure": 0.0,
-        "numerical": 0.17303217015770642,
+        "numerical": 0.16713837919868466,
         "closure_over_molecular": 0.0
       },
       {
         "time": 8.0,
-        "energy_loss_rate": 0.20150458591498732,
+        "energy_loss_rate": 0.19981300000000002,
         "molecular": 0.02193017658627355,
         "closure": 0.0,
-        "numerical": 0.17957440932871377,
+        "numerical": 0.17788282341372647,
         "closure_over_molecular": 0.0
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.1535117746912924,
+        "energy_loss_rate": 0.126398,
         "molecular": 0.027204493741971043,
         "closure": 0.0,
-        "numerical": 0.12630728094932137,
+        "numerical": 0.09919350625802897,
         "closure_over_molecular": 0.0
       },
       {
         "time": 12.0,
-        "energy_loss_rate": -0.42060980447733604,
+        "energy_loss_rate": -0.48838000000000004,
         "molecular": 0.06320100319649433,
         "closure": 0.0,
-        "numerical": -0.48381080767383033,
+        "numerical": -0.5515810031964944,
         "closure_over_molecular": 0.0
       }
     ],
     "collision_les_cusp_r20": [
       {
         "time": 6.0,
-        "energy_loss_rate": 0.15292076570805424,
+        "energy_loss_rate": 0.14866999999999986,
         "molecular": 0.017167189430319942,
         "closure": 0.01071183542046512,
-        "numerical": 0.12504174085726918,
+        "numerical": 0.12079097514921479,
         "closure_over_molecular": 0.6239714115081845
       },
       {
         "time": 7.0,
-        "energy_loss_rate": 0.2189282865470592,
+        "energy_loss_rate": 0.22175200000000017,
         "molecular": 0.02130529519334779,
         "closure": 0.05277310496339623,
-        "numerical": 0.14484988639031518,
+        "numerical": 0.14767359984325615,
         "closure_over_molecular": 2.476994779207458
       },
       {
         "time": 8.0,
-        "energy_loss_rate": 0.23394341934854457,
+        "energy_loss_rate": 0.23129899999999992,
         "molecular": 0.01911275776502494,
         "closure": 0.07309911484344991,
-        "numerical": 0.1417315467400697,
+        "numerical": 0.13908712739152507,
         "closure_over_molecular": 3.824624145931278
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.20283064652562033,
+        "energy_loss_rate": 0.206449,
         "molecular": 0.01568149977897726,
         "closure": 0.06522140119181531,
-        "numerical": 0.12192774555482776,
+        "numerical": 0.12554609902920744,
         "closure_over_molecular": 4.159130319872314
       },
       {
         "time": 12.0,
-        "energy_loss_rate": 0.12274539338925239,
+        "energy_loss_rate": 0.11879800000000007,
         "molecular": 0.012391092802249745,
         "closure": 0.04725780071898946,
-        "numerical": 0.06309649986801319,
+        "numerical": 0.059149106478760864,
         "closure_over_molecular": 3.8138525369133918
       }
     ],
@@ -351,10 +346,10 @@
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.01580663806540894,
+        "energy_loss_rate": 0.01577333000000003,
         "molecular": 0.006794479858648708,
         "closure": 0.00014092601969695884,
-        "numerical": 0.008871232187063274,
+        "numerical": 0.008837924121654364,
         "closure_over_molecular": 0.020741252108882745
       },
       {
@@ -367,78 +362,78 @@
       },
       {
         "time": 19.5,
-        "energy_loss_rate": 0.04400624297008626,
+        "energy_loss_rate": 0.04393686000000008,
         "molecular": 0.0105451428888568,
         "closure": 0.0030265059071716478,
-        "numerical": 0.030434594174057812,
+        "numerical": 0.030365211203971627,
         "closure_over_molecular": 0.28700473185335396
       }
     ],
     "leapfrog_dns_r20": [
       {
         "time": 5.0,
-        "energy_loss_rate": 0.021116748213625414,
+        "energy_loss_rate": 0.0209030124999998,
         "molecular": 0.005544499863853832,
         "closure": 0.0,
-        "numerical": 0.015572248349771582,
+        "numerical": 0.015358512636145969,
         "closure_over_molecular": 0.0
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.02645773218853975,
+        "energy_loss_rate": 0.027471800000000133,
         "molecular": 0.006081079544167372,
         "closure": 0.0,
-        "numerical": 0.020376652644372377,
+        "numerical": 0.021390720455832762,
         "closure_over_molecular": 0.0
       },
       {
         "time": 15.0,
-        "energy_loss_rate": 0.07254042535456406,
+        "energy_loss_rate": 0.07142096249999945,
         "molecular": 0.007908983006231182,
         "closure": 0.0,
-        "numerical": 0.06463144234833289,
+        "numerical": 0.06351197949376827,
         "closure_over_molecular": 0.0
       },
       {
         "time": 19.6,
-        "energy_loss_rate": 0.11759982299066676,
+        "energy_loss_rate": 0.12017706249999999,
         "molecular": 0.012492959402827415,
         "closure": 0.0,
-        "numerical": 0.10510686358783936,
+        "numerical": 0.10768410309717258,
         "closure_over_molecular": 0.0
       }
     ],
     "leapfrog_les_cusp_r20": [
       {
         "time": 5.0,
-        "energy_loss_rate": 0.021937386753069,
+        "energy_loss_rate": 0.021689999999999744,
         "molecular": 0.005450338230716389,
         "closure": 0.0019814730599024373,
-        "numerical": 0.014505575462450172,
+        "numerical": 0.014258188709380917,
         "closure_over_molecular": 0.3635504763237407
       },
       {
         "time": 10.0,
-        "energy_loss_rate": 0.025517000560167258,
+        "energy_loss_rate": 0.025861249999999922,
         "molecular": 0.005445913414698341,
         "closure": 0.006416782675717468,
-        "numerical": 0.013654304469751449,
+        "numerical": 0.013998553909584113,
         "closure_over_molecular": 1.1782748250089292
       },
       {
         "time": 15.0,
-        "energy_loss_rate": 0.05106430267700901,
+        "energy_loss_rate": 0.049507499999999996,
         "molecular": 0.005812816656058561,
         "closure": 0.009313020594377186,
-        "numerical": 0.035938465426573266,
+        "numerical": 0.03438166274956425,
         "closure_over_molecular": 1.6021528194374488
       },
       {
         "time": 19.6,
-        "energy_loss_rate": 0.08686722181981107,
+        "energy_loss_rate": 0.08440250000000003,
         "molecular": 0.007587156468955639,
         "closure": 0.018177825889127558,
-        "numerical": 0.06110223946172788,
+        "numerical": 0.05863751764191684,
         "closure_over_molecular": 2.3958680651316144
       }
     ]

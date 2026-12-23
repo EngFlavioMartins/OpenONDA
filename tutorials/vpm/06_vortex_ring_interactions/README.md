@@ -89,7 +89,7 @@ Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 | Collision, 15 | 0.17 | 0.13 | 2.9 | 0.18 |
 | Leapfrogging, $t\Gamma_0/R_0^2=10$ | – | 0.94 | 0.89 | 0.88 |
 | Leapfrogging, 15 | – | 0.91 | 0.80 | 0.81 |
-| Leapfrogging, 20 | – | 0.86 | 0.61 | 0.69 |
+| Leapfrogging, 20 | – | 0.86 | 0.62 | 0.69 |
 
 The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes, so numerical errors add energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
 
@@ -111,7 +111,7 @@ Shares of the energy loss at $h=R_0/40$:
 | --- | --- | --- | --- |
 | Collision, no closure, $t\Gamma_0/R_0^2=8$ | 11 % | – | 89 % |
 | Collision, closure, 8 | 11 % | 13 % | 76 % |
-| Collision, closure, 12 | 19 % | 22 % | 59 % |
+| Collision, closure, 12 | 20 % | 22 % | 58 % |
 | Leapfrogging, closure, 10 | 43 % | 0.9 % | 56 % |
 | Leapfrogging, closure, 19.5 | 24 % | 6.9 % | 69 % |
 

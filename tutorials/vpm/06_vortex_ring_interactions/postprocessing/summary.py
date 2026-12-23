@@ -27,7 +27,7 @@ from openonda.vpm.turbulence.spectral_cusp import CUSP_AMPLITUDE, CUSP_RATE, PLA
 
 from postprocessing.postprocess import CASE_DIR, FLOWS, cases, particle_spacing, read_table
 
-REPORT_TIMES = {"collision": (7.0, 8.0, 10.0, 12.0, 15.0), "leapfrog": (5.0, 10.0, 15.0, 20.0)}
+REPORT_TIMES = {"collision": (8.0, 10.0, 12.0, 15.0), "leapfrog": (10.0, 15.0, 20.0)}
 COMPARE_TIME = {"collision": 8.0, "leapfrog": 20.0}
 BUDGET_TIME = {"collision": 8.0, "leapfrog": 19.5}
 ENERGY_WAVENUMBER = 10.0  # [1/m], kR_0 with R_0 = 1 m
