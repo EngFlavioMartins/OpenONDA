@@ -99,8 +99,6 @@ def configure_cyclic_boundaries(mesh_data: MeshData, geo_data: GeometryData) -> 
         paired_faces[faces] = matched_faces
         paired_cells[faces] = owners[matched_faces]
         translations[faces] = shift
-        patch["_paired_cells"] = paired_cells[faces]
-        patch["_paired_faces"] = paired_faces[faces]
 
     coupled = paired_cells >= 0
     mesh_data["boundary_pair_face"] = paired_faces
@@ -128,4 +126,4 @@ def configure_cyclic_boundaries(mesh_data: MeshData, geo_data: GeometryData) -> 
 
     # Cyclic pairing adds off-diagonal boundary couplings.  Invalidate the
     # mesh-owned sparse pattern so assembly sees the completed topology.
-    mesh_data.pop("_fvm_csr_patterns", None)
+    mesh_data.pop("_fvm_csr_pattern", None)

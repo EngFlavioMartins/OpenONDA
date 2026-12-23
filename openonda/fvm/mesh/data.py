@@ -38,7 +38,7 @@ class BoundaryPatchData(TypedDict, total=False):
     """One boundary patch of a native mesh, with its boundary conditions.
 
     The mesh layer sets the patch range and type; the solver adds the velocity
-    and pressure boundary conditions and the coupled-patch pairing.
+    and pressure boundary conditions.
     """
 
     name: str
@@ -55,24 +55,15 @@ class BoundaryPatchData(TypedDict, total=False):
     normal_velocity_field: FloatArray
     tangential_velocity_normal_gradient_field: FloatArray
     max_removed_normal_gradient_normal_component: float
-    boundary_condition_type: str
-    value: Any  # scalar component or vector value of a per-component copy
 
     # Pressure boundary condition.
     pressure_type: str
     kinematic_pressure_value: float
-    kinematic_pressure_value_field: FloatArray
-    fixed_flux_pressure_delta: FloatArray
-    fixed_flux_pressure_external: bool
-    fixed_gradient_delta: FloatArray
-    external_face_flux: FloatArray
+    fixed_flux_pressure_delta: FloatArray  # ghost minus owner value
 
-    # Freestream outflow masks and coupled-patch pairing filled by the solver.
+    # Outflow faces of freestream and inlet_outlet patches, selected by the solver.
     _freestream_outflow: npt.NDArray[np.bool_]
-    _fixed_freestream_outflow: npt.NDArray[np.bool_]
-    _directional_fixed_flux_pressure: bool
-    _paired_cells: np.ndarray
-    _paired_faces: np.ndarray
+    _freestream_pressure_outflow: npt.NDArray[np.bool_]
 
 
 class MeshData(TypedDict):
@@ -134,9 +125,8 @@ class MeshData(TypedDict):
     _cfmesh_octree_leaves: NotRequired[np.ndarray]
     _cfmesh_boundary_column_inner: NotRequired[dict[str, Any]]
 
-    # Sparse-matrix patterns cached on the static mesh, keyed by whether
-    # boundary couplings are included.
-    _fvm_csr_patterns: NotRequired[dict[bool, Any]]
+    # Sparsity pattern of the assembled matrices, kept while the topology is unchanged.
+    _fvm_csr_pattern: NotRequired[Any]
 
 
 class GeometryData(TypedDict):
@@ -185,3 +175,11 @@ class LeastSquaresGeometry(TypedDict):
     lsq_rank: np.ndarray
     lsq_solver_method: np.ndarray
     gradient_scheme: str
+
+
+def patch_slices(boundary: BoundaryPatchData, mesh_data: MeshData) -> tuple[slice, slice]:
+    """Return the slices of a patch in the face arrays and in the ghost cells of a field."""
+    start = boundary["start_face"]
+    stop = start + boundary["n_faces"]
+    offset = mesh_data["n_cells"] - mesh_data["n_interior_faces"]
+    return slice(start, stop), slice(start + offset, stop + offset)

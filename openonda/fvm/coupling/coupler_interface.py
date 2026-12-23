@@ -590,22 +590,17 @@ class CouplerInterfaceMixin:
         self._publish_state()
 
     def set_flux_consistent_pressure_boundary_condition(self, patch_name: str) -> None:
-        """Pair a prescribed velocity flux with native ``fixed_flux_pressure``.
+        """Pair the prescribed velocity flux of a patch with ``fixed_flux_pressure``.
 
-        Reapplying the native condition retains its accepted pressure increment
-        for the next momentum predictor. The pressure correction recomputes it
-        from the new flux. An external replay increment or a different boundary
-        condition does not supply compatible native history.
+        A patch that already has this condition keeps its pressure difference
+        for the next momentum predictor; the pressure correction then recomputes
+        it from the new flux.
         """
         b = self._optional_patch(patch_name)
         if b is None:
             return
-        retain_native_history = b.get("pressure_type") == "fixed_flux_pressure" and not b.get(
-            "fixed_flux_pressure_external", False
-        )
-        b["pressure_type"] = "fixed_flux_pressure"
-        b.pop("fixed_flux_pressure_external", None)
-        if not retain_native_history:
+        if b["pressure_type"] != "fixed_flux_pressure":
+            b["pressure_type"] = "fixed_flux_pressure"
             b.pop("fixed_flux_pressure_delta", None)
         self._invalidate_derived_fields()
 

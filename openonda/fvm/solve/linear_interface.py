@@ -1,29 +1,25 @@
-"""Sparse linear solvers and convergence telemetry.
+"""Sparse linear solves of the momentum and pressure equations.
 
-All backends report the algebraic residual as ``||b - A x|| / S`` where
-``S`` is the deviation-aware scale returned by :func:`deviation_norm_factor`.
-The configured absolute/relative target is the stopping target.  A small
-ten-times allowance is retained only for backend verification because SciPy
-and PETSc can stop on slightly different internal norms; the reported
-``final_residual`` remains the common algebraic quantity.
+Every backend reports the algebraic residual ``||b - A x||`` divided by the
+factor of :func:`deviation_norm_factor`. A solution is accepted up to ten times
+above the requested residual, because SciPy and PETSc stop on slightly different
+norms; the reported ``final_residual`` is always recomputed from the solution.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
-from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-from scipy import sparse
-from scipy.sparse.linalg import LinearOperator, bicgstab, cg, splu, spsolve
+from scipy.sparse import csr_matrix
+from scipy.sparse.linalg import LinearOperator, bicgstab, cg, splu
 
 from openonda.core._numba import cacheable_njit as njit
 from openonda.core.profiling import Stopwatch
 
 if TYPE_CHECKING:
-    from openonda.core.log_style import StepLog
-
     from ..assemble.matrix_assembly import MatrixAssemblyWorkspace
     from ..core.parallel import ParallelContext
     from .petsc_partitioned import PartitionedLinearWorkspace
@@ -37,80 +33,43 @@ LINEAR_RESIDUAL_FLOOR = 1.0e-12
 LINEAR_ROUNDOFF_RESIDUAL = 1.0e-13
 
 
-class _DirectFactorization:
-    """One exact sparse LU with independent snapshots of its matrix coefficients."""
-
-    def __init__(self, matrix: sparse.spmatrix, dtype: np.dtype) -> None:
-        self.shape = matrix.shape
-        self.matrix_dtype = matrix.dtype
-        self.dtype = dtype
-        self.indptr = matrix.indptr.copy()
-        self.indices = matrix.indices.copy()
-        self.values = matrix.data.copy()
-        self.factor = splu(matrix.tocsc().astype(dtype, copy=False))
-
-    def matches(self, matrix: sparse.spmatrix, dtype: np.dtype) -> bool:
-        return (
-            matrix.shape == self.shape
-            and matrix.dtype == self.matrix_dtype
-            and dtype == self.dtype
-            and np.array_equal(matrix.indptr, self.indptr)
-            and np.array_equal(matrix.indices, self.indices)
-            and np.array_equal(matrix.data, self.values)
-        )
-
-
-def _solve_direct_with_workspace(
-    A: sparse.spmatrix, b: np.ndarray, workspace: "MatrixAssemblyWorkspace"
-) -> tuple[np.ndarray, float, float]:
-    setup_start = Stopwatch()
-    matrix = A.tocsr(copy=False)
-    dtype = np.result_type(matrix.dtype, np.asarray(b).dtype)
-    if dtype.kind not in "fc":
-        dtype = np.dtype(np.float64)
-    cached = workspace.direct_factorization
-    if cached is None or not cached.matches(matrix, dtype):
-        workspace.direct_factorization = None
-        del cached  # Free the previous LU before allocating its replacement.
-        try:
-            cached = _DirectFactorization(matrix, dtype)
-        except (RuntimeError, ValueError) as error:
-            raise LinearSolveError(f"Sparse direct factorization failed: {error}") from error
-        workspace.direct_factorization = cached
-    setup_seconds = setup_start.seconds
-    solve_start = Stopwatch()
-    solution = cached.factor.solve(np.asarray(b, dtype=dtype))
-    return solution, setup_seconds, solve_start.seconds
-
-
-def _emit_debug(log_sink: "StepLog | None", message: str, *args: object) -> None:
-    """Route a debug-mode note through the active FVM logger."""
-    if log_sink is not None:
-        log_sink.debug(message, *args)
-
-
 class LinearSolveError(RuntimeError):
-    """Raised when a configured linear backend does not converge.
+    """Raised when a linear solve does not reach the requested residual."""
 
-    Both the SciPy and PETSc backends raise this exception when the Krylov
-    method fails to reach the requested tolerance.
+
+@dataclass(frozen=True)
+class LinearSolveSettings:
+    """Method and stopping criterion of one linear solve.
+
+    Attributes
+    ----------
+    method : {'bicgstab', 'amg', 'spsolve'}
+        Preconditioned BiCGSTAB, conjugate gradients with algebraic multigrid
+        (pressure only) or a direct solve (SciPy backend only).
+    tolerance : float
+        Largest normalised residual.
+    relative_tolerance : float
+        The solve also stops when the residual has fallen by this factor.
+    max_iterations : int
+        Iteration limit; reaching it raises :class:`LinearSolveError`.
     """
+
+    method: Literal["bicgstab", "amg", "spsolve"]
+    tolerance: float
+    relative_tolerance: float
+    max_iterations: int
 
 
 @dataclass(frozen=True)
 class LinearSolveResult:
-    """Backend-neutral convergence record for a single sparse solve.
-
-    Produced by :func:`solve_linear_system` and consumed by the solver's
-    diagnostic sequence and log output.  The frozen tuple fields make
-    instances safe to store across time steps without accidental mutation.
+    """Convergence record of one linear solve, the same for every backend.
 
     Attributes
     ----------
     backend : str
         Linear-algebra backend used (``"scipy"`` or ``"petsc"``).
     method : str
-        Solver method (e.g. ``"bicgstab"``, ``"cg+gamg"``).
+        Solver method (e.g. ``"bicgstab"`` or ``"cg+gamg"``).
     preconditioner : str or None
         Preconditioner name, if one was applied.
     nullspace : str or None
@@ -118,19 +77,22 @@ class LinearSolveResult:
     converged : bool
         Whether the tolerance was met.
     reason : str
-        Human-readable convergence or failure explanation.
+        Why the solve stopped.
     iterations : int
-        Number of iterations performed (0 for direct solves).
+        Number of iterations; 1 for a direct solve.
     initial_residual : float
-        Residual before the solve began.
+        Normalised residual of the initial guess.
     final_residual : float
-        Residual after the solve completed.
+        Normalised residual of the solution.
     setup_seconds : float
-        Wall time for preconditioner setup.
+        Wall time of the preconditioner or factorization in s.
     solve_seconds : float
-        Wall time for the iterative solve.
+        Wall time of the solve in s.
     preconditioner_rebuilt : bool or None
-        Whether the preconditioner was rebuilt this call (``None`` for direct).
+        Whether the preconditioner was rebuilt for this solve; ``None`` for a
+        direct solve.
+    equation : str or None
+        Equation of the solve, ``"momentum"`` or ``"kinematic_pressure"``.
     """
 
     backend: str
@@ -148,182 +110,61 @@ class LinearSolveResult:
     equation: str | None = None
 
 
-def deviation_norm_factor(A: np.ndarray | sparse.spmatrix, b: np.ndarray, x0: np.ndarray) -> float:
-    """Normalize residuals by deviation from the mean state.
+def _deviation_norm(b: np.ndarray, applied_guess: np.ndarray, applied_mean: np.ndarray) -> float:
+    """Return :func:`deviation_norm_factor` from ``b``, ``A x0`` and ``A mean(x0)``."""
+    factor = float(np.linalg.norm(applied_guess - applied_mean))
+    factor += float(np.linalg.norm(b - applied_mean))
+    scale = max(float(np.linalg.norm(b)), float(np.linalg.norm(applied_mean)))
+    return max(factor, 1e-12 * scale, np.finfo(np.float64).tiny)
 
-    ``||b||`` carries the transport of whatever mean the solution rides on.
-    For x-momentum in a unit free stream that bulk term is orders of magnitude
-    larger than the near-wall dynamics, so any ``tol * ||b||`` convergence test
-    is satisfied while the boundary layer is entirely unsolved -- with a warm
-    initial guess the Krylov solve then exits at iteration zero and the flow
-    freezes into an unphysical steady state (no separation, no shedding).
 
-    With ``xRef = mean(x0)``,
+def deviation_norm_factor(A: csr_matrix, b: np.ndarray, x0: np.ndarray | None) -> float:
+    """Return ``||A x0 - A m|| + ||b - A m||`` with ``m`` the mean of the guess ``x0``.
 
-        normFactor = ||A x0 - A xRef|| + ||b - A xRef||
+    ``||b||`` holds the transport of the mean of the solution. For the streamwise
+    momentum in a free stream that part is orders of magnitude larger than the
+    motion near a wall, and a residual relative to it accepts the velocity of the
+    previous step as solution. This norm measures only the deviation from the
+    mean, and equals ``||b||`` without a guess.
 
-    which reduces exactly to ``||b||`` when ``x0`` is absent or zero-mean, and
-    otherwise measures the part of the equation the solve is actually expected
-    to resolve.
+    A uniform field can solve the equation up to round-off. Both terms are then
+    round-off, so the factor has a floor of 1e-12 of the equation itself.
     """
     b = np.asarray(b, dtype=np.float64)
     if x0 is None:
         return max(float(np.linalg.norm(b)), 1e-30)
-    x0 = np.asarray(x0, dtype=np.float64)
-    if x0.ndim == 1:
-        mean_state = np.full(A.shape[0], float(x0.mean()))
-    elif x0.ndim == 2:
-        mean_state = np.broadcast_to(np.mean(x0, axis=0), x0.shape)
-    else:
-        raise ValueError("Linear initial guess must be one- or two-dimensional")
-    reference = A @ mean_state
-    factor = float(np.linalg.norm(A @ x0 - reference)) + float(np.linalg.norm(b - reference))
-    # A uniform field can be an exact discrete solution up to assembly
-    # round-off. In that limit both terms above are O(eps), and dividing a
-    # verified O(eps) residual by another O(eps) number spuriously reports an
-    # O(1) failure. Keep the deviation-based normalization for resolved
-    # perturbations, but give its degenerate limit a round-off floor relative
-    # to the equation itself. The 1e-12 factor remains far below the
-    # 1e-4--1e-6 physical solve tolerances and cannot hide the small-scale
-    # dynamics this normalization protects. ``tiny`` only guards division
-    # for an all-zero system.
-    algebraic_scale = max(float(np.linalg.norm(b)), float(np.linalg.norm(reference)))
-    return max(factor, 1e-12 * algebraic_scale, np.finfo(np.float64).tiny)
+    mean_state = np.full(A.shape[0], float(np.mean(x0)))
+    return _deviation_norm(b, A @ x0, A @ mean_state)
 
 
 def normalized_residual_target(
-    A: sparse.spmatrix,
+    A: csr_matrix,
     b: np.ndarray,
     x0: np.ndarray | None,
     absolute_tolerance: float,
     relative_tolerance: float = 0.0,
 ) -> tuple[float, float, float]:
-    """Return the initial normalized residual, target, and norm factor.
+    """Return the initial normalised residual, the target and the norm factor.
 
-    A solve stops when either its absolute normalized tolerance is met or the
-    residual has fallen by ``relTol`` from the value at entry to that solve.
-    ``relTol`` is therefore *not* itself an absolute residual target. The
-    target never asks for less than ``LINEAR_ROUNDOFF_RESIDUAL`` times the
-    larger of ``||b||`` and ``||A x0||``: when the initial guess already solves
-    the equation (a uniform free stream), the deviation norm collapses to its
-    floor and a tight tolerance would otherwise demand sub-roundoff residuals.
-    Keeping this conversion next to
-    :func:`deviation_norm_factor` gives every serial/replicated backend the
-    same semantics; the partitioned PETSc path performs the equivalent global
-    calculation with distributed vectors.
+    A solve stops at the absolute tolerance or when the residual has fallen by
+    the relative tolerance. The target is never below
+    ``LINEAR_ROUNDOFF_RESIDUAL`` times the larger of ``||b||`` and ``||A x0||``:
+    where the guess solves the equation, as in a uniform stream, the norm factor
+    is at its floor and the tolerance would ask for less than round-off.
     """
-    b_array = np.asarray(b, dtype=np.float64)
-    initial = np.zeros_like(b_array) if x0 is None else np.asarray(x0, dtype=np.float64)
-    norm_factor = deviation_norm_factor(A, b_array, initial)
-    operator_initial = A @ initial
-    initial_residual = float(np.linalg.norm(b_array - operator_initial) / norm_factor)
-    roundoff_residual = (
-        LINEAR_ROUNDOFF_RESIDUAL
-        * max(float(np.linalg.norm(b_array)), float(np.linalg.norm(operator_initial)))
-        / norm_factor
-    )
+    b = np.asarray(b, dtype=np.float64)
+    guess = np.zeros_like(b) if x0 is None else x0
+    applied_guess = A @ guess
+    applied_mean = A @ np.full(len(b), float(np.mean(guess)))
+    norm_factor = _deviation_norm(b, applied_guess, applied_mean)
+    initial_residual = float(np.linalg.norm(b - applied_guess) / norm_factor)
+    scale = max(float(np.linalg.norm(b)), float(np.linalg.norm(applied_guess)))
     target = max(
-        float(absolute_tolerance),
-        float(relative_tolerance) * initial_residual,
-        roundoff_residual,
+        absolute_tolerance,
+        relative_tolerance * initial_residual,
+        LINEAR_ROUNDOFF_RESIDUAL * scale / norm_factor,
     )
     return initial_residual, target, norm_factor
-
-
-def _trivial_solution(
-    A: sparse.spmatrix, b: np.ndarray, x0: np.ndarray | None, tol: float
-) -> np.ndarray | None:
-    """Residual-verified early exit: zero RHS or an already-converged ``x0``.
-
-    Returns the verified solution, or ``None`` when an iterative solve is
-    actually needed.  SciPy's Krylov methods report breakdown (``info=-10``)
-    instead of convergence when started at (or extremely near) the solution,
-    so skipping them here is a correctness fix as much as a speed one.
-    """
-    if float(np.linalg.norm(b)) == 0.0:
-        return np.zeros(A.shape[0], dtype=np.float64)
-    if x0 is not None:
-        # Deviation-normalized test: ``tol * ||b||`` would accept a warm guess
-        # whose entire error is the (mean-flow-dominated) small-scale physics.
-        residual = float(np.linalg.norm(np.asarray(b) - A @ np.asarray(x0)))
-        if residual <= tol * deviation_norm_factor(A, b, x0):
-            return np.asarray(x0, dtype=np.float64)
-    return None
-
-
-def _breakdown_converged(
-    A: sparse.spmatrix,
-    b: np.ndarray,
-    x: np.ndarray,
-    tol: float,
-    method: str,
-    info: int,
-    log_sink: "StepLog | None" = None,
-    x0: np.ndarray | None = None,
-) -> bool:
-    """True when a nonzero ``info`` iterate nevertheless meets the tolerance.
-
-    SciPy signals breakdown (``info < 0``) when the recurrence scalars
-    underflow, which typically happens *because* the residual already dropped
-    below what the recurrences can resolve.  The algebraic residual is the
-    ground truth, so accept the iterate when it verifies.
-    """
-    norm_factor = deviation_norm_factor(A, b, x0)
-    res = float(np.linalg.norm(np.asarray(b) - A @ np.asarray(x)) / norm_factor)
-    if res <= tol:
-        _emit_debug(
-            log_sink,
-            "%s reported info=%s at residual %.3e <= %.1e; iterate accepted",
-            method,
-            info,
-            res,
-            tol,
-        )
-        return True
-    return False
-
-
-def _run_krylov(
-    krylov: Callable[..., tuple[np.ndarray, int]],
-    A: sparse.spmatrix,
-    b: np.ndarray,
-    M: LinearOperator,
-    tol: float,
-    maxiter: int,
-    x0: np.ndarray | None,
-) -> tuple[np.ndarray, int, int]:
-    """Run a SciPy Krylov method (``bicgstab`` or ``cg``) in residual-correction form.
-
-    Solves ``A e = r0 / ||r0||`` with ``r0 = b - A x0`` and returns
-    ``x0 + ||r0|| e``.  The unit-normalized RHS keeps the recurrence scalars
-    (rho, omega) away from underflow on tiny-scale systems - SciPy otherwise
-    reports breakdown (``info=-10``) on RHS vectors that are pure assembly
-    roundoff (~1e-19).  ``tol`` targets ``||b - A x|| <= tol * normFactor``
-    with the deviation-based ``normFactor`` (see
-    :func:`deviation_norm_factor`), so a mean-flow-inflated ``||b||`` cannot
-    mask unresolved small-scale physics.
-    """
-    b_norm = float(np.linalg.norm(b))
-    if b_norm == 0.0:
-        return np.zeros(A.shape[0], dtype=np.float64), 0, 0
-    if x0 is None:
-        x0 = np.zeros(A.shape[0], dtype=np.float64)
-        r0 = np.asarray(b, dtype=np.float64)
-    else:
-        x0 = np.asarray(x0, dtype=np.float64)
-        r0 = np.asarray(b, dtype=np.float64) - A @ x0
-    r0_norm = float(np.linalg.norm(r0))
-    if r0_norm == 0.0:
-        return x0.copy(), 0, 0
-    rtol_eff = float(np.clip(tol * deviation_norm_factor(A, b, x0) / r0_norm, 1e-14, 0.99))
-    iterations = 0
-
-    def count_iteration(_value: object) -> None:
-        nonlocal iterations
-        iterations += 1
-
-    e, info = krylov(A, r0 / r0_norm, rtol=rtol_eff, maxiter=maxiter, callback=count_iteration, M=M)
-    return x0 + r0_norm * e, info, iterations
 
 
 def petsc_options_prefix(equation_type: str | None) -> str:
@@ -336,328 +177,13 @@ def petsc_options_prefix(equation_type: str | None) -> str:
     return "fvm_kinematic_pressure_" if equation_type == "kinematic_pressure" else "fvm_momentum_"
 
 
-def _solve_petsc(
-    A: sparse.spmatrix,
-    b: np.ndarray,
-    method: str,
-    equation_type: str,
-    tol: float,
-    rel_tol: float,
-    maxiter: int,
-    x0: np.ndarray | None,
-    parallel_context: "ParallelContext",
-    nullspace: str | None,
-) -> "tuple[np.ndarray, LinearSolveResult]":
-    """Collectively solve a replicated SciPy system with distributed PETSc.
-
-    Every rank supplies the same global CSR matrix, but inserts only the rows
-    owned by its PETSc matrix.  PETSc distributes vectors/Krylov work; the
-    converged solution is then gathered to every rank because the current
-    NumPy finite-volume operators still use replicated fields.
-    """
-    try:
-        from petsc4py import PETSc
-    except ImportError as error:
-        raise RuntimeError(
-            "linear_backend='petsc' requires petsc4py linked against PETSc"
-        ) from error
-
-    if parallel_context is None:
-        raise ValueError("PETSc solves require the solver ParallelContext")
-    petsc_size = int(PETSc.COMM_WORLD.getSize())
-    if petsc_size != int(parallel_context.size):
-        raise RuntimeError(
-            f"PETSc communicator size {petsc_size} does not match MPI context "
-            f"size {parallel_context.size}; petsc4py and mpi4py must use the same MPI"
-        )
-    if np.asarray(b).ndim != 1:
-        raise ValueError("The PETSc backend currently accepts one RHS vector per solve")
-
-    A_csr = A.tocsr()
-    b_array = np.asarray(b, dtype=np.float64)
-    n = A_csr.shape[0]
-    if A_csr.shape != (n, n) or b_array.shape != (n,):
-        raise ValueError("PETSc solve requires a square matrix and matching RHS")
-
-    with ExitStack() as resources:
-        setup_start = Stopwatch()
-        max_row_nnz = max(int(np.max(np.diff(A_csr.indptr))), 1)
-        mat = PETSc.Mat().createAIJ(
-            size=A_csr.shape,
-            nnz=max_row_nnz,
-            comm=PETSc.COMM_WORLD,
-        )
-        resources.callback(mat.destroy)
-        mat.setOption(
-            PETSc.Mat.Option.NEW_NONZERO_ALLOCATION_ERR,
-            False,
-        )
-        row_start, row_end = mat.getOwnershipRange()
-        for row in range(row_start, row_end):
-            start, end = A_csr.indptr[row], A_csr.indptr[row + 1]
-            if end > start:
-                mat.setValues(
-                    row,
-                    A_csr.indices[start:end],
-                    A_csr.data[start:end],
-                )
-        mat.assemblyBegin()
-        mat.assemblyEnd()
-
-        petsc_nullspace = None
-        if nullspace is not None:
-            if nullspace != "constant" or equation_type != "kinematic_pressure":
-                raise ValueError("PETSc currently supports only a constant pressure null space")
-            petsc_nullspace = PETSc.NullSpace().create(constant=True, comm=PETSc.COMM_WORLD)
-            resources.callback(petsc_nullspace.destroy)
-            mat.setNullSpace(petsc_nullspace)
-
-        rhs = PETSc.Vec().createMPI(n, comm=PETSc.COMM_WORLD)
-        resources.callback(rhs.destroy)
-        rhs_start, rhs_end = rhs.getOwnershipRange()
-        if rhs_end > rhs_start:
-            rows = np.arange(rhs_start, rhs_end, dtype=PETSc.IntType)
-            rhs.setValues(
-                rows,
-                b_array[rhs_start:rhs_end],
-            )
-        rhs.assemblyBegin()
-        rhs.assemblyEnd()
-        if petsc_nullspace is not None:
-            petsc_nullspace.remove(rhs)
-        solution = rhs.duplicate()
-        resources.callback(solution.destroy)
-
-        initial = np.zeros(n, dtype=np.float64) if x0 is None else np.asarray(x0, dtype=np.float64)
-        if initial.shape != (n,):
-            raise ValueError(f"PETSc initial guess must have shape ({n},)")
-        sol_start, sol_end = solution.getOwnershipRange()
-        if sol_end > sol_start:
-            rows = np.arange(sol_start, sol_end, dtype=PETSc.IntType)
-            solution.setValues(
-                rows,
-                initial[sol_start:sol_end],
-            )
-        solution.assemblyBegin()
-        solution.assemblyEnd()
-
-        ksp = PETSc.KSP().create(comm=PETSc.COMM_WORLD)
-        resources.callback(ksp.destroy)
-        ksp.setOperators(mat)
-        pc = ksp.getPC()
-        # getPC() owns an extra reference. MPI Python finalizers defer its release,
-        # keeping each solved preconditioner alive until collective garbage cleanup.
-        resources.callback(pc.destroy)
-        requested = str(method).lower()
-        ksp_types = {
-            "bicgstab": PETSc.KSP.Type.BCGS,
-        }
-        if requested == "amg":
-            if equation_type != "kinematic_pressure":
-                raise ValueError("PETSc AMG is supported only for pressure equations")
-            ksp.setType(PETSc.KSP.Type.CG)
-            pc.setType(PETSc.PC.Type.GAMG)
-            method_name = "cg+gamg"
-        elif requested in ksp_types:
-            ksp.setType(ksp_types[requested])
-            if nullspace == "constant":
-                # A one-rank block-Jacobi block is the complete singular
-                # Neumann matrix, so its local factorization fails. Point
-                # Jacobi is null-space safe and behaves consistently across
-                # communicator sizes.
-                pc.setType(PETSc.PC.Type.JACOBI)
-                method_name = f"{requested}+jacobi"
-            else:
-                pc.setType(PETSc.PC.Type.BJACOBI)
-                method_name = f"{requested}+bjacobi"
-        else:
-            raise ValueError(f"Unknown PETSc iterative solver {method!r}")
-        # The target below is scaled by the algebraic ||b||, not ||PC^-1 b||.
-        # CG/GAMG's default preconditioned norm can declare convergence while
-        # leaving a much larger true residual, especially on pressure systems.
-        ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
-        initial_residual, residual_target, norm_factor = normalized_residual_target(
-            A_csr, b_array, x0, tol, rel_tol
-        )
-        # PETSc's default test is relative to ||b||; rescale so the
-        # absolute-or-relative target is measured against the deviation norm.
-        # deviation-based normFactor and a warm guess cannot satisfy the tolerance
-        # on the strength of the mean flow alone (see deviation_norm_factor).
-        b_norm = max(float(np.linalg.norm(b_array)), 1e-30)
-        rtol_eff = float(np.clip(residual_target * norm_factor / b_norm, 1e-14, 0.99))
-        ksp.setTolerances(rtol=rtol_eff, max_it=int(maxiter))
-        ksp.setInitialGuessNonzero(x0 is not None)
-        # Allow command-line PETSc options such as ``-fvm_kinematic_pressure_pc_type hypre``.
-        ksp.setOptionsPrefix(petsc_options_prefix(equation_type))
-        ksp.setFromOptions()
-        setup_seconds = setup_start.seconds
-
-        solve_start = Stopwatch()
-        ksp.solve(rhs, solution)
-        solve_seconds = solve_start.seconds
-        reason_code = int(ksp.getConvergedReason())
-        iterations = int(ksp.getIterationNumber())
-
-        scatter, solution_all = PETSc.Scatter.toAll(solution)
-        resources.callback(solution_all.destroy)
-        resources.callback(scatter.destroy)
-        scatter.begin(
-            solution,
-            solution_all,
-            addv=PETSc.InsertMode.INSERT_VALUES,
-            mode=PETSc.ScatterMode.FORWARD,
-        )
-        scatter.end(
-            solution,
-            solution_all,
-            addv=PETSc.InsertMode.INSERT_VALUES,
-            mode=PETSc.ScatterMode.FORWARD,
-        )
-        x = solution_all.getArray(readonly=True).copy()
-        if nullspace == "constant":
-            x -= np.mean(x)
-        final_residual = float(np.linalg.norm(b_array - A_csr @ x) / norm_factor)
-        reason = str(ksp.getConvergedReason())
-        converged = (
-            reason_code > 0
-            and np.isfinite(final_residual)
-            and final_residual
-            <= max(LINEAR_VERIFICATION_FACTOR * residual_target, LINEAR_RESIDUAL_FLOOR)
-        )
-        info = LinearSolveResult(
-            backend="petsc",
-            method=method_name,
-            preconditioner=str(pc.getType()),
-            nullspace=nullspace,
-            converged=converged,
-            reason=reason,
-            iterations=iterations,
-            initial_residual=initial_residual,
-            final_residual=final_residual,
-            setup_seconds=setup_seconds,
-            solve_seconds=solve_seconds,
-            preconditioner_rebuilt=True,
-        )
-
-        if not info.converged:
-            raise LinearSolveError(
-                f"PETSc {method_name} failed after {iterations} iterations: {reason}; "
-                f"algebraic residual {final_residual:.6e}, target {residual_target:.6e}, "
-                "verification limit "
-                f"{max(LINEAR_VERIFICATION_FACTOR * residual_target, LINEAR_RESIDUAL_FLOOR):.6e}"
-            )
-        if not np.isfinite(final_residual):
-            raise LinearSolveError("PETSc returned a non-finite algebraic residual")
-        return x, info
-
-
-def _get_or_build_amg(
-    A: sparse.spmatrix,
-    pyamg: ModuleType,
-    workspace: "MatrixAssemblyWorkspace | None",
-    force_rebuild: bool = False,
-) -> tuple[object, bool]:
-    """Build or reuse the AMG hierarchy kept on ``workspace`` as a preconditioner.
-
-    Reusing the hierarchy directly as a solver would solve its stale level-0
-    matrix.  Instead callers apply it as a preconditioner to CG operating on
-    the current matrix, preserving the exact current linear system.  Without a
-    workspace the hierarchy is built for this solve only.
-    """
-    cached = None if workspace is None else workspace.amg_hierarchy
-    diagonal = A.diagonal()
-    rebuild = force_rebuild or cached is None
-    if cached is not None and not rebuild:
-        _, old_diagonal = cached
-        rebuild = old_diagonal.shape != diagonal.shape or (
-            np.linalg.norm(diagonal - old_diagonal) / (np.linalg.norm(old_diagonal) + 1e-30)
-            > AMG_REUSE_TOLERANCE
-        )
-    if not rebuild:
-        return cached[0], False
-    _rng_state = np.random.get_state()
-    np.random.seed(_AMG_BUILD_SEED)
-    try:
-        hierarchy = pyamg.smoothed_aggregation_solver(A)
-        # pyamg stores the coarse levels as 1x1-block BSR, whose Gauss-Seidel sweeps
-        # cost four times the CSR ones; same smoother, same iterations.
-        for level in hierarchy.levels:
-            level.A = level.A.tocsr()
-        smoother = ("gauss_seidel", {"sweep": "symmetric"})
-        pyamg.relaxation.smoothing.change_smoothers(hierarchy, smoother, smoother)
-    finally:
-        np.random.set_state(_rng_state)
-    if workspace is not None:
-        workspace.amg_hierarchy = (hierarchy, diagonal.copy())
-    return hierarchy, True
-
-
-def _solve_pressure(
-    A: sparse.spmatrix,
-    b: np.ndarray,
-    tol: float,
-    maxiter: int,
-    x0: np.ndarray | None,
-    log_sink: "StepLog | None",
-    workspace: "MatrixAssemblyWorkspace | None",
-) -> tuple[np.ndarray, dict[str, object]]:
-    """Solve the pressure Poisson equation.
-
-    Runs algebraic-multigrid-preconditioned CG via ``pyamg``, reusing the hierarchy kept on
-    ``workspace``; a failure raises.
-    """
-    setup_start = Stopwatch()
-    x_early = _trivial_solution(A, b, x0, tol)
-    if x_early is not None:
-        return x_early, {
-            "preconditioner": "pyamg",
-            "iterations": 0,
-            "reason": "initial residual satisfied tolerance",
-            "setup_seconds": setup_start.seconds,
-            "solve_seconds": 0.0,
-        }
-    try:
-        import pyamg
-    except ImportError as error:
-        raise LinearSolveError("AMG pressure solve requires pyamg") from error
-
-    ml, rebuilt = _get_or_build_amg(A, pyamg, workspace)
-    M = ml.aspreconditioner(cycle="V")
-    setup_seconds = setup_start.seconds
-    solve_start = Stopwatch()
-    x, info, iterations = _run_krylov(cg, A, b, M, tol, maxiter, x0)
-    if info != 0 and _breakdown_converged(A, b, x, tol, "pressure CG", info, log_sink, x0=x0):
-        info = 0
-    if info != 0:
-        # One rebuild handles coefficient drift that made a cached
-        # hierarchy ineffective without silently accepting a poor solve.
-        ml, rebuilt = _get_or_build_amg(A, pyamg, workspace, force_rebuild=True)
-        M = ml.aspreconditioner(cycle="V")
-        setup_seconds = setup_start.seconds
-        x, info, retry_iterations = _run_krylov(cg, A, b, M, tol, maxiter, x0)
-        iterations += retry_iterations
-        if info != 0 and _breakdown_converged(A, b, x, tol, "pressure CG", info, log_sink, x0=x0):
-            info = 0
-    if info != 0:
-        raise LinearSolveError(f"AMG-preconditioned pressure CG did not converge (info={info})")
-    solve_seconds = solve_start.seconds
-    return x, {
-        "preconditioner": "pyamg",
-        "iterations": iterations,
-        "reason": "AMG-preconditioned CG converged",
-        "setup_seconds": setup_seconds,
-        "solve_seconds": solve_seconds,
-        "preconditioner_rebuilt": rebuilt,
-    }
-
-
 @njit(cache=True)
 def _dilu_reciprocal_diagonal(
     indptr: np.ndarray, indices: np.ndarray, data: np.ndarray
 ) -> np.ndarray:
     """Return ``1/r`` for the diagonal-based incomplete LU of a CSR matrix.
 
-    The DILU diagonal is ``r_jj = a_jj - sum_{i<j} a_ji a_ij / r_ii``; the
+    The diagonal is ``r_jj = a_jj - sum_{i<j} a_ji a_ij / r_ii``; the
     off-diagonal coefficients are kept unchanged, so the preconditioner is
     ``(R + L) R^-1 (R + U)``. The CSR matrix must be canonical: sorted column
     indices without duplicates.
@@ -717,200 +243,296 @@ def _apply_dilu(
     return correction
 
 
-def _build_dilu_preconditioner(A: sparse.spmatrix) -> LinearOperator:
-    """Return the diagonal incomplete LU preconditioner of ``A``.
-
-    It costs one sweep over the current coefficients and is rebuilt on every call.
-    """
-    matrix = A.tocsr()
-    if not matrix.has_canonical_format:
-        matrix = matrix.copy()
-        matrix.sum_duplicates()
-    indptr, indices = matrix.indptr, matrix.indices
-    data = np.asarray(matrix.data, dtype=np.float64)
-    reciprocal = _dilu_reciprocal_diagonal(indptr, indices, data)
-    if reciprocal.size != A.shape[0] or not np.all(np.isfinite(reciprocal)):
+def _dilu_preconditioner(A: csr_matrix) -> LinearOperator:
+    """Return the diagonal-based incomplete LU preconditioner of the current matrix."""
+    reciprocal = _dilu_reciprocal_diagonal(A.indptr, A.indices, A.data)
+    if len(reciprocal) != A.shape[0] or not np.all(np.isfinite(reciprocal)):
         raise ValueError("DILU preconditioner produced a zero or non-finite diagonal")
     return LinearOperator(
         A.shape,
         matvec=lambda residual: _apply_dilu(
-            indptr, indices, data, reciprocal, np.asarray(residual, dtype=np.float64).ravel()
+            A.indptr, A.indices, A.data, reciprocal, residual.ravel()
         ),
         dtype=A.dtype,
     )
 
 
-def _solve_preconditioned_bicgstab(
-    A: sparse.spmatrix,
-    b: np.ndarray,
-    tol: float,
-    maxiter: int,
-    x0: np.ndarray | None,
-    log_sink: "StepLog | None",
-) -> tuple[np.ndarray, dict[str, object]]:
-    """Solve a linear system with DILU-preconditioned BiCGSTAB; a failure raises."""
-    setup_start = Stopwatch()
-    x_early = _trivial_solution(A, b, x0, tol)
-    if x_early is not None:
-        return x_early, {
-            "preconditioner": "dilu",
-            "iterations": 0,
-            "reason": "initial residual satisfied tolerance",
-            "setup_seconds": setup_start.seconds,
-            "solve_seconds": 0.0,
-        }
-    M = _build_dilu_preconditioner(A)
-    setup_seconds = setup_start.seconds
-    solve_start = Stopwatch()
-    x, info, iterations = _run_krylov(bicgstab, A, b, M, tol, maxiter, x0)
-    if info != 0 and _breakdown_converged(A, b, x, tol, "bicgstab", info, log_sink, x0=x0):
-        info = 0
-    if info != 0:
-        raise LinearSolveError(
-            f"bicgstab did not converge after {maxiter} iterations (info={info})"
+def _amg_preconditioner(
+    A: csr_matrix, workspace: MatrixAssemblyWorkspace, force_rebuild: bool = False
+) -> tuple[LinearOperator, bool]:
+    """Return the multigrid preconditioner of the pressure matrix and whether it was rebuilt.
+
+    The hierarchy is kept on ``workspace`` until the diagonal changes by more
+    than ``AMG_REUSE_TOLERANCE``. An older hierarchy only preconditions the
+    conjugate gradients, which solve with the current matrix.
+    """
+    try:
+        import pyamg
+    except ImportError as error:
+        raise LinearSolveError("The multigrid pressure solve requires pyamg") from error
+
+    diagonal = A.diagonal()
+    rebuild = force_rebuild or workspace.amg_hierarchy is None
+    if not rebuild:
+        reference = workspace.amg_hierarchy[1]
+        change = np.linalg.norm(diagonal - reference) / (np.linalg.norm(reference) + 1e-30)
+        rebuild = bool(change > AMG_REUSE_TOLERANCE)
+    if rebuild:
+        random_state = np.random.get_state()
+        np.random.seed(_AMG_BUILD_SEED)
+        try:
+            hierarchy = pyamg.smoothed_aggregation_solver(A)
+            # pyamg stores the coarse levels as 1x1-block BSR, whose Gauss-Seidel sweeps
+            # cost four times the CSR ones; same smoother, same iterations.
+            for level in hierarchy.levels:
+                level.A = level.A.tocsr()
+            smoother = ("gauss_seidel", {"sweep": "symmetric"})
+            pyamg.relaxation.smoothing.change_smoothers(hierarchy, smoother, smoother)
+        finally:
+            np.random.set_state(random_state)
+        workspace.amg_hierarchy = (hierarchy, diagonal)
+    return workspace.amg_hierarchy[0].aspreconditioner(cycle="V"), rebuild
+
+
+class _DirectFactorization:
+    """Sparse LU factors with a copy of the matrix they belong to."""
+
+    def __init__(self, matrix: csr_matrix) -> None:
+        """Factorize ``matrix``."""
+        self._data = matrix.data.copy()
+        self._factors = splu(matrix.tocsc())
+
+    def matches(self, matrix: csr_matrix) -> bool:
+        """Return whether the factors belong to ``matrix``, whose pattern never changes."""
+        return np.array_equal(matrix.data, self._data)
+
+    def solve(self, b: np.ndarray) -> np.ndarray:
+        """Return the solution for one right-hand side."""
+        return self._factors.solve(b)
+
+
+class _SerialSolve:
+    """One linear system with its initial guess and residual target."""
+
+    def __init__(
+        self, A: csr_matrix, b: np.ndarray, x0: np.ndarray | None, settings: LinearSolveSettings
+    ) -> None:
+        """Measure the residual of the initial guess."""
+        self.A = A
+        self.b = b
+        self.guess = np.zeros_like(b) if x0 is None else x0
+        self.max_iterations = settings.max_iterations
+        self.initial_residual, self.target, self.norm_factor = normalized_residual_target(
+            A, b, x0, settings.tolerance, settings.relative_tolerance
         )
-    solve_seconds = solve_start.seconds
-    return x, {
-        "preconditioner": "dilu",
-        "iterations": iterations,
-        "reason": "Krylov solver converged",
-        "setup_seconds": setup_seconds,
-        "solve_seconds": solve_seconds,
-        "preconditioner_rebuilt": True,
-    }
+        self.iterations = 0
+
+    def residual(self, x: np.ndarray) -> float:
+        """Return the normalised residual of ``x``."""
+        return float(np.linalg.norm(self.b - self.A @ x) / self.norm_factor)
+
+    def initially_solved(self) -> bool:
+        """Return whether the initial guess already meets the target.
+
+        SciPy reports a breakdown instead of convergence if started there.
+        """
+        return self.initial_residual <= self.target
+
+    def run(
+        self,
+        krylov: Callable[..., tuple[np.ndarray, int]],
+        preconditioner: LinearOperator,
+    ) -> np.ndarray | None:
+        """Run a SciPy Krylov method; return ``None`` if it misses the target.
+
+        It solves for the correction of the guess with a right-hand side of unit
+        norm, which keeps its scalar products away from underflow.
+        """
+        residual = self.b - self.A @ self.guess
+        norm = float(np.linalg.norm(residual))
+
+        def count_iteration(_state: object) -> None:
+            self.iterations += 1
+
+        correction, status = krylov(
+            self.A,
+            residual / norm,
+            rtol=float(np.clip(self.target * self.norm_factor / norm, 1e-14, 0.99)),
+            maxiter=self.max_iterations,
+            callback=count_iteration,
+            M=preconditioner,
+        )
+        solution = self.guess + norm * correction
+        # A breakdown usually means that the residual is already below what the
+        # recurrence resolves, so the true residual decides.
+        return solution if status == 0 or self.residual(solution) <= self.target else None
+
+
+def _solve_scipy(
+    A: csr_matrix,
+    b: np.ndarray,
+    equation: str,
+    settings: LinearSolveSettings,
+    x0: np.ndarray | None,
+    workspace: MatrixAssemblyWorkspace,
+) -> tuple[np.ndarray, LinearSolveResult]:
+    """Solve a serial system and verify its residual."""
+    method = settings.method
+    system = _SerialSolve(A, b, x0, settings)
+    preconditioner = {"bicgstab": "dilu", "amg": "pyamg", "spsolve": None}[method]
+    rebuilt = None
+    start = Stopwatch()
+    if method == "spsolve":
+        factors = workspace.direct_factorization
+        if factors is None or not factors.matches(A):
+            workspace.direct_factorization = factors = None  # free the old factors first
+            try:
+                workspace.direct_factorization = factors = _DirectFactorization(A)
+            except RuntimeError as error:
+                raise LinearSolveError(f"Sparse direct factorization failed: {error}") from error
+        setup_seconds = start.seconds
+        solution = factors.solve(b)
+        system.iterations = 1
+        reason = "sparse direct solve completed"
+    elif system.initially_solved():
+        setup_seconds = start.seconds
+        solution = system.guess
+        reason = "initial residual satisfied tolerance"
+    elif method == "amg":
+        operator, rebuilt = _amg_preconditioner(A, workspace)
+        setup_seconds = start.seconds
+        solution = system.run(cg, operator)
+        if solution is None and not rebuilt:
+            # The coefficients may have drifted too far from the cached hierarchy.
+            operator, rebuilt = _amg_preconditioner(A, workspace, force_rebuild=True)
+            solution = system.run(cg, operator)
+        reason = "AMG-preconditioned CG converged"
+    else:
+        operator, rebuilt = _dilu_preconditioner(A), True
+        setup_seconds = start.seconds
+        solution = system.run(bicgstab, operator)
+        reason = "Krylov solver converged"
+    if solution is None:
+        raise LinearSolveError(
+            f"The {equation} solve with {method} did not converge in {system.iterations} iterations"
+        )
+    solve_seconds = start.seconds - setup_seconds
+
+    final_residual = system.residual(solution)
+    limit = max(LINEAR_VERIFICATION_FACTOR * system.target, LINEAR_RESIDUAL_FLOOR)
+    if not final_residual <= limit:
+        raise LinearSolveError(
+            f"SciPy {method} returned residual {final_residual:.3e}, "
+            f"above the verified limit {limit:.3e}"
+        )
+    return solution, LinearSolveResult(
+        backend="scipy",
+        method=method,
+        preconditioner=preconditioner,
+        nullspace=None,
+        converged=True,
+        reason=reason,
+        iterations=system.iterations,
+        initial_residual=system.initial_residual,
+        final_residual=final_residual,
+        setup_seconds=setup_seconds,
+        solve_seconds=solve_seconds,
+        preconditioner_rebuilt=rebuilt,
+        equation=equation,
+    )
 
 
 def solve_linear_system(
-    A: sparse.spmatrix,
+    A: csr_matrix,
     b: np.ndarray,
     *,
-    method: str = "spsolve",
-    equation_type: str | None = None,
-    tol: float = 1e-6,
-    rel_tol: float = 0.0,
-    maxiter: int = 1000,
+    equation: Literal["momentum", "kinematic_pressure"],
+    settings: LinearSolveSettings,
+    workspace: MatrixAssemblyWorkspace,
     x0: np.ndarray | None = None,
-    backend: str = "scipy",
-    parallel_context: "ParallelContext | None" = None,
-    nullspace: str | None = None,
-    partitioned_workspace: "PartitionedLinearWorkspace | None" = None,
-    log_sink: "StepLog | None" = None,
+    backend: Literal["scipy", "petsc"] = "scipy",
+    parallel: ParallelContext | None = None,
+    partitioned_workspace: PartitionedLinearWorkspace | None = None,
+    constant_nullspace: bool = False,
     matrix_values_unchanged: bool = False,
-    matrix_workspace: "MatrixAssemblyWorkspace | None" = None,
 ) -> tuple[np.ndarray, LinearSolveResult]:
-    """Solve ``A*x = b`` using the explicitly selected serial or PETSc path.
+    """Solve ``A x = b`` with SciPy, or with PETSc on one or more ranks.
 
-    Returns the solution and its :class:`LinearSolveResult`. SciPy solves use
-    DILU-preconditioned BiCGSTAB, AMG-preconditioned CG (pressure) or a sparse
-    direct factorization; PETSc uses its own block-Jacobi or Jacobi
-    preconditioner. ``matrix_workspace`` keeps the direct factorization and the
-    AMG hierarchy between calls. A solve that does not converge raises
-    ``LinearSolveError``.
+    Parameters
+    ----------
+    A : scipy.sparse.csr_matrix
+        Matrix with sorted column indices.
+    b : numpy.ndarray
+        Right-hand side.
+    equation : {'momentum', 'kinematic_pressure'}
+        Equation being solved; it selects the PETSc options and labels the result.
+    settings : LinearSolveSettings
+        Method and stopping criterion.
+    workspace : MatrixAssemblyWorkspace
+        Keeps the direct factors and the multigrid hierarchy between solves.
+    x0 : numpy.ndarray, optional
+        Initial guess, zero by default.
+    backend : {'scipy', 'petsc'}
+        Linear-algebra library.
+    parallel : ParallelContext, optional
+        Communicator of the PETSc backend.
+    partitioned_workspace : PartitionedLinearWorkspace, optional
+        PETSc objects of this equation, required on a partitioned mesh.
+    constant_nullspace : bool, default=False
+        Whether a constant solves the homogeneous system; PETSc only.
+    matrix_values_unchanged : bool, default=False
+        Whether ``A`` is the matrix of the previous solve of this equation.
+
+    Returns
+    -------
+    solution : numpy.ndarray
+        Solution, with refreshed halo rows on a partitioned mesh.
+    result : LinearSolveResult
+        Convergence record.
+
+    Raises
+    ------
+    LinearSolveError
+        If the solve does not reach the requested residual.
     """
-    method = str(method).lower()
+    if settings.method == "amg" and equation != "kinematic_pressure":
+        raise ValueError("AMG is supported only for the pressure equation")
+    if backend == "scipy":
+        if constant_nullspace:
+            raise ValueError("A solve with a constant null space requires the PETSc backend")
+        return _solve_scipy(A, b, equation, settings, x0, workspace)
+    if parallel is not None and parallel.is_partitioned:
+        from .petsc_partitioned import solve_local_partitioned_system
 
-    if str(backend).lower() == "petsc":
-        if parallel_context is not None and parallel_context.is_partitioned:
-            from .petsc_partitioned import solve_local_partitioned_system
-
-            if partitioned_workspace is None:
-                raise ValueError("A partitioned PETSc solve requires the solver's workspace")
-            solution, info = solve_local_partitioned_system(
-                A,
-                b,
-                parallel_context,
-                method=method,
-                tolerance=tol,
-                relative_tolerance=rel_tol,
-                max_iterations=maxiter,
-                constant_nullspace=nullspace == "constant",
-                initial_guess=x0,
-                workspace=partitioned_workspace,
-                matrix_values_unchanged=matrix_values_unchanged,
-                preconditioner_reuse_tolerance=AMG_REUSE_TOLERANCE if method == "amg" else None,
-            )
-        else:
-            solution, info = _solve_petsc(
-                A,
-                b,
-                method,
-                equation_type,
-                tol,
-                rel_tol,
-                maxiter,
-                x0,
-                parallel_context,
-                nullspace,
-            )
-        if equation_type is not None and info.equation is None:
-            info = replace(info, equation=str(equation_type))
-        return solution, info
-    if str(backend).lower() != "scipy":
-        raise ValueError(f"Unknown linear backend {backend!r}")
-    if nullspace is not None:
-        raise ValueError("Explicit null-space solves currently require the PETSc backend")
-
-    initial_residual, residual_target, norm_factor = normalized_residual_target(
-        A, b, x0, tol, rel_tol
-    )
-    tol = residual_target
-
-    def finish(
-        solution: np.ndarray, metadata: dict[str, object]
-    ) -> tuple[np.ndarray, LinearSolveResult]:
-        final_residual = float(np.linalg.norm(np.asarray(b) - A @ solution) / norm_factor)
-        residual_limit = max(LINEAR_VERIFICATION_FACTOR * tol, LINEAR_RESIDUAL_FLOOR)
-        result = LinearSolveResult(
-            backend="scipy",
-            method=method,
-            preconditioner=metadata.get("preconditioner"),
-            nullspace=None,
-            converged=bool(np.isfinite(final_residual) and final_residual <= residual_limit),
-            reason=str(metadata["reason"]),
-            iterations=int(metadata["iterations"]),
-            initial_residual=initial_residual,
-            final_residual=final_residual,
-            setup_seconds=float(metadata["setup_seconds"]),
-            solve_seconds=float(metadata["solve_seconds"]),
-            preconditioner_rebuilt=metadata.get("preconditioner_rebuilt"),
-            equation=None if equation_type is None else str(equation_type),
+        solution, result = solve_local_partitioned_system(
+            A,
+            b,
+            parallel,
+            method=settings.method,
+            tolerance=settings.tolerance,
+            relative_tolerance=settings.relative_tolerance,
+            max_iterations=settings.max_iterations,
+            constant_nullspace=constant_nullspace,
+            initial_guess=x0,
+            workspace=partitioned_workspace,
+            matrix_values_unchanged=matrix_values_unchanged,
+            preconditioner_reuse_tolerance=(
+                AMG_REUSE_TOLERANCE if settings.method == "amg" else None
+            ),
         )
-        if not result.converged:
-            raise LinearSolveError(
-                f"SciPy {method} returned residual {final_residual:.3e}, "
-                f"above the verified limit {residual_limit:.3e}"
-            )
-        return solution, result
+    else:
+        from .petsc_replicated import solve_replicated_system
 
-    if method == "spsolve":
-        if matrix_workspace is None:
-            solve_start = Stopwatch()
-            solution = spsolve(A, b)
-            setup_seconds = 0.0
-            solve_seconds = solve_start.seconds
-        else:
-            solution, setup_seconds, solve_seconds = _solve_direct_with_workspace(
-                A, b, matrix_workspace
-            )
-        return finish(
-            solution,
-            {
-                "preconditioner": None,
-                "iterations": 1,
-                "reason": "sparse direct solve completed",
-                "setup_seconds": setup_seconds,
-                "solve_seconds": solve_seconds,
-            },
+        solution, result = solve_replicated_system(
+            A,
+            b,
+            settings.method,
+            equation,
+            settings.tolerance,
+            settings.relative_tolerance,
+            settings.max_iterations,
+            x0,
+            parallel,
+            "constant" if constant_nullspace else None,
         )
-
-    if method == "amg":
-        if equation_type != "kinematic_pressure":
-            raise ValueError("AMG is supported only for pressure equations")
-        solution, metadata = _solve_pressure(A, b, tol, maxiter, x0, log_sink, matrix_workspace)
-        return finish(solution, metadata)
-
-    if method == "bicgstab":
-        solution, metadata = _solve_preconditioned_bicgstab(A, b, tol, maxiter, x0, log_sink)
-        return finish(solution, metadata)
-
-    raise ValueError(f"Unknown solver method: {method}")
+    return solution, replace(result, equation=equation)

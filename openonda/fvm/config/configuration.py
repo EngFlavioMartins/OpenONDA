@@ -94,13 +94,6 @@ class FVMConfiguration:
             mesh_motion=case.mesh_motion,
         )
 
-    def algorithm_parameters(self) -> dict[str, Any]:
-        """Return the flat scheme, linear-solver and coupling settings of the kernels."""
-        parameters: dict[str, Any] = {}
-        for group in (self.numerics.schemes, self.numerics.linear, self.numerics.pimple):
-            parameters.update(asdict(group))
-        return parameters
-
     def restart_configuration(self) -> dict[str, Any]:
         """Return the settings a restart backup must match.
 

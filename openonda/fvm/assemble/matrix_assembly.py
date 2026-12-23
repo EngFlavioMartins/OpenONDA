@@ -1,17 +1,30 @@
-"""Assemble finite-volume face coefficients into ``A phi = b``."""
+"""Sparse matrix and right-hand side of finite-volume face coefficients.
 
-from dataclasses import dataclass, field
+A face with the flux ``owner * x_P + neighbour * x_N + explicit`` adds this
+flux to the balance of its owner cell ``P`` and subtracts it from that of its
+neighbour cell ``N``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
-from scipy import sparse
 from scipy.sparse import csr_matrix
 
 from openonda.core._numba import cacheable_njit as njit
 
+from ..mesh.data import MeshData
+
 
 @dataclass(frozen=True)
 class _CSRPattern:
-    """Static CSR indices and face-contribution locations for one mesh."""
+    """Sparsity pattern of a mesh and the matrix entries that its faces write to.
+
+    ``diagonal_slots`` has one entry per cell. ``offdiagonal_slots`` holds the
+    owner rows of the interior faces, then their neighbour rows, then the owner
+    rows of the cyclic faces.
+    """
 
     indices: np.ndarray
     indptr: np.ndarray
@@ -19,395 +32,263 @@ class _CSRPattern:
     offdiagonal_slots: np.ndarray
 
 
-@dataclass
 class MatrixAssemblyWorkspace:
-    """Reusable CSR storage for a static mesh topology.
+    """One reusable sparse matrix with the pattern of a mesh.
 
-    The matrix object and its structural arrays remain stable across updates;
-    only ``matrix.data`` is overwritten. Callers that need to retain an older
-    coefficient state must copy the returned matrix.
+    Every assembly overwrites the values of the same matrix; copy the matrix to
+    keep its coefficients. The linear solvers store the factorization and the
+    multigrid hierarchy that belong to the matrix here.
+
+    Parameters
+    ----------
+    mesh_data : MeshData
+        Mesh whose topology, including the cyclic pairs, gives the pattern.
+
+    Attributes
+    ----------
+    matrix : scipy.sparse.csr_matrix, shape (n_cells, n_cells)
+        Matrix of the last assembly.
+    diagonal_slots : numpy.ndarray, shape (n_cells,)
+        Position of each diagonal entry in ``matrix.data`` and in the data of its copies.
+    direct_factorization, amg_hierarchy : object or None
+        Data that :mod:`openonda.fvm.solve.linear_interface` keeps between solves.
     """
 
-    matrix: csr_matrix
-    pattern: _CSRPattern
-    include_boundaries: bool
-    direct_factorization: object | None = field(default=None, init=False, repr=False)
-    amg_hierarchy: tuple[object, np.ndarray] | None = field(default=None, init=False, repr=False)
+    def __init__(self, mesh_data: MeshData) -> None:
+        pattern = _csr_pattern(mesh_data)
+        n_cells = mesh_data["n_cells"]
+        self.matrix = csr_matrix(
+            (np.zeros(len(pattern.indices)), pattern.indices, pattern.indptr),
+            shape=(n_cells, n_cells),
+            copy=False,
+        )
+        self.diagonal_slots = pattern.diagonal_slots
+        self.direct_factorization: object | None = None
+        self.amg_hierarchy: tuple[object, np.ndarray] | None = None
+        self._mesh_data = mesh_data
+        self._offdiagonal_slots = pattern.offdiagonal_slots
 
-    @classmethod
-    def create(
-        cls, mesh_data: dict[str, object], *, include_boundaries: bool = True
-    ) -> "MatrixAssemblyWorkspace":
-        """Allocate reusable CSR storage for one static FVM topology.
+    def assemble(self, owner: np.ndarray, neighbour: np.ndarray) -> csr_matrix:
+        """Overwrite the matrix with the implicit face coefficients and return it.
 
         Parameters
         ----------
-        mesh_data : Mapping[str, object]
-            Native face-based mesh mapping containing cell/face counts and
-            zero-based ``owners``/``neighbours`` arrays.
-        include_boundaries : bool, default=True
-            Include boundary-face diagonal entries in the pattern. Disable
-            only when boundary contributions are assembled by another layer.
-
-        Returns
-        -------
-        MatrixAssemblyWorkspace
-            Workspace with a zero-valued ``(n_cells, n_cells)`` CSR matrix.
-            Its structure is reused by :meth:`update`.
-
-        Notes
-        -----
-        This factory inspects topology once and does not modify ``mesh_data``.
-        Coefficient values are overwritten in place by later updates.
+        owner, neighbour : numpy.ndarray, shape (n_faces,)
+            Coefficients of the owner and neighbour value in each face flux.
         """
-        pattern = _csr_pattern(mesh_data, include_boundaries)
-        data = np.zeros(len(pattern.indices), dtype=np.float64)
-        matrix = csr_matrix(
-            (data, pattern.indices, pattern.indptr),
-            shape=(mesh_data["n_cells"], mesh_data["n_cells"]),
-            copy=False,
-        )
-        return cls(
-            matrix=matrix,
-            pattern=pattern,
-            include_boundaries=include_boundaries,
-        )
-
-    def update(self, flux_data: dict[str, object], mesh_data: dict[str, object]) -> csr_matrix:
-        """Overwrite coefficients and return the stable CSR matrix object."""
-        _fill_matrix_values(
+        mesh_data = self._mesh_data
+        _fill_matrix(
             self.matrix.data,
-            self.pattern,
-            flux_data,
-            mesh_data,
-            include_boundaries=self.include_boundaries,
+            self.diagonal_slots,
+            self._offdiagonal_slots,
+            owner,
+            neighbour,
+            mesh_data["owners"],
+            mesh_data["neighbours"],
+            mesh_data["boundary_neighbour_cell"],
+            mesh_data["n_interior_faces"],
         )
         return self.matrix
 
 
-@njit(cache=True)
-def _find_sorted_column(indices: np.ndarray, start: int, stop: int, column: int) -> int:
-    """Return a column's position in one sorted CSR row."""
-    lower = start
-    upper = stop
-    while lower < upper:
-        middle = (lower + upper) // 2
-        value = indices[middle]
-        if value < column:
-            lower = middle + 1
-        else:
-            upper = middle
-    if lower >= stop or indices[lower] != column:
-        return -1
-    return lower
-
-
-@njit(cache=True)
-def _build_csr_pattern_numba(
-    owners: np.ndarray,
-    neighbours: np.ndarray,
-    boundary_neighbour_cell: np.ndarray,
-    n_cells: int,
-    n_interior: int,
-    n_faces: int,
-    include_boundaries: bool,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build unique CSR rows and face-to-entry slots with bounded storage."""
-    # First construct each row as diagonal plus adjacent cell IDs.  This raw
-    # graph is only marginally larger than the final matrix (two entries per
-    # internal face), unlike concatenate+linear-index+unique, whose rows,
-    # columns, 64-bit keys, sort workspace, and inverse coexist at peak.
-    row_counts = np.ones(n_cells, dtype=np.int32)
-    for face in range(n_interior):
-        row_counts[owners[face]] += 1
-        row_counts[neighbours[face]] += 1
-    if include_boundaries:
-        for face in range(n_interior, n_faces):
-            if boundary_neighbour_cell[face] >= 0:
-                row_counts[owners[face]] += 1
-
-    raw_indptr = np.empty(n_cells + 1, dtype=np.int32)
-    raw_indptr[0] = 0
-    for row in range(n_cells):
-        next_offset = int(raw_indptr[row]) + int(row_counts[row])
-        if next_offset > 2_147_483_647:
-            raise OverflowError("FVM CSR topology exceeds 32-bit addressing")
-        raw_indptr[row + 1] = next_offset
-    raw_indices = np.empty(raw_indptr[-1], dtype=np.int32)
-    cursor = raw_indptr[:-1].copy()
-    for row in range(n_cells):
-        raw_indices[cursor[row]] = row
-        cursor[row] += 1
-    for face in range(n_interior):
-        owner = owners[face]
-        neighbour = neighbours[face]
-        raw_indices[cursor[owner]] = neighbour
-        cursor[owner] += 1
-        raw_indices[cursor[neighbour]] = owner
-        cursor[neighbour] += 1
-    if include_boundaries:
-        for face in range(n_interior, n_faces):
-            neighbour = boundary_neighbour_cell[face]
-            if neighbour >= 0:
-                owner = owners[face]
-                raw_indices[cursor[owner]] = neighbour
-                cursor[owner] += 1
-
-    # Cell stencils are short. Insertion-sorting each row in place avoids an
-    # all-nnz argsort while producing standard SciPy/PETSc column ordering.
-    unique_counts = np.empty(n_cells, dtype=np.int32)
-    for row in range(n_cells):
-        start = raw_indptr[row]
-        stop = raw_indptr[row + 1]
-        for position in range(start + 1, stop):
-            value = raw_indices[position]
-            previous = position - 1
-            while previous >= start and raw_indices[previous] > value:
-                raw_indices[previous + 1] = raw_indices[previous]
-                previous -= 1
-            raw_indices[previous + 1] = value
-        count_unique = 0
-        previous_value = -1
-        for position in range(start, stop):
-            value = raw_indices[position]
-            if value != previous_value:
-                count_unique += 1
-                previous_value = value
-        unique_counts[row] = count_unique
-
-    indptr = np.empty(n_cells + 1, dtype=np.int32)
-    indptr[0] = 0
-    for row in range(n_cells):
-        indptr[row + 1] = indptr[row] + unique_counts[row]
-    indices = np.empty(indptr[-1], dtype=np.int32)
-    for row in range(n_cells):
-        source_start = raw_indptr[row]
-        source_stop = raw_indptr[row + 1]
-        destination = indptr[row]
-        previous_value = -1
-        for position in range(source_start, source_stop):
-            value = raw_indices[position]
-            if value != previous_value:
-                indices[destination] = value
-                destination += 1
-                previous_value = value
-
-    n_coupled = 0
-    if include_boundaries:
-        for face in range(n_interior, n_faces):
-            if boundary_neighbour_cell[face] >= 0:
-                n_coupled += 1
-    # Diagonal destinations repeat for every incident face. Store them once
-    # per cell, plus the two genuinely face-specific off-diagonal entries.
-    # This is the CSR equivalent of a diag/lower/upper LDU layout.
-    diagonal_slots = np.empty(n_cells, dtype=np.int32)
-    for row in range(n_cells):
-        diagonal_slots[row] = _find_sorted_column(indices, indptr[row], indptr[row + 1], row)
-    offdiagonal_slots = np.empty(2 * n_interior + n_coupled, dtype=np.int32)
-    for face in range(n_interior):
-        owner = owners[face]
-        neighbour = neighbours[face]
-        offdiagonal_slots[face] = _find_sorted_column(
-            indices, indptr[owner], indptr[owner + 1], neighbour
+def _csr_pattern(mesh_data: MeshData) -> _CSRPattern:
+    """Return the sparsity pattern of a mesh, built once and kept in ``mesh_data``."""
+    pattern = mesh_data.get("_fvm_csr_pattern")
+    if pattern is None:
+        arrays = _build_csr_pattern(
+            mesh_data["owners"],
+            mesh_data["neighbours"],
+            mesh_data["boundary_neighbour_cell"],
+            mesh_data["n_cells"],
+            mesh_data["n_interior_faces"],
         )
-        offdiagonal_slots[n_interior + face] = _find_sorted_column(
-            indices, indptr[neighbour], indptr[neighbour + 1], owner
-        )
-
-    slot_cursor = 2 * n_interior
-    if include_boundaries:
-        for face in range(n_interior, n_faces):
-            neighbour = boundary_neighbour_cell[face]
-            if neighbour >= 0:
-                owner = owners[face]
-                offdiagonal_slots[slot_cursor] = _find_sorted_column(
-                    indices, indptr[owner], indptr[owner + 1], neighbour
-                )
-                slot_cursor += 1
-
-    for position in range(len(diagonal_slots)):
-        if diagonal_slots[position] < 0:
-            raise RuntimeError("CSR diagonal is absent from its matrix row")
-    for position in range(len(offdiagonal_slots)):
-        if offdiagonal_slots[position] < 0:
-            raise RuntimeError("CSR face contribution is absent from its matrix row")
-    return indices, indptr, diagonal_slots, offdiagonal_slots
-
-
-def _csr_pattern(mesh_data: dict[str, object], include_boundaries: bool) -> _CSRPattern:
-    """Return mesh-owned CSR structure and contribution destination slots.
-
-    Static mesh topology is immutable during a solve.  Keeping the pattern on
-    that mesh gives it the correct lifetime and avoids retaining topology-byte
-    copies for every solver ever constructed in this process.
-    """
-    patterns = mesh_data.setdefault("_fvm_csr_patterns", {})
-    cached = patterns.get(include_boundaries)
-    if cached is not None:
-        return cached
-
-    n_cells = int(mesh_data["n_cells"])
-    n_interior = int(mesh_data["n_interior_faces"])
-    n_faces = int(mesh_data["n_faces"])
-    owners = np.asarray(mesh_data["owners"], dtype=np.int32)
-    neighbours = np.asarray(mesh_data["neighbours"], dtype=np.int32)
-    boundary_neighbour_cell = mesh_data["boundary_neighbour_cell"]
-    indices, indptr, diagonal_slots, offdiagonal_slots = _build_csr_pattern_numba(
-        owners,
-        neighbours,
-        boundary_neighbour_cell,
-        n_cells,
-        n_interior,
-        n_faces,
-        include_boundaries,
-    )
-
-    indices.setflags(write=False)
-    indptr.setflags(write=False)
-    diagonal_slots.setflags(write=False)
-    offdiagonal_slots.setflags(write=False)
-    pattern = _CSRPattern(indices, indptr, diagonal_slots, offdiagonal_slots)
-    patterns[include_boundaries] = pattern
+        for array in arrays:
+            array.setflags(write=False)
+        pattern = mesh_data["_fvm_csr_pattern"] = _CSRPattern(*arrays)
     return pattern
 
 
-def prepare_matrix_assembly(mesh_data: dict[str, object]) -> None:
-    """Precompute the static full-face CSR structure for a mesh."""
-    _csr_pattern(mesh_data, include_boundaries=True)
+def copy_values(matrix: csr_matrix) -> csr_matrix:
+    """Return a matrix with its own values that shares the sparsity pattern of ``matrix``."""
+    return csr_matrix(
+        (matrix.data.copy(), matrix.indices, matrix.indptr), shape=matrix.shape, copy=False
+    )
+
+
+def prepare_matrix_assembly(mesh_data: MeshData) -> None:
+    """Build the sparsity pattern of a mesh and keep it in ``mesh_data``."""
+    _csr_pattern(mesh_data)
 
 
 @njit(cache=True)
-def _fill_matrix_values_numba(
-    target: np.ndarray,
+def _cell_rows(
+    owners: np.ndarray, neighbours: np.ndarray, paired: np.ndarray, n_cells: int, n_interior: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the columns of each matrix row, unsorted and with duplicates, and the row offsets."""
+    lengths = np.ones(n_cells, dtype=np.int64)
+    for face in range(len(owners)):
+        if face < n_interior:
+            lengths[owners[face]] += 1
+            lengths[neighbours[face]] += 1
+        elif paired[face] >= 0:
+            lengths[owners[face]] += 1
+    if lengths.sum() > 2_147_483_647:
+        raise OverflowError("the matrix of this mesh has too many entries for 32-bit indices")
+
+    offsets = np.empty(n_cells + 1, dtype=np.int32)
+    offsets[0] = 0
+    for row in range(n_cells):
+        offsets[row + 1] = offsets[row] + lengths[row]
+    columns = np.empty(offsets[-1], dtype=np.int32)
+    cursor = offsets[:-1].copy()
+    for row in range(n_cells):
+        columns[cursor[row]] = row
+        cursor[row] += 1
+    for face in range(len(owners)):
+        owner = owners[face]
+        other = neighbours[face] if face < n_interior else paired[face]
+        if other >= 0:
+            columns[cursor[owner]] = other
+            cursor[owner] += 1
+            if face < n_interior:
+                columns[cursor[other]] = owner
+                cursor[other] += 1
+    return columns, offsets
+
+
+@njit(cache=True)
+def _sort_unique_rows(columns: np.ndarray, offsets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the matrix pattern with sorted, distinct columns; ``columns`` is sorted in place.
+
+    Rows hold a few entries, so insertion sort needs no work arrays.
+    """
+    n_rows = len(offsets) - 1
+    indptr = np.empty(n_rows + 1, dtype=np.int32)
+    indptr[0] = 0
+    for row in range(n_rows):
+        start, stop = offsets[row], offsets[row + 1]
+        for position in range(start + 1, stop):
+            value = columns[position]
+            previous = position - 1
+            while previous >= start and columns[previous] > value:
+                columns[previous + 1] = columns[previous]
+                previous -= 1
+            columns[previous + 1] = value
+        n_distinct = 1
+        for position in range(start + 1, stop):
+            n_distinct += columns[position] != columns[position - 1]
+        indptr[row + 1] = indptr[row] + n_distinct
+
+    indices = np.empty(indptr[-1], dtype=np.int32)
+    destination = 0
+    for row in range(n_rows):
+        for position in range(offsets[row], offsets[row + 1]):
+            if position == offsets[row] or columns[position] != columns[position - 1]:
+                indices[destination] = columns[position]
+                destination += 1
+    return indices, indptr
+
+
+@njit(cache=True)
+def _entry(indices: np.ndarray, indptr: np.ndarray, row: int, column: int) -> int:
+    """Return the position of ``(row, column)`` in the sorted matrix data."""
+    position = indptr[row]
+    while indices[position] != column:
+        position += 1
+    return position
+
+
+@njit(cache=True)
+def _build_csr_pattern(
+    owners: np.ndarray, neighbours: np.ndarray, paired: np.ndarray, n_cells: int, n_interior: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the fields of :class:`_CSRPattern` for one mesh.
+
+    ``paired`` holds the paired cell of each cyclic face and -1 on other faces.
+    """
+    indices, indptr = _sort_unique_rows(
+        *_cell_rows(owners, neighbours, paired, n_cells, n_interior)
+    )
+    diagonal_slots = np.empty(n_cells, dtype=np.int32)
+    for cell in range(n_cells):
+        diagonal_slots[cell] = _entry(indices, indptr, cell, cell)
+    n_paired = 0
+    for face in range(n_interior, len(owners)):
+        n_paired += paired[face] >= 0
+    offdiagonal_slots = np.empty(2 * n_interior + n_paired, dtype=np.int32)
+    for face in range(n_interior):
+        owner, neighbour = owners[face], neighbours[face]
+        offdiagonal_slots[face] = _entry(indices, indptr, owner, neighbour)
+        offdiagonal_slots[n_interior + face] = _entry(indices, indptr, neighbour, owner)
+    slot = 2 * n_interior
+    for face in range(n_interior, len(owners)):
+        if paired[face] >= 0:
+            offdiagonal_slots[slot] = _entry(indices, indptr, owners[face], paired[face])
+            slot += 1
+    return indices, indptr, diagonal_slots, offdiagonal_slots
+
+
+@njit(cache=True)
+def _fill_matrix(
+    data: np.ndarray,
     diagonal_slots: np.ndarray,
     offdiagonal_slots: np.ndarray,
-    flux_cf: np.ndarray,
-    flux_ff: np.ndarray,
+    owner_coefficient: np.ndarray,
+    neighbour_coefficient: np.ndarray,
     owners: np.ndarray,
     neighbours: np.ndarray,
-    boundary_neighbour_cell: np.ndarray,
+    paired: np.ndarray,
     n_interior: int,
-    include_boundaries: bool,
-) -> int:
-    """Accumulate face coefficients directly into existing CSR data."""
-    target[:] = 0.0
+) -> None:
+    """Overwrite the matrix data with the sums of the face coefficients."""
+    data[:] = 0.0
     for face in range(n_interior):
-        owner = owners[face]
-        neighbour = neighbours[face]
-        target[diagonal_slots[owner]] += flux_cf[face]
-        target[offdiagonal_slots[face]] += flux_ff[face]
-        target[offdiagonal_slots[n_interior + face]] -= flux_cf[face]
-        target[diagonal_slots[neighbour]] -= flux_ff[face]
-    cursor = 2 * n_interior
-    if include_boundaries:
-        for face in range(n_interior, len(flux_cf)):
-            target[diagonal_slots[owners[face]]] += flux_cf[face]
-        for face in range(n_interior, len(flux_ff)):
-            if boundary_neighbour_cell[face] >= 0:
-                target[offdiagonal_slots[cursor]] += flux_ff[face]
-                cursor += 1
-    return cursor
-
-
-def _fill_matrix_values(
-    target: np.ndarray,
-    pattern: "_CSRPattern",
-    flux_data: dict[str, object],
-    mesh_data: dict[str, object],
-    *,
-    include_boundaries: bool,
-) -> np.ndarray:
-    """Refill CSR numeric values without a face-sized concatenation buffer."""
-    cursor = _fill_matrix_values_numba(
-        target,
-        pattern.diagonal_slots,
-        pattern.offdiagonal_slots,
-        np.asarray(flux_data["flux_cf"], dtype=np.float64),
-        np.asarray(flux_data["flux_ff"], dtype=np.float64),
-        np.asarray(mesh_data["owners"], dtype=np.int32),
-        np.asarray(mesh_data["neighbours"], dtype=np.int32),
-        mesh_data["boundary_neighbour_cell"],
-        int(mesh_data["n_interior_faces"]),
-        include_boundaries,
-    )
-    if cursor != len(pattern.offdiagonal_slots):
-        raise RuntimeError("Matrix contribution slots do not match the mesh faces")
-    return target
-
-
-def assemble_matrix(
-    flux_data: dict[str, object],
-    mesh_data: dict[str, object],
-    workspace: "MatrixAssemblyWorkspace | None" = None,
-) -> sparse.csr_matrix:
-    """Assemble the sparse matrix of the face coefficients.
-
-    The CSR sparsity pattern depends only on mesh topology; a reusable
-    ``workspace`` keeps it between calls.
-
-    Parameters
-    ----------
-    flux_data : dict
-        Dict with flux_cf (owner coeff), flux_ff (neighbour coeff).
-    mesh_data : dict
-        Mesh connectivity (owners, neighbours, n_cells, n_interior_faces).
-    workspace : MatrixAssemblyWorkspace or None
-        Reusable CSR pattern and data for repeated assembly on one mesh.
-    """
-
-    n_cells = mesh_data["n_cells"]
-    n_interior_faces = mesh_data["n_interior_faces"]
-    has_boundaries = len(flux_data["flux_cf"]) > n_interior_faces
-
-    if workspace is not None:
-        if workspace.include_boundaries != has_boundaries:
-            raise ValueError("Matrix workspace boundary layout does not match the flux arrays")
-        return workspace.update(flux_data, mesh_data)
-
-    pattern = _csr_pattern(mesh_data, has_boundaries)
-    data = np.zeros(len(pattern.indices), dtype=np.float64)
-    _fill_matrix_values(
-        data,
-        pattern,
-        flux_data,
-        mesh_data,
-        include_boundaries=has_boundaries,
-    )
-    return csr_matrix(
-        (data, pattern.indices, pattern.indptr),
-        shape=(n_cells, n_cells),
-        copy=False,
-    )
+        data[diagonal_slots[owners[face]]] += owner_coefficient[face]
+        data[offdiagonal_slots[face]] += neighbour_coefficient[face]
+        data[offdiagonal_slots[n_interior + face]] -= owner_coefficient[face]
+        data[diagonal_slots[neighbours[face]]] -= neighbour_coefficient[face]
+    slot = 2 * n_interior
+    for face in range(n_interior, len(owners)):
+        data[diagonal_slots[owners[face]]] += owner_coefficient[face]
+        if paired[face] >= 0:
+            data[offdiagonal_slots[slot]] += neighbour_coefficient[face]
+            slot += 1
 
 
 @njit(cache=True)
-def _assemble_rhs_numba(
-    flux_vf: np.ndarray,
-    owners: np.ndarray,
-    neighbours: np.ndarray,
-    n_cells: int,
-    n_interior_faces: int,
+def _net_inflow(
+    flux: np.ndarray, owners: np.ndarray, neighbours: np.ndarray, n_cells: int, n_interior: int
 ) -> np.ndarray:
-    result = np.zeros(n_cells, dtype=np.float64)
-    for face in range(n_interior_faces):
-        value = flux_vf[face]
-        result[owners[face]] -= value
-        result[neighbours[face]] += value
-    for face in range(n_interior_faces, len(flux_vf)):
-        result[owners[face]] -= flux_vf[face]
+    """Return the net flux into each cell of every column of ``flux``."""
+    result = np.zeros((n_cells, flux.shape[1]))
+    for face in range(len(owners)):
+        for column in range(flux.shape[1]):
+            result[owners[face], column] -= flux[face, column]
+            if face < n_interior:
+                result[neighbours[face], column] += flux[face, column]
     return result
 
 
-def assemble_rhs(flux_data: dict[str, object], mesh_data: dict[str, object]) -> np.ndarray:
-    """Assemble the right-hand side from the explicit face fluxes ``flux_vf``."""
+def assemble_rhs(explicit: np.ndarray, mesh_data: MeshData) -> np.ndarray:
+    """Return the right-hand side of the explicit face fluxes: their net flux into each cell.
 
-    n_cells = mesh_data["n_cells"]
-    n_interior_faces = mesh_data["n_interior_faces"]
+    Parameters
+    ----------
+    explicit : numpy.ndarray, shape (n_faces,) or (n_faces, n_components)
+        Face fluxes, positive from owner to neighbour and out of the domain.
+    mesh_data : MeshData
+        Mesh topology.
 
-    return _assemble_rhs_numba(
-        np.asarray(flux_data["flux_vf"], dtype=np.float64),
-        np.asarray(mesh_data["owners"], dtype=np.int32),
-        np.asarray(mesh_data["neighbours"], dtype=np.int32),
-        n_cells,
-        n_interior_faces,
+    Returns
+    -------
+    numpy.ndarray, shape (n_cells,) or (n_cells, n_components)
+    """
+    flux = explicit if explicit.ndim == 2 else explicit[:, np.newaxis]
+    result = _net_inflow(
+        flux,
+        mesh_data["owners"],
+        mesh_data["neighbours"],
+        mesh_data["n_cells"],
+        mesh_data["n_interior_faces"],
     )
+    return result if explicit.ndim == 2 else result[:, 0]

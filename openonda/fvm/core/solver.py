@@ -30,13 +30,14 @@ from openonda.runtime import RunConfig
 
 from ..assemble import convection
 from ..assemble.matrix_assembly import prepare_matrix_assembly
+from ..assemble.time_integration import TimeLevels
 from ..config.case import FVMCase
 from ..config.configuration import FVMConfiguration
 from ..coupling import CouplerInterfaceMixin
 from ..diagnostics import fields as diagnostics
 from ..diagnostics.step import StepDiagnostics, build_step_diagnostics
 from ..fields import gradients
-from ..fields.boundary_values import update_scalar_boundaries, update_velocity_boundaries
+from ..fields.boundary_values import update_pressure_boundaries, update_velocity_boundaries
 from ..fields.gradients import compute_lsq_geometry
 from ..io import analysis, solver_io
 from ..io import backup as backup_io
@@ -52,7 +53,7 @@ from ..mesh.validation import enforce_quality_thresholds, validate_geometry, val
 from ..motion.rigid import RigidMeshMotion
 from ..sampling.executor import execute_samplers
 from ..schemes import validate_boundary_conditions
-from ..solve import pimple_solver
+from ..solve.pimple_solver import PIMPLESolver
 from ..turbulence import create_model
 from .distribution import distribute_mesh
 from .parallel import ParallelContext
@@ -443,12 +444,8 @@ class FVMSolver(CouplerInterfaceMixin):
 
         self.logger.report(step_log.configuration_report(self, initialization.seconds))
 
-        update_scalar_boundaries(
-            self.kinematic_pressure,
-            self.mesh_data,
-            self.boundaries,
-            "kinematic_pressure",
-            volumetric_face_flux=self.volumetric_face_flux,
+        update_pressure_boundaries(
+            self.kinematic_pressure, self.mesh_data, self.geo_data, self.boundaries
         )
         self.io.write_run_metadata(RunStatus.created)
 
@@ -676,13 +673,27 @@ class FVMSolver(CouplerInterfaceMixin):
 
     def _initialize_algorithm(self) -> None:
         """Create the PIMPLE pressure--velocity algorithm."""
-        params = self._configuration.algorithm_parameters()
-        params["_linear_backend"] = self._configuration.numerics.execution.linear_backend
-        params["_parallel_context"] = self.parallel
-        params["_logger"] = self.logger
-        params["_profiler"] = self.profiler
-        self.algorithm = pimple_solver.PIMPLESolver(
-            self.mesh_data, self.geo_data, self.boundaries, params
+        self.algorithm = PIMPLESolver(
+            self.mesh_data,
+            self.geo_data,
+            self.boundaries,
+            self._configuration.numerics,
+            self.parallel,
+            self.profiler,
+        )
+
+    def _time_levels(self, time_step_size: float) -> TimeLevels:
+        """Return the earlier time levels of a step; the first step of a run has only one."""
+        scheme = self._configuration.numerics.schemes.time_scheme
+        if scheme != "backward" or self._n_committed_time_steps < 1:
+            return TimeLevels(time_step_size, self.velocity_old, self.volumetric_face_flux_old)
+        return TimeLevels(
+            time_step_size,
+            self.velocity_old,
+            self.volumetric_face_flux_old,
+            self.velocity_older,
+            self.volumetric_face_flux_older,
+            self._previous_time_step_size,
         )
 
     def set_initial_velocity(self, values: np.ndarray) -> None:
@@ -773,12 +784,8 @@ class FVMSolver(CouplerInterfaceMixin):
         )
         self.volumetric_face_flux_old = self.volumetric_face_flux.copy()
         self.volumetric_face_flux_older = self.volumetric_face_flux.copy()
-        update_scalar_boundaries(
-            self.kinematic_pressure,
-            self.mesh_data,
-            self.boundaries,
-            "kinematic_pressure",
-            volumetric_face_flux=self.volumetric_face_flux,
+        update_pressure_boundaries(
+            self.kinematic_pressure, self.mesh_data, self.geo_data, self.boundaries
         )
         self._publish_state()
 
@@ -925,36 +932,17 @@ class FVMSolver(CouplerInterfaceMixin):
 
             with self.profiler.section("effective viscosity"):
                 effective_viscosity = self.compute_effective_viscosity()
-            # BDF2 needs u^{n-1}; available only once at least one step is committed.
-            velocity_older_argument = (
-                self.velocity_older if self._n_committed_time_steps >= 1 else None
+            self.volumetric_face_flux, residuals = self.algorithm.step(
+                self.velocity,
+                self.kinematic_pressure,
+                self.volumetric_face_flux,
+                effective_viscosity,
+                self._time_levels(step_time_step_size),
+                mesh_face_flux=(
+                    None if self.mesh_motion is None else self.mesh_motion.mesh_face_flux
+                ),
+                velocity_gradient=self._derived_fields.pop("velocity_gradient", None),
             )
-            self.velocity, self.kinematic_pressure, self.volumetric_face_flux, residuals = (
-                self.algorithm.step(
-                    self.velocity,
-                    self.kinematic_pressure,
-                    self.volumetric_face_flux,
-                    self.velocity_old,
-                    step_time_step_size,
-                    density=self._configuration.numerics.transport.density,
-                    kinematic_viscosity=effective_viscosity,
-                    velocity_older=velocity_older_argument,
-                    volumetric_face_flux_old=self.volumetric_face_flux_old,
-                    volumetric_face_flux_older=(
-                        self.volumetric_face_flux_older
-                        if self._n_committed_time_steps >= 1
-                        else None
-                    ),
-                    previous_time_step_size=(
-                        self._previous_time_step_size if self._n_committed_time_steps >= 1 else None
-                    ),
-                    mesh_face_flux=(
-                        None if self.mesh_motion is None else self.mesh_motion.mesh_face_flux
-                    ),
-                    velocity_gradient=self._derived_fields.pop("velocity_gradient", None),
-                )
-            )
-            residuals = {str(name): float(value) for name, value in residuals.items()}
             self._invalidate_derived_fields()
             self._publish_state()
             step_log.record_convergence(self.logger, residuals)
