@@ -344,7 +344,6 @@ def clip_to_box(
             "n_points",
             "cell_face_indices",
             "cell_face_offset",
-            "cell_face_reversed",
             "_cfmesh_cell_face_order",
             "_cfmesh_octree_leaves",
             "_cfmesh_boundary_column_inner",

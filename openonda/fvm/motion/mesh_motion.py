@@ -139,8 +139,8 @@ class MeshMotion:
 def _motion_to_dict(motion: RigidMotion) -> dict[str, object]:
     """Describe one rigid motion by class name and constructor fields.
 
-    A field with ``metadata={"restart": False}`` may change when a run is continued
-    and stays out of the description.
+    A field with ``metadata={"restart": False}`` may change when a run is
+    continued, so it is left out.
     """
     data: dict[str, object] = {"type": type(motion).__name__}
     for item in fields(motion):
@@ -166,7 +166,7 @@ def mesh_motion_to_dict(motion: MeshMotion) -> dict[str, object]:
         "rotation_degrees": motion.rotation_degrees,
         "rotation_centre": motion.rotation_centre,
     }
-    # A rigid motion keeps its earlier description, and so its restart digest.
+    # The restart digest of a rigid motion has no entry for the deformation.
     if motion.deformation is not None:
         deformation = motion.deformation
         data["deformation"] = {

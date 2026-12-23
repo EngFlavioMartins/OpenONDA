@@ -1,18 +1,14 @@
-"""Specification-based reuse at the native FVM mesh construction boundary.
+"""Reuse of the stored mesh of a case.
 
-A stored mesh is never rebuilt behind the user's back: it is reused when it was
-built from the same mesher specification, whatever solver or library versions
-built it, and a run whose specification differs from the stored mesh stops and
-asks for a rebuild. ``OPENONDA_REMESH=1`` in the environment rebuilds the mesh.
-A stored mesh carries two keys. The full key is the digest of the mesher's
-specification (sizes, domain, refinements and the hash of every surface file),
-of the source files that build the mesh, and of the versions of the libraries
-whose arithmetic enters it. The source files are the Cartesian mesher
-(``mesh/cartesian``), the geometry, topology, validation and surface modules it
-calls, the VTK exporter that builds the grid its section and intersection checks
-read, and the Numba wrapper. Files that only store, partition or log a mesh
-(``partition.py``, ``coupled.py``, ``progress.py``, ``rectilinear.py``) are not
-part of the key.
+A stored mesh is reused when it was built from the same specification: sizes,
+domain, refinements and content of the surface files. The solver and library
+versions that built it do not matter. A run whose specification differs from
+that of its stored mesh stops, and ``OPENONDA_REMESH=1`` in the environment
+builds the mesh again.
+
+Every generated mesh carries the digest of its specification and a full digest,
+which adds the source files that make the mesh and the versions of the numerical
+libraries. Modules that only store, partition or log a mesh are not part of it.
 """
 
 from __future__ import annotations
@@ -43,10 +39,14 @@ from .cartesian.mesher import CartesianMesher
 from .data import MeshData
 from .progress import mesh_event
 
+# Environment variable that asks to build stored meshes again.
+REMESH_VARIABLE = "OPENONDA_REMESH"
+
 _OPENONDA_ROOT = Path(__file__).resolve().parents[2]
 _MESH_SOURCES = (
     "fvm/mesh/data.py",
     "fvm/mesh/geometry.py",
+    "fvm/mesh/subset.py",
     "fvm/mesh/surface_classification.py",
     "fvm/mesh/topology.py",
     "fvm/mesh/triangulated_surface.py",
@@ -57,14 +57,21 @@ _MESH_SOURCES = (
 )
 
 
+class StoredMeshMismatchError(RuntimeError):
+    """The stored mesh of a case was built from another specification."""
+
+
 def meshing_source_files() -> tuple[Path, ...]:
-    """Return the source files whose bytes enter the mesh key, in hashing order."""
+    """Return the source files that enter the full digest, in hashing order."""
     cartesian = sorted((_OPENONDA_ROOT / "fvm/mesh/cartesian").glob("*.py"))
     return (*cartesian, *(_OPENONDA_ROOT / name for name in _MESH_SOURCES))
 
 
 def can_reuse_mesh(mesher: object) -> TypeGuard[CartesianMesher | ExtrudedCartesianMesher]:
-    """Reuse only native implementations whose complete inputs are known."""
+    """Whether the specification describes all inputs of ``mesher``.
+
+    Subclasses may use inputs that the specification does not hold.
+    """
     if type(mesher) is ExtrudedCartesianMesher:
         return (
             can_reuse_mesh(mesher.source)
@@ -85,6 +92,7 @@ def can_reuse_mesh(mesher: object) -> TypeGuard[CartesianMesher | ExtrudedCartes
 
 
 def _specification(mesher: CartesianMesher | ExtrudedCartesianMesher) -> dict[str, object]:
+    """Return the inputs of a mesher as JSON data."""
     if isinstance(mesher, ExtrudedCartesianMesher):
         return {
             "type": "extruded",
@@ -110,8 +118,7 @@ def _specification(mesher: CartesianMesher | ExtrudedCartesianMesher) -> dict[st
         {"sha256": surface.sha256, "patch": surface.patch} for surface in mesher.surfaces
     ]
     data["refinements"] = [asdict(value) for value in mesher.refinements]
-    # A patch without a layer thickness keeps the specification, and so the stored mesh, it had
-    # before the option existed.
+    # Stored meshes without a layer thickness have no such entry in their specification.
     data["patch_refinements"] = [
         {name: value for name, value in asdict(item).items() if name != "thickness" or value}
         for item in mesher.patch_refinements
@@ -119,13 +126,21 @@ def _specification(mesher: CartesianMesher | ExtrudedCartesianMesher) -> dict[st
     return data
 
 
-def meshing_input_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str:
-    """Hash meshing inputs and implementation without machine or output paths."""
+def _specification_bytes(mesher: CartesianMesher | ExtrudedCartesianMesher) -> bytes:
+    """Return the specification of a mesher in a unique form."""
     if not can_reuse_mesh(mesher):
-        raise TypeError("Mesh input_hash requires native meshing implementations and inputs")
-    digest = hashlib.sha256(
-        json.dumps(_specification(mesher), sort_keys=True, allow_nan=False).encode()
-    )
+        raise TypeError("Only an unmodified Cartesian mesher and its inputs have a mesh digest")
+    return json.dumps(_specification(mesher), sort_keys=True, allow_nan=False).encode()
+
+
+def meshing_specification_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str:
+    """Return the digest of the specification: sizes, domain, refinements and surfaces."""
+    return hashlib.sha256(b"meshing-specification-v1" + _specification_bytes(mesher)).hexdigest()
+
+
+def meshing_input_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str:
+    """Return the full digest: specification, source files and library versions."""
+    digest = hashlib.sha256(_specification_bytes(mesher))
     for path in meshing_source_files():
         digest.update(path.relative_to(_OPENONDA_ROOT).as_posix().encode())
         digest.update(path.read_bytes())
@@ -134,40 +149,23 @@ def meshing_input_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str
     return digest.hexdigest()
 
 
-REMESH_VARIABLE = "OPENONDA_REMESH"
-
-
-class StoredMeshMismatchError(RuntimeError):
-    """A stored mesh was built from another mesher specification; a rebuild must be asked for."""
-
-
-def meshing_specification_hash(mesher: CartesianMesher | ExtrudedCartesianMesher) -> str:
-    """Hash the mesher specification alone: sizes, domain, refinements and surface contents."""
-    if not can_reuse_mesh(mesher):
-        raise TypeError(
-            "Mesh specification hash requires native meshing implementations and inputs"
-        )
-    return hashlib.sha256(
-        b"meshing-specification-v1"
-        + json.dumps(_specification(mesher), sort_keys=True, allow_nan=False).encode()
-    ).hexdigest()
-
-
 def remesh_requested() -> bool:
-    """Whether ``OPENONDA_REMESH`` asks to rebuild stored meshes."""
+    """Whether the environment asks to build stored meshes again."""
     return os.environ.get(REMESH_VARIABLE, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def build_or_load_cached_mesh(
     mesher: CartesianMesher | ExtrudedCartesianMesher, path: Path
 ) -> tuple[MeshData, bool]:
-    """Reuse the stored mesh; build one only when none is stored or a rebuild is asked for.
+    """Return the mesh of a case and whether it was loaded from ``path``.
 
-    A stored mesh is reused when its full key matches, or when its specification key
-    matches although the solver or library versions that built it differ. A stored mesh
-    of another specification, or one too old to carry a specification key whose full key
-    differs, stops the run with :class:`StoredMeshMismatchError`. ``OPENONDA_REMESH=1``
-    rebuilds it. Returns the mesh and whether it was loaded from ``path``.
+    A file that cannot be read is replaced by a new mesh.
+
+    Raises
+    ------
+    StoredMeshMismatchError
+        If the stored mesh has another specification or records none, and no new
+        mesh is asked for.
     """
     input_hash = meshing_input_hash(mesher)
     specification_hash = meshing_specification_hash(mesher)

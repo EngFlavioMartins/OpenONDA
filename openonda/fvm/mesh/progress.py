@@ -1,4 +1,4 @@
-"""Live, solution-local progress logging for FVM mesh generation."""
+"""Progress log of the mesh generation, one record per stage."""
 
 from __future__ import annotations
 
@@ -16,37 +16,29 @@ from openonda.core.cleanup import on_failure
 
 
 class MesherLog:
-    """A line-buffered progress log for one mesh construction run."""
+    """Log file of one mesh generation, readable while it runs.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Text file, to which the records are appended.
+    reporter : callable, optional
+        Receives the text of each record too.
+    """
 
     def __init__(self, path: str | Path, *, reporter: Callable[[str], None] | None = None) -> None:
-        """Open a line-buffered meshing log at ``path``.
-
-        Parameters
-        ----------
-        path : str or pathlib.Path
-            Destination text log. Parent directories are created.
-
-        Side Effects
-        ------------
-        Opens the file in append mode, records a ``START`` event, and owns the
-        stream until :meth:`close`.
-        """
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        existed = self.path.exists() and self.path.stat().st_size > 0
         self._stream: TextIO = self.path.open("a", encoding="utf-8", buffering=1)
         self._started = perf_counter()
-        self._closed = False
         self._reporter = reporter
-        if existed:
+        if self._stream.tell():
             self._stream.write("\n")
         timestamp = datetime.now(UTC).isoformat(timespec="seconds")
         self.event("START", "meshing session", started_at=timestamp, log_file=self.path)
 
     def event(self, status: str, activity: str, **details: Any) -> None:
-        """Append and immediately flush one progress record."""
-        if self._closed:
-            return
+        """Append one record with its details; ``None`` values are left out."""
         elapsed = perf_counter() - self._started
         rows: list[log_style.Row] = [
             ("stage", activity),
@@ -58,13 +50,12 @@ class MesherLog:
         )
         report = log_style.block_section("mesh", rows)
         self._stream.write(report + "\n")
-        self._stream.flush()
         if self._reporter is not None:
             self._reporter(report)
 
     def close(self, *, failure: BaseException | None = None) -> None:
-        """Finish the session with a durable success or failure record."""
-        if self._closed:
+        """Record how the generation ended and close the file."""
+        if self._stream.closed:
             return
         if failure is None:
             self.event("COMPLETE", "meshing session")
@@ -75,7 +66,6 @@ class MesherLog:
                 error_type=type(failure).__name__,
                 error=failure,
             )
-        self._closed = True
         self._stream.close()
 
 
@@ -85,21 +75,17 @@ _ACTIVE_MESHER_LOG: ContextVar[MesherLog | None] = ContextVar(
 
 
 class MeshStage:
-    """Context manager that records stage start, duration, details, and failure."""
+    """Context manager that logs the start, the duration and a failure of one stage.
+
+    It does nothing when no log is open.
+
+    Parameters
+    ----------
+    activity : str
+        Name of the stage.
+    """
 
     def __init__(self, activity: str) -> None:
-        """Create a stage timer attached to the active :class:`MesherLog`.
-
-        Parameters
-        ----------
-        activity : str
-            Human-readable stage label used in progress events.
-
-        Notes
-        -----
-        The stage is a cheap no-op when no mesher log is active and measures
-        wall time only after entering the context manager.
-        """
         self.activity = activity
         self._logger = _ACTIVE_MESHER_LOG.get()
         self._started = 0.0
@@ -112,7 +98,7 @@ class MeshStage:
         return self
 
     def details(self, **values: Any) -> None:
-        """Attach values to the eventual completion record for this stage."""
+        """Add values to the record that ends the stage."""
         self._details.update(values)
 
     def __exit__(
@@ -137,12 +123,12 @@ class MeshStage:
 
 
 def mesh_stage(activity: str) -> MeshStage:
-    """Return a stage logger; outside a mesher session it is a cheap no-op."""
+    """Return the context manager that logs one stage."""
     return MeshStage(activity)
 
 
 def mesh_event(activity: str, **details: Any) -> None:
-    """Write an instantaneous progress event when a mesher session is active."""
+    """Log an event, if a log is open."""
     logger = _ACTIVE_MESHER_LOG.get()
     if logger is not None:
         logger.event("INFO", activity, **details)
@@ -155,7 +141,17 @@ def mesher_log_session(
     announce: bool = False,
     reporter: Callable[[str], None] | None = None,
 ) -> Iterator[MesherLog | None]:
-    """Activate a live mesher log without adding paths to mesher public APIs."""
+    """Log the stages of all meshers called in this context to ``path``.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path or None
+        Log file; ``None`` logs nothing.
+    announce : bool, default=False
+        Whether to print the path of the log.
+    reporter : callable, optional
+        Receives the text of each record too.
+    """
     if path is None:
         yield None
         return

@@ -272,16 +272,14 @@ def build_grid(mesh_data: dict[str, Any]) -> pv.UnstructuredGrid:
         )
     cell_faces = np.asarray(mesh_data["cell_face_indices"], dtype=np.int64)
     cell_face_offset = np.asarray(mesh_data["cell_face_offset"], dtype=np.int64)
-    is_reversed = mesh_data.get("cell_face_reversed")
-    if is_reversed is None:
-        is_reversed = _reversed_entries(
-            cell_faces, cell_face_offset, np.asarray(mesh_data["neighbours"], dtype=np.int64)
-        )
+    is_reversed = _reversed_entries(
+        cell_faces, cell_face_offset, np.asarray(mesh_data["neighbours"], dtype=np.int64)
+    )
     connectivity = (
         *pack_face_nodes(mesh_data["faces"]),
         cell_faces,
         cell_face_offset,
-        np.asarray(is_reversed, dtype=np.bool_),
+        is_reversed,
     )
     corners, is_hexahedron = _hexahedra(*connectivity)
     hexahedra, polyhedra = np.flatnonzero(is_hexahedron), np.flatnonzero(~is_hexahedron)

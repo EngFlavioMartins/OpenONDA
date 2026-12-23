@@ -42,11 +42,11 @@ STATE_FIELDS = (
 )
 
 # Clock values of a restart and the solver attributes that hold them.
-_STEP_COUNTERS = {"step": "step", "n_committed_time_steps": "_n_committed_time_steps"}
+_STEP_COUNTERS = {"step": "step", "n_committed_time_steps": "n_committed_time_steps"}
 _TIME_STEP_SIZES = {
     "time_step_size": "time_step_size",
     "accepted_time_step_size": "_accepted_time_step_size",
-    "previous_time_step_size": "_previous_time_step_size",
+    "previous_time_step_size": "previous_time_step_size",
     "courant_time_step_size": "_courant_time_step_size",
 }
 _CLOCK = {
@@ -137,7 +137,7 @@ def restore_restart_state(solver: FVMSolver, restart_state: FieldRestartState) -
             *restart_state.mesh_pose,
             state=restart_state.mesh_motion_state,
         )
-        motion.update_boundaries(solver)
+        motion.update_boundaries()
     for name, values in restart_state.fields.items():
         getattr(solver, name)[:] = values
     _restore_fixed_flux_pressure(solver)

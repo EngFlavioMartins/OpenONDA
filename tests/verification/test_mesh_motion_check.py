@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 
 import numpy as np
@@ -88,3 +89,13 @@ def test_unchanged_case_reuses_its_stored_report(tmp_path):
     second = fvm.check_mesh_motion(case, period=0.5, quiet=True)
     assert second.to_dict() == first.to_dict()
     assert fvm.check_mesh_motion(case, period=0.5, quiet=True, reuse=False).seconds != 0.0
+
+
+def test_report_of_a_rigid_motion_is_stored(tmp_path):
+    case = replace(
+        _case(tmp_path, 0.02, 0.6),
+        mesh_motion=fvm.MeshMotion(fvm.TranslatingMotion(velocity=(0.1, 0.0, 0.0))),
+    )
+    report = fvm.check_mesh_motion(case, period=0.5, quiet=True)
+    assert report.status == "pass", report.findings
+    assert (tmp_path / "mesh" / "motion_check_motion_check.json").is_file()

@@ -12,13 +12,12 @@ import numpy as np
 from ..data import FaceVertices, GeometryData, MeshData
 from ..geometry import compute_mesh_geometry
 from ..progress import mesh_stage
+from ..subset import cells_incident_to_points, extract_cells
 from ..surface_classification import SurfaceIndex
 from ..topology import pack_face_nodes, renumbered_rows, unpaired_boundary_cells
 from ..validation import (
     MeshQualityReport,
     MeshValidationError,
-    cells_incident_to_points,
-    extract_cell_subset_mesh,
     validate_cell_area_closure,
     validate_geometry,
     validate_no_fluid_cell_centres_inside_surface,
@@ -841,9 +840,7 @@ def _straighten_columns(
         if len(affected_cells) > int(mesh_data["n_cells"]) // 2:
             validation_mesh = mesh_data
         else:
-            validation_mesh, validation_point_ids = extract_cell_subset_mesh(
-                mesh_data, affected_cells, return_point_ids=True
-            )
+            validation_mesh, validation_point_ids = extract_cells(mesh_data, affected_cells)
         validation_grid = build_grid(validation_mesh)
         baseline_vtk = validate_vtk_cell_intersections(
             validation_grid,

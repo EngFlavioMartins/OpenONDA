@@ -182,6 +182,12 @@ listed at the top.
 - An FVM sampler derives from `openonda.fvm.sampling.base.FVMSampler` and writes its own rows in
   `write(solver, directory)`, so a case can bring a sampler of its own.
 - The first visualization frame of a mesh with polyhedra is prepared about eight times faster.
+- The geometry, topology and quality checks of an FVM mesh are compiled: a mesh of 225,000 cells
+  is ready in 0.3 instead of 2.1 seconds, and a deforming mesh updates faster at every step.
+  `openonda.fvm.mesh.geometry.compute_mesh_geometry` replaces `compute_geometry`.
+- `box_mesh_3d` stops when its coordinates do not increase strictly.
+- The findings of `fvm.check_mesh_motion` name only the harder of two exceeded limits, with the
+  value, its time and the limit.
 
 ### Fixed
 
@@ -229,3 +235,7 @@ listed at the top.
   `NonFiniteSolutionError`. The error was raised on that rank only, and the others waited for it.
 - The `.pvtu` files of a partitioned run with `Output(ghost_layers=0)` declare the number type
   that their pieces hold.
+- A motion that moves the `empty` planes of a plane FVM case out of themselves stops all MPI ranks.
+  Ranks without faces on these planes waited for the others.
+- `fvm.check_mesh_motion` also stores its report for a rigid motion, so starting such a case on
+  several MPI ranks does not check the motion again and stop.

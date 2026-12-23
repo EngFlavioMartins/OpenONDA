@@ -41,8 +41,18 @@ from openonda.core.kinematics import RigidMotion, finite_vector
 
 __all__ = ["ElasticMount", "MountedBody"]
 
+# Restart arrays of the displacement, velocity, force and acceleration of a mounted body.
+_STATE_NAMES = (
+    "mesh_mount_displacement",
+    "mesh_mount_velocity",
+    "mesh_mount_force",
+    "mesh_mount_acceleration",
+)
 
-def _per_direction(name: str, value: float | Sequence[float], n: int, *, minimum: float) -> tuple:
+
+def _per_direction(
+    name: str, value: float | Sequence[float], n: int, *, minimum: float
+) -> tuple[float, ...]:
     """Return one finite coefficient per direction, all at least ``minimum``."""
     values = np.atleast_1d(np.asarray(value, dtype=np.float64))
     if values.shape == (1,):
@@ -92,11 +102,10 @@ class ElasticMount(RigidMotion):
 
     Notes
     -----
-    ``ElasticMount`` itself is a prescribed motion only in the trivial sense:
-    its own velocity and increments give the free response from the initial
-    state without any fluid force, with the constant ``damping``. The FVM
-    solver replaces it by a :class:`MountedBody`, which carries the forced
-    response.
+    The velocity and increments of the mount itself are those of the free
+    response from the initial state, without fluid force and with the constant
+    ``damping``. The FVM solver moves the body by a :class:`MountedBody`, which
+    holds the response to the fluid force.
     """
 
     mass: float
@@ -211,7 +220,7 @@ class ElasticMount(RigidMotion):
         n = self.n_degrees_of_freedom
         damping = np.array(self.damping) if damping is None else damping
         if elapsed == 0.0:
-            # The accepted state itself, bit for bit, as a restart needs it
+            # The accepted state without round-off, which a restart relies on.
             return np.array(displacement, dtype=np.float64), np.array(velocity, dtype=np.float64)
         new_displacement = np.empty(n)
         new_velocity = np.empty(n)
@@ -244,6 +253,7 @@ class ElasticMount(RigidMotion):
         )
 
     def _free(self, time: float) -> tuple[np.ndarray, np.ndarray]:
+        """Return displacement and velocity at ``time`` without fluid force."""
         displacement, velocity = self.initial_state()
         return self.response(time, displacement, velocity, np.zeros(self.n_degrees_of_freedom))
 
@@ -264,10 +274,10 @@ class ElasticMount(RigidMotion):
 class MountedBody(RigidMotion):
     """The structural state of an :class:`ElasticMount` inside one solver.
 
-    The accepted state (time, displacement, velocity, the generalized fluid
-    force and the body acceleration at that time) defines the trajectory of
-    every later time exactly, so the velocity and increments at any time are pure functions
-    of the accepted state and compose over any splitting of an interval.
+    The accepted state (time, displacement, velocity, fluid force along the
+    directions and body acceleration) fixes the trajectory to every later time.
+    The increments over the parts of an interval therefore add up to the
+    increment over the whole interval.
 
     Parameters
     ----------
@@ -327,7 +337,7 @@ class MountedBody(RigidMotion):
         self.displacement, self.velocity = self.response(
             time if placed_time is None else placed_time
         )
-        # The acceleration that ends the step, from the force that drove it
+        # Acceleration at the end of the step, from the force that drove the step.
         self.acceleration = self.mount.acceleration(
             self.displacement,
             self.velocity,
@@ -340,23 +350,14 @@ class MountedBody(RigidMotion):
 
     def state_arrays(self) -> dict[str, np.ndarray]:
         """Copies of the accepted state arrays, keyed for a restart file."""
-        return {
-            "mesh_mount_displacement": np.array(self.displacement),
-            "mesh_mount_velocity": np.array(self.velocity),
-            "mesh_mount_force": np.array(self.force),
-            "mesh_mount_acceleration": np.array(self.acceleration),
-        }
+        state = (self.displacement, self.velocity, self.force, self.acceleration)
+        return {name: np.array(value) for name, value in zip(_STATE_NAMES, state, strict=True)}
 
     def restore(self, time: float, state: dict[str, np.ndarray]) -> None:
         """Place the accepted state at ``time`` from :meth:`state_arrays` data."""
         n = self.mount.n_degrees_of_freedom
         arrays = []
-        for name in (
-            "mesh_mount_displacement",
-            "mesh_mount_velocity",
-            "mesh_mount_force",
-            "mesh_mount_acceleration",
-        ):
+        for name in _STATE_NAMES:
             array = np.array(state[name], dtype=np.float64)
             if array.shape != (n,) or not np.all(np.isfinite(array)):
                 raise ValueError(f"Restart state {name} must hold {n} finite values")

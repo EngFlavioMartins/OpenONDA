@@ -90,19 +90,16 @@ class MeshData(TypedDict):
     # Cell-to-face CSR connectivity and cell descriptions.
     cell_face_indices: NotRequired[IndexArray]
     cell_face_offset: NotRequired[IndexArray]
-    cell_face_reversed: NotRequired[npt.NDArray[np.bool_]]
     cell_vertex_indices: NotRequired[np.ndarray]
     cell_type_code: NotRequired[np.ndarray]
-    cell_order: NotRequired[np.ndarray]
     cell_levels: NotRequired[np.ndarray]
     cell_sizes: NotRequired[np.ndarray]
     boundary_layer_index: NotRequired[np.ndarray]
 
-    # Global and source numbering.
+    # Numbers of the local cells, faces and vertices in the whole mesh.
     global_cell_id: NotRequired[np.ndarray]
     global_face_id: NotRequired[np.ndarray]
     global_point_ids: NotRequired[np.ndarray]
-    source_cell_id: NotRequired[np.ndarray]
 
     # Coupled (cyclic) boundary pairing.
     boundary_pair_face: NotRequired[IndexArray]
@@ -110,6 +107,7 @@ class MeshData(TypedDict):
     # Mesh generation record and cache keys (JSON-like metadata).
     mesh_generation: NotRequired[dict[str, Any]]
     meshing_input_hash: NotRequired[str]
+    meshing_specification_hash: NotRequired[str]
     global_mesh_hash: NotRequired[str]
 
     # Partitioned (local rank) mesh.

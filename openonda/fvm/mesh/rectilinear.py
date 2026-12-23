@@ -1,488 +1,289 @@
-"""Rectilinear hex meshes with an optional carved (body-fitted) box body.
+"""Meshes of hexahedra on a rectilinear grid, optionally with a box-shaped body cut out.
 
-Single home for the tensor-grid mesh generation shared by the FVM solver
-and the FVM-VPM coupler:
-
-* the 3-D generator :func:`box_mesh_3d` with six named outer patches; and
-* :func:`coupling_box_mesh`, the coupler-facing variant whose outer sides form
-  one merged coupling patch (optionally leaving the spanwise pair ``empty``).
-
-Both mesh functions carve the optional ``hole_box`` out of the grid: the cells
-inside it are removed and the exposed faces become a body-fitted ``wall``
-patch, so no fluid cells exist inside the body and the wall is an explicit
-boundary of mesh faces (no immersed-boundary or cut-cell treatment).
+:func:`box_mesh_3d` has one patch per outer side; :func:`coupling_box_mesh`
+joins the sides into the patch that a coupled run drives. The cells inside the
+body are removed, so its wall is a patch of mesh faces.
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 import numpy as np
 
 from .data import HEXAHEDRON_CODE, BoundaryPatchData, MeshData
 from .topology import unpaired_boundary_cells
 
+Bounds = tuple[float, float, float, float, float, float]
+
+# The sides at the start and the end of the x, y and z axes.
 OUTER_PATCH_NAMES = ("inlet", "outlet", "ymin", "ymax", "zmin", "zmax")
+# Corners of a face normal to x, y and z as steps along the axes from its lowest
+# corner, counterclockwise seen from the positive side of the face.
+_FACE_CORNERS = (
+    ((0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 0, 1)),
+    ((0, 0, 1), (1, 0, 1), (1, 0, 0), (0, 0, 0)),
+    ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)),
+)
+_CELL_CORNERS = (
+    (0, 0, 0),
+    (1, 0, 0),
+    (1, 1, 0),
+    (0, 1, 0),
+    (0, 0, 1),
+    (1, 0, 1),
+    (1, 1, 1),
+    (0, 1, 1),
+)
 
 
-def _cells_along(lo: float, hi: float, spacing: float, axis: str) -> int:
-    """Number of cells along one axis; the box must be an integer number of
-    cells wide (the transfer lattice and the blending ramp assume a uniform,
-    box-conforming grid)."""
-    length = float(hi) - float(lo)
-    if length <= 0.0:
-        raise ValueError(f"fvm_domain_bounds has non-positive extent along {axis}: {length}")
-    n = length / float(spacing)
-    n_int = int(round(n))
-    if n_int < 1 or abs(n - n_int) > 1e-6 * max(n, 1.0):
-        raise ValueError(
-            f"fvm_domain_bounds extent along {axis} ({length:g}) is not an integer "
-            f"multiple of grid_spacing ({spacing:g}): {n:g} cells."
-        )
-    return n_int
+class _Grid:
+    """Numbering of the points and cells of a rectilinear grid, x fastest and z slowest.
 
+    Parameters
+    ----------
+    nodes : sequence of numpy.ndarray
+        Coordinates in m of the grid planes along x, y and z.
+    """
 
-def _plane_index(coords: np.ndarray, value: float, what: str) -> int:
-    """Index of the grid plane a body face lies on; it must lie ON a plane."""
-    idx = int(np.argmin(np.abs(coords - value)))
-    if abs(coords[idx] - value) > 1e-6 * max(abs(value), 1.0):
-        raise ValueError(f"{what} at {value:g} is not on a mesh plane (closest {coords[idx]:g})")
-    return idx
+    def __init__(self, nodes: Sequence[np.ndarray]) -> None:
+        self.nodes = [np.asarray(axis, dtype=np.float64) for axis in nodes]
+        for name, axis in zip("xyz", self.nodes, strict=True):
+            if axis.ndim != 1 or len(axis) < 2 or not np.all(np.diff(axis) > 0.0):
+                raise ValueError(f"The {name} nodes of a box mesh must increase strictly")
+        self.shape = np.array([len(axis) - 1 for axis in self.nodes])
+        nx, ny, _ = self.shape
+        self.cell_stride = np.array([1, nx, nx * ny])
+        self.point_stride = np.array([1, nx + 1, (nx + 1) * (ny + 1)])
 
+    def points(self) -> np.ndarray:
+        """Return the grid points in m, shape ``(n, 3)``."""
+        z, y, x = np.meshgrid(*reversed(self.nodes), indexing="ij")
+        return np.column_stack((x.ravel(), y.ravel(), z.ravel()))
 
-def _box_boundary_patches(
-    merge_outer_patch,
-    outer,
-    _is_standalone,
-    interior_quads,
-    wall_quads,
-    interior_owners,
-    wall_owners,
-    empty_spanwise,
-    hole_box,
-    wall_patch_name,
-):
-    """Return the face blocks and owners in patch order, the interior face count and the patches."""
-    if merge_outer_patch is not None:
-        # Merged families first, so every patch is a contiguous range.
-        outer = [entry for entry in outer if not _is_standalone(entry[0])] + [
-            entry for entry in outer if _is_standalone(entry[0])
-        ]
+    def corners(self, lowest: np.ndarray, steps: Sequence[tuple[int, int, int]]) -> np.ndarray:
+        """Return the points ``steps`` away from the grid indices ``lowest``, shape ``(3, n)``."""
+        first = self.point_stride @ lowest
+        return first[:, np.newaxis] + np.array(steps) @ self.point_stride
 
-    all_quads = [interior_quads] + [quads for _, quads, _ in outer] + [wall_quads]
-    all_owners = [interior_owners] + [own for _, _, own in outer] + [wall_owners]
-    n_interior = interior_quads.shape[0]
+    def faces(self, axis: int, planes: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
+        """Return the faces on some grid planes, seen from above, and the cell above each."""
+        ranges = [np.arange(n) for n in self.shape]
+        ranges[axis] = np.asarray(planes, dtype=np.int64)
+        order = [axis, *(other for other in (2, 1, 0) if other != axis)]
+        lowest = np.empty((3, len(planes) * np.prod(np.delete(self.shape, axis))), dtype=np.int64)
+        for other, indices in zip(
+            order, np.meshgrid(*(ranges[other] for other in order), indexing="ij"), strict=True
+        ):
+            lowest[other] = indices.ravel()
+        return self.corners(lowest, _FACE_CORNERS[axis]), self.cell_stride @ lowest
 
-    boundary: list[BoundaryPatchData] = []
-    start = n_interior
-    if merge_outer_patch is not None:
-        merged = [entry for entry in outer if not _is_standalone(entry[0])]
-        standalone = [entry for entry in outer if _is_standalone(entry[0])]
-        n_outer = sum(quads.shape[0] for _, quads, _ in merged)
-        if n_outer:
-            boundary.append(
-                {
-                    "name": merge_outer_patch,
-                    "start_face": start,
-                    "n_faces": n_outer,
-                    "type": "patch",
-                }
-            )
-            start += n_outer
-        for name, quads, _ in standalone:
-            boundary.append(
-                {
-                    "name": name,
-                    "start_face": start,
-                    "n_faces": quads.shape[0],
-                    "type": "empty" if empty_spanwise and name in {"zmin", "zmax"} else "patch",
-                }
-            )
-            start += quads.shape[0]
-    else:
-        for name, quads, _ in outer:
-            boundary.append(
-                {
-                    "name": name,
-                    "start_face": start,
-                    "n_faces": quads.shape[0],
-                    "type": "empty" if empty_spanwise and name in {"zmin", "zmax"} else "patch",
-                }
-            )
-            start += quads.shape[0]
-    if hole_box is not None:
-        boundary.append(
-            {
-                "name": wall_patch_name,
-                "start_face": start,
-                "n_faces": wall_quads.shape[0],
-                "type": "wall",
-            }
-        )
-    return all_quads, all_owners, n_interior, boundary
+    def interior_faces(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return the faces between two cells with the cells below and above them."""
+        families = [self.faces(axis, range(1, self.shape[axis])) for axis in range(3)]
+        above = [cells for _, cells in families]
+        below = [cells - self.cell_stride[axis] for axis, cells in enumerate(above)]
+        return np.vstack([faces for faces, _ in families]), *map(np.concatenate, (below, above))
 
+    def outer_faces(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """Return the outward-facing faces and their cells for each side of the box."""
+        sides = []
+        for axis in range(3):
+            faces, above = self.faces(axis, [0])
+            sides.append((faces[:, ::-1], above))
+            faces, above = self.faces(axis, [self.shape[axis]])
+            sides.append((faces, above - self.cell_stride[axis]))
+        return dict(zip(OUTER_PATCH_NAMES, sides, strict=True))
 
-def _cut_box_hole(
-    nx,
-    ny,
-    nz,
-    hole_box,
-    xs,
-    wall_patch_name,
-    ys,
-    zs,
-    cid,
-    interior_owners,
-    interior_neighbours,
-    interior_quads,
-    outer,
-):
-    """Remove the cells inside the hole box; return its wall faces, their owners and the kept-cell mask."""
-    wall_quads = np.empty((0, 4), dtype=np.int32)
-    wall_owners = np.empty(0, dtype=np.int64)
-    keep = np.ones(nx * ny * nz, dtype=bool)
-    if hole_box is not None:
-        i0 = _plane_index(xs, hole_box[0], f"{wall_patch_name} x-min face")
-        i1 = _plane_index(xs, hole_box[1], f"{wall_patch_name} x-max face")
-        j0 = _plane_index(ys, hole_box[2], f"{wall_patch_name} y-min face")
-        j1 = _plane_index(ys, hole_box[3], f"{wall_patch_name} y-max face")
-        k0 = _plane_index(zs, hole_box[4], f"{wall_patch_name} z-min face")
-        k1 = _plane_index(zs, hole_box[5], f"{wall_patch_name} z-max face")
-        if i0 >= i1 or j0 >= j1 or k0 >= k1:
-            raise ValueError(f"hole_box {hole_box} has empty extent on the grid.")
-
-        ci, cj, ck = np.meshgrid(np.arange(nx), np.arange(ny), np.arange(nz), indexing="ij")
-        in_hole = (ci >= i0) & (ci < i1) & (cj >= j0) & (cj < j1) & (ck >= k0) & (ck < k1)
-        keep[cid(ci.ravel(), cj.ravel(), ck.ravel())] = ~in_hole.ravel()
-
-        own_kept = keep[interior_owners]
-        nb_kept = keep[interior_neighbours]
-        both = own_kept & nb_kept
-        # Wall faces sit between a fluid cell and a removed cell.  Interior
-        # winding points from owner (lower cell) to neighbour (upper cell), so
-        # it already points out of the fluid when the owner survives; when the
-        # neighbour survives it becomes the owner and the ring is reversed.
-        low_side = own_kept & ~nb_kept
-        up_side = ~own_kept & nb_kept
-        wall_quads = np.vstack([interior_quads[low_side], interior_quads[up_side][:, ::-1]]).astype(
-            np.int32
-        )
-        wall_owners = np.concatenate([interior_owners[low_side], interior_neighbours[up_side]])
-        interior_quads = interior_quads[both]
-        interior_owners = interior_owners[both]
-        interior_neighbours = interior_neighbours[both]
-        # Outer faces owned by removed cells vanish with them (only possible
-        # when the hole touches an outer boundary).
-        outer = [(name, quads[keep[own]], own[keep[own]]) for name, quads, own in outer]
-    return (
-        wall_quads,
-        wall_owners,
-        keep,
-        interior_quads,
-        interior_owners,
-        interior_neighbours,
-        outer,
-    )
+    def cells_outside(self, box: Bounds | None, name: str) -> np.ndarray:
+        """Return for each cell whether it lies outside ``box``, whose sides are grid planes."""
+        outside = np.ones(self.shape[::-1], dtype=bool)
+        if box is not None:
+            planes = []
+            for side, value in enumerate(box):
+                axis = self.nodes[side // 2]
+                plane = int(np.argmin(np.abs(axis - value)))
+                if abs(axis[plane] - value) > 1.0e-6 * max(abs(value), 1.0):
+                    raise ValueError(
+                        f"{name} {'xyz'[side // 2]}-{('min', 'max')[side % 2]} face at {value:g} "
+                        f"is not on a mesh plane (closest {axis[plane]:g})"
+                    )
+                planes.append(plane)
+            i0, i1, j0, j1, k0, k1 = planes
+            if i0 >= i1 or j0 >= j1 or k0 >= k1:
+                raise ValueError(f"hole_box {box} has empty extent on the grid.")
+            outside[k0:k1, j0:j1, i0:i1] = False
+        return outside.ravel()
 
 
 def box_mesh_3d(
     xs: np.ndarray,
     ys: np.ndarray,
     zs: np.ndarray,
-    hole_box: tuple[float, float, float, float, float, float] | None = None,
+    hole_box: Bounds | None = None,
     wall_patch_name: str = "cube",
     merge_outer_patch: str | None = None,
     empty_spanwise: bool = False,
     separate_outer: tuple[str, ...] = (),
 ) -> MeshData:
-    """Face-based ``mesh_data`` dict for a rectilinear grid with a box hole.
+    """Return the mesh of a rectilinear grid, optionally with a box-shaped body cut out.
 
-    Patch order: inlet (xmin), outlet (xmax), ymin, ymax, zmin, zmax, then the
-    ``wall_patch_name`` hole faces (type ``wall``). With ``merge_outer_patch``
-    the outer sides become one boundary patch of that name (the coupler's
-    coupling-patch layout). If ``empty_spanwise`` is true, zmin/zmax remain
-    separate ``empty`` patches and only the four in-plane sides are merged.
-
-    ``separate_outer`` names outer faces kept out of the merge, each with its
-    own patch. Merged families come first, so every patch stays contiguous.
+    The patches are ``inlet`` (x-min), ``outlet`` (x-max), ``ymin``, ``ymax``,
+    ``zmin``, ``zmax`` and then the wall of the body.
 
     Parameters
     ----------
     xs, ys, zs : numpy.ndarray
-        Strictly increasing coordinate nodes in m. Their Cartesian product
-        defines hexahedral cells.
-    hole_box : tuple[float, ...] or None, default=None
-        Optional ``(xmin, xmax, ymin, ymax, zmin, zmax)`` body bounds in m.
-        Cells inside are removed and exposed faces become a wall patch.
+        Strictly increasing coordinates in m of the grid planes.
+    hole_box : tuple of float, optional
+        Bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m of the body, on
+        grid planes.
     wall_patch_name : str, default="cube"
-        Name for the carved wall patch.
-    merge_outer_patch : str or None, default=None
-        Merge non-standalone outer faces into one patch with this name.
+        Name of the wall patch of the body.
+    merge_outer_patch : str, optional
+        Name of one patch that takes the place of the outer sides, except
+        those of ``separate_outer`` and ``empty_spanwise``.
     empty_spanwise : bool, default=False
-        Mark z-min/z-max as ``empty`` when they are not merged.
-    separate_outer : tuple[str, ...], default=()
-        Outer patch names excluded from a merged coupling patch.
+        Make ``zmin`` and ``zmax`` ``empty`` patches of their own, for a plane flow.
+    separate_outer : tuple of str, default=()
+        Sides that keep their own patch, after the merged one.
 
     Returns
     -------
-    dict[str, object]
-        Native mesh mapping: vertex coordinates ``(n_points, 3)`` in m,
-        polygon faces, zero-based owner/neighbour arrays, contiguous boundary
-        ranges, and optional compact hexahedron cell vertices.
+    MeshData
+        Mesh with the eight vertices of each cell in VTK order.
 
     Raises
     ------
     ValueError
-        If nodes or hole bounds are invalid or requested patch names are not
-        outer faces.
+        If the coordinates do not increase, the body does not fit the grid
+        planes or ``separate_outer`` names no side.
     """
-    xs = np.asarray(xs, dtype=np.float64)
-    ys = np.asarray(ys, dtype=np.float64)
-    zs = np.asarray(zs, dtype=np.float64)
-    nx, ny, nz = len(xs) - 1, len(ys) - 1, len(zs) - 1
-    npx, npy = nx + 1, ny + 1
-
-    Z, Y, X = np.meshgrid(zs, ys, xs, indexing="ij")
-    points = np.column_stack([X.ravel(), Y.ravel(), Z.ravel()]).astype(np.float64)
-
-    def pid(i: int | np.ndarray, j: int | np.ndarray, k: int | np.ndarray) -> int | np.ndarray:
-        return i + npx * (j + npy * k)
-
-    def cid(i: np.ndarray, j: np.ndarray, k: np.ndarray) -> np.ndarray:
-        return i + nx * (j + ny * k)
-
-    def oriented_block(quads: np.ndarray, desired_dir: np.ndarray) -> np.ndarray:
-        """Flip the whole (M, 4) family if its uniform winding opposes desired_dir."""
-        quads = np.ascontiguousarray(quads, dtype=np.int32)
-        if quads.shape[0]:
-            p = points[quads[0]]
-            if np.dot(np.cross(p[1] - p[0], p[2] - p[0]), desired_dir) < 0:
-                quads = np.ascontiguousarray(quads[:, ::-1])
-        return quads
-
-    def x_family(i_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        i, k, j = np.meshgrid(i_arr, np.arange(nz), np.arange(ny), indexing="ij")
-        i, k, j = i.ravel(), k.ravel(), j.ravel()
-        quads = np.stack(
-            [pid(i, j, k), pid(i, j + 1, k), pid(i, j + 1, k + 1), pid(i, j, k + 1)], axis=1
-        )
-        return quads, i, j, k
-
-    def y_family(j_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        j, k, i = np.meshgrid(j_arr, np.arange(nz), np.arange(nx), indexing="ij")
-        i, k, j = i.ravel(), k.ravel(), j.ravel()
-        quads = np.stack(
-            [pid(i, j, k), pid(i + 1, j, k), pid(i + 1, j, k + 1), pid(i, j, k + 1)], axis=1
-        )
-        return quads, i, j, k
-
-    def z_family(k_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        k, j, i = np.meshgrid(k_arr, np.arange(ny), np.arange(nx), indexing="ij")
-        i, k, j = i.ravel(), k.ravel(), j.ravel()
-        quads = np.stack(
-            [pid(i, j, k), pid(i + 1, j, k), pid(i + 1, j + 1, k), pid(i, j + 1, k)], axis=1
-        )
-        return quads, i, j, k
-
-    ex, ey, ez = np.eye(3)
-
-    # Interior families (owner = lower cell, neighbour = upper cell).
-    qx, ix, jx, kx = x_family(np.arange(1, nx))
-    qy, iy, jy, ky = y_family(np.arange(1, ny))
-    qz, iz, jz, kz = z_family(np.arange(1, nz))
-    interior_quads = np.vstack(
-        [oriented_block(qx, ex), oriented_block(qy, ey), oriented_block(qz, ez)]
-    )
-    interior_owners = np.concatenate(
-        [cid(ix - 1, jx, kx), cid(iy, jy - 1, ky), cid(iz, jz, kz - 1)]
-    )
-    interior_neighbours = np.concatenate([cid(ix, jx, kx), cid(iy, jy, ky), cid(iz, jz, kz)])
-
-    # Outer boundary families in the fixed order xmin, xmax, ymin, ymax, zmin,
-    # zmax (owner = adjacent cell).
-    q_x0, _, jb, kb = x_family(np.array([0]))
-    o_x0 = cid(np.zeros_like(jb), jb, kb)
-    q_x1, _, jb, kb = x_family(np.array([nx]))
-    o_x1 = cid(np.full_like(jb, nx - 1), jb, kb)
-    q_y0, ib, _, kb = y_family(np.array([0]))
-    o_y0 = cid(ib, np.zeros_like(ib), kb)
-    q_y1, ib, _, kb = y_family(np.array([ny]))
-    o_y1 = cid(ib, np.full_like(ib, ny - 1), kb)
-    q_z0, ib, jb, _ = z_family(np.array([0]))
-    o_z0 = cid(ib, jb, np.zeros_like(ib))
-    q_z1, ib, jb, _ = z_family(np.array([nz]))
-    o_z1 = cid(ib, jb, np.full_like(ib, nz - 1))
-
-    outer: list[tuple[str, np.ndarray, np.ndarray]] = [
-        (OUTER_PATCH_NAMES[0], oriented_block(q_x0, -ex), o_x0),
-        (OUTER_PATCH_NAMES[1], oriented_block(q_x1, ex), o_x1),
-        (OUTER_PATCH_NAMES[2], oriented_block(q_y0, -ey), o_y0),
-        (OUTER_PATCH_NAMES[3], oriented_block(q_y1, ey), o_y1),
-        (OUTER_PATCH_NAMES[4], oriented_block(q_z0, -ez), o_z0),
-        (OUTER_PATCH_NAMES[5], oriented_block(q_z1, ez), o_z1),
-    ]
-
-    # Carve the optional body hole and expose its faces as a wall patch.
-    wall_quads, wall_owners, keep, interior_quads, interior_owners, interior_neighbours, outer = (
-        _cut_box_hole(
-            nx,
-            ny,
-            nz,
-            hole_box,
-            xs,
-            wall_patch_name,
-            ys,
-            zs,
-            cid,
-            interior_owners,
-            interior_neighbours,
-            interior_quads,
-            outer,
-        )
-    )
-
-    outer_names = [name for name, _, _ in outer]
-    unknown = [name for name in separate_outer if name not in outer_names]
+    unknown = [name for name in separate_outer if name not in OUTER_PATCH_NAMES]
     if unknown:
         raise ValueError(
-            f"separate_outer names {unknown} are not outer faces; expected any of {outer_names}"
+            f"separate_outer names {unknown} are not outer faces; "
+            f"expected any of {list(OUTER_PATCH_NAMES)}"
         )
+    grid = _Grid((xs, ys, zs))
+    is_fluid = grid.cells_outside(hole_box, wall_patch_name)
+    faces, below, above = grid.interior_faces()
+    below_is_fluid, above_is_fluid = is_fluid[below], is_fluid[above]
+    interior = below_is_fluid & above_is_fluid
+    blocks = [faces[interior]]
+    owners = [below[interior]]
 
-    def _is_standalone(name: str) -> bool:
-        return name in separate_outer or (empty_spanwise and name in {"zmin", "zmax"})
+    patches: list[BoundaryPatchData] = []
 
-    all_quads, all_owners, n_interior, boundary = _box_boundary_patches(
-        merge_outer_patch,
-        outer,
-        _is_standalone,
-        interior_quads,
-        wall_quads,
-        interior_owners,
-        wall_owners,
-        empty_spanwise,
-        hole_box,
-        wall_patch_name,
-    )
+    def add_patch(name: str, kind: str, parts: list[tuple[np.ndarray, np.ndarray]]) -> None:
+        start = sum(map(len, blocks))
+        for quads, cells in parts:
+            blocks.append(quads)
+            owners.append(cells)
+        size = sum(len(quads) for quads, _ in parts)
+        patches.append({"name": name, "start_face": start, "n_faces": size, "type": kind})
 
-    stacked_quads = np.vstack(all_quads)
-    owners = np.concatenate(all_owners)
+    sides = {
+        name: (quads[is_fluid[cells]], cells[is_fluid[cells]])
+        for name, (quads, cells) in grid.outer_faces().items()
+    }
+    empty = ("zmin", "zmax") if empty_spanwise else ()
+    if merge_outer_patch is not None:
+        own_patch = {*separate_outer, *empty}
+        merged = [side for name, side in sides.items() if name not in own_patch]
+        sides = {name: side for name, side in sides.items() if name in own_patch}
+        if any(len(quads) for quads, _ in merged):
+            add_patch(merge_outer_patch, "patch", merged)
+    for name, side in sides.items():
+        add_patch(name, "empty" if name in empty else "patch", [side])
+    if hole_box is not None:
+        # The normal of a wall face points from the fluid cell into the body.
+        lower, upper = below_is_fluid & ~above_is_fluid, above_is_fluid & ~below_is_fluid
+        wall = [(faces[lower], below[lower]), (faces[upper][:, ::-1], above[upper])]
+        add_patch(wall_patch_name, "wall", wall)
 
-    # Compact cell numbering after the carve (unchanged when there is no hole).
-    new_id = np.cumsum(keep) - 1
-    owners = new_id[owners]
-    neighbours = new_id[interior_neighbours]
-
-    # Store fixed-width quad faces and hex cells as contiguous arrays to avoid
-    # per-face Python allocations. The arrays retain the indexing requirements
-    # used by FVM operators and mesh readers.
-    cell_ids = np.flatnonzero(keep)
-    cell_i = cell_ids % nx
-    cell_j = (cell_ids // nx) % ny
-    cell_k = cell_ids // (nx * ny)
-    cell_vertex_indices = np.column_stack(
-        (
-            pid(cell_i, cell_j, cell_k),
-            pid(cell_i + 1, cell_j, cell_k),
-            pid(cell_i + 1, cell_j + 1, cell_k),
-            pid(cell_i, cell_j + 1, cell_k),
-            pid(cell_i, cell_j, cell_k + 1),
-            pid(cell_i + 1, cell_j, cell_k + 1),
-            pid(cell_i + 1, cell_j + 1, cell_k + 1),
-            pid(cell_i, cell_j + 1, cell_k + 1),
-        )
-    ).astype(np.int32, copy=False)
-
+    cells = np.flatnonzero(is_fluid)
+    number = np.cumsum(is_fluid, dtype=np.int32) - 1
+    all_faces = np.ascontiguousarray(np.vstack(blocks), dtype=np.int32)
+    points = grid.points()
+    lowest = np.stack(np.unravel_index(cells, tuple(grid.shape), order="F"))
     return {
         "vertex_position": points,
-        "faces": np.ascontiguousarray(stacked_quads, dtype=np.int32),
-        "owners": np.asarray(owners, dtype=np.int32),
-        "neighbours": np.asarray(neighbours, dtype=np.int32),
-        "boundary": boundary,
-        "n_cells": int(keep.sum()),
-        "n_faces": stacked_quads.shape[0],
-        "n_interior_faces": n_interior,
-        "n_points": points.shape[0],
-        "boundary_neighbour_cell": unpaired_boundary_cells(stacked_quads.shape[0]),
-        # The explicit vertices let VTK write compact native hex cells instead
-        # of reconstructing every cell as a general polyhedron.
-        "cell_vertex_indices": np.ascontiguousarray(cell_vertex_indices),
-        "cell_type_code": np.full(int(keep.sum()), HEXAHEDRON_CODE, dtype=np.int32),
+        "faces": all_faces,
+        "owners": number[np.concatenate(owners)],
+        "neighbours": number[above[interior]],
+        "boundary": patches,
+        "n_cells": len(cells),
+        "n_faces": len(all_faces),
+        "n_interior_faces": len(blocks[0]),
+        "n_points": len(points),
+        "boundary_neighbour_cell": unpaired_boundary_cells(len(all_faces)),
+        "cell_vertex_indices": grid.corners(lowest, _CELL_CORNERS).astype(np.int32),
+        "cell_type_code": np.full(len(cells), HEXAHEDRON_CODE, dtype=np.int32),
     }
 
 
+def _uniform_nodes(low: float, high: float, spacing: float, axis: str) -> np.ndarray:
+    """Return grid planes ``spacing`` apart, which must fit the extent a whole number of times."""
+    if high <= low:
+        raise ValueError(f"fvm_domain_bounds has non-positive extent along {axis}: {high - low}")
+    n_cells = (high - low) / spacing
+    n = round(n_cells)
+    if n < 1 or abs(n_cells - n) > 1.0e-6 * max(n_cells, 1.0):
+        raise ValueError(
+            f"fvm_domain_bounds extent along {axis} ({high - low:g}) is not an integer "
+            f"multiple of grid_spacing ({spacing:g}): {n_cells:g} cells."
+        )
+    return low + (high - low) / n * np.arange(n + 1)
+
+
 def coupling_box_mesh(
-    fvm_domain_bounds: tuple[float, float, float, float, float, float],
+    fvm_domain_bounds: Bounds,
     spacing: float,
     patch_name: str = "numericalBoundary",
-    hole_box: tuple[float, float, float, float, float, float] | None = None,
+    hole_box: Bounds | None = None,
     wall_patch_name: str = "cube",
     nodes: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     empty_spanwise: bool = False,
     separate_outer: tuple[str, ...] = (),
 ) -> MeshData:
-    """Return a hex mesh whose six sides form one coupling patch.
-
-    ``nodes=(xs, ys, zs)`` supplies explicit per-axis grid lines (for example
-    graded towards a wall); otherwise a uniform grid at ``spacing`` is built. With ``empty_spanwise``, the zmin/zmax faces remain
-    separate ``empty`` patches while the four in-plane faces form the coupling
-    patch. With ``hole_box``, the cells inside it are removed
-    (body-fitted): the exposed faces become a
-    second boundary patch ``wall_patch_name`` of type ``wall``.  The hole faces
-    must lie exactly on mesh planes.
-
-    A fully meshed reference must pass ``separate_outer=("outlet",)`` plus a
-    :meth:`BoundaryConfig.outlet`, else its outlet is clamped to the freestream.
+    """Return a box mesh whose outer sides form one patch, as a coupled run needs.
 
     Parameters
     ----------
-    fvm_domain_bounds : tuple[float, ...]
-        ``(xmin, xmax, ymin, ymax, zmin, zmax)`` domain bounds in m.
+    fvm_domain_bounds : tuple of float
+        Bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m.
     spacing : float
-        Uniform spacing in m when explicit ``nodes`` are not supplied.
+        Cell size in m of a uniform grid, ignored with ``nodes``.
     patch_name : str, default="numericalBoundary"
-        Name of the merged outer coupling patch.
-    hole_box, wall_patch_name, empty_spanwise, separate_outer : optional
-        Forwarded to :func:`box_mesh_3d`.
-    nodes : tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray] or None
-        Optional explicit per-axis nodes in m; endpoints must match
-        ``fvm_domain_bounds``.
-
-    Returns
-    -------
-    dict[str, object]
-        Native face-based mesh dictionary.
+        Name of the patch of the outer sides.
+    hole_box, wall_patch_name, empty_spanwise : optional
+        See :func:`box_mesh_3d`.
+    nodes : tuple of numpy.ndarray, optional
+        Grid planes along x, y and z in m, for example graded towards a wall.
+    separate_outer : tuple of str, default=()
+        Sides with a patch of their own. A fully meshed reference case passes
+        ``("outlet",)`` and gives it an outlet condition.
 
     Raises
     ------
     ValueError
-        If the box extent is not a positive integer number of uniform cells or
-        explicit nodes do not match the bounds.
+        If the extent is not a whole number of cells or ``nodes`` do not start
+        and end at the bounds, and as :func:`box_mesh_3d`.
     """
-    x0, x1, y0, y1, z0, z1 = (float(v) for v in fvm_domain_bounds)
-    xs: np.ndarray
-    ys: np.ndarray
-    zs: np.ndarray
-    if nodes is not None:
-        xs, ys, zs = (np.asarray(a, dtype=np.float64) for a in nodes)
-        if not (
-            abs(xs[0] - x0) < 1e-9
-            and abs(xs[-1] - x1) < 1e-9
-            and abs(ys[0] - y0) < 1e-9
-            and abs(ys[-1] - y1) < 1e-9
-            and abs(zs[0] - z0) < 1e-9
-            and abs(zs[-1] - z1) < 1e-9
-        ):
-            raise ValueError("nodes endpoints must equal fvm_domain_bounds")
-    else:
-        nx = _cells_along(x0, x1, spacing, "x")
-        ny = _cells_along(y0, y1, spacing, "y")
-        nz = _cells_along(z0, z1, spacing, "z")
-        dx, dy, dz = (x1 - x0) / nx, (y1 - y0) / ny, (z1 - z0) / nz
-        xs = x0 + dx * np.arange(nx + 1)
-        ys = y0 + dy * np.arange(ny + 1)
-        zs = z0 + dz * np.arange(nz + 1)
+    bounds = np.asarray(fvm_domain_bounds, dtype=np.float64).reshape(3, 2)
+    if nodes is None:
+        nodes = tuple(
+            _uniform_nodes(float(low), float(high), float(spacing), axis)
+            for (low, high), axis in zip(bounds, "xyz", strict=True)
+        )
+    elif not all(
+        abs(axis[0] - low) < 1.0e-9 and abs(axis[-1] - high) < 1.0e-9
+        for axis, (low, high) in zip(nodes, bounds, strict=True)
+    ):
+        raise ValueError("nodes endpoints must equal fvm_domain_bounds")
     return box_mesh_3d(
-        xs,
-        ys,
-        zs,
+        *nodes,
         hole_box=hole_box,
         wall_patch_name=wall_patch_name,
         merge_outer_patch=patch_name,

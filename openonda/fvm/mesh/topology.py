@@ -100,6 +100,30 @@ def pack_face_nodes(
     return np.ascontiguousarray(nodes, dtype=dtype), offsets
 
 
+def packed_entries(offsets: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return where the entries of some rows of a packed array are.
+
+    Parameters
+    ----------
+    offsets : numpy.ndarray
+        Position of each row in the packed array, one more than there are rows.
+    rows : numpy.ndarray
+        Rows to select.
+
+    Returns
+    -------
+    entries : numpy.ndarray
+        Positions of the entries of ``rows[0]``, then of ``rows[1]``, and so on.
+    selected_offsets : numpy.ndarray
+        Position of each selected row in ``entries``.
+    """
+    starts = np.asarray(offsets[rows], dtype=np.int64)
+    lengths = offsets[np.asarray(rows) + 1] - starts
+    selected_offsets = np.concatenate(([0], np.cumsum(lengths, dtype=np.int64)))
+    entries = np.arange(selected_offsets[-1]) + np.repeat(starts - selected_offsets[:-1], lengths)
+    return entries, selected_offsets
+
+
 def sorted_vertex_keys(nodes: np.ndarray, offsets: np.ndarray, width: int) -> np.ndarray:
     """Return a sortable key per packed face: its sorted vertices, padded with -1 to ``width``.
 

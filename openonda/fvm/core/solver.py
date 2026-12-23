@@ -313,6 +313,7 @@ class FVMSolver(CouplerInterfaceMixin):
         self._initialize_fields()
         self._initialize_algorithm()
         self._initialize_turbulence()
+        self._initialize_clock()
         self._initialize_mesh_motion()
         # The digests that tie a backup to this mesh and case never change
         # during a run; every save and load reads them from here.
@@ -329,9 +330,7 @@ class FVMSolver(CouplerInterfaceMixin):
         # Coupling / driver-split state
         self._outer_boundary_patch_ids_by_rank: dict[str, Any] = {}
         self._coupling_cell_ids_by_rank: dict[str, Any] = {}
-        self._n_committed_time_steps = 0  # number of committed time steps (BDF2 startup check)
         self._accepted_time_step_size = self.time_step_size
-        self._previous_time_step_size = self.time_step_size
         # Maximum-Courant estimate before event alignment. Growth starts from
         # it, not from a step shortened to land on an output time.
         self._courant_time_step_size = self.time_step_size
@@ -528,12 +527,12 @@ class FVMSolver(CouplerInterfaceMixin):
 
             self.mesh_motion = DeformingMeshMotion(motion, self)
         self._carry_face_fluxes(previous_surface)
-        self.mesh_motion.update_boundaries(self)
+        self.mesh_motion.update_boundaries()
         self.volumetric_face_flux_old[:] = self.volumetric_face_flux
         self.volumetric_face_flux_older[:] = self.volumetric_face_flux
         self._fields_changed()
         # An elastically mounted body starts from the fluid force of the initial fields.
-        self.mesh_motion.accept(self.time, self)
+        self.mesh_motion.accept(self.time)
 
     def _carry_face_fluxes(
         self, previous_surface: np.ndarray, *, include_current: bool = True
@@ -567,7 +566,7 @@ class FVMSolver(CouplerInterfaceMixin):
         with self.profiler.section("move mesh"):
             previous_mesh_flux = self.mesh_motion.mesh_face_flux.copy()
             previous_surface = self.mesh_motion.move_to(target)
-            if getattr(self.mesh_motion, "carries_absolute_flux", False):
+            if self.mesh_motion.carries_absolute_flux:
                 # A deforming mesh changes the cell volumes, so a carried
                 # relative flux would not be divergence free; the absolute
                 # flux is carried onto the new faces like the history fluxes.
@@ -580,7 +579,7 @@ class FVMSolver(CouplerInterfaceMixin):
                 self.volumetric_face_flux += self.mesh_motion.mesh_face_flux - previous_mesh_flux
                 self._carry_face_fluxes(previous_surface, include_current=False)
         with self.profiler.section("update mesh boundaries"):
-            self.mesh_motion.update_boundaries(self)
+            self.mesh_motion.update_boundaries()
         self._fields_changed()
 
     def _initialize_algorithm(self) -> None:
@@ -597,7 +596,7 @@ class FVMSolver(CouplerInterfaceMixin):
     def _time_levels(self, time_step_size: float) -> TimeLevels:
         """Return the earlier time levels of a step; the first step of a run has only one."""
         scheme = self._configuration.numerics.schemes.time_scheme
-        if scheme != "backward" or self._n_committed_time_steps < 1:
+        if scheme != "backward" or self.n_committed_time_steps < 1:
             return TimeLevels(time_step_size, self.velocity_old, self.volumetric_face_flux_old)
         return TimeLevels(
             time_step_size,
@@ -605,7 +604,7 @@ class FVMSolver(CouplerInterfaceMixin):
             self.volumetric_face_flux_old,
             self.velocity_older,
             self.volumetric_face_flux_older,
-            self._previous_time_step_size,
+            self.previous_time_step_size,
         )
 
     def set_initial_velocity(self, values: np.ndarray) -> None:
@@ -665,7 +664,7 @@ class FVMSolver(CouplerInterfaceMixin):
         rank assignment. One state revision is published.
         """
         self._ensure_evolution_usable()
-        if self._n_committed_time_steps or self.step or self._step_phase != "accepted":
+        if self.n_committed_time_steps or self.step or self._step_phase != "accepted":
             raise RuntimeError("Initial state can only be set before the first time step")
         n_cells = self.mesh_data["n_cells"]
         velocity = np.asarray(velocity, dtype=np.float64)
@@ -701,14 +700,19 @@ class FVMSolver(CouplerInterfaceMixin):
         self._fields_changed()
 
     def _initialize_turbulence(self) -> None:
-        """Create the configured LES model and set the initial clock."""
+        """Create the configured LES model."""
         self.turbulence = create_model(
             self._configuration.numerics.turbulence, self.mesh_data, self.geo_data
         )
         self.eddy_viscosity = None
+
+    def _initialize_clock(self) -> None:
+        """Set the start time and the counters of a run before its first step."""
         self.time = self._configuration.run.start_time
         self.step = 0
+        self.n_committed_time_steps = 0
         self.time_step_size = self._configuration.numerics.time_step_size
+        self.previous_time_step_size = self.time_step_size
 
     def compute_effective_viscosity(self) -> float | np.ndarray:
         """Update the eddy viscosity and return the effective kinematic viscosity in m^2/s.
@@ -1088,7 +1092,7 @@ class FVMSolver(CouplerInterfaceMixin):
                 if (
                     self.step
                     or self.time != self._configuration.run.start_time
-                    or self._n_committed_time_steps
+                    or self.n_committed_time_steps
                     or self._step_phase != "accepted"
                     or self._restart_loaded
                 ):
@@ -1315,14 +1319,14 @@ class FVMSolver(CouplerInterfaceMixin):
             self.velocity_old[:] = self.velocity[:]
             self.volumetric_face_flux_older[:] = self.volumetric_face_flux_old[:]
             self.volumetric_face_flux_old[:] = self.volumetric_face_flux[:]
-            self._n_committed_time_steps += 1
+            self.n_committed_time_steps += 1
             self.step += 1
             self.time = summed_time if time is None else float(time)
         if self.mesh_motion is not None:
             with self.profiler.section("accept mesh motion"):
-                self.mesh_motion.accept(self.time, self)
+                self.mesh_motion.accept(self.time)
         self.io.run_metadata_written = False
-        self._previous_time_step_size = self._accepted_time_step_size
+        self.previous_time_step_size = self._accepted_time_step_size
         self._courant_time_step_size = (
             self._accepted_time_step_size
             if self._selected_courant_time_step_size is None

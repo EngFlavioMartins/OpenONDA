@@ -14,9 +14,8 @@ import math
 import numpy as np
 
 from openonda import fvm
-from openonda.fvm.mesh.geometry import compute_geometry
+from openonda.fvm.mesh.geometry import compute_mesh_geometry
 from openonda.fvm.mesher import box_mesh_3d
-from openonda.fvm.motion.deforming import _face_means, exact_cell_volumes
 
 SPEED = 1.0  # m/s, the uniform stream
 AMPLITUDE = 0.04  # m, largest wall displacement
@@ -101,32 +100,29 @@ def test_uniform_stream_on_deforming_meshes(tmp_path):
 def test_zone_geometry_equals_whole_mesh_geometry(tmp_path):
     with fvm.FVMSolver(_case(tmp_path)) as solver:
         _advance(solver, 7)
-        mesh = solver.mesh_data
-        points = mesh["vertex_position"]
-        motion = solver.mesh_motion
-        assert 0 < len(motion._zone_cells) < mesh["n_cells"]
-        whole = compute_geometry(
-            points,
-            mesh["faces"],
-            mesh["owners"],
-            mesh["neighbours"],
-            mesh["n_cells"],
-            mesh["n_faces"],
-            mesh["n_interior_faces"],
-            (mesh["cell_face_indices"], mesh["cell_face_offset"]),
-        )
-        means = np.empty((mesh["n_faces"], 3))
-        _face_means(motion._faces, motion._counts, points, means)
-        whole["cell_volume"] = exact_cell_volumes(
-            means,
-            whole["face_area_vector"],
-            whole["cell_centre"],
-            np.asarray(mesh["owners"]),
-            np.asarray(mesh["neighbours"]),
-            mesh["n_cells"],
-            mesh["n_interior_faces"],
+        mesh, geometry = solver.mesh_data, solver.geo_data
+        assert 0 < len(solver.mesh_motion.zone.cells) < mesh["n_cells"]
+        whole = compute_mesh_geometry(mesh)
+        # A prism with a warped side face has two volumes: that of the pyramids
+        # to its face centres and that of its fan triangles, which the walls sweep.
+        triangles = _fan_triangles(mesh)
+        whole["cell_volume"] = np.array(
+            [np.linalg.det(triangles[cell]).sum() / 6.0 for cell in range(mesh["n_cells"])]
         )
         for key, values in whole.items():
             scale = max(float(np.abs(values).max()), 1.0e-30)
-            error = float(np.abs(solver.geo_data[key][: len(values)] - values).max())
+            error = float(np.abs(geometry[key][: len(values)] - values).max())
             assert error <= 1.0e-12 * scale, key
+
+
+def _fan_triangles(mesh):
+    """Return the triangles that bound each cell, with outward normals."""
+    points, triangles = mesh["vertex_position"], [[] for _ in range(mesh["n_cells"])]
+    for face, nodes in enumerate(mesh["faces"]):
+        corners = points[nodes]
+        for first, second in zip(corners, np.roll(corners, -1, axis=0), strict=True):
+            triangle = np.array([corners.mean(axis=0), first, second])
+            triangles[mesh["owners"][face]].append(triangle)
+            if face < mesh["n_interior_faces"]:
+                triangles[mesh["neighbours"][face]].append(triangle[::-1])
+    return triangles

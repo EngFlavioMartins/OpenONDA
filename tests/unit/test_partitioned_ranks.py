@@ -25,6 +25,7 @@ from scipy.sparse.linalg import spsolve
 
 from openonda import fvm
 from openonda.core.errors import NonFiniteSolutionError
+from openonda.fvm.mesh.partition import CellPartition
 from openonda.fvm.mesher import box_mesh_3d
 from openonda.fvm.solve import petsc_partitioned
 
@@ -328,3 +329,71 @@ def test_field_error_on_one_rank_stops_every_rank(tmp_path, run_on_ranks):
             return solver.step
 
     assert run_on_ranks(2, advance) == [0, 0]
+
+
+def _moving_box(directory, direction) -> fvm.FVMCase:
+    """Return a box between empty planes that moves along ``direction``.
+
+    With three ranks, the middle one holds no face of the empty planes.
+    """
+    boundary = fvm.BoundaryConfig
+    across, along = np.linspace(0.0, 1.0, 5), np.linspace(0.0, 1.0, 13)
+    walls = [boundary.wall(name) for name in ("inlet", "outlet", "ymin", "ymax")]
+    return fvm.FVMCase(
+        name="moving_box",
+        directory=directory,
+        mesh=box_mesh_3d(across, across, along),
+        boundaries=(*walls, boundary.empty("zmin"), boundary.empty("zmax")),
+        mesh_motion=fvm.MeshMotion(fvm.TranslatingMotion(velocity=direction)),
+        numerics=fvm.Numerics(
+            time_step_size=0.02,
+            transport=fvm.TransportConfig(density=1.0, kinematic_viscosity=0.01),
+        ),
+        run=fvm.RunPlan(end_time=1.0, initial_output=False, final_output=False),
+        backup=fvm.Backup(write_at_end=False),
+        logging=fvm.LoggingConfig(console=False),
+        cores=3,
+    )
+
+
+def test_motion_out_of_the_empty_planes_stops_every_rank(tmp_path, run_on_ranks):
+    def start(case):
+        try:
+            with fvm.FVMSolver(case) as solver:
+                solver.advance()
+        except (RuntimeError, ValueError) as error:
+            return str(error)
+        return None
+
+    messages = run_on_ranks(3, lambda: start(_moving_box(tmp_path, (0.0, 0.0, 0.1))))
+    assert all(message and "empty patches" in message for message in messages), messages
+
+
+@pytest.mark.parametrize("n_ranks", [1, 2, 5])
+def test_partition_covers_every_cell_and_exchanges_the_halo(run_on_ranks, n_ranks):
+    mesh = box_mesh_3d(*[np.linspace(0.0, 1.0, 5)] * 3)
+
+    def exchange():
+        comm = sys.modules["mpi4py"].MPI.COMM_WORLD
+        part = CellPartition.from_mesh_data(mesh, comm.Get_rank(), comm.Get_size())
+        values = np.full((len(part.local_global_ids), 2), -1.0)
+        values[: part.n_owned] = part.owned_global_ids[:, np.newaxis] * [1.0, 10.0]
+        part.exchange_halo(values, comm)
+        return part.owned_global_ids, part.local_global_ids, values
+
+    parts = run_on_ranks(n_ranks, exchange)
+    owned = np.concatenate([part[0] for part in parts])
+    np.testing.assert_array_equal(owned, np.arange(mesh["n_cells"]))
+    for _, local, values in parts:
+        np.testing.assert_array_equal(values, local[:, np.newaxis] * [1.0, 10.0])
+
+
+def test_partition_rejects_a_rank_and_arrays_that_do_not_fit():
+    mesh = box_mesh_3d(*[np.linspace(0.0, 1.0, 3)] * 3)
+    with pytest.raises(ValueError, match="outside communicator size"):
+        CellPartition.from_mesh_data(mesh, 2, 2)
+    part = CellPartition.from_mesh_data(mesh, 0, 2)
+    with pytest.raises(ValueError, match="one row per local cell"):
+        part.exchange_halo(np.zeros(part.n_owned), None)
+    with pytest.raises(TypeError, match="C-contiguous"):
+        part.exchange_halo(np.zeros((3, len(part.local_global_ids))).T, None)
