@@ -13,9 +13,14 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 FLOWS = ("collision", "leapfrog")
 FLOW_TITLES = {"collision": "Head-on collision", "leapfrog": "Leapfrogging"}
 MODEL_STYLES = {
-    "dns": {"label": "DNS", "color": plotting.COLORS["dark"], "linestyle": "--", "marker": "o"},
+    "dns": {
+        "label": "No closure",
+        "color": plotting.COLORS["dark"],
+        "linestyle": "--",
+        "marker": "o",
+    },
     "les_cusp": {
-        "label": "LES, spectral cusp",
+        "label": "Spectral cusp closure",
         "color": plotting.COLORS["blue"],
         "linestyle": "-",
         "marker": "D",

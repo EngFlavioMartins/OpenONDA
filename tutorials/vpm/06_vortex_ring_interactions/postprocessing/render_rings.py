@@ -5,7 +5,8 @@ of the initial rings, so the cores stay visible inside weaker vorticity. A parti
 Gaussian spot of its core radius.
 
 ``python -m postprocessing.render_rings`` writes ``media/<flow>_scenes.png``, with the runs of
-one flow in rows at the same times, and ``media/<flow>.gif``, with the runs side by side.
+one flow in rows at the same times, and ``media/<flow>.gif``, with the runs without and with the
+closure side by side at the finest spacing that has both.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ SCENE_TIMES = {
 }
 # Camera position relative to the focal point, in R_0, and the focal point rule
 CAMERAS = {
-    "collision": {"offset": (15.7, -10.9, 12.0), "focus": "origin", "view_up": (0.0, 0.0, 1.0)},
+    "collision": {"offset": (16.7, -11.6, 12.8), "focus": "origin", "view_up": (0.0, 0.0, 1.0)},
     "leapfrog": {"offset": (1.5, -7.0, 3.0), "focus": "centroid", "view_up": (0.0, 0.0, 1.0)},
 }
 FRAME_INTERVAL = 0.5  # [s] between animation frames
@@ -55,7 +56,8 @@ def load(path):
 
 
 def run_label(case, model):
-    return f"{MODEL_STYLES[model]['label']}, R\u2080/{1.0 / particle_spacing(case):.0f}"
+    spacing = f"h = R\u2080/{1.0 / particle_spacing(case):.0f}"
+    return f"{MODEL_STYLES[model]['label']}, {spacing}"
 
 
 def project(position, focus, camera):
@@ -143,11 +145,26 @@ def scene_figure(flow):
     Image.fromarray(np.concatenate(rows, axis=0)).save(output)
 
 
+def runs_with_and_without_closure(flow):
+    """The runs of one flow at the finest spacing at which every closure has a run."""
+    by_spacing = {}
+    for case, model in cases(flow):
+        by_spacing.setdefault(particle_spacing(case), {}).setdefault(model, case)
+    complete = [spacing for spacing, runs in by_spacing.items() if len(runs) == len(MODEL_STYLES)]
+    if not complete:
+        return []
+    runs = by_spacing[min(complete)]
+    return [(runs[model], model) for model in MODEL_STYLES]
+
+
 def animation(flow):
-    """The runs of one flow side by side; a view holds its last state once its run ends."""
-    runs = cases(flow)
+    """The runs without and with the closure side by side, until the first of them ends."""
+    runs = runs_with_and_without_closure(flow)
+    if not runs:
+        print(f"{flow}: no spacing has a run without and with the closure; no animation")
+        return
     references = [reference_vorticity(case) for case, _ in runs]
-    end = max(backups(case)[-1][0] for case, _ in runs)
+    end = min(backups(case)[-1][0] for case, _ in runs)
     frames, last = [], [None] * len(runs)
     for time in np.arange(0.0, end + 1e-6, FRAME_INTERVAL):
         for index, (case, model) in enumerate(runs):
