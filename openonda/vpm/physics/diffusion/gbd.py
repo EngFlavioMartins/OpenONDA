@@ -19,6 +19,7 @@ from openonda.core.m4_kernel import m4_prime_ti
 from openonda.core.slip_slab_images import even_slab_field, slab_image_lattice
 
 from ...runtime.backend import dispatch_size
+from ...runtime.host_transfers import TRANSFER_CHUNK_SIZE
 from .lattice import empty_gbd_moment_correction, empty_gbd_wall_transfer
 from .moment_correction import (
     GBDMomentCorrectionError,
@@ -150,9 +151,7 @@ def _advance_gbd_laplacian(
 
     lattice.zero_grid_kernel(lattice.other_grid, nx, ny, nz)
     if effective_viscosity_grid is not None:
-        lattice.upload_active_scalar_grid(
-            lattice.effective_viscosity_grid, effective_viscosity_grid, nx, ny, nz
-        )
+        lattice.upload_active_grid(lattice.effective_viscosity_grid, effective_viscosity_grid)
 
     for _ in range(n_diffusion_substeps):
         if effective_viscosity_grid is None:
@@ -310,8 +309,8 @@ def _scatter_to_lattice(
                 correction_nodes = np.column_stack(
                     (unique // (ny * nz), (unique // nz) % ny, unique % nz)
                 ).astype(np.int32)
-            for start in range(0, len(correction_nodes), lattice.TRANSFER_CHUNK):
-                stop = min(start + lattice.TRANSFER_CHUNK, len(correction_nodes))
+            for start in range(0, len(correction_nodes), TRANSFER_CHUNK_SIZE):
+                stop = min(start + TRANSFER_CHUNK_SIZE, len(correction_nodes))
                 add_sparse_wall_corrections_kernel(
                     lattice.current_grid,
                     np.ascontiguousarray(correction_nodes[start:stop].reshape(-1)),
@@ -404,7 +403,7 @@ def _apply_lattice_closures(
 ) -> None:
     """Damp the diffused lattice with the spectral closure and project it, in place."""
     if spectral_closure is not None:
-        solid = lattice.wall.mask_host if lattice.wall.active else None
+        solid = lattice.wall.solid_nodes
         if solid is not None and solid.shape != grid_np.shape[:3]:
             raise RuntimeError("the solid mask does not match the GBD lattice")
         with lattice.profiler.section("Spectral closure"):
@@ -743,7 +742,7 @@ def gbd_diffusion(
 
     # -- Weak-strength removal (CPU - read diffused grid back once) --------
     with lattice.profiler.section("GBD grid download"):
-        grid_np = lattice.download_active_vec_grid(lattice.current_grid, nx, ny, nz)
+        grid_np = lattice.download_active_grid(lattice.current_grid, nx, ny, nz)
 
     _apply_lattice_closures(
         lattice,

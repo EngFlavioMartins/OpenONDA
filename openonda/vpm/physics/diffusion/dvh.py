@@ -256,7 +256,7 @@ def dvh_scatter_vortex_strength(
 
     # Upload result to the Taichi grid field (f32, like the rest of the
     # grid-diffusion sequence).
-    lattice.upload_active_vec_grid(lattice.current_grid, grid_out, nx, ny, nz)
+    lattice.upload_active_grid(lattice.current_grid, grid_out)
 
 
 def dvh_diffusion(
@@ -384,7 +384,7 @@ def dvh_diffusion(
     lattice.apply_body_mask(nx, ny, nz)
 
     # -- Weak-strength removal ---------------------------------------------
-    grid_np = lattice.download_active_vec_grid(lattice.current_grid, nx, ny, nz)
+    grid_np = lattice.download_active_grid(lattice.current_grid, nx, ny, nz)
     regenerated = select_regenerated_nodes(
         lattice.logger,
         "DVH",

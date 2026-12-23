@@ -1,4 +1,4 @@
-"""Central stage right-hand side for coupled VPM evolution."""
+"""Rates of the particles at one Runge-Kutta stage: self induction plus external sources."""
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
@@ -9,12 +9,12 @@ import taichi as ti
 
 from openonda.core.profiling import Profiler
 
+from ..runtime.device_fields import zero_vectors
 from .induction.base import (
     STRETCHING_MODES,
     InductionMethod,
     StageRates,
     StageState,
-    validate_stretching_scheme,
 )
 from .induction.reuse import AcceptedStateInduction, InductionReuseStatistics
 
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from ..numerics.rk_tableaux import RKTableau
     from ..particles.container import Particles
     from ..vlm.solver import VLMSolver
-    from .base import PhysicsBase
+    from .engine import PhysicsEngine
 
 
 class ExternalStageContribution(Protocol):
@@ -48,24 +48,15 @@ class VLMStageContribution:
     commits VLM history.
     """
 
-    def __init__(self, vlm_solver: "VLMSolver", physics: "PhysicsBase") -> None:
-        """Create a stage provider backed by a solved VLM object.
+    def __init__(self, vlm_solver: "VLMSolver", physics: "PhysicsEngine") -> None:
+        """Create the contribution of ``vlm_solver``.
 
-        Parameters
-        ----------
-        vlm_solver : VLMSolver
-            Solver that evaluates its bound field at the temporary stage
-            positions supplied later.
-        physics : PhysicsEngine
-            Source of the stretching scheme applied to the VLM velocity
-            gradient; its induction backend must be bound.
+        ``physics`` supplies the stretching scheme of its bound induction backend.
         """
         if physics.induction is None:
             raise RuntimeError("VLM stage coupling requires a bound induction backend")
         self.vlm_solver = vlm_solver
-        self._stretching_mode = STRETCHING_MODES[
-            validate_stretching_scheme(physics.induction.stretching_scheme)
-        ]
+        self._stretching_mode = STRETCHING_MODES[physics.induction.stretching_scheme]
         self._stage_weights: tuple[float, ...] | None = None
         self._consumed_stage_indices: set[int] = set()
 
@@ -73,12 +64,10 @@ class VLMStageContribution:
     def integration_step(
         self, tableau: "RKTableau", time_step_size: float, strength_enabled: bool
     ) -> Iterator[None]:
-        """Retain only accepted RK contributions, excluding diagnostic probes.
+        """Weight the strength exchange of each stage by its part of the accepted step.
 
-               Exchange weights are indexed by the explicit RK stage identity supplied
-        in :class:`StageState`.  A repeated field query at the same stage can
-               still evaluate the VLM field, but it cannot publish a second exchange
-               contribution. Published exchange requires an explicit stage index.
+        Each stage index publishes one exchange contribution. A repeated query at the same
+        stage evaluates the VLM field again but exchanges nothing.
         """
         scale = time_step_size if strength_enabled else 0.0
         self._stage_weights = tuple(scale * weight for weight in tableau.b)
@@ -91,19 +80,16 @@ class VLMStageContribution:
             self._consumed_stage_indices.clear()
 
     def _weight_for_stage(self, stage_state: StageState, *, publish: bool) -> float:
-        """Return one quadrature weight for a stage, at most once per trial."""
+        """Return the quadrature weight of a stage, or zero after its first use."""
         if not publish or self._stage_weights is None:
             return 0.0
         stage_index = stage_state.stage_index
         if stage_index is None:
             raise ValueError("VLM exchange requires an explicit RK stage_index")
-        stage_index = int(stage_index)
-        if stage_index < 0 or stage_index >= len(self._stage_weights):
-            return 0.0
-        if stage_index in self._consumed_stage_indices:
+        if stage_index >= len(self._stage_weights) or stage_index in self._consumed_stage_indices:
             return 0.0
         self._consumed_stage_indices.add(stage_index)
-        return float(self._stage_weights[stage_index])
+        return self._stage_weights[stage_index]
 
     def add_stage_rates(
         self, stage_state: StageState, stage_time: float, stage_rates: StageRates
@@ -340,13 +326,7 @@ class StageRHS:
                 for provider in self.providers:
                     provider.add_stage_rates(stage_state, stage_time, stage_rates)
         if not self.strength_enabled or not stage_rates.strength_rate_enabled:
-            _zero_stage_field(stage_rates.vortex_strength_rate, stage_state.count)
-
-
-@ti.kernel
-def _zero_stage_field(field: ti.template(), count: ti.i32):
-    for i in range(count):
-        field[i] = ti.Vector([0.0, 0.0, 0.0])
+            zero_vectors(stage_rates.vortex_strength_rate, stage_state.count)
 
 
 @ti.data_oriented

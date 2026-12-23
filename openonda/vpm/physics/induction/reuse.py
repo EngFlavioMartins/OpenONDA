@@ -1,17 +1,10 @@
 """Reuse of the self-induced field of an unchanged accepted particle state.
 
-An accepted step evaluates particle induction at its final state for the
-particle state checks, and the next step's first RK stage evaluates the same
-state again unless a split operator, regeneration or an external particle
-update changes the sources in between. Every such change publishes a new
-``Particles.state_revision``. This store keeps the self-induced velocity,
-velocity gradient and vortex-strength rate of one accepted revision and
-publishes them for later requests at that same revision, so the reused
-fields are bit-identical to the evaluation that produced them.
-
-Only the autonomous self-induced field is stored. Freestream, VLM bound
-vortices, surface sources, body fields and every other stage-time provider
-are evaluated again for each request.
+A step ends with an evaluation of the induction at its final state, and the first stage of
+the next step needs the same evaluation again unless an operator has changed the particles
+in between. Every such change gives ``Particles.state_revision`` a new value, so a field
+stored with its revision can be used again, bit for bit. Freestream, lifting-surface and
+other external contributions are not stored.
 """
 
 from dataclasses import dataclass
@@ -20,8 +13,8 @@ import taichi as ti
 
 from openonda.core.cleanup import on_failure
 
+from ...runtime.device_fields import DeviceFields, copy_entries, zero_vectors
 from .base import InductionMethod, TaichiDataType, TaichiField
-from .treecode.lbvh import _DeviceFields
 
 
 @dataclass
@@ -32,25 +25,13 @@ class InductionReuseStatistics:
     reuses: int = 0
 
 
-@ti.kernel
-def _copy_field(source: ti.template(), target: ti.template(), count: ti.i32):
-    for i in range(count):
-        target[i] = source[i]
-
-
-@ti.kernel
-def _zero_vector(target: ti.template(), count: ti.i32):
-    for i in range(count):
-        target[i] = ti.Vector([0.0, 0.0, 0.0])
-
-
 class _InductionStorage:
     """Velocity, gradient and strength-rate fields in one disposable SNode tree."""
 
     def __init__(self, capacity: int, dtype: TaichiDataType):
         self.capacity = capacity
         self.dtype = dtype
-        self._fields = _DeviceFields()
+        self._fields = DeviceFields()
         with on_failure(lambda _: self._fields.destroy()):
             self.velocity = self._fields.vector(3, dtype=dtype, shape=capacity)
             self.gradient = self._fields.matrix(3, 3, dtype=dtype, shape=capacity)
@@ -58,26 +39,17 @@ class _InductionStorage:
             self._fields.finalize()
 
     def destroy(self) -> None:
+        """Release the fields."""
         self._fields.destroy()
 
 
 class AcceptedStateInduction:
     """Self-induced field of one accepted particle revision.
 
-    The entry is valid for the induction backend that evaluated it, the
-    accepted particle revision and the active particle count. It records which
-    outputs were evaluated: velocity always, the velocity gradient when it was
-    requested and the strength rate when it was requested or retained for the
-    next first RK stage. A request reuses the entry only when every output it
-    needs is stored; otherwise the backend evaluates the request again and the
-    entry is replaced.
-
-    The backend must be autonomous and must not change velocity or strength
-    rate when a gradient is requested in addition, which every induction
-    backend guarantees. A request without strength rate can receive the
-    velocity of an evaluation with strength rate; direct summation computes
-    that velocity in its fused velocity and stretching pass, which agrees with
-    its velocity-only pass to rounding.
+    A request is answered from the store when the backend, the revision, the particle count
+    and every requested output match; otherwise it is evaluated and replaces the store. The
+    backends return the same velocity with and without a gradient. The direct sum computes
+    the velocity in one pass with the stretching rate or alone, which agree to rounding.
     """
 
     def __init__(self) -> None:
@@ -171,13 +143,13 @@ class AcceptedStateInduction:
         storage, count = self._storage, self._count
         if storage is None:
             raise RuntimeError("no stored self-induced field to publish")
-        _copy_field(storage.velocity, velocity_out, count)
+        copy_entries(storage.velocity, velocity_out, count)
         if velocity_gradient_out is not None:
-            _copy_field(storage.gradient, velocity_gradient_out, count)
+            copy_entries(storage.gradient, velocity_gradient_out, count)
         if strength_rate_enabled:
-            _copy_field(storage.strength_rate, vortex_strength_rate_out, count)
+            copy_entries(storage.strength_rate, vortex_strength_rate_out, count)
         else:
-            _zero_vector(vortex_strength_rate_out, count)
+            zero_vectors(vortex_strength_rate_out, count)
 
 
 __all__ = ["AcceptedStateInduction", "InductionReuseStatistics"]

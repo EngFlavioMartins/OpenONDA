@@ -1323,7 +1323,6 @@ class VorticityTransfer:
         wall = BodyWall(self._vpm_lattice)
         wall.configure_body_classifier(
             boundary.contains,
-            revision=boundary.revision,
             query_bounds=boundary.bounds,
             segments_cross_wall=boundary.segments_cross_wall,
             clear_of_solid=boundary.clear_of_solid,

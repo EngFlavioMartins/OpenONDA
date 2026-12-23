@@ -7,16 +7,15 @@ the output fields.  Implementations must read only that supplied state.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, cast
 
+from ...runtime.device_fields import TaichiDataType, TaichiField
+
 if TYPE_CHECKING:
     from ...kernels.base import RadialVortexKernel
-    from ..base import PhysicsBase
-
-# Taichi fields, ndarrays and data types are dynamic objects of its DSL.
-TaichiField = Any
-TaichiDataType = Any
+    from ..engine import PhysicsEngine
 
 StretchingScheme = Literal["direct", "transposed", "mixed"]
 STRETCHING_MODES = {"direct": 0, "transposed": 1, "mixed": 2}
@@ -128,18 +127,17 @@ class InductionMethod(Protocol):
     A backend reads only the explicitly supplied source stage and writes only
     the caller-owned output fields. ``evaluate_stage`` is used for particles
     advected by the RK integrator; ``evaluate_targets`` is used for probes,
-    coupling points, and boundary elements. Backend capability flags are
-    class attributes so case validation can reject unsupported combinations
-    before a run begins.
+    coupling points, and boundary elements. The class attributes let the case
+    validation reject an unsupported kernel, device or precision before a run begins.
+    ``method`` is the name of the backend in logs and restart records.
     """
 
+    method: str
     supported_kernels: ClassVar[frozenset[str]]
-    supports_gradient: ClassVar[bool]
-    supports_variable_core_radius: ClassVar[bool]
+    supported_devices: ClassVar[frozenset[str]]
     supports_f64: ClassVar[bool]
-    supports_target_fields: ClassVar[bool]
-    device_resident: ClassVar[bool]
     stretching_scheme: StretchingScheme
+    kernel: RadialVortexKernel
 
     def configuration(self) -> dict[str, Any]:
         """Return the settings that determine the computed velocity.
@@ -150,15 +148,19 @@ class InductionMethod(Protocol):
         """
 
     def build(self) -> InductionMethod:
-        """Return an evaluator bound to a solver's device/runtime state.
+        """Return a fresh unbound backend with the same settings."""
 
-        Returns
-        -------
-        InductionMethod
-            Backend instance ready for :meth:`evaluate_stage` and, when
-            supported, :meth:`evaluate_targets`. The returned object may own
-            acceleration structures or device allocations.
+    def bind(
+        self, physics: PhysicsEngine, *, kernel: RadialVortexKernel | None = None
+    ) -> InductionMethod:
+        """Bind the backend to ``physics`` and allocate its device storage.
+
+        Without ``kernel`` the backend evaluates the kernel named by
+        ``physics.particle_kernel``.
         """
+
+    def estimated_workspace_bytes(self, max_n_particles: int) -> int:
+        """Return the approximate device memory of the backend for a particle capacity."""
 
     def evaluate_stage(
         self,
@@ -256,26 +258,36 @@ class InductionMethod(Protocol):
             not support arbitrary targets or the requested gradient.
         """
 
+    def fixed_source_targets(
+        self,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
+    ) -> AbstractContextManager[None]:
+        """Return a scope in which :meth:`evaluate_targets` meets only these sources.
 
-class BindableInductionMethod(InductionMethod, Protocol):
-    """Induction backend that binds to one physics workspace and radial kernel."""
+        The caller does not change the sources inside the scope, so a backend with a
+        source hierarchy builds it once for all batches of a query.
+        """
 
-    supported_devices: ClassVar[frozenset[str]]
-    kernel: RadialVortexKernel
+    def evaluate_gaussian_source_vorticity(
+        self,
+        *,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
+        vorticity_out: TaichiField,
+    ) -> None:
+        """Evaluate the f32 vorticity of Gaussian cores at the supplied sources.
 
-    def build(self) -> BindableInductionMethod:
-        """Return a fresh unbound backend with the same settings."""
-        ...
-
-    def bind(
-        self, physics: PhysicsBase, *, kernel: RadialVortexKernel | None = None
-    ) -> BindableInductionMethod:
-        """Bind the backend to ``physics`` and allocate its device storage."""
-        ...
+        The sum includes the source itself and uses the mean core radius of each pair.
+        Images and the background flow are not part of it.
+        """
 
 
 __all__ = [
-    "BindableInductionMethod",
     "InductionMethod",
     "StageRates",
     "StageState",

@@ -1,12 +1,8 @@
-"""Core Spreading Method (CSM) viscous diffusion.
+"""Core Spreading Method: diffusion by growth of the particle cores.
 
-CSM models diffusion by expanding the particle core radius.  For the Gaussian
-kernel sigma^2(t) = sigma^2(0) + 4*kinematic_viscosity*t, which is equivalent to convolution
-with a Gaussian diffusion kernel.  O(N), analytic, unconditionally stable; it
-relies on periodic remeshing to prevent excessive core overlap.
-
-``make_core_spreading_kernel`` builds the ``update_radius_csm_kernel`` Taichi kernel, which the
-owning physics object binds and calls.
+The core of a Gaussian particle grows as ``d(sigma^2)/dt = 4 nu``, the exact solution of the
+heat equation for one blob. The coefficient of another kernel follows from its second moment.
+The method has no stability limit; the cores overlap more and more until a remesh.
 """
 
 from collections.abc import Callable
@@ -16,42 +12,42 @@ import taichi as ti
 
 if TYPE_CHECKING:
     from ...particles.container import Particles
-    from ..base import PhysicsBase
+    from ...runtime.device_fields import TaichiDataType
+    from ..engine import PhysicsEngine
 
 
 def apply_core_spreading(
-    physics: "PhysicsBase", particles: "Particles", time_step_size: float
+    physics: "PhysicsEngine", particles: "Particles", time_step_size: float
 ) -> None:
-    """Apply Core Spreading Method diffusion to ``particles`` over ``time_step_size``."""
-    N = len(particles)
-    if N == 0 or time_step_size <= 0.0:
+    """Grow the particle cores by the diffusion over ``time_step_size`` seconds."""
+    count = len(particles)
+    if count == 0 or time_step_size <= 0.0:
         return
-
     physics.update_radius_csm_kernel(
-        particles.core_radius, particles.effective_viscosity, time_step_size, N
+        particles.core_radius, particles.effective_viscosity, time_step_size, count
     )
-    # The kernel mutates a particle field directly; invalidate host snapshots
-    # so subsequent diagnostics and public reads observe the grown cores.
+    # The kernel writes a particle field, so the host copies of the state are out of date
     particles.touch_state()
 
 
-def make_core_spreading_kernel(diffusivity_constant_: Callable) -> Callable:
-    """Create the core-spreading kernel for the particle kernel's ``diffusivity_constant_``."""
+def make_core_spreading_kernel(
+    diffusivity_constant_: Callable, dtype: "TaichiDataType"
+) -> Callable:
+    """Create the kernel that sets ``sigma^2 += C nu dt``.
+
+    ``diffusivity_constant_`` returns the coefficient ``C`` of the particle kernel, 4 for a
+    Gaussian; ``dtype`` is the precision of the particle fields.
+    """
 
     @ti.kernel
     def update_radius_csm_kernel(
         core_radius: ti.template(),
-        viscosities_eff: ti.template(),
-        time_step_size: ti.template(),
-        n_particles_total: ti.i32,
+        effective_viscosity: ti.template(),
+        time_step_size: dtype,
+        count: ti.i32,
     ):
-        N = n_particles_total
-        for i in range(N):
-            effective_viscosity = viscosities_eff[i]
-            current_radius = core_radius[i]
-            diffusion_term = diffusivity_constant_() * effective_viscosity * time_step_size
-            new_rad_sq = current_radius * current_radius + diffusion_term
-
-            core_radius[i] = ti.sqrt(new_rad_sq)
+        for i in range(count):
+            growth = diffusivity_constant_() * effective_viscosity[i] * time_step_size
+            core_radius[i] = ti.sqrt(core_radius[i] * core_radius[i] + growth)
 
     return update_radius_csm_kernel

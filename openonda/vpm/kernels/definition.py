@@ -122,7 +122,11 @@ class SlabImageSplit:
 
 @dataclass(frozen=True)
 class KernelDefinition:
-    """Everything the solver needs to know about one radial vortex kernel."""
+    """Everything the solver needs to know about one radial vortex kernel.
+
+    ``supports_treecode`` marks a kernel whose device functions include the first two
+    derivatives of ``zeta``, which the far-field expansion of a tree node uses.
+    """
 
     name: str
     q: ArrayFunction
@@ -130,7 +134,7 @@ class KernelDefinition:
     device_factory: Callable
     second_moment: float
     slab_split: SlabImageSplit
-    treecode_kernel_id: int | None = None
+    supports_treecode: bool = False
 
     def __post_init__(self) -> None:
         if self.name != self.name.lower() or not self.name:

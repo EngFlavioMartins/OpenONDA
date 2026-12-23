@@ -1,42 +1,28 @@
-"""
-Taichi GPU-Accelerated Barnes-Hut LBVH for VPM.
-================================================
-Fully parallel LBVH (Linear Bounding Volume Hierarchy) construction and
-binary-tree traversal using Taichi for GPU acceleration.
+"""Barnes-Hut traversal of a linear bounding volume hierarchy (LBVH) on the device.
 
-The tree is built on-device via:
-  1. AABB computation (parallel min/max reduction)
-  2. Morton-code encoding (30-bit, 10 bits/axis)
-  3. Stable on-device radix sort of the active Morton keys
-  4. GPU Karras radix tree (O(N), fully parallel - one thread per internal node)
-  5. Level-synchronous bottom-up multipole moments (one kernel per tree level)
+The tree is built on the device in five steps:
 
-The tree construction (step 4) uses the Karras 2012 algorithm with each internal
-node solved independently (no serial stack, no shared scratch, Vulkan-portable):
-  - delta(i, j) = common-prefix length of sorted Morton keys (index tie-break on ties)
-  - each internal node determines its [first, last] range and split via delta +
-    exponential/binary search
-  - internal node 0 is the root (covers [0, N-1])
+1. bounding box of the particles (parallel min/max reduction);
+2. 30-bit Morton codes, 10 bits per axis;
+3. stable radix sort of the active codes, so equal codes keep the particle order;
+4. binary radix tree of Karras (2012), one thread per internal node;
+5. multipole moments from the leaves to the root, one kernel per tree level.
 
-The Morton sort is a least-significant-digit radix sort over the active keys
-in a single kernel launch on every backend. It is stable, so equal Morton keys
-keep ascending particle index. The level bound is derived from N.
+Internal node ``i`` finds its range ``[first, last]`` and its split from the common prefix
+length of the sorted codes, with the index as tie-break; internal node 0 is the root.
 """
 
+import logging
 import math
 
-import numpy as np
 import taichi as ti
 
 from ....kernels.base import make_vortex_kernel
-from ....kernels.gaussian import create_gaussian_kernels
 from ....kernels.registry import kernel_definition, treecode_kernel_names
-from ....kernels.winckelmans import create_winckelmans_kernels
+from ....numerics.tensors import skew
 from ....runtime.backend import dispatch_size
-from ....runtime.host_staging import HostStagingBuffers
-from ..base import TaichiDataType, TaichiField
+from ....runtime.device_fields import DeviceFields, TaichiField
 
-_HOST_TRANSFER_CHUNK_SIZE = 65536
 # Targets per traversal dispatch. A long kernel trips the watchdog of an integrated GPU, which
 # resets the device; a CUDA device needs many more targets at once to keep its cores busy.
 # Every target owns its stack and output slot, so the batches do not change the result.
@@ -46,7 +32,10 @@ _CUDA_TRAVERSAL_BATCH_SIZE = 65536
 # must never leave one giant Vulkan kernel spinning until the driver resets.
 _TOPOLOGY_BATCH_SIZE = 4096
 # Core radii beyond which the Gaussian exp(-rho^2) is left out of the particle vorticity
-_VORTICITY_REACH = 4.5
+VORTICITY_REACH = 4.5
+# Deepest tree that is accepted, and the entries of one traversal stack: a depth-first
+# walk keeps one pending sibling per level. Clustered clouds in a large box pass 48 levels.
+MAX_TREE_DEPTH = 96
 # Radix sort of the 30-bit Morton keys: four 8-bit digits, an even pass count
 # so the permutation ends in ``sorted_indices``.  Each block of particles is
 # counted and scattered by one sequential walk, which keeps the scatter stable
@@ -64,153 +53,86 @@ def traversal_batch_size() -> int:
     return _CUDA_TRAVERSAL_BATCH_SIZE if cuda else _TRAVERSAL_BATCH_SIZE
 
 
-class _DeviceFields:
-    """Place scratch fields in one disposable Taichi SNode tree."""
+def tree_storage_bytes(max_n_particles: int) -> int:
+    """Return the device bytes of a tree with third-order moments, without particle outputs.
 
-    def __init__(self) -> None:
-        # Taichi FieldsBuilder until finalized, then the built SNode tree.
-        self.builder: TaichiField = ti.FieldsBuilder()
-        self.tree: TaichiField = None
-
-    def _place(self, field: TaichiField, shape: int | tuple[int, ...]) -> TaichiField:
-        if shape == ():
-            self.builder.place(field)
-        else:
-            dimensions = (shape,) if isinstance(shape, int) else tuple(shape)
-            axes = (ti.i, ti.ij, ti.ijk)[len(dimensions) - 1]
-            self.builder.dense(axes, dimensions).place(field)
-        return field
-
-    def scalar(self, *, dtype: TaichiDataType, shape: int | tuple[int, ...]) -> TaichiField:
-        return self._place(ti.field(dtype=dtype), shape)
-
-    def vector(self, n: int, *, dtype: TaichiDataType, shape: int | tuple[int, ...]) -> TaichiField:
-        return self._place(ti.Vector.field(n, dtype=dtype), shape)
-
-    def matrix(
-        self, n: int, m: int, *, dtype: TaichiDataType, shape: int | tuple[int, ...]
-    ) -> TaichiField:
-        return self._place(ti.Matrix.field(n, m, dtype=dtype), shape)
-
-    def finalize(self) -> None:
-        self.tree = self.builder.finalize()
-        self.builder = None
-
-    def destroy(self) -> None:
-        if self.tree is not None:
-            self.tree.destroy()
-            self.tree = None
+    The runtime may not have started, so the stacks count for the largest batch of any backend.
+    """
+    # Source copy (7 words), Morton codes and two permutations (3), radix offsets (2)
+    particle_words = 7 + 3 + 2
+    # Centre, size and moments (14), dipole and quadrupole (36), links and range (7), box (6)
+    node_words = 14 + 36 + 7 + 6
+    words = particle_words * max_n_particles + node_words * 2 * max_n_particles
+    return 4 * (words + MAX_TREE_DEPTH * _CUDA_TRAVERSAL_BATCH_SIZE)
 
 
 @ti.data_oriented
 class TaichiTreecode:
-    """
-    GPU-accelerated Barnes-Hut treecode using Taichi with LBVH build.
+    """Source hierarchy of a particle cloud and its Barnes-Hut traversal.
 
-    The tree is a **binary** radix tree (Karras 2012) constructed from
-    Morton-coded particle position.  Traversal uses the same stack-based
-    MAC-driven iteration as the previous octree code, adapted to two
-    children per internal node.
+    :meth:`build` copies the particles and builds the tree. The particle fields and the
+    target fields are then evaluated by a stack-based traversal that expands a node when it
+    passes the opening criterion and opens it otherwise.
 
-    Parameters:
-        max_n_particles: Maximum number of particles
-        max_nodes: Maximum number of tree nodes (typically 2*max_n_particles)
-        theta: Opening angle for MAC criterion
-        max_leaf_size: Maximum particles per leaf node
+    Parameters
+    ----------
+    max_n_particles : int
+        Particle capacity.
+    kernel_type : str
+        Name of the regularization kernel, one of ``treecode_kernel_names()``.
+    theta : float, default=0.5
+        Barnes-Hut opening angle. A smaller angle opens more nodes.
+    multipole_order : {1, 2, 3}, default=1
+        Order of the far-field expansion of a node: net strength, dipole, quadrupole.
+    sort_particle_targets : bool, default=False
+        Traverse the particles in Morton order; the results keep the particle order.
+    traversal_block_dim : int, default=128
+        Taichi block size of the traversal loops; zero selects the default of the backend.
+    hierarchy_only : bool, default=False
+        Allocate no output fields for :meth:`evaluate_particles`.
     """
 
     def __init__(
         self,
-        max_n_particles: int = 100000,
-        max_nodes: int = 200000,
+        max_n_particles: int,
+        kernel_type: str,
+        *,
         theta: float = 0.5,
-        max_leaf_size: int = 32,
-        kernel_type: str = "winckelmans",
         multipole_order: int = 1,
         sort_particle_targets: bool = False,
         traversal_block_dim: int = 128,
         hierarchy_only: bool = False,
-        max_evaluation_points: int | None = None,
-    ):
-        """Allocate an LBVH treecode workspace.
-
-        Parameters
-        ----------
-        max_n_particles : int, default=100000
-            Maximum source/target particle count represented by the fields.
-        max_nodes : int, default=200000
-            Node capacity; a binary tree for ``N`` sources needs approximately
-            ``2*N`` nodes.
-        theta : float, default=0.5
-            Barnes--Hut opening threshold.  Smaller values visit more nodes and
-            improve accuracy.
-        max_leaf_size : int, default=32
-            Maximum source count in a leaf before further subdivision.
-        kernel_type : str, default="winckelmans"
-            Supported regularization kernel name.
-        multipole_order : {1, 2, 3}, default=1
-            Order of stored source moments.  Higher order costs memory and
-            arithmetic but can reduce far-field error.
-        sort_particle_targets : bool, default=False
-            Reorder target traversal through the Morton permutation to improve
-            locality; output arrays retain original particle order.
-        traversal_block_dim : int, default=128
-            Optional Taichi block size.  Zero leaves backend selection
-            automatic.
-        hierarchy_only : bool, default=False
-            Allocate source hierarchy fields without particle-evaluation
-            outputs and stacks. FMM uses this mode because it owns its p=3
-            expansions and particle outputs.
-        max_evaluation_points : int or None, default=None
-            Capacity of arbitrary-target scratch and traversal storage. ``None``
-            uses ``max_n_particles``. In hierarchy-only mode, target vectors
-            are owned by the caller and only the traversal stack is allocated.
-
-        Notes
-        -----
-        Fields are allocated eagerly on the active Taichi backend.  A call to
-        :meth:`build` uploads/refits source data and populates the hierarchy;
-        construction alone does not evaluate velocity.
-
-        Raises
-        ------
-        ValueError
-            If ``multipole_order`` is outside 1--3 or the traversal block size
-            is negative.
-        """
+    ) -> None:
+        if kernel_type not in treecode_kernel_names():
+            raise ValueError(
+                f"the treecode does not evaluate the {kernel_type!r} kernel; "
+                f"use one of {', '.join(treecode_kernel_names())}"
+            )
         self.max_n_particles = max_n_particles
-        self.max_nodes = max_nodes
-        self.theta = theta
-        self.max_leaf_size = max_leaf_size
         self.theta_sq = theta * theta
-        self.kernel_type = kernel_type.lower()
-        gaussian = create_gaussian_kernels(ti.f32)
-        self._gaussian_q = gaussian["q_"]
-        self._gaussian_zeta = gaussian["zeta_"]
-        self._gaussian_radial_factors = gaussian["radial_factors_"]
-        self._winckelmans_radial_factors = create_winckelmans_kernels(ti.f32)["radial_factors_"]
-        if multipole_order not in (1, 2, 3):
-            raise ValueError(f"Unsupported treecode multipole_order: {multipole_order}")
-        if traversal_block_dim < 0:
-            raise ValueError(f"traversal_block_dim must be >= 0, got {traversal_block_dim}")
-        self.traversal_block_dim = int(traversal_block_dim)
-        self.hierarchy_only = bool(hierarchy_only)
-        evaluation_capacity = (
-            max_n_particles if max_evaluation_points is None else int(max_evaluation_points)
-        )
-        if evaluation_capacity < 1:
-            raise ValueError("max_evaluation_points must be positive")
-        self.max_evaluation_points = evaluation_capacity
+        self.multipole_order = multipole_order
+        self.sort_particle_targets = sort_particle_targets
+        self.traversal_block_dim = traversal_block_dim
         self.batch_size = traversal_batch_size()
+        functions = kernel_definition(kernel_type).device_factory(ti.f32)
+        self._q = functions["q_"]
+        self._zeta = functions["zeta_"]
+        self._zeta_prime = functions["zeta_prime_"]
+        self._zeta_double_prime = functions["zeta_double_prime_"]
+        self._radial_factors = functions["radial_factors_"]
+        # Core radii beyond which a kernel equals the singular one to f32 precision
+        self._tail_cutoff = max(
+            make_vortex_kernel(kernel_type).dimensionless_tail_cutoffs(1e-7, 1e-7)
+        )
+        max_nodes = 2 * max_n_particles
 
-        fields = _DeviceFields()
-        # PARTICLE DATA (copied from input via GPU kernel - no to_numpy)
+        fields = DeviceFields()
+        # Copy of the sources
         self.position = fields.vector(3, dtype=ti.f32, shape=max_n_particles)
         self.vortex_strength = fields.vector(3, dtype=ti.f32, shape=max_n_particles)
         self.core_radius = fields.scalar(dtype=ti.f32, shape=max_n_particles)
 
-        # TREE STRUCTURE (binary LBVH)
-        # Node properties (centre/half_size computed from AABB)
+        # Centre and half diagonal of the node bounding box
         self.node_centre = fields.vector(3, dtype=ti.f32, shape=max_nodes)
         self.node_half_size = fields.scalar(dtype=ti.f32, shape=max_nodes)
 
@@ -223,25 +145,14 @@ class TaichiTreecode:
         self.node_avg_radius = fields.scalar(dtype=ti.f32, shape=max_nodes)
         self.node_min_radius = fields.scalar(dtype=ti.f32, shape=max_nodes)
         self.node_max_radius = fields.scalar(dtype=ti.f32, shape=max_nodes)
-        # Higher-order moments are sized by the requested order: at the default
-        # order 1 they would otherwise cost 36 + 108 bytes/node (144 MB at 1e6
-        # nodes) for fields no kernel ever reads.  Allocating one element keeps
-        # the fields defined so the kernels still compile; every write and read
-        # is guarded by the runtime order check, so the stub is never indexed.
-        self._dipole_nodes = max_nodes if multipole_order >= 2 else 1
-        self._quad_nodes = max_nodes if multipole_order >= 3 else 1
-        # First-order source-position moment around node_com:
-        #   M[b, a] = sum_j (x_j - node_com)_b * vortex_strength_{j,a}
-        # Used by the opt-in dipole correction when multipole_order == 2.
-        self.node_vortex_strength_dipole = fields.matrix(
-            3, 3, dtype=ti.f32, shape=self._dipole_nodes
-        )
-        # Second-order source-position moment around node_com:
-        #   Q[node, k][a, b] = sum_j vortex_strength_{j,k} * d_a * d_b,   d = x_j - node_com
-        # (symmetric in a, b).  Used when multipole_order == 3 (quadrupole).
-        self.node_vortex_strength_quadrupole = fields.matrix(
-            3, 3, dtype=ti.f32, shape=(self._quad_nodes, 3)
-        )
+        if multipole_order >= 2:
+            # First moment about node_com: M[b, a] = sum_j d_b Gamma_a, d = x_j - node_com
+            self.node_vortex_strength_dipole = fields.matrix(3, 3, dtype=ti.f32, shape=max_nodes)
+        if multipole_order >= 3:
+            # Second moment: Q[node, k][a, b] = sum_j Gamma_k d_a d_b
+            self.node_vortex_strength_quadrupole = fields.matrix(
+                3, 3, dtype=ti.f32, shape=(max_nodes, 3)
+            )
 
         # Binary tree structure (left/right child, -1 = none)
         self.node_left = fields.scalar(dtype=ti.i32, shape=max_nodes)
@@ -253,9 +164,6 @@ class TaichiTreecode:
         self.node_is_leaf = fields.scalar(dtype=ti.i32, shape=max_nodes)
         self.node_particle_start = fields.scalar(dtype=ti.i32, shape=max_nodes)
         self.node_particle_count = fields.scalar(dtype=ti.i32, shape=max_nodes)
-
-        # Particle-to-leaf mapping (contiguous sorted indices)
-        self.leaf_particles = fields.scalar(dtype=ti.i32, shape=max_n_particles)
 
         # LBVH build fields
         self.morton_codes = fields.scalar(dtype=ti.u32, shape=max_n_particles)
@@ -271,314 +179,61 @@ class TaichiTreecode:
         self._radix_chunk_offsets = fields.scalar(
             dtype=ti.i32, shape=math.isqrt(radix_offset_capacity) + 2
         )
-        # Node particle range in sorted order
-        self._node_first = fields.scalar(dtype=ti.i32, shape=max_nodes)
-        self._node_last = fields.scalar(dtype=ti.i32, shape=max_nodes)
         # Node AABB
         self._node_aabb_min = fields.vector(3, dtype=ti.f32, shape=max_nodes)
         self._node_aabb_max = fields.vector(3, dtype=ti.f32, shape=max_nodes)
 
-        # Output velocities
-        particle_output_capacity = 1 if self.hierarchy_only else max_n_particles
-        self.velocity = fields.vector(3, dtype=ti.f32, shape=particle_output_capacity)
+        if not hierarchy_only:
+            # Velocity and velocity gradient at the particles
+            self.velocity = fields.vector(3, dtype=ti.f32, shape=max_n_particles)
+            self.velocity_gradient = fields.matrix(3, 3, dtype=ti.f32, shape=max_n_particles)
+        # Pending nodes of the depth-first walk of every target of a batch
+        self.traversal_stack = fields.scalar(dtype=ti.i32, shape=(self.batch_size, MAX_TREE_DEPTH))
 
-        # Output velocity gradients
-        self.velocity_gradient = fields.matrix(3, 3, dtype=ti.f32, shape=particle_output_capacity)
-
-        # Target-point fields
-        target_field_capacity = 1 if self.hierarchy_only else evaluation_capacity
-        self.target_position = fields.vector(3, dtype=ti.f32, shape=target_field_capacity)
-        self.target_velocity = fields.vector(3, dtype=ti.f32, shape=target_field_capacity)
-        self.target_velocity_gradient = fields.matrix(
-            3, 3, dtype=ti.f32, shape=target_field_capacity
-        )
-        self.n_targets = fields.scalar(dtype=ti.i32, shape=())
-        self.kernel_type_id = fields.scalar(dtype=ti.i32, shape=())
-        self.regularization_tail_cutoff = fields.scalar(dtype=ti.f32, shape=())
-        self.multipole_order = fields.scalar(dtype=ti.i32, shape=())
-        self.sort_particle_targets = fields.scalar(dtype=ti.i32, shape=())
-
-        # Tree traversal stack: one pending sibling per level, so it holds every tree the
-        # topology guard accepts (clustered clouds in a large box, such as a rotor wake, reach
-        # past the 48 levels the stack once held)
-        self.max_tree_depth_guard = 96
-        self.max_stack_depth = self.max_tree_depth_guard
-        particle_stack_capacity = 1 if self.hierarchy_only else max_n_particles
-        self.traversal_stack = fields.scalar(
-            dtype=ti.i32, shape=(particle_stack_capacity, self.max_stack_depth)
-        )
-        self.target_traversal_stack = fields.scalar(
-            dtype=ti.i32, shape=(evaluation_capacity, self.max_stack_depth)
-        )
-
-        # Counters
-        self.n_particles_total = fields.scalar(dtype=ti.i32, shape=())
-        self.n_nodes = fields.scalar(dtype=ti.i32, shape=())
         self._root = fields.scalar(dtype=ti.i32, shape=())
         self._max_depth = fields.scalar(dtype=ti.i32, shape=())
         self._topology_error = fields.scalar(dtype=ti.i32, shape=())
-        self._external_target_traversal_error = fields.scalar(dtype=ti.i32, shape=())
-        # Deepest tree built so far, logged at each new maximum
-        self.max_built_depth = 0
 
-        # Background velocity
-        self.freestream_velocity = fields.vector(3, dtype=ti.f32, shape=())
-
-        # Statistics
-
-        # AABB fields (allocated at instance level, not class level)
+        # Bounding box of all particles
         self._aabb_min = fields.vector(3, dtype=ti.f32, shape=())
         self._aabb_max = fields.vector(3, dtype=ti.f32, shape=())
-
-        # Constants for gradient kernel
-
-        self._host_staging = HostStagingBuffers(_HOST_TRANSFER_CHUNK_SIZE)
-
-        # Topology-reuse state (see refit()): last built particle count and the
-        # combine-level bound.  None until the first build().
-        self._built_n: int | None = None
 
         fields.finalize()
         self._device_fields = fields
 
-        self.set_kernel_type(self.kernel_type)
-        self.set_multipole_order(multipole_order)
-        self.set_sort_particle_targets(sort_particle_targets)
+        self.n_particles_total = 0
+        # Deepest tree built so far, logged at each new maximum
+        self.max_built_depth = 0
 
     def destroy(self) -> None:
         """Release this treecode's scratch allocation."""
         self._device_fields.destroy()
 
-    def set_kernel_type(self, kernel_type: str) -> None:
-        """Select the regularization kernel evaluated during traversal.
-
-        Only kernels whose definition carries a ``treecode_kernel_id`` have a Taichi
-        implementation here; ``Numerics`` validation rejects the other
-        combinations up front, so reaching this error means the treecode was
-        constructed outside the normal configuration path.
-        """
-        normalized = kernel_type.lower()
-        if normalized not in treecode_kernel_names():
-            raise ValueError(
-                f"Unsupported treecode kernel_type: {kernel_type}. "
-                f"Supported: {list(treecode_kernel_names())}."
-            )
-        self.kernel_type = normalized
-        self.kernel_type_id[None] = kernel_definition(normalized).treecode_kernel_id
-        self.regularization_tail_cutoff[None] = max(
-            make_vortex_kernel(normalized).dimensionless_tail_cutoffs(1e-7, 1e-7)
-        )
-
-    def set_multipole_order(self, order: int) -> None:
-        """Set the far-field expansion order.
-
-        Cannot exceed the order the instance was constructed with: the dipole and
-        quadrupole moment fields are sized at construction and Taichi fields
-        cannot grow, so raising the order here would index a one-element stub.
-        """
-        if order not in (1, 2, 3):
-            raise ValueError(f"Unsupported treecode multipole_order: {order}")
-        if order >= 2 and self._dipole_nodes < self.max_nodes:
-            raise ValueError(
-                f"treecode was built for multipole_order={self.multipole_order[None]}; "
-                f"cannot raise it to {order} because the dipole moments were not "
-                "allocated. Construct a new TaichiTreecode with the higher order."
-            )
-        if order >= 3 and self._quad_nodes < self.max_nodes:
-            raise ValueError(
-                f"treecode was built for multipole_order={self.multipole_order[None]}; "
-                f"cannot raise it to {order} because the quadrupole moments were not "
-                "allocated. Construct a new TaichiTreecode with the higher order."
-            )
-        self.multipole_order[None] = int(order)
-
-    def set_sort_particle_targets(self, enabled: bool) -> None:
-        """Evaluate particle targets in Morton order for better GPU coherence."""
-        self.sort_particle_targets[None] = 1 if enabled else 0
-
-    # BUILD - On-GPU LBVH construction
-
     def build(
         self,
-        position: TaichiField = None,
-        vortex_strength: TaichiField = None,
-        core_radius: TaichiField = None,
-        N: int | None = None,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
     ) -> None:
-        """
-        Build LBVH binary tree from particle data.
-
-        Supports two calling conventions:
-
-        1. Field-based (preferred)::
-            tree.build(pos_field, strg_field, rad_field, N)
-
-           Copies from Taichi fields directly - **no CPU round-trip**.
-
-        2. NumPy arrays::
-            tree.build(pos_np, strg_np, rad_np)
-
-        The hierarchy is rebuilt on every call.
+        """Copy the sources and build the tree on the device.
 
         Parameters
         ----------
-        position
-            Taichi vec3 field *or* NumPy array [N,3] of position.
-        vortex_strength
-            Taichi vec3 field or NumPy array [N, 3] [m^3/s].
-        core_radius
-            Taichi scalar field or NumPy array [N] [m].
-        N
-            Number of active particles (required for field API).
+        position, vortex_strength : ti.Vector.field
+            Source positions in m and strengths in m^3/s.
+        core_radius : ti.field
+            Core radii in m.
+        count : int
+            Active particles at the start of the fields.
         """
-        # The tree is rebuilt on every call.
-
-        # -- Detect calling convention ----------------------------------
-        using_fields = (
-            hasattr(position, "shape")
-            and hasattr(position, "__getitem__")
-            and not isinstance(position, np.ndarray)
-        )
-
-        if using_fields:
-            N_val = N if N is not None else self.n_particles_total[None]
-            if N_val > self.max_n_particles:
-                raise ValueError(
-                    f"Too many particles ({N_val}) for treecode capacity ({self.max_n_particles})"
-                )
-            self.n_particles_total[None] = N_val
-            self._copy_particle_fields(position, vortex_strength, core_radius, N_val)
-        else:
-            if position is None or vortex_strength is None or core_radius is None:
-                raise ValueError("treecode build requires positions, strengths and core radii")
-            pos_np = position
-            strg_np = vortex_strength
-            rad_np = core_radius
-            N_val = len(pos_np)
-            if N_val > self.max_n_particles:
-                raise ValueError(
-                    f"Too many particles ({N_val}) for treecode capacity ({self.max_n_particles})"
-                )
-            self.n_particles_total[None] = N_val
-            self._upload_numpy_particles(pos_np, strg_np, rad_np, N_val)
-
-        # -- Build LBVH ------------------------------------------------
-        self._build_lbvh(N_val)
-
-        # Record the built configuration so refit() can validate that the tree
-        # topology it reuses matches the current particle set.
-        self._built_n = N_val
-
-    @ti.kernel
-    def _copy_ndarray_to_vec3_field(
-        self,
-        src: ti.types.ndarray(),
-        dst: ti.template(),
-        start_idx: ti.i32,
-        n: ti.i32,
-    ):
-        for i in range(n):
-            for k in ti.static(range(3)):
-                dst[start_idx + i][k] = src[i, k]
-
-    @ti.kernel
-    def _copy_ndarray_to_scalar_field(
-        self,
-        src: ti.types.ndarray(),
-        dst: ti.template(),
-        start_idx: ti.i32,
-        n: ti.i32,
-    ):
-        for i in range(n):
-            dst[start_idx + i] = src[i]
-
-    @ti.kernel
-    def _extract_vec3_field_prefix(
-        self,
-        src: ti.template(),
-        dst: ti.types.ndarray(),
-        start_idx: ti.i32,
-        n: ti.i32,
-    ):
-        for i in range(n):
-            for k in ti.static(range(3)):
-                dst[i, k] = src[start_idx + i][k]
-
-    @ti.kernel
-    def _extract_mat3_field_prefix(
-        self,
-        src: ti.template(),
-        dst: ti.types.ndarray(),
-        start_idx: ti.i32,
-        n: ti.i32,
-    ):
-        for i in range(n):
-            for j in ti.static(range(3)):
-                for k in ti.static(range(3)):
-                    dst[i, j, k] = src[start_idx + i][j, k]
-
-    def _host_transfer_buffer(self, family: str, field: TaichiField, direction: str) -> np.ndarray:
-        """Return a fixed binary32 staging array unique to a field and direction."""
-        return self._host_staging.get(family, field, direction, np.float32)
-
-    def upload_vector_array(self, src: np.ndarray, dst: TaichiField, n: int | None = None) -> None:
-        arr = np.ascontiguousarray(src, dtype=np.float32)
-        if arr.ndim != 2 or arr.shape[1] != 3:
-            raise ValueError(f"Expected vector array with shape (N, 3), got {arr.shape}")
-        count = arr.shape[0] if n is None else n
-        buf = self._host_transfer_buffer("vector", dst, "upload")
-        for lo in range(0, count, _HOST_TRANSFER_CHUNK_SIZE):
-            hi = min(lo + _HOST_TRANSFER_CHUNK_SIZE, count)
-            n_chunk = hi - lo
-            buf[:n_chunk] = arr[lo:hi]
-            self._copy_ndarray_to_vec3_field(buf, dst, lo, n_chunk)
-            ti.sync()
-
-    def _upload_scalar_array(self, src: np.ndarray, dst: TaichiField, n: int | None = None) -> None:
-        arr = np.ascontiguousarray(src, dtype=np.float32)
-        if arr.ndim != 1:
-            raise ValueError(f"Expected scalar array with shape (N,), got {arr.shape}")
-        count = arr.shape[0] if n is None else n
-        buf = self._host_transfer_buffer("scalar", dst, "upload")
-        for lo in range(0, count, _HOST_TRANSFER_CHUNK_SIZE):
-            hi = min(lo + _HOST_TRANSFER_CHUNK_SIZE, count)
-            n_chunk = hi - lo
-            buf[:n_chunk] = arr[lo:hi]
-            self._copy_ndarray_to_scalar_field(buf, dst, lo, n_chunk)
-            ti.sync()
-
-    def download_vector_field(self, src: TaichiField, n: int) -> np.ndarray:
-        if n == 0:
-            return np.empty((0, 3), dtype=np.float32)
-        out = np.empty((n, 3), dtype=np.float32)
-        buf = self._host_transfer_buffer("vector", src, "download")
-        for lo in range(0, n, _HOST_TRANSFER_CHUNK_SIZE):
-            count = min(_HOST_TRANSFER_CHUNK_SIZE, n - lo)
-            self._extract_vec3_field_prefix(src, buf, lo, count)
-            ti.sync()
-            out[lo : lo + count] = buf[:count]
-        return out
-
-    def _download_matrix_field(self, src: TaichiField, n: int) -> np.ndarray:
-        if n == 0:
-            return np.empty((0, 3, 3), dtype=np.float32)
-        out = np.empty((n, 3, 3), dtype=np.float32)
-        buf = self._host_transfer_buffer("matrix", src, "download")
-        for lo in range(0, n, _HOST_TRANSFER_CHUNK_SIZE):
-            count = min(_HOST_TRANSFER_CHUNK_SIZE, n - lo)
-            self._extract_mat3_field_prefix(src, buf, lo, count)
-            ti.sync()
-            out[lo : lo + count] = buf[:count]
-        return out
-
-    def _upload_numpy_particles(
-        self, pos_np: np.ndarray, strg_np: np.ndarray, rad_np: np.ndarray, N: int
-    ) -> None:
-        """Upload arrays through the explicit f32 treecode boundary."""
-        self.upload_vector_array(pos_np, self.position, N)
-        self.upload_vector_array(strg_np, self.vortex_strength, N)
-        self._upload_scalar_array(rad_np, self.core_radius, N)
-        ti.sync()
+        if not 1 <= count <= self.max_n_particles:
+            raise ValueError(
+                f"cannot build a tree of {count} particles with capacity {self.max_n_particles}"
+            )
+        self.n_particles_total = count
+        self._copy_particle_fields(position, vortex_strength, core_radius, count)
+        self._build_lbvh(count)
 
     @ti.kernel
     def _copy_particle_fields(
@@ -588,13 +243,11 @@ class TaichiTreecode:
         rad: ti.template(),
         N: ti.i32,
     ):
-        """Copy particle data from source Taichi fields to treecode fields."""
+        """Copy the sources into the f32 fields of the tree."""
         for i in range(N):
             self.position[i] = pos[i]
             self.vortex_strength[i] = strg[i]
             self.core_radius[i] = rad[i]
-
-    # -- GPU Karras tree build (fully parallel, Vulkan-portable) ----------
 
     @ti.func
     def _clz32(self, x: ti.u32) -> ti.i32:
@@ -641,16 +294,11 @@ class TaichiTreecode:
             self.node_left[idx] = -1
             self.node_right[idx] = -1
             self.node_is_leaf[idx] = 0
-            self._node_first[idx] = -1
-            self._node_last[idx] = -1
             self.node_particle_start[idx] = -1
             self.node_particle_count[idx] = 0
         # -- leaves (parallel) --
         for j in range(N):
             self.node_is_leaf[j] = 1
-            self.leaf_particles[j] = self.sorted_indices[j]
-            self._node_first[j] = j
-            self._node_last[j] = j
             self.node_particle_start[j] = j
             self.node_particle_count[j] = 1
         # Each internal node gets one independent thread.
@@ -694,12 +342,8 @@ class TaichiTreecode:
             idx = N + i
             self.node_left[idx] = left
             self.node_right[idx] = right
-            self._node_first[idx] = first
-            self._node_last[idx] = last
             self.node_particle_start[idx] = first
             self.node_particle_count[idx] = last - first + 1
-            if i == 0:
-                self._root[None] = N  # internal node 0 is the root
 
     @ti.kernel
     def _radix_sort_kernel(
@@ -767,56 +411,16 @@ class TaichiTreecode:
         self._radix_sort_kernel(N, n_blocks, chunk_length, -(-n_slots // chunk_length))
 
     def _build_lbvh(self, N: int) -> None:
-        """Internal LBVH build sequence (all steps after data upload)."""
-        if N <= 1:
-            # A single particle is its own root.
-            self.n_nodes[None] = N
-            self._root[None] = 0
-            self._max_depth[None] = 0
-            self._topology_error[None] = 0
-            self.node_is_leaf[0] = 1
-            self.node_particle_start[0] = 0
-            self.node_particle_count[0] = N
-            if N > 0:
-                self.sorted_indices[0] = 0
-                self.leaf_particles[0] = 0
-                self.node_net_vortex_strength[0] = self.vortex_strength[0]
-                self.node_strength_magnitude[0] = float(
-                    np.linalg.norm(self.vortex_strength[0].to_numpy())
-                )
-                self.node_com[0] = self.position[0]
-                # NB: Python scope - ti.Matrix.zero is Taichi-scope only here.
-                zero33 = np.zeros((3, 3), dtype=np.float32)
-                self.node_vortex_strength_dipole[0] = zero33
-                for k in range(3):
-                    self.node_vortex_strength_quadrupole[0, k] = zero33
-                self.node_centre[0] = self.position[0]
-                self.node_half_size[0] = 0.0
-                self.node_avg_radius[0] = self.core_radius[0]
-                self.node_min_radius[0] = self.core_radius[0]
-                self.node_max_radius[0] = self.core_radius[0]
-                self.node_left[0] = -1
-                self.node_right[0] = -1
-                self.node_parent[0] = -1
-                self.node_depth[0] = 0
-            return
-
-        # Find the bounding box with a parallel min/max reduction.
+        """Build the hierarchy of the copied sources and its moments."""
         self._compute_aabb_kernel(N)
-
-        # Compute 30-bit Morton codes from the bounding box written above.
         self._compute_morton_codes_kernel(N, self._aabb_min, self._aabb_max)
-
-        # Sort particle indices by Morton key with a stable on-device radix sort.
         self._sort_morton(N)
-
-        # Build the Karras tree with one thread per internal node and no shared
-        # scratch, which keeps it correct on Vulkan.
         self._build_karras_parallel_kernel(N)
-
-        # Find parents and depths, then accumulate multipoles level by level from the leaves.
+        # Internal node 0 follows the N leaves; a single particle is its own root.
+        self._root[None] = N if N > 1 else 0
         self._compute_parents_kernel(N)
         self._leaf_multipole_init_kernel(N)
+
         self._max_depth[None] = 0
         self._topology_error[None] = 0
         n_nodes = 2 * N - 1
@@ -825,37 +429,21 @@ class TaichiTreecode:
             count = min(topology_batch, n_nodes - start)
             self._compute_depths_kernel(N, start, count)
             ti.sync()
-        if self._topology_error[None] != 0:
-            raise RuntimeError(
-                "LBVH topology contains a parent cycle or exceeds the guarded "
-                f"depth of {self.max_tree_depth_guard}"
-            )
         max_depth = int(self._max_depth[None])
+        if self._topology_error[None] != 0 or max_depth >= MAX_TREE_DEPTH:
+            raise RuntimeError(
+                f"the source tree is deeper than {MAX_TREE_DEPTH} levels or has a cycle"
+            )
         if max_depth > self.max_built_depth:
             self.max_built_depth = max_depth
-            import logging
-
             logging.getLogger("openonda.vpm").info(
-                "LBVH tree depth, new maximum: %d of %d", max_depth, self.max_stack_depth
-            )
-        # Depth-first traversal can retain one pending sibling per level.
-        # Reject before evaluation instead of silently dropping a child when
-        # the fixed stack is exhausted. Topology's cycle guard is larger than
-        # the traversal allocation and does not establish this invariant.
-        if max_depth >= self.max_stack_depth:
-            raise RuntimeError(
-                f"LBVH depth {max_depth} exceeds the traversal stack capacity "
-                f"of {self.max_stack_depth} entries"
+                "LBVH tree depth, new maximum: %d of %d", max_depth, MAX_TREE_DEPTH
             )
         # One combine kernel per level, deepest -> root.  Each level reads only the
         # already-finalised level below it.
         for level in range(max_depth, -1, -1):
             self._combine_level_kernel(N, level)
-
-        self.n_nodes[None] = 2 * N - 1
         ti.sync()
-
-    # -- AABB kernel --------------------------------------------------
 
     @ti.kernel
     def _compute_aabb_kernel(self, N: ti.i32):
@@ -874,12 +462,9 @@ class TaichiTreecode:
                 ti.atomic_min(self._aabb_min[None][k], p[k])
                 ti.atomic_max(self._aabb_max[None][k], p[k])
 
-    # -- Morton-code kernel --------------------------------------------
-
     @ti.func
     def _expand_bits(self, v: ti.u32) -> ti.u32:
-        """Expand 10-bit integer to 30-bit by inserting two zero bits
-        between each original bit (for 3D Morton code)."""
+        """Insert two zero bits between the bits of a 10-bit integer."""
         v = (v | (v << 16)) & 0x030000FF
         v = (v | (v << 8)) & 0x0300F00F
         v = (v | (v << 4)) & 0x030C30C3
@@ -912,8 +497,6 @@ class TaichiTreecode:
             code |= self._expand_bits(qi[2])
             self.morton_codes[i] = code
 
-    # -- Bottom-up multipoles ------------------------------------------
-
     @ti.kernel
     def _compute_parents_kernel(self, N: ti.i32):
         """Derive node_parent from the child links set by the Karras kernel.
@@ -944,9 +527,9 @@ class TaichiTreecode:
             self.node_min_radius[j] = self.core_radius[p]
             self.node_max_radius[j] = self.core_radius[p]
             self.node_com[j] = self.position[p]
-            if self.multipole_order[None] >= 2:
+            if ti.static(self.multipole_order >= 2):
                 self.node_vortex_strength_dipole[j] = ti.Matrix.zero(ti.f32, 3, 3)
-            if self.multipole_order[None] >= 3:
+            if ti.static(self.multipole_order >= 3):
                 for k in ti.static(range(3)):
                     self.node_vortex_strength_quadrupole[j, k] = ti.Matrix.zero(ti.f32, 3, 3)
             self.node_centre[j] = self.position[p]
@@ -971,7 +554,7 @@ class TaichiTreecode:
             idx = start_node + local_node
             d = 0
             node = self.node_parent[idx]
-            while node >= 0 and d < self.max_tree_depth_guard:
+            while node >= 0 and d < MAX_TREE_DEPTH:
                 node = self.node_parent[node]
                 d += 1
             if node >= 0:
@@ -996,212 +579,88 @@ class TaichiTreecode:
     def _combine_node(self, idx: ti.i32):
         left = self.node_left[idx]
         right = self.node_right[idx]
-        if left >= 0 and right >= 0:
-            first = ti.min(self._node_first[left], self._node_first[right])
-            last = ti.max(self._node_last[left], self._node_last[right])
-            self._node_first[idx] = first
-            self._node_last[idx] = last
-            self.node_particle_start[idx] = first
-            self.node_particle_count[idx] = last - first + 1
+        net_vortex_strength = (
+            self.node_net_vortex_strength[left] + self.node_net_vortex_strength[right]
+        )
+        self.node_net_vortex_strength[idx] = net_vortex_strength
+        self.node_strength_magnitude[idx] = (
+            self.node_strength_magnitude[left] + self.node_strength_magnitude[right]
+        )
 
-            net_vortex_strength = (
-                self.node_net_vortex_strength[left] + self.node_net_vortex_strength[right]
-            )
-            self.node_net_vortex_strength[idx] = net_vortex_strength
-            self.node_strength_magnitude[idx] = (
-                self.node_strength_magnitude[left] + self.node_strength_magnitude[right]
-            )
+        mag_l = ti.sqrt(
+            self.node_net_vortex_strength[left].dot(self.node_net_vortex_strength[left])
+        )
+        mag_r = ti.sqrt(
+            self.node_net_vortex_strength[right].dot(self.node_net_vortex_strength[right])
+        )
+        total_mag = mag_l + mag_r
+        com = ti.Vector([0.0, 0.0, 0.0])
+        if total_mag > 0.0:
+            com = (self.node_com[left] * mag_l + self.node_com[right] * mag_r) / total_mag
+        else:
+            com = (self.node_com[left] + self.node_com[right]) * 0.5
+        self.node_com[idx] = com
 
-            mag_l = ti.sqrt(
-                self.node_net_vortex_strength[left].dot(self.node_net_vortex_strength[left])
-            )
-            mag_r = ti.sqrt(
-                self.node_net_vortex_strength[right].dot(self.node_net_vortex_strength[right])
-            )
-            total_mag = mag_l + mag_r
-            com = ti.Vector([0.0, 0.0, 0.0])
-            if total_mag > 0.0:
-                com = (self.node_com[left] * mag_l + self.node_com[right] * mag_r) / total_mag
-            else:
-                com = (self.node_com[left] + self.node_com[right]) * 0.5
-            self.node_com[idx] = com
+        d_left = self.node_com[left] - com
+        d_right = self.node_com[right] - com
+        vortex_strength_left = self.node_net_vortex_strength[left]
+        vortex_strength_right = self.node_net_vortex_strength[right]
+        if ti.static(self.multipole_order >= 2):
+            dipole = ti.Matrix.zero(ti.f32, 3, 3)
+            for b in ti.static(range(3)):
+                for a in ti.static(range(3)):
+                    dipole[b, a] = (
+                        self.node_vortex_strength_dipole[left][b, a]
+                        + d_left[b] * vortex_strength_left[a]
+                        + self.node_vortex_strength_dipole[right][b, a]
+                        + d_right[b] * vortex_strength_right[a]
+                    )
+            self.node_vortex_strength_dipole[idx] = dipole
 
-            d_left = self.node_com[left] - com
-            d_right = self.node_com[right] - com
-            vortex_strength_left = self.node_net_vortex_strength[left]
-            vortex_strength_right = self.node_net_vortex_strength[right]
-            if self.multipole_order[None] >= 2:
-                dipole = ti.Matrix.zero(ti.f32, 3, 3)
-                for b in ti.static(range(3)):
-                    for a in ti.static(range(3)):
-                        dipole[b, a] = (
-                            self.node_vortex_strength_dipole[left][b, a]
-                            + d_left[b] * vortex_strength_left[a]
-                            + self.node_vortex_strength_dipole[right][b, a]
-                            + d_right[b] * vortex_strength_right[a]
-                        )
-                self.node_vortex_strength_dipole[idx] = dipole
-
-            if self.multipole_order[None] >= 3:
-                # Quadrupole shift: Q'_k[a,b] = Q_k[a,b] + s_a D[b,k] + s_b D[a,k]
-                # + vortex_strength_k s_a s_b, with s the child COM offset and D the
-                # child's own dipole (D[b,k] = sum d_b vortex_strength_k about child COM).
-                dip_l = self.node_vortex_strength_dipole[left]
-                dip_r = self.node_vortex_strength_dipole[right]
-                for k in ti.static(range(3)):
-                    quad = ti.Matrix.zero(ti.f32, 3, 3)
-                    for a in ti.static(range(3)):
-                        for b in ti.static(range(3)):
-                            quad[a, b] = (
-                                self.node_vortex_strength_quadrupole[left, k][a, b]
-                                + d_left[a] * dip_l[b, k]
-                                + d_left[b] * dip_l[a, k]
-                                + vortex_strength_left[k] * d_left[a] * d_left[b]
-                                + self.node_vortex_strength_quadrupole[right, k][a, b]
-                                + d_right[a] * dip_r[b, k]
-                                + d_right[b] * dip_r[a, k]
-                                + vortex_strength_right[k] * d_right[a] * d_right[b]
-                            )
-                    self.node_vortex_strength_quadrupole[idx, k] = quad
-
-            count_l = max(self.node_particle_count[left], 1)
-            count_r = max(self.node_particle_count[right], 1)
-            total_count = count_l + count_r
-            average_core_radius = (
-                self.node_avg_radius[left] * count_l + self.node_avg_radius[right] * count_r
-            ) / total_count
-            self.node_avg_radius[idx] = average_core_radius
-            self.node_min_radius[idx] = ti.min(
-                self.node_min_radius[left], self.node_min_radius[right]
-            )
-            self.node_max_radius[idx] = ti.max(
-                self.node_max_radius[left], self.node_max_radius[right]
-            )
-
-            aabb_min = ti.Vector([0.0, 0.0, 0.0])
-            aabb_max = ti.Vector([0.0, 0.0, 0.0])
+        if ti.static(self.multipole_order >= 3):
+            # Quadrupole shift: Q'_k[a,b] = Q_k[a,b] + s_a D[b,k] + s_b D[a,k]
+            # + vortex_strength_k s_a s_b, with s the child COM offset and D the
+            # child's own dipole (D[b,k] = sum d_b vortex_strength_k about child COM).
+            dip_l = self.node_vortex_strength_dipole[left]
+            dip_r = self.node_vortex_strength_dipole[right]
             for k in ti.static(range(3)):
-                aabb_min[k] = ti.min(self._node_aabb_min[left][k], self._node_aabb_min[right][k])
-                aabb_max[k] = ti.max(self._node_aabb_max[left][k], self._node_aabb_max[right][k])
-            self._node_aabb_min[idx] = aabb_min
-            self._node_aabb_max[idx] = aabb_max
+                quad = ti.Matrix.zero(ti.f32, 3, 3)
+                for a in ti.static(range(3)):
+                    for b in ti.static(range(3)):
+                        quad[a, b] = (
+                            self.node_vortex_strength_quadrupole[left, k][a, b]
+                            + d_left[a] * dip_l[b, k]
+                            + d_left[b] * dip_l[a, k]
+                            + vortex_strength_left[k] * d_left[a] * d_left[b]
+                            + self.node_vortex_strength_quadrupole[right, k][a, b]
+                            + d_right[a] * dip_r[b, k]
+                            + d_right[b] * dip_r[a, k]
+                            + vortex_strength_right[k] * d_right[a] * d_right[b]
+                        )
+                self.node_vortex_strength_quadrupole[idx, k] = quad
 
-            centre = (aabb_min + aabb_max) * 0.5
-            self.node_centre[idx] = centre
-            half_size = ti.sqrt((aabb_max - aabb_min).dot(aabb_max - aabb_min)) * 0.5
-            self.node_half_size[idx] = half_size
+        count_l = max(self.node_particle_count[left], 1)
+        count_r = max(self.node_particle_count[right], 1)
+        total_count = count_l + count_r
+        average_core_radius = (
+            self.node_avg_radius[left] * count_l + self.node_avg_radius[right] * count_r
+        ) / total_count
+        self.node_avg_radius[idx] = average_core_radius
+        self.node_min_radius[idx] = ti.min(self.node_min_radius[left], self.node_min_radius[right])
+        self.node_max_radius[idx] = ti.max(self.node_max_radius[left], self.node_max_radius[right])
 
-    # KERNEL FUNCTIONS (qf, zeta, erf, skew)
+        aabb_min = ti.Vector([0.0, 0.0, 0.0])
+        aabb_max = ti.Vector([0.0, 0.0, 0.0])
+        for k in ti.static(range(3)):
+            aabb_min[k] = ti.min(self._node_aabb_min[left][k], self._node_aabb_min[right][k])
+            aabb_max[k] = ti.max(self._node_aabb_max[left][k], self._node_aabb_max[right][k])
+        self._node_aabb_min[idx] = aabb_min
+        self._node_aabb_max[idx] = aabb_max
 
-    @ti.func
-    def q_kernel(self, r_sigma: ti.f32) -> ti.f32:
-        """Evaluate the dimensionless regularized Biot--Savart factor.
-
-        Parameters
-        ----------
-        r_sigma : float
-            Distance divided by the core radius ``sigma``.
-
-        Returns
-        -------
-        float
-            The radial factor, including ``1/(4*pi)``, used with
-            ``-r x Gamma / r**3``.  It is dimensionless and approaches the
-            classical point-vortex factor away from the core.
-        """
-        ONE_OVER_FOUR_PI = ti.cast(0.07957747154594767, ti.f32)
-        result = ti.cast(0.0, ti.f32)
-        if self.kernel_type_id[None] == 0:
-            result = self._gaussian_q(r_sigma)
-        else:
-            r2 = r_sigma * r_sigma
-            base = r2 + 1.0  # > 0: x**2.5 = x^2*sqrtx (no transcendental pow)
-            result = r_sigma * r2 * (r2 + 2.5) / (base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI
-        return result
-
-    @ti.func
-    def zeta_kernel(self, r_sigma: ti.f32) -> ti.f32:
-        """Evaluate the dimensionless vorticity-mollifier kernel ``zeta``.
-
-        Parameters
-        ----------
-        r_sigma : float
-            Distance divided by the core radius ``sigma``.
-
-        Returns
-        -------
-        float
-            Dimensionless ``zeta(r/sigma)``.  Callers divide by
-            ``sigma**3`` when converting it to a dimensional gradient
-            factor with units m^-3.
-        """
-        ONE_OVER_FOUR_PI = ti.cast(0.07957747154594767, ti.f32)
-        result = ti.cast(0.0, ti.f32)
-        if self.kernel_type_id[None] == 0:
-            result = self._gaussian_zeta(r_sigma)
-        else:
-            r2 = r_sigma * r_sigma
-            base = r2 + 1.0  # > 0: x**3.5 = x^3*sqrtx (no transcendental pow)
-            result = 7.5 / (base * base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI
-        return result
-
-    @ti.func
-    def zeta_prime_kernel(self, r_sigma: ti.f32) -> ti.f32:
-        """Evaluate ``d zeta / d(r/sigma)`` for the active kernel.
-
-        Parameters
-        ----------
-        r_sigma : float
-            Dimensionless radius ``r/sigma``.
-
-        Returns
-        -------
-        float
-            Dimensionless derivative with respect to ``r/sigma``.  It is
-            used by the quadrupole and velocity-gradient far-field terms.
-        """
-        result = ti.cast(0.0, ti.f32)
-        zeta_val = self.zeta_kernel(r_sigma)
-        if self.kernel_type_id[None] == 0:
-            result = -2.0 * r_sigma * zeta_val
-        else:
-            base = r_sigma * r_sigma + 1.0
-            result = -7.0 * r_sigma * zeta_val / base
-        return result
-
-    @ti.func
-    def zeta_double_prime_kernel(self, r_sigma: ti.f32) -> ti.f32:
-        """Second derivative of the regularization kernel zeta.
-
-        Gaussian:  zeta'' = (4x^2 - 2) zeta.
-        HOA:       zeta'' = zeta (56x^2 - 7) / (x^2 + 1)^2.
-        """
-        result = ti.cast(0.0, ti.f32)
-        zeta_val = self.zeta_kernel(r_sigma)
-        x2 = r_sigma * r_sigma
-        if self.kernel_type_id[None] == 0:
-            result = (4.0 * x2 - 2.0) * zeta_val
-        else:
-            base = x2 + 1.0
-            result = zeta_val * (56.0 * x2 - 7.0) / (base * base)
-        return result
-
-    @ti.func
-    def skew(self, v: ti.template()) -> ti.Matrix:
-        """Return the 3-by-3 cross-product matrix for a three-vector.
-
-        Parameters
-        ----------
-        v : vector(3)
-            Vector whose cross-product operator is required.
-
-        Returns
-        -------
-        matrix(3, 3)
-            Matrix ``K`` such that ``K @ w == v.cross(w)``.  The matrix has
-            the same implicit units as ``v``.
-        """
-        return ti.Matrix([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+        centre = (aabb_min + aabb_max) * 0.5
+        self.node_centre[idx] = centre
+        half_size = ti.sqrt((aabb_max - aabb_min).dot(aabb_max - aabb_min)) * 0.5
+        self.node_half_size[idx] = half_size
 
     @ti.func
     def _dipole_vortex_strength_dot_r(self, node: ti.i32, r_vec: ti.template()) -> ti.math.vec3:
@@ -1285,20 +744,20 @@ class TaichiTreecode:
         r2 = r_mag * r_mag
         r3 = r2 * r_mag
         r5 = r3 * r2
-        q_val = self.q_kernel(r_mag / sigma)
+        q_val = self._q(r_mag / sigma)
         net_vortex_strength = self.node_net_vortex_strength[node]
         vel = -q_val * r_vec.cross(net_vortex_strength) / r3
-        if self.multipole_order[None] >= 2:
-            zeta_val = self.zeta_kernel(r_mag / sigma) / (sigma * sigma * sigma)
+        if ti.static(self.multipole_order >= 2):
+            zeta_val = self._zeta(r_mag / sigma) / (sigma * sigma * sigma)
             term1 = q_val / r3
             term2 = 3.0 * q_val / r5 - zeta_val / r2
             moment_dot = self._dipole_vortex_strength_dot_r(node, r_vec)
             cross_moment = self._dipole_vortex_strength_cross_d(node)
             vel += -term1 * cross_moment - term2 * r_vec.cross(moment_dot)
-            if self.multipole_order[None] >= 3:
+            if ti.static(self.multipole_order >= 3):
                 # Quadrupole:  u += g A + (g/2) r x trQ + (g'/2r) r x B,
                 # g = term2 (from (d.grad)^2 F = 2g rd d + [g|d|^2 + (g'/r) rd^2] r).
-                zeta_p = self.zeta_prime_kernel(r_mag / sigma)
+                zeta_p = self._zeta_prime(r_mag / sigma)
                 g_prime_over_r = (
                     5.0 * zeta_val / (r2 * r2)
                     - 15.0 * q_val / (r5 * r2)
@@ -1325,16 +784,16 @@ class TaichiTreecode:
         r5 = r3 * r2
         r7 = r5 * r2
         r_sigma = r_mag / sigma
-        q_val = self.q_kernel(r_sigma)
-        zeta_val = self.zeta_kernel(r_sigma) / (sigma * sigma * sigma)
+        q_val = self._q(r_sigma)
+        zeta_val = self._zeta(r_sigma) / (sigma * sigma * sigma)
         net_vortex_strength = self.node_net_vortex_strength[node]
         term1 = q_val / r3
         term2 = 3.0 * q_val / r5 - zeta_val / r2
-        gradu = term1 * self.skew(net_vortex_strength) + term2 * r_vec.cross(
+        gradu = term1 * skew(net_vortex_strength) + term2 * r_vec.cross(
             net_vortex_strength
         ).outer_product(r_vec)
-        if self.multipole_order[None] >= 2:
-            zeta_prime_val = self.zeta_prime_kernel(r_sigma)
+        if ti.static(self.multipole_order >= 2):
+            zeta_prime_val = self._zeta_prime(r_sigma)
             t1p_over_r = zeta_val / r2 - 3.0 * q_val / r5
             t2p_over_r = (
                 5.0 * zeta_val / r4
@@ -1345,19 +804,19 @@ class TaichiTreecode:
             cross_moment = self._dipole_vortex_strength_cross_d(node)
             cross_columns = self._dipole_cross_columns(node, r_vec)
             gradu += (
-                -t1p_over_r * self.skew(moment_dot)
+                -t1p_over_r * skew(moment_dot)
                 - t2p_over_r * r_vec.cross(moment_dot).outer_product(r_vec)
                 + term2 * cross_moment.outer_product(r_vec)
                 - term2 * cross_columns
             )
-            if self.multipole_order[None] >= 3:
+            if ti.static(self.multipole_order >= 3):
                 # Quadrupole:  grad u += 1/2 [ -skew(c1) + (r x c2) (x) r
                 #                              + 2h (A (x) r + X) + 2g W ]
                 # with g = term2, h = g'/r (= t2p_over_r), c1_k = h B_k + g trQ_k,
                 # c2_k = (h'/r) B_k + h trQ_k, X[:,m] = r x P[:,m], and
                 # W[i,m] = eps_ijk Q_k[j,m].
                 sigma4 = sigma * sigma * sigma * sigma
-                zeta_pp = self.zeta_double_prime_kernel(r_sigma)
+                zeta_pp = self._zeta_double_prime(r_sigma)
                 g_dbl_prime = (
                     7.0 * zeta_prime_val / (sigma4 * r3)
                     - 30.0 * zeta_val / r4
@@ -1392,33 +851,12 @@ class TaichiTreecode:
                         - self.node_vortex_strength_quadrupole[node, 0][1, m]
                     )
                 gradu += 0.5 * (
-                    -self.skew(c1)
+                    -skew(c1)
                     + r_vec.cross(c2).outer_product(r_vec)
                     + 2.0 * h_val * (A.outer_product(r_vec) + X)
                     + 2.0 * term2 * W
                 )
         return gradu
-
-    # Leaf summation
-
-    @ti.func
-    def _leaf_radial_coefficients(
-        self,
-        r_mag: ti.f32,
-        sigma: ti.f32,
-        with_gradient: ti.template(),
-    ) -> ti.math.vec2:
-        """Evaluate selected blob factors for a leaf pair in m^-3 and m^-5.
-
-        ``r_mag`` and ``sigma`` are in m. The kernel owns the finite centre
-        limit; leaf traversal selects Gaussian or Winckelmans at runtime.
-        """
-        factors = ti.Vector([0.0, 0.0])
-        if self.kernel_type_id[None] == 0:
-            factors = self._gaussian_radial_factors(r_mag / sigma, sigma, with_gradient)
-        else:
-            factors = self._winckelmans_radial_factors(r_mag / sigma, sigma, with_gradient)
-        return factors
 
     @ti.func
     def _leaf_velocity_sum(
@@ -1432,12 +870,12 @@ class TaichiTreecode:
         start = self.node_particle_start[node]
         count = self.node_particle_count[node]
         for k in range(count):
-            j = self.leaf_particles[start + k]
+            j = self.sorted_indices[start + k]
             if j != self_idx:
                 r_vec_j = target_pos - self.position[j]
                 r_mag_j = ti.sqrt(r_vec_j.dot(r_vec_j))
                 sigma = 0.5 * (target_rad + self.core_radius[j])
-                radial = self._leaf_radial_coefficients(r_mag_j, sigma, False)
+                radial = self._radial_factors(r_mag_j / sigma, sigma, False)
                 vel -= radial[0] * r_vec_j.cross(self.vortex_strength[j])
         return vel
 
@@ -1447,11 +885,11 @@ class TaichiTreecode:
         start = self.node_particle_start[node]
         count = self.node_particle_count[node]
         for k in range(count):
-            j = self.leaf_particles[start + k]
+            j = self.sorted_indices[start + k]
             r_vec_j = target_pos - self.position[j]
             r_mag_j = ti.sqrt(r_vec_j.dot(r_vec_j))
             sigma = self.core_radius[j]
-            radial = self._leaf_radial_coefficients(r_mag_j, sigma, False)
+            radial = self._radial_factors(r_mag_j / sigma, sigma, False)
             vel -= radial[0] * r_vec_j.cross(self.vortex_strength[j])
         return vel
 
@@ -1466,15 +904,15 @@ class TaichiTreecode:
         start = self.node_particle_start[node]
         count = self.node_particle_count[node]
         for k in range(count):
-            j = self.leaf_particles[start + k]
+            j = self.sorted_indices[start + k]
             r_vec_j = target_pos - self.position[j]
             r_mag_j = ti.sqrt(r_vec_j.dot(r_vec_j))
             sigma = 0.5 * (target_rad + self.core_radius[j])
-            radial = self._leaf_radial_coefficients(r_mag_j, sigma, True)
+            radial = self._radial_factors(r_mag_j / sigma, sigma, True)
             cross_j = r_vec_j.cross(self.vortex_strength[j])
-            gradu += radial[0] * self.skew(self.vortex_strength[j]) + radial[
-                1
-            ] * cross_j.outer_product(r_vec_j)
+            gradu += radial[0] * skew(self.vortex_strength[j]) + radial[1] * cross_j.outer_product(
+                r_vec_j
+            )
         return gradu
 
     @ti.func
@@ -1496,9 +934,7 @@ class TaichiTreecode:
         source_extent = (
             self.node_half_size[node] + (self.node_com[node] - self.node_centre[node]).norm()
         )
-        outside_tail = distance - source_extent > (
-            self.regularization_tail_cutoff[None] * maximum_pair_radius
-        )
+        outside_tail = distance - source_extent > (self._tail_cutoff * maximum_pair_radius)
         return (
             1 if ((radius_spread <= 1e-5 * average or outside_tail) and not nearly_cancelled) else 0
         )
@@ -1509,514 +945,107 @@ class TaichiTreecode:
         start = self.node_particle_start[node]
         count = self.node_particle_count[node]
         for k in range(count):
-            j = self.leaf_particles[start + k]
+            j = self.sorted_indices[start + k]
             r_vec_j = target_pos - self.position[j]
             r_mag_j = ti.sqrt(r_vec_j.dot(r_vec_j))
             sigma = self.core_radius[j]
-            radial = self._leaf_radial_coefficients(r_mag_j, sigma, True)
+            radial = self._radial_factors(r_mag_j / sigma, sigma, True)
             cross_j = r_vec_j.cross(self.vortex_strength[j])
-            gradu += radial[0] * self.skew(self.vortex_strength[j]) + radial[
-                1
-            ] * cross_j.outer_product(r_vec_j)
-        return gradu
-
-    # Near-core targets use direct leaf sums: inverse powers in the multipole
-    # derivatives can overflow even for a one-particle leaf with zero moments.
-    # Opening nodes inside their mean core radius also handles sampler points
-    # that nearly coincide with remeshed particles without moving those points.
-    # TRAVERSAL - Binary-tree stack-based
-
-    @ti.func
-    def _push_children_particle(self, i: int, node: int, stack_ptr: int) -> int:
-        """Push children of *node* onto the per-thread particle traversal stack."""
-        left = self.node_left[node]
-        right = self.node_right[node]
-        if right >= 0 and stack_ptr < self.max_stack_depth:
-            self.traversal_stack[i, stack_ptr] = right
-            stack_ptr += 1
-        if left >= 0 and stack_ptr < self.max_stack_depth:
-            self.traversal_stack[i, stack_ptr] = left
-            stack_ptr += 1
-        return stack_ptr
-
-    @ti.func
-    def _push_children_target(self, i: int, node: int, stack_ptr: int) -> int:
-        left = self.node_left[node]
-        right = self.node_right[node]
-        if right >= 0 and stack_ptr < self.max_stack_depth:
-            self.target_traversal_stack[i, stack_ptr] = right
-            stack_ptr += 1
-        if left >= 0 and stack_ptr < self.max_stack_depth:
-            self.target_traversal_stack[i, stack_ptr] = left
-            stack_ptr += 1
-        return stack_ptr
-
-    @ti.func
-    def _traverse_particle_vel(self, i: int, theta_sq: ti.f32, n_nodes: int) -> ti.math.vec3:
-        vel = ti.Vector([0.0, 0.0, 0.0])
-        target_pos = self.position[i]
-        target_rad = self.core_radius[i]
-        root = self._root[None]
-        self.traversal_stack[i, 0] = root
-        stack_ptr = 1
-        while stack_ptr > 0:
-            stack_ptr -= 1
-            node = self.traversal_stack[i, stack_ptr]
-            if node < 0 or node >= n_nodes:
-                continue
-            com = self.node_com[node]
-            r_vec = target_pos - com
-            r_sq = r_vec.dot(r_vec)
-            r_mag = ti.sqrt(r_sq)
-            node_size = 2.0 * self.node_half_size[node]
-            if (
-                r_mag > self.node_avg_radius[node]
-                and (node_size * node_size / r_sq) < theta_sq
-                and self._node_core_is_admissible(
-                    node, r_mag, 0.5 * (target_rad + self.node_max_radius[node])
-                )
-                != 0
-            ):
-                sigma = 0.5 * (target_rad + self.node_avg_radius[node])
-                vel += self._far_velocity_node(node, r_vec, r_mag, sigma)
-            elif self.node_is_leaf[node] == 1:
-                vel += self._leaf_velocity_sum(node, target_pos, target_rad, i)
-            else:
-                stack_ptr = self._push_children_particle(i, node, stack_ptr)
-        return vel
-
-    @ti.func
-    def _traverse_particle_grad(self, i: int, theta_sq: ti.f32, n_nodes: int) -> ti.Matrix:
-        gradu = ti.Matrix.zero(ti.f32, 3, 3)
-        target_pos = self.position[i]
-        target_rad = self.core_radius[i]
-        root = self._root[None]
-        self.traversal_stack[i, 0] = root
-        stack_ptr = 1
-        while stack_ptr > 0:
-            stack_ptr -= 1
-            node = self.traversal_stack[i, stack_ptr]
-            if node < 0 or node >= n_nodes:
-                continue
-            com = self.node_com[node]
-            r_vec = target_pos - com
-            r_sq = r_vec.dot(r_vec)
-            r_mag = ti.sqrt(r_sq)
-            node_size = 2.0 * self.node_half_size[node]
-            if (
-                r_mag > self.node_avg_radius[node]
-                and (node_size * node_size / r_sq) < theta_sq
-                and self._node_core_is_admissible(
-                    node, r_mag, 0.5 * (target_rad + self.node_max_radius[node])
-                )
-                != 0
-            ):
-                sigma = 0.5 * (target_rad + self.node_avg_radius[node])
-                gradu += self._far_gradient_node(node, r_vec, r_mag, sigma)
-            elif self.node_is_leaf[node] == 1:
-                gradu += self._leaf_gradient_sum(node, target_pos, target_rad)
-            else:
-                stack_ptr = self._push_children_particle(i, node, stack_ptr)
+            gradu += radial[0] * skew(self.vortex_strength[j]) + radial[1] * cross_j.outer_product(
+                r_vec_j
+            )
         return gradu
 
     @ti.func
-    def _traverse_target_vel(self, i: int, theta_sq: ti.f32, n_nodes: int) -> ti.math.vec3:
-        vel = ti.Vector([0.0, 0.0, 0.0])
-        target_pos = self.target_position[i]
-        root = self._root[None]
-        self.target_traversal_stack[i, 0] = root
-        stack_ptr = 1
-        while stack_ptr > 0:
-            stack_ptr -= 1
-            node = self.target_traversal_stack[i, stack_ptr]
-            if node < 0 or node >= n_nodes:
-                continue
-            com = self.node_com[node]
-            r_vec = target_pos - com
-            r_sq = r_vec.dot(r_vec)
-            r_mag = ti.sqrt(r_sq)
-            node_size = 2.0 * self.node_half_size[node]
-            if (
-                r_mag > self.node_avg_radius[node]
-                and (node_size * node_size / r_sq) < theta_sq
-                and self._node_core_is_admissible(node, r_mag, self.node_max_radius[node]) != 0
-            ):
-                sigma = self.node_avg_radius[node]
-                vel += self._far_velocity_node(node, r_vec, r_mag, sigma)
-            elif self.node_is_leaf[node] == 1:
-                vel += self._target_leaf_velocity_sum(node, target_pos)
-            else:
-                stack_ptr = self._push_children_target(i, node, stack_ptr)
-        return vel
+    def _push_children(self, row: ti.i32, node: ti.i32, stack_ptr: ti.i32) -> ti.i32:
+        """Push the children of an internal node onto one row of the traversal stack.
+
+        The row cannot overflow: the build rejects a tree deeper than the stack.
+        """
+        self.traversal_stack[row, stack_ptr] = self.node_right[node]
+        self.traversal_stack[row, stack_ptr + 1] = self.node_left[node]
+        return stack_ptr + 2
 
     @ti.func
-    def _traverse_target_grad(self, i: int, theta_sq: ti.f32, n_nodes: int) -> ti.Matrix:
-        gradu = ti.Matrix.zero(ti.f32, 3, 3)
-        target_pos = self.target_position[i]
-        root = self._root[None]
-        self.target_traversal_stack[i, 0] = root
-        stack_ptr = 1
-        while stack_ptr > 0:
-            stack_ptr -= 1
-            node = self.target_traversal_stack[i, stack_ptr]
-            if node < 0 or node >= n_nodes:
-                continue
-            com = self.node_com[node]
-            r_vec = target_pos - com
-            r_sq = r_vec.dot(r_vec)
-            r_mag = ti.sqrt(r_sq)
-            node_size = 2.0 * self.node_half_size[node]
-            if (
-                r_mag > self.node_avg_radius[node]
-                and (node_size * node_size / r_sq) < theta_sq
-                and self._node_core_is_admissible(node, r_mag, self.node_max_radius[node]) != 0
-            ):
-                sigma = self.node_avg_radius[node]
-                gradu += self._far_gradient_node(node, r_vec, r_mag, sigma)
-            elif self.node_is_leaf[node] == 1:
-                gradu += self._target_leaf_gradient_sum(node, target_pos)
-            else:
-                stack_ptr = self._push_children_target(i, node, stack_ptr)
-        return gradu
-
-    # Evaluation kernels
-
-    @ti.kernel
-    def compute_velocities_kernel(self, theta_sq: ti.f32, start_slot: ti.i32, count: ti.i32):
-        """Evaluate particle velocities for one traversal batch in place.
-
-        Parameters
-        ----------
-        theta_sq : float
-            Square of the Barnes--Hut opening angle.
-        start_slot, count : int
-            Contiguous traversal slots to process.  When target sorting is
-            enabled, slots are mapped back to original particle indices.
-
-        Notes
-        -----
-        ``self.velocity`` is overwritten in m/s and includes the configured
-        freestream velocity.  The hierarchy and particle arrays are read only.
-        """
-        n_nodes = self.n_nodes[None]
-        if ti.static(self.traversal_block_dim > 0):
-            ti.loop_config(block_dim=self.traversal_block_dim)
-        for local_slot in range(count):
-            slot = start_slot + local_slot
-            i = slot
-            if self.sort_particle_targets[None] != 0:
-                i = self.sorted_indices[slot]
-            self.velocity[i] = (
-                self._traverse_particle_vel(i, theta_sq, n_nodes) + self.freestream_velocity[None]
-            )
-
-    @ti.kernel
-    def compute_velocity_and_gradient_kernel(
-        self, theta_sq: ti.f32, start_slot: ti.i32, count: ti.i32
-    ):
-        """Fused single-traversal evaluation of u, grad u and S.
-
-        The solver needs **both** u (advection) and grad u (stretching) at the same
-        configuration every RK stage.  Walking the tree once and sharing the
-        MAC/open decision, node geometry, and the leaf direct sums is strictly
-        cheaper than two traversals.  Every per-branch term here is identical to
-        ``_traverse_particle_vel`` + ``_traverse_particle_grad`` - velocity and
-        the near-core gradient both use the regularized kernel directly - so
-        the output is bit-identical to the two separate kernels.
-        """
-        n_nodes = self.n_nodes[None]
-        freestream_velocity = self.freestream_velocity[None]
-        root = self._root[None]
-        if ti.static(self.traversal_block_dim > 0):
-            ti.loop_config(block_dim=self.traversal_block_dim)
-        for local_slot in range(count):
-            slot = start_slot + local_slot
-            i = slot
-            if self.sort_particle_targets[None] != 0:
-                i = self.sorted_indices[slot]
-            vel = ti.Vector([0.0, 0.0, 0.0])
-            gradu = ti.Matrix.zero(ti.f32, 3, 3)
-            target_pos = self.position[i]
-            target_rad = self.core_radius[i]
-            self.traversal_stack[i, 0] = root
-            stack_ptr = 1
-            while stack_ptr > 0:
-                stack_ptr -= 1
-                node = self.traversal_stack[i, stack_ptr]
-                if node < 0 or node >= n_nodes:
-                    continue
-                com = self.node_com[node]
-                r_vec = target_pos - com
-                r_sq = r_vec.dot(r_vec)
-                r_mag = ti.sqrt(r_sq)
-                node_size = 2.0 * self.node_half_size[node]
-                if (
-                    r_mag > self.node_avg_radius[node]
-                    and (node_size * node_size / r_sq) < theta_sq
-                    and self._node_core_is_admissible(
-                        node, r_mag, 0.5 * (target_rad + self.node_max_radius[node])
-                    )
-                    != 0
-                ):
-                    # In the far field both fields of one node share sigma, r_sigma and q.
-                    sigma = 0.5 * (target_rad + self.node_avg_radius[node])
-                    vel += self._far_velocity_node(node, r_vec, r_mag, sigma)
-                    gradu += self._far_gradient_node(node, r_vec, r_mag, sigma)
-                elif self.node_is_leaf[node] == 1:
-                    vel += self._leaf_velocity_sum(node, target_pos, target_rad, i)
-                    gradu += self._leaf_gradient_sum(node, target_pos, target_rad)
-                else:
-                    stack_ptr = self._push_children_particle(i, node, stack_ptr)
-            self.velocity[i] = vel + freestream_velocity
-            self.velocity_gradient[i] = gradu
-
-    @ti.kernel
-    def _copy_freestream_from_field(self, src: ti.template()):
-        """Device-to-device copy of a 0-d vec3, avoiding a host round-trip."""
-        self.freestream_velocity[None] = src[None]
-
-    def compute_velocities_gpu(self, background_field: TaichiField) -> None:
-        """Run the velocity traversal on-device; the result stays in
-        ``self.velocity`` (a Taichi field).  No ``to_numpy`` download - callers
-        that keep the data on the GPU use a field-to-field copy to avoid a
-        per-step Nx3 round-trip.
-
-        ``background_field`` is a 0-d vec3 field, so the freestream also stays
-        on device; reading it back as a numpy array would sync every RK stage.
-        """
-        self._copy_freestream_from_field(background_field)
-        N = int(self.n_particles_total[None])
-        for start in range(0, N, self.batch_size):
-            count = min(self.batch_size, N - start)
-            self.compute_velocities_kernel(self.theta * self.theta, start, count)
-            ti.sync()
-
-    def compute_velocity_and_gradient_gpu(self) -> None:
-        """Evaluate velocity and Jacobian in one device traversal.
-
-        Results remain in the Taichi fields ``velocity`` and
-        ``velocity_gradient``, without a freestream; gradients have units 1/s.
-        """
-        self.freestream_velocity[None] = ti.Vector([0.0, 0.0, 0.0])
-        N = int(self.n_particles_total[None])
-        for start in range(0, N, self.batch_size):
-            count = min(self.batch_size, N - start)
-            self.compute_velocity_and_gradient_kernel(self.theta * self.theta, start, count)
-            ti.sync()
-
-    # Target-point evaluation
-
-    @ti.kernel
-    def compute_target_velocity_kernel(
+    def _expand_node(
         self,
+        node: ti.i32,
+        r_sq: ti.f32,
+        r_mag: ti.f32,
         theta_sq: ti.f32,
-        start_target: ti.i32,
-        count: ti.i32,
-    ):
-        """Evaluate velocity at an arbitrary target batch in place.
+        maximum_pair_radius: ti.f32,
+    ) -> ti.i32:
+        """Return whether the expansion of a node may replace it at distance ``r_mag``.
 
-        Parameters
-        ----------
-        theta_sq : float
-            Square of the Barnes--Hut opening angle.
-        start_target, count : int
-            Range of target rows in ``self.target_position`` to process.
-
-        Notes
-        -----
-        ``self.target_velocity`` is overwritten in m/s and includes
-        freestream velocity; target positions and the source hierarchy are
-        unchanged.
+        A target inside the mean core radius of a node opens it: the inverse powers of the
+        multipole derivatives can overflow there, even for a leaf with zero moments.
         """
-        n_nodes = self.n_nodes[None]
-        if ti.static(self.traversal_block_dim > 0):
-            ti.loop_config(block_dim=self.traversal_block_dim)
-        for local_target in range(count):
-            i = start_target + local_target
-            self.target_velocity[i] = (
-                self._traverse_target_vel(i, theta_sq, n_nodes) + self.freestream_velocity[None]
-            )
-
-    @ti.kernel
-    def compute_target_velocity_gradient_kernel(
-        self,
-        theta_sq: ti.f32,
-        start_target: ti.i32,
-        count: ti.i32,
-    ):
-        """Evaluate the velocity Jacobian at an arbitrary target batch.
-
-        Parameters
-        ----------
-        theta_sq : float
-            Square of the Barnes--Hut opening angle.
-        start_target, count : int
-            Range of target rows in ``self.target_position`` to process.
-
-        Notes
-        -----
-        ``self.target_velocity_gradient`` is overwritten with shape
-        ``(n_targets, 3, 3)`` and units s^-1.  No target velocity field is
-        produced by this kernel.
-        """
-        n_nodes = self.n_nodes[None]
-        if ti.static(self.traversal_block_dim > 0):
-            ti.loop_config(block_dim=self.traversal_block_dim)
-        for local_target in range(count):
-            i = start_target + local_target
-            self.target_velocity_gradient[i] = self._traverse_target_grad(i, theta_sq, n_nodes)
-
-    @ti.kernel
-    def compute_target_velocity_and_gradients_kernel(
-        self,
-        theta_sq: ti.f32,
-        start_target: ti.i32,
-        count: ti.i32,
-    ):
-        """Evaluate target velocity and Jacobian in one tree traversal."""
-        n_nodes = self.n_nodes[None]
-        root = self._root[None]
-        if ti.static(self.traversal_block_dim > 0):
-            ti.loop_config(block_dim=self.traversal_block_dim)
-        for local_target in range(count):
-            i = start_target + local_target
-            target_pos = self.target_position[i]
-            velocity = ti.Vector([0.0, 0.0, 0.0])
-            gradient = ti.Matrix.zero(ti.f32, 3, 3)
-            self.target_traversal_stack[i, 0] = root
-            stack_ptr = 1
-            while stack_ptr > 0:
-                stack_ptr -= 1
-                node = self.target_traversal_stack[i, stack_ptr]
-                if node < 0 or node >= n_nodes:
-                    continue
-                com = self.node_com[node]
-                r_vec = target_pos - com
-                r_sq = r_vec.dot(r_vec)
-                r_mag = ti.sqrt(r_sq)
-                node_size = 2.0 * self.node_half_size[node]
-                if (
-                    r_mag > self.node_avg_radius[node]
-                    and (node_size * node_size / r_sq) < theta_sq
-                    and self._node_core_is_admissible(node, r_mag, self.node_max_radius[node]) != 0
-                ):
-                    sigma = self.node_avg_radius[node]
-                    velocity += self._far_velocity_node(node, r_vec, r_mag, sigma)
-                    gradient += self._far_gradient_node(node, r_vec, r_mag, sigma)
-                elif self.node_is_leaf[node] == 1:
-                    velocity += self._target_leaf_velocity_sum(node, target_pos)
-                    gradient += self._target_leaf_gradient_sum(node, target_pos)
-                else:
-                    stack_ptr = self._push_children_target(i, node, stack_ptr)
-            self.target_velocity[i] = velocity + self.freestream_velocity[None]
-            self.target_velocity_gradient[i] = gradient
-
-    def compute_target_velocity(
-        self, target_position: np.ndarray, freestream_velocity: np.ndarray | None = None
-    ) -> np.ndarray:
-        """Evaluate velocity at arbitrary target points.
-
-        Parameters
-        ----------
-        target_position : ndarray, shape (M, 3)
-            Target coordinates in metres.
-        freestream_velocity : ndarray, shape (3,), optional
-            Uniform background velocity in m/s.
-
-        Returns
-        -------
-        ndarray, shape (M, 3)
-            Induced plus optional background velocity in m/s.
-
-        Raises
-        ------
-        ValueError
-            If ``M`` exceeds the allocated target capacity.
-        """
-        M = len(target_position)
-        if M == 0:
-            return np.zeros((0, 3), dtype=np.float32)
-        if self.max_evaluation_points < M:
-            raise ValueError(f"Too many targets: {M} > {self.max_evaluation_points}")
-        self.n_targets[None] = M
-        self.upload_vector_array(target_position, self.target_position, M)
-        if freestream_velocity is not None:
-            self.freestream_velocity[None] = ti.Vector(
-                freestream_velocity.astype(np.float32).tolist()
-            )
-        else:
-            self.freestream_velocity[None] = ti.Vector([0.0, 0.0, 0.0])
-        theta_sq = self.theta * self.theta
-        for start in range(0, M, self.batch_size):
-            count = min(self.batch_size, M - start)
-            self.compute_target_velocity_kernel(theta_sq, start, count)
-            ti.sync()
-        return self.download_vector_field(self.target_velocity, M)
-
-    def compute_target_velocity_gradient(self, target_position: np.ndarray) -> np.ndarray:
-        """Evaluate the source-induced Jacobian at arbitrary targets.
-
-        Parameters
-        ----------
-        target_position : ndarray, shape (M, 3)
-            Target coordinates in metres.
-
-        Returns
-        -------
-        ndarray, shape (M, 3, 3)
-            Jacobian ``J[i, j] = d u_i / d x_j`` in 1/s.
-
-        Raises
-        ------
-        ValueError
-            If ``M`` exceeds the allocated target capacity.
-        """
-        M = len(target_position)
-        if M == 0:
-            return np.zeros((0, 3, 3), dtype=np.float32)
-        if self.max_evaluation_points < M:
-            raise ValueError(f"Too many targets: {M} > {self.max_evaluation_points}")
-        self.n_targets[None] = M
-        self.upload_vector_array(target_position, self.target_position, M)
-        theta_sq = self.theta * self.theta
-        for start in range(0, M, self.batch_size):
-            count = min(self.batch_size, M - start)
-            self.compute_target_velocity_gradient_kernel(theta_sq, start, count)
-            ti.sync()
-        return self._download_matrix_field(self.target_velocity_gradient, M)
-
-    def compute_target_velocity_and_gradients(
-        self, target_position: np.ndarray, freestream_velocity: np.ndarray | None = None
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Return target velocity and Jacobian after one tree traversal per target."""
-        M = len(target_position)
-        if M == 0:
-            return (
-                np.zeros((0, 3), dtype=np.float32),
-                np.zeros((0, 3, 3), dtype=np.float32),
-            )
-        if self.max_evaluation_points < M:
-            raise ValueError(f"Too many targets: {M} > {self.max_evaluation_points}")
-        self.n_targets[None] = M
-        self.upload_vector_array(target_position, self.target_position, M)
-        if freestream_velocity is not None:
-            self.freestream_velocity[None] = ti.Vector(
-                freestream_velocity.astype(np.float32).tolist()
-            )
-        else:
-            self.freestream_velocity[None] = ti.Vector([0.0, 0.0, 0.0])
-        theta_sq = self.theta * self.theta
-        for start in range(0, M, self.batch_size):
-            count = min(self.batch_size, M - start)
-            self.compute_target_velocity_and_gradients_kernel(theta_sq, start, count)
-            ti.sync()
+        node_size = 2.0 * self.node_half_size[node]
         return (
-            self.download_vector_field(self.target_velocity, M),
-            self._download_matrix_field(self.target_velocity_gradient, M),
+            r_mag > self.node_avg_radius[node]
+            and (node_size * node_size / r_sq) < theta_sq
+            and self._node_core_is_admissible(node, r_mag, maximum_pair_radius) != 0
         )
 
     @ti.kernel
-    def compute_external_target_fields_kernel(
+    def _evaluate_particles_kernel(
+        self, theta_sq: ti.f32, start_slot: ti.i32, count: ti.i32, with_gradient: ti.template()
+    ):
+        """Evaluate the velocity, and the gradient on request, at one batch of particles.
+
+        Pairs use the mean core radius of target and source. A particle induces no velocity
+        on itself, but its own core does contribute to the gradient at its centre.
+        """
+        root = self._root[None]
+        if ti.static(self.traversal_block_dim > 0):
+            ti.loop_config(block_dim=self.traversal_block_dim)
+        for local_slot in range(count):
+            slot = start_slot + local_slot
+            i = slot
+            if ti.static(self.sort_particle_targets):
+                i = self.sorted_indices[slot]
+            velocity = ti.Vector([0.0, 0.0, 0.0])
+            gradient = ti.Matrix.zero(ti.f32, 3, 3)
+            target_pos = self.position[i]
+            target_rad = self.core_radius[i]
+            self.traversal_stack[local_slot, 0] = root
+            stack_ptr = 1
+            while stack_ptr > 0:
+                stack_ptr -= 1
+                node = self.traversal_stack[local_slot, stack_ptr]
+                r_vec = target_pos - self.node_com[node]
+                r_sq = r_vec.dot(r_vec)
+                r_mag = ti.sqrt(r_sq)
+                pair_radius = 0.5 * (target_rad + self.node_max_radius[node])
+                if self._expand_node(node, r_sq, r_mag, theta_sq, pair_radius):
+                    sigma = 0.5 * (target_rad + self.node_avg_radius[node])
+                    velocity += self._far_velocity_node(node, r_vec, r_mag, sigma)
+                    if ti.static(with_gradient):
+                        gradient += self._far_gradient_node(node, r_vec, r_mag, sigma)
+                elif self.node_is_leaf[node] == 1:
+                    velocity += self._leaf_velocity_sum(node, target_pos, target_rad, i)
+                    if ti.static(with_gradient):
+                        gradient += self._leaf_gradient_sum(node, target_pos, target_rad)
+                else:
+                    stack_ptr = self._push_children(local_slot, node, stack_ptr)
+            self.velocity[i] = velocity
+            if ti.static(with_gradient):
+                self.velocity_gradient[i] = gradient
+
+    def evaluate_particles(self, *, with_gradient: bool) -> None:
+        """Evaluate the induced velocity at every particle into ``velocity``.
+
+        ``with_gradient`` also fills ``velocity_gradient`` in the same traversal.
+        """
+        count = self.n_particles_total
+        for start in range(0, count, self.batch_size):
+            self._evaluate_particles_kernel(
+                self.theta_sq, start, min(self.batch_size, count - start), with_gradient
+            )
+            ti.sync()
+
+    @ti.kernel
+    def _evaluate_targets_kernel(
         self,
         target_position: ti.template(),
         target_velocity: ti.template(),
@@ -2028,15 +1057,11 @@ class TaichiTreecode:
         write_velocity: ti.template(),
         write_gradient: ti.template(),
     ):
-        """Traverse the built LBVH at external target fields on the device.
+        """Evaluate one batch of targets read from ``target_position``.
 
-        ``count`` targets beginning at ``target_start`` read positions from an
-        external field and reuse this tree's bounded target stack with local
-        batch indices. Velocity includes ``freestream_velocity`` when written;
-        the Jacobian is source induced only. No host staging or hierarchy
-        rebuild occurs.
+        The velocity includes ``freestream_velocity``; the gradient holds the induced
+        part only.
         """
-        n_nodes = self.n_nodes[None]
         root = self._root[None]
         if ti.static(self.traversal_block_dim > 0):
             ti.loop_config(block_dim=self.traversal_block_dim)
@@ -2045,23 +1070,15 @@ class TaichiTreecode:
             target_pos = target_position[target]
             velocity = ti.Vector([0.0, 0.0, 0.0])
             gradient = ti.Matrix.zero(ti.f32, 3, 3)
-            self.target_traversal_stack[local_target, 0] = root
+            self.traversal_stack[local_target, 0] = root
             stack_ptr = 1
             while stack_ptr > 0:
                 stack_ptr -= 1
-                node = self.target_traversal_stack[local_target, stack_ptr]
-                if node < 0 or node >= n_nodes:
-                    continue
-                com = self.node_com[node]
-                r_vec = target_pos - com
+                node = self.traversal_stack[local_target, stack_ptr]
+                r_vec = target_pos - self.node_com[node]
                 r_sq = r_vec.dot(r_vec)
                 r_mag = ti.sqrt(r_sq)
-                node_size = 2.0 * self.node_half_size[node]
-                if (
-                    r_mag > self.node_avg_radius[node]
-                    and (node_size * node_size / r_sq) < theta_sq
-                    and self._node_core_is_admissible(node, r_mag, self.node_max_radius[node]) != 0
-                ):
+                if self._expand_node(node, r_sq, r_mag, theta_sq, self.node_max_radius[node]):
                     sigma = self.node_avg_radius[node]
                     if ti.static(write_velocity):
                         velocity += self._far_velocity_node(node, r_vec, r_mag, sigma)
@@ -2072,63 +1089,37 @@ class TaichiTreecode:
                         velocity += self._target_leaf_velocity_sum(node, target_pos)
                     if ti.static(write_gradient):
                         gradient += self._target_leaf_gradient_sum(node, target_pos)
-                elif stack_ptr + 2 <= self.max_stack_depth:
-                    self.target_traversal_stack[local_target, stack_ptr] = self.node_right[node]
-                    self.target_traversal_stack[local_target, stack_ptr + 1] = self.node_left[node]
-                    stack_ptr += 2
                 else:
-                    ti.atomic_max(self._external_target_traversal_error[None], 1)
+                    stack_ptr = self._push_children(local_target, node, stack_ptr)
             if ti.static(write_velocity):
                 target_velocity[target] = velocity + freestream_velocity[None]
             if ti.static(write_gradient):
                 target_gradient[target] = gradient
 
-    def compute_external_target_fields(
+    def evaluate_targets(
         self,
-        target_position: TaichiField | None,
+        target_position: TaichiField,
         target_velocity: TaichiField | None,
         target_gradient: TaichiField | None,
-        freestream_velocity: TaichiField | None,
+        freestream_velocity: TaichiField,
         target_count: int,
-        batch_capacity: int,
-        *,
-        write_velocity: bool,
-        write_gradient: bool,
     ) -> None:
-        """Evaluate external target fields through one already-built LBVH.
+        """Evaluate the velocity and gradient of the built tree at target points.
 
-        Target positions and outputs remain in caller-owned Taichi fields.
-        Batches use the fixed target-stack capacity, allowing target count to
-        exceed source capacity without reallocating this hierarchy.
+        The caller owns the target fields; an output that is ``None`` is not computed.
         """
-        if target_count < 0:
-            raise ValueError("target_count must be non-negative")
-        if batch_capacity < 1 or batch_capacity > self.max_evaluation_points:
-            raise ValueError("batch_capacity must fit the allocated target stack")
-        self._reset_external_target_traversal_error()
-        dispatch_size = min(batch_capacity, self.batch_size)
-        for target_start in range(0, target_count, dispatch_size):
-            count = min(dispatch_size, target_count - target_start)
-            self.compute_external_target_fields_kernel(
+        for start in range(0, target_count, self.batch_size):
+            self._evaluate_targets_kernel(
                 target_position,
                 target_velocity,
                 target_gradient,
                 freestream_velocity,
                 self.theta_sq,
-                target_start,
-                count,
-                write_velocity,
-                write_gradient,
+                start,
+                min(self.batch_size, target_count - start),
+                target_velocity is not None,
+                target_gradient is not None,
             )
-        if int(self._external_target_traversal_error[None]) != 0:
-            raise RuntimeError(
-                f"LBVH target traversal exceeded the stack depth {self.max_stack_depth}"
-            )
-
-    @ti.kernel
-    def _reset_external_target_traversal_error(self):
-        """Clear the external-target stack-overflow signal before a query."""
-        self._external_target_traversal_error[None] = 0
 
     @ti.kernel
     def _gaussian_particle_vorticity(self, output: ti.template(), start: ti.i32, count: ti.i32):
@@ -2137,11 +1128,11 @@ class TaichiTreecode:
             position = self.position[target]
             radius = self.core_radius[target]
             value = ti.Vector.zero(ti.f32, 3)
-            self.target_traversal_stack[local, 0] = self._root[None]
+            self.traversal_stack[local, 0] = self._root[None]
             stack_ptr = 1
             while stack_ptr > 0:
                 stack_ptr -= 1
-                node = self.target_traversal_stack[local, stack_ptr]
+                node = self.traversal_stack[local, stack_ptr]
                 distance = ti.max(
                     ti.max(
                         self._node_aabb_min[node] - position, position - self._node_aabb_max[node]
@@ -2150,7 +1141,7 @@ class TaichiTreecode:
                 )
                 # The largest source radius bounds the pair-mean core radius
                 # of every source in the node.
-                reach = 0.5 * _VORTICITY_REACH * (radius + self.node_max_radius[node])
+                reach = 0.5 * VORTICITY_REACH * (radius + self.node_max_radius[node])
                 if distance.dot(distance) > reach * reach:
                     continue
                 if self.node_particle_count[node] <= 32:
@@ -2160,18 +1151,14 @@ class TaichiTreecode:
                         delta = position - self.position[source]
                         sigma = 0.5 * (radius + self.core_radius[source])
                         rho = ti.sqrt(delta.dot(delta)) / sigma
-                        if rho < _VORTICITY_REACH:
+                        if rho < VORTICITY_REACH:
                             value += (
-                                self._gaussian_zeta(rho)
+                                self._zeta(rho)
                                 / (sigma * sigma * sigma)
                                 * self.vortex_strength[source]
                             )
-                elif stack_ptr + 2 <= self.max_stack_depth:
-                    self.target_traversal_stack[local, stack_ptr] = self.node_right[node]
-                    self.target_traversal_stack[local, stack_ptr + 1] = self.node_left[node]
-                    stack_ptr += 2
                 else:
-                    ti.atomic_max(self._external_target_traversal_error[None], 1)
+                    stack_ptr = self._push_children(local, node, stack_ptr)
             output[target] = value
 
     def compute_gaussian_particle_vorticity(self, output: TaichiField, count: int) -> None:
@@ -2179,19 +1166,11 @@ class TaichiTreecode:
 
         The caller must build the hierarchy for the current accepted state.
         Output retains the original particle ordering and pair-mean radii.
-        Sources beyond ``_VORTICITY_REACH`` core radii are left out: their
+        Sources beyond ``VORTICITY_REACH`` core radii are left out: their
         density is below 2e-9 of its central value, under the f32 rounding
         of the sum. No multipole approximation enters.
         """
-        if count != self._built_n:
+        if count != self.n_particles_total:
             raise ValueError("Vorticity targets must match the built source hierarchy")
-        self._reset_external_target_traversal_error()
-        batch = min(self.max_evaluation_points, self.batch_size)
-        for start in range(0, count, batch):
-            self._gaussian_particle_vorticity(output, start, min(batch, count - start))
-        if int(self._external_target_traversal_error[None]):
-            raise RuntimeError(
-                f"Gaussian vorticity traversal exceeded stack depth {self.max_stack_depth}"
-            )
-
-    # INFO
+        for start in range(0, count, self.batch_size):
+            self._gaussian_particle_vorticity(output, start, min(self.batch_size, count - start))

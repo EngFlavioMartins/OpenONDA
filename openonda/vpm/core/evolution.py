@@ -29,8 +29,10 @@ from openonda.core.cleanup import on_failure
 
 from ..io.logging import step_timing
 from ..particles.container import inside_box
+from ..physics.diffusion.core_spreading import apply_core_spreading
 from ..physics.diffusion.dvh import dvh_diffusion
 from ..physics.diffusion.gbd import gbd_diffusion
+from ..physics.diffusion.random_walk import apply_random_walk
 from ..physics.induction.base import StageRates, StageState
 from ..runtime.timing import remainder_section
 from ..wall_errors import WallCorrectionTooLargeError
@@ -244,7 +246,7 @@ class EvolutionStepper:
             self.solver.time,
             StageRates(
                 velocity=self.particles.velocity,
-                vortex_strength_rate=self.physics.dstr_dt_temp,
+                vortex_strength_rate=self.physics.discarded_strength_rate,
                 velocity_gradient=self.particles.velocity_gradient,
                 strength_rate_enabled=False,
             ),
@@ -274,8 +276,8 @@ class EvolutionStepper:
         def snapshot() -> tuple[np.ndarray, np.ndarray, object]:
             with self.profiler.section("Wall retry snapshot"):
                 return (
-                    self.physics.download_vector_field(self.particles.position, count),
-                    self.physics.download_vector_field(self.particles.vortex_strength, count),
+                    self.physics.transfers.download(self.particles.position, count),
+                    self.physics.transfers.download(self.particles.vortex_strength, count),
                     deepcopy(self.physics.last_solid_projection),
                 )
 
@@ -285,8 +287,8 @@ class EvolutionStepper:
 
         def restore(saved: tuple[np.ndarray, np.ndarray, object]) -> None:
             position, strength, budget = saved
-            self.physics.upload_vector_array(position, self.particles.position, count)
-            self.physics.upload_vector_array(strength, self.particles.vortex_strength, count)
+            self.physics.transfers.upload(position, self.particles.position)
+            self.physics.transfers.upload(strength, self.particles.vortex_strength)
             self.physics.last_solid_projection = deepcopy(budget)
             self.particles.touch_state()
 
@@ -359,88 +361,67 @@ class EvolutionStepper:
         """Advance position and strength together, with symmetric core spreading."""
         if self.viscous_scheme == "cs":
             with remainder_section(self.profiler, "Viscous diffusion"):
-                self.physics.core_spreading_diffusion(self.particles, 0.5 * time_step_size)
+                apply_core_spreading(self.physics, self.particles, 0.5 * time_step_size)
 
         with remainder_section(self.profiler, "Runge-Kutta update"):
             self._advance_particles(time_step_size)
         if self.viscous_scheme == "cs":
             with remainder_section(self.profiler, "Viscous diffusion"):
-                self.physics.core_spreading_diffusion(self.particles, 0.5 * time_step_size)
+                apply_core_spreading(self.physics, self.particles, 0.5 * time_step_size)
 
         if self.viscous_scheme in {"rwm", "dvh", "gbd"}:
             with remainder_section(self.profiler, "Viscous diffusion"):
                 self._apply_viscous_diffusion(time_step_size)
 
     def _apply_viscous_diffusion(self, time_step_size: float) -> None:
-        """Dispatch viscous diffusion by configured scheme."""
-        if self.viscous_scheme == "none":
-            return
-
-        if self.viscous_scheme == "cs":
-            self.physics.core_spreading_diffusion(self.particles, time_step_size)
-        elif self.viscous_scheme == "rwm":
-            self.physics.random_walk_method_diffusion(
+        """Apply the random-walk or grid diffusion of one accepted step."""
+        if self.viscous_scheme == "rwm":
+            apply_random_walk(
+                self.physics,
                 self.particles,
-                time_step_size=time_step_size,
+                time_step_size,
                 random_seed=self.numerics.random_seed,
                 accepted_step=self.step,
             )
-        elif self.viscous_scheme in ("dvh", "gbd"):
-            # DVH fires only when its fixed diffusion increment has accumulated.
-            # This is an operator-splitting approximation: intermediate accepted
-            # states lag in diffusion time, and reducing RK dt at fixed h and
-            # resolved interval does not remove that lag by itself.
-            diffusion_time_step_size = time_step_size
-            if self.viscous_scheme == "dvh" and self.solver._n_steps_per_dvh_diffusion > 1:
+        else:
+            interval = time_step_size
+            if self.viscous_scheme == "dvh":
+                # The heat kernel of DVH needs a minimum width on its lattice, so the steps
+                # accumulate; the particle state lags in diffusion time in between.
                 pending_steps = self.solver._n_steps_since_dvh_diffusion + 1
                 if pending_steps < self.solver._n_steps_per_dvh_diffusion:
                     self.solver._n_steps_since_dvh_diffusion = pending_steps
                     return
-                # The heat-kernel width is 4*kinematic_viscosity*dt_d. Passing one macro-step
-                # here after waiting several steps under-diffuses by exactly
-                # _n_steps_per_dvh_diffusion. Apply the full accumulated interval.
-                diffusion_time_step_size = time_step_size * pending_steps
-            new_p = self._apply_grid_diffusion(self._viscous_config, diffusion_time_step_size)
-            if new_p is not None:
-                M = len(new_p["position"])
-                retention_bounds = self.stabilization_config.remove_particles_by_bounds
-                if retention_bounds is not None and M > 0:
-                    position = np.asarray(new_p["position"])
-                    inside = inside_box(position, retention_bounds)
-                    if not np.any(inside):
-                        lo = position.min(axis=0)
-                        hi = position.max(axis=0)
-                        raise RuntimeError(
-                            "Grid diffusion generated no particles inside the configured "
-                            "retention domain; refusing to replace the wake. "
-                            f"Generated extent: x=[{lo[0]:.6g}, {hi[0]:.6g}], "
-                            f"y=[{lo[1]:.6g}, {hi[1]:.6g}], "
-                            f"z=[{lo[2]:.6g}, {hi[2]:.6g}]."
-                        )
-                    # Regeneration occurred on the configured fixed lattice and
-                    # already left every new particle inside the same retention
-                    # domain.  The post-step O(N) retention scan would be a no-op.
-                    self.stabilization.ctx.state.domain_bounds_enforced = bool(np.all(inside))
-                with self.profiler.section("Particle replacement"):
-                    self.solver.replace_vortex_particles(
-                        position=new_p["position"],
-                        velocity=new_p.get("velocity", np.zeros((M, 3), dtype=self.np_dtype)),
-                        vortex_strength=new_p["vortex_strength"],
-                        core_radius=new_p["core_radius"],
-                        particle_volume=new_p["particle_volume"],
-                        kinematic_viscosity=new_p.get("kinematic_viscosity"),
-                        eddy_viscosity=new_p.get("eddy_viscosity"),
-                        zone_id=new_p.get("zone_id", np.zeros(M, dtype=np.int32)),
-                        group_id=new_p.get("group_id", np.zeros(M, dtype=np.int32)),
-                        report_removal=False,
-                    )
-                # Velocity is left stale; it is recomputed before the next consumer.
-            if self.viscous_scheme == "dvh":
-                # Commit the accepted-step counter only after validation and
-                # regeneration succeed; a failed transfer must not discard
-                # the accumulated physical interval.
-                self.solver._n_steps_since_dvh_diffusion = 0
+                interval = time_step_size * pending_steps
+            regenerated = self._apply_grid_diffusion(self._viscous_config, interval)
+            if regenerated is not None:
+                self._replace_by_regenerated(regenerated)
+            # Set after the regeneration, so that a failed one keeps the accumulated interval
+            self.solver._n_steps_since_dvh_diffusion = 0
         ti.sync()
+
+    def _replace_by_regenerated(self, regenerated: dict[str, np.ndarray]) -> None:
+        """Replace the particles by those that the grid diffusion generated.
+
+        The velocity stays out of date until the next evaluation of the induction.
+        """
+        count = len(regenerated["position"])
+        retention_bounds = self.stabilization_config.remove_particles_by_bounds
+        if retention_bounds is not None and count > 0:
+            position = regenerated["position"]
+            inside = inside_box(position, retention_bounds)
+            if not np.any(inside):
+                low, high = position.min(axis=0), position.max(axis=0)
+                raise RuntimeError(
+                    "Grid diffusion generated no particles inside the configured "
+                    "retention domain; refusing to replace the wake. "
+                    f"Generated extent: x=[{low[0]:.6g}, {high[0]:.6g}], "
+                    f"y=[{low[1]:.6g}, {high[1]:.6g}], z=[{low[2]:.6g}, {high[2]:.6g}]."
+                )
+            # Spares the removal by bounds at the end of the step where nothing is outside
+            self.stabilization.ctx.state.domain_bounds_enforced = bool(np.all(inside))
+        with self.profiler.section("Particle replacement"):
+            self.solver.replace_vortex_particles(**regenerated, report_removal=False)
 
     def _apply_grid_diffusion(
         self, vc: ViscousConfig, time_step_size: float

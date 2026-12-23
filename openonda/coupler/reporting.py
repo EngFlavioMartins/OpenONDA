@@ -406,8 +406,7 @@ def compute_diagnostics(coupler, transfer_results=None) -> dict:
                 raise FloatingPointError("non-finite GBD moment-correction diagnostic")
     diagnostics["gbd_moment_correction"] = gbd_moment_correction
     if vpm_solver is not None:
-        physics = vpm_solver.physics
-        projection = getattr(physics, "last_solid_projection", None)
+        projection = vpm_solver.physics.last_solid_projection
         if projection is not None:
             projection_record = {
                 "stage_count": int(projection["stage_count"]),
@@ -432,7 +431,7 @@ def compute_diagnostics(coupler, transfer_results=None) -> dict:
             ):
                 raise FloatingPointError("non-finite solid-projection budget")
             diagnostics["solid_projection"] = projection_record
-        wall_transfer = getattr(physics.lattice, "last_gbd_wall_transfer", None)
+        wall_transfer = vpm_solver.physics.lattice.last_gbd_wall_transfer
         if wall_transfer is not None:
             wall_record = {
                 "wall_adjacent_particles": int(wall_transfer["wall_adjacent_particles"]),

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import hashlib
-import inspect
 
 import numpy as np
 
@@ -508,103 +507,6 @@ class SolidBoundary:
             result |= body.contains(points, include_boundary=include_boundary)
         return result
 
-    def grid_geometry_queries(self):
-        """Verify standard static wall queries for exact diffusion-grid reuse.
-
-        No fitted geometry or bounding-box classification is introduced. The
-        signature covers the current predicate implementation and every array
-        or VTK input controlling it, including mutable data behind the revision
-        label. Unknown body implementations retain ordinary uncached queries.
-        """
-        from openonda.vpm.physics.diffusion.body_geometry import ImmutableBodyGeometryQueries
-
-        geometry_signature = self._grid_geometry_signature()
-        if geometry_signature is None:
-            return None
-        return ImmutableBodyGeometryQueries(
-            self.contains,
-            self.segments_cross_wall,
-            self._grid_geometry_signature,
-            geometry_signature[1],
-            geometry_signature[2],
-        )
-
-    def _grid_geometry_signature(self):
-        from vtkmodules.util.numpy_support import vtk_to_numpy
-        from vtkmodules.vtkCommonDataModel import vtkPolyData
-        from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
-
-        if (
-            (SolidBoundary, TriangulatedWall) != _GRID_GEOMETRY_CLASSES
-            or type(self) is not SolidBoundary
-            or type(self.bodies) is not tuple
-            or not self.bodies
-        ):
-            return None
-        for instance, cls in (
-            (self, SolidBoundary),
-            *((body, TriangulatedWall) for body in self.bodies),
-        ):
-            if type(instance) is not cls:
-                return None
-            for name, method in _GRID_GEOMETRY_METHODS[cls].items():
-                if name in vars(instance) or inspect.getattr_static(cls, name, None) is not method:
-                    return None
-        digest = hashlib.sha256()
-        runtime = []
-        for body in self.bodies:
-            if (
-                type(body.revision) is not str
-                or type(body._surface) is not vtkPolyData
-                or type(body._distance) is not vtkImplicitPolyDataDistance
-                or type(body._segments) is not TriangleGrid
-                or body._distance.GetTransform() is not None
-            ):
-                return None
-            coordinates = body._surface.GetPoints().GetData()
-            topology = []
-            for cells in (
-                body._surface.GetVerts(),
-                body._surface.GetLines(),
-                body._surface.GetPolys(),
-                body._surface.GetStrips(),
-            ):
-                topology.extend(
-                    (
-                        vtk_to_numpy(cells.GetOffsetsArray()),
-                        vtk_to_numpy(cells.GetConnectivityArray()),
-                    )
-                )
-            arrays = (
-                vtk_to_numpy(coordinates),
-                *topology,
-                body._normals,
-                body._bounds,
-                body.surface_bounds,
-            )
-            for array in arrays:
-                array = np.asarray(array)
-                if array.dtype.kind not in "fiu" or not np.all(np.isfinite(array)):
-                    return None
-                digest.update(str((array.dtype.str, array.shape)).encode())
-                digest.update(np.ascontiguousarray(array).tobytes())
-            tolerance = float(body.interior_tolerance)
-            if not np.isfinite(tolerance) or tolerance < 0:
-                return None
-            digest.update(np.float64(tolerance).tobytes())
-            for values in (
-                body._distance.GetTolerance(),
-                body._distance.GetNoValue(),
-                body._distance.GetNoGradient(),
-                body._distance.GetNoClosestPoint(),
-            ):
-                digest.update(np.asarray(values, dtype=np.float64).tobytes())
-            digest.update(
-                str((id(body), id(body._surface), id(body._distance), id(body._segments))).encode()
-            )
-            runtime.append((body._distance.GetMTime(),))
-        return self.revision, digest.digest(), tuple(runtime)
-
     def closest_surface(self, points):
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         distances = np.stack([body.signed_distance(points) for body in self.bodies])
@@ -697,15 +599,3 @@ class SolidBoundary:
                 selected = np.any(displacement != 0, axis=1)
                 return result, selected, displacement[selected], maximum
         raise RuntimeError("Wall projection did not find fluid support at an intersecting boundary")
-
-
-_GRID_GEOMETRY_CLASSES = (SolidBoundary, TriangulatedWall)
-_GRID_GEOMETRY_METHODS = {
-    cls: {
-        name: inspect.getattr_static(cls, name)
-        for name, value in vars(cls).items()
-        if not name.startswith("__")
-        and (callable(value) or isinstance(value, (staticmethod, classmethod, property)))
-    }
-    for cls in _GRID_GEOMETRY_CLASSES
-}

@@ -481,7 +481,7 @@ class StabilizationManager:
                 core_radius,
                 particle_volume,
                 reference_vortex_strength,
-                angular_core_coefficient=self.ctx.physics._angular_core_coefficient,
+                angular_core_coefficient=self.ctx.physics.angular_core_coefficient,
                 slip_slab=self.ctx.slip_slab is not None,
             )
             self.ctx.mutations.set_properties(vortex_strength=corrected.astype(self.ctx.np_dtype))
@@ -496,7 +496,7 @@ class StabilizationManager:
             position,
             delta_strength,
             core_radius,
-            angular_core_coefficient=self.ctx.physics._angular_core_coefficient,
+            angular_core_coefficient=self.ctx.physics.angular_core_coefficient,
             slip_slab=self.ctx.slip_slab is not None,
         )
         self.accept(

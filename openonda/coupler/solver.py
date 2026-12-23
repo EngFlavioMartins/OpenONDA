@@ -761,11 +761,9 @@ class CoupledSolver:
             )
             vpm.physics.lattice.wall.configure_body_classifier(
                 boundary.contains,
-                revision=boundary.revision,
                 query_bounds=boundary.bounds,
                 segments_cross_wall=boundary.segments_cross_wall,
                 clear_of_solid=boundary.clear_of_solid,
-                geometry_queries=boundary.grid_geometry_queries(),
             )
             projection = WallProjection(boundary, vpm.physics, self.vpm_particle_spacing, logger)
             vpm.stage_rhs.position_guard = projection.stage
@@ -839,7 +837,6 @@ class CoupledSolver:
         boundary = placed[0] if len(placed) == 1 else SolidBoundaryUnion(placed)
         vpm.physics.lattice.wall.configure_body_classifier(
             boundary.contains,
-            revision=boundary.revision,
             query_bounds=boundary.bounds,
             segments_cross_wall=boundary.segments_cross_wall,
             clear_of_solid=boundary.clear_of_solid,

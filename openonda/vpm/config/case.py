@@ -146,13 +146,13 @@ class Numerics:
                 f"use ViscousConfig.gbd(), not scheme={self.viscous.scheme!r}."
             )
         device = self.compute_device
-        supported_devices = getattr(self.induction, "supported_devices", None)
-        if supported_devices is not None and device not in supported_devices:
+        supported_devices = self.induction.supported_devices
+        if device not in supported_devices:
             raise ValueError(
                 f"{type(self.induction).__name__} does not support compute_device={device}; "
                 f"supported devices: {sorted(supported_devices)}"
             )
-        if self.precision == "f64" and not getattr(self.induction, "supports_f64", True):
+        if self.precision == "f64" and not self.induction.supports_f64:
             raise ValueError(f"{type(self.induction).__name__} does not support precision='f64'")
         if self.precision == "f64" and self.viscous.scheme in {"dvh", "gbd"}:
             raise ValueError(
@@ -170,7 +170,7 @@ class Numerics:
             if len(self.domain_bounds) != 6:
                 raise ValueError("domain_bounds must contain (xmin, xmax, ymin, ymax, zmin, zmax)")
             object.__setattr__(self, "domain_bounds", tuple(float(v) for v in self.domain_bounds))
-        if getattr(self.induction, "method", None) == "slip_slab":
+        if self.induction.method == "slip_slab":
             self._validate_slip_slab()
 
     def _validate_slip_slab(self) -> None:

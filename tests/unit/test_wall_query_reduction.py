@@ -16,18 +16,13 @@ class _Lattice:
     """The parts of the diffusion lattice that the wall uses, with NumPy grids."""
 
     slip_slab_bounds = None
-    TRANSFER_CHUNK = 1000
 
     def __init__(self):
         self.body_mask_grid = np.full(SHAPE, 7, dtype=np.int32)
         self.body_link_grid = np.full(SHAPE, 7, dtype=np.int32)
-        self._buffer = np.empty(self.TRANSFER_CHUNK, dtype=np.int32)
 
-    def grid_transfer_buffer(self, *_):
-        return self._buffer
-
-    def upload_scalar_chunk_kernel(self, field, buffer, start, count, _ny, _nz):
-        field.reshape(-1)[start : start + count] = buffer[:count]
+    def upload_active_grid(self, grid, values, *, skip_zeros=False):
+        grid[values != 0 if skip_zeros else ...] = values[values != 0 if skip_zeros else ...]
 
 
 def _box_wall(half_size, tilt=0.0, *, solid_inside=True):
@@ -68,7 +63,6 @@ def _wall_data(boundary, clear_of_solid):
     wall = wall_module.BodyWall(lattice)
     wall.configure_body_classifier(
         boundary.contains,
-        revision=boundary.revision,
         segments_cross_wall=boundary.segments_cross_wall,
         clear_of_solid=clear_of_solid,
     )
@@ -85,7 +79,7 @@ def _wall_data(boundary, clear_of_solid):
 
 @pytest.mark.parametrize("name", WALLS)
 def test_skipping_clear_regions_changes_nothing(name, monkeypatch):
-    monkeypatch.setattr(wall_module.ti, "sync", lambda: None)
+    monkeypatch.setattr(wall_module, "_QUERY_CHUNK", 1000)
     boundary = WALLS[name]()
     reduced = _wall_data(boundary, boundary.clear_of_solid)
     complete = _wall_data(boundary, None)

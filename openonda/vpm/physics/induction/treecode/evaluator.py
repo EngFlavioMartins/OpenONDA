@@ -1,171 +1,93 @@
-"""Barnes--Hut induction evaluator behind the common VPM stage interface."""
+"""Barnes-Hut induction: the velocity of distant particle groups from multipole expansions."""
 
-from typing import TYPE_CHECKING, Any, Self, TypedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Self
 
-import numpy as np
 import taichi as ti
 
 from ....kernels.base import RadialVortexKernel, make_vortex_kernel
 from ....kernels.registry import treecode_kernel_names
+from ....numerics.tensors import compute_stretching_rates
+from ....runtime.device_fields import copy_entries, zero_vectors
 from ..base import STRETCHING_MODES, TaichiField, validate_stretching_scheme
-from ..stretching import stretching_rate
+from .lbvh import TaichiTreecode, tree_storage_bytes
 
 if TYPE_CHECKING:
-    from ...base import PhysicsBase
+    from ...engine import PhysicsEngine
+
+DEFAULT_THETA = 0.4
+DEFAULT_MULTIPOLE_ORDER = 3
+_DEFAULT_TRAVERSAL_BLOCK_DIM = 128
+# Smallest tree worth allocating; the storage of a node is small and every growth compiles
+# the kernels again.
+_MIN_TREE_CAPACITY = 8192
 
 
-class TreecodeDiagnostics(TypedDict):
-    """Stretching formulation and counts of treecode stage evaluations."""
-
-    stretching_scheme: str
-    stage_evaluations: int
-    gradient_evaluations: int
-    hierarchical_strength_rates: int
-    direct_strength_rate_fallbacks: int
-
-
-_TREECODE_THETA = 0.4
-_TREECODE_MULTIPOLE_ORDER = 3
-_TREECODE_SORT_PARTICLE_TARGETS = False
-_TREECODE_TRAVERSAL_BLOCK_DIM = 128
-
-
-@ti.kernel
-def _rate_from_gradient(
-    gradient: ti.template(),
-    strength: ti.template(),
-    output: ti.template(),
-    stretching_mode: ti.i32,
-    count: ti.i32,
-):
-    """Contract the hierarchical velocity gradient using the selected scheme."""
-    for i in range(count):
-        output[i] = stretching_rate(gradient[i], strength[i], stretching_mode)
-
-
-@ti.data_oriented
 class TreecodeInduction:
-    """Evaluate stage velocity and a consistent gradient-derived rate hierarchically.
+    """Barnes-Hut summation on a binary particle tree, at a cost of O(N log N).
 
-    The LBVH workspace is rebuilt from every supplied stage state.  This keeps
-    geometry and strength moments synchronized when an RK stage changes either
-    position or vortex strength. The selected direct, transposed, or mixed
-    stretching rate is contracted from the same hierarchical velocity
-    gradient used for optional diagnostics; no direct pairwise rate fallback
-    is hidden behind the treecode interface.
+    The tree is rebuilt for every evaluation, because each Runge-Kutta stage moves the
+    particles and changes their strengths. The stretching rate is the contraction of the
+    velocity gradient from the same traversal. The Gaussian and Winckelmans kernels are
+    supported, in single precision.
+
+    On a Gaussian vortex ring of 14,052 particles (radius 1 m, core 0.1 m, spacing 0.03 m)
+    the relative L2 error at the default settings against an f64 direct sum is 3.4e-4 for
+    the velocity and 8.7e-4 for its gradient. It falls with the resolution of the ring: 5.5e-4
+    and 1.3e-3 at 6,248 particles, 2.0e-4 and 5.7e-4 at 61,200.
+
+    Parameters
+    ----------
+    stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
+        Formulation of ``dGamma/dt``. The induced velocity does not depend on it.
+    theta : float, default=0.4
+        Opening angle in ``(0, 2)``. A smaller angle is more accurate and slower.
+    multipole_order : {1, 2, 3}, default=3
+        Order of the far-field expansion.
+    sort_particle_targets : bool, default=False
+        Traverse the particles in spatial order. The result does not change.
+    traversal_block_dim : int, default=128
+        Taichi block size of the traversal loops; zero selects the default of the backend.
+        It affects the speed only.
+
+    Raises
+    ------
+    ValueError
+        If the stretching formulation or a tree setting is not supported.
     """
 
     supported_kernels = frozenset(treecode_kernel_names())
     supported_devices = frozenset({"auto", "cpu", "vulkan", "cuda", "metal"})
-    supports_gradient = True
-    supports_variable_core_radius = True
-    supports_target_fields = True
-    # The LBVH fields are f32 to keep the device workspace
-    # bounded; reject a nominal f64 case at the immutable configuration edge.
     supports_f64 = False
-    device_resident = True
 
     def __init__(
         self,
         *,
         stretching_scheme: str = "transposed",
-        theta: float = _TREECODE_THETA,
-        multipole_order: int = _TREECODE_MULTIPOLE_ORDER,
-        sort_particle_targets: bool = _TREECODE_SORT_PARTICLE_TARGETS,
-        traversal_block_dim: int = _TREECODE_TRAVERSAL_BLOCK_DIM,
+        theta: float = DEFAULT_THETA,
+        multipole_order: int = DEFAULT_MULTIPOLE_ORDER,
+        sort_particle_targets: bool = False,
+        traversal_block_dim: int = _DEFAULT_TRAVERSAL_BLOCK_DIM,
     ) -> None:
-        """Create an unbound LBVH/Barnes--Hut induction evaluator.
-
-        Parameters
-        ----------
-        stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
-            Formulation that turns the hierarchical velocity gradient
-            into ``dGamma/dt``. The tree traversal and induced velocity are
-            unchanged by this choice.
-        theta : float, default=0.4
-            Barnes--Hut opening angle in ``(0, 2)``. Smaller values tighten
-            the far-field approximation at increased traversal cost.
-        multipole_order : {1, 2, 3}, default=3
-            Order of the far-field expansion. Keep this choice fixed when
-            comparing time integration or stabilization methods.
-        sort_particle_targets : bool, default=False
-            Traverse particle targets in spatial order, then write each result
-            to its original index. Source order and arithmetic are unchanged.
-        traversal_block_dim : int, default=128
-            Device thread block size. Zero uses the Taichi runtime default.
-            This affects scheduling only; tune against the intended backend.
-
-        Notes
-        -----
-        The defaults use ``theta=0.4``, third-order multipoles, and a fixed
-        f32 workspace. On a Gaussian vortex ring of 14,052 particles (radius
-        1 m, core 0.1 m, lattice spacing 0.03 m) the relative L2 error against
-        an f64 direct sum is 3.4e-4 for the velocity and 8.7e-4 for its
-        gradient; it falls as the ring is resolved by more particles (5.5e-4
-        and 1.3e-3 at 6,248, 2.0e-4 and 5.7e-4 at 61,200). This backend supports Gaussian
-        and Winckelmans kernels and rejects f64 configurations during case
-        validation.
-        Call :meth:`build` and then :meth:`bind` before evaluation.
-
-        Raises
-        ------
-        ValueError
-            If the stretching formulation or tree approximation is unsupported.
-        """
-        stretching_scheme = validate_stretching_scheme(stretching_scheme)
-        if not 0.0 < float(theta) < 2.0:
+        if not 0.0 < theta < 2.0:
             raise ValueError("treecode theta must be in (0, 2)")
         if multipole_order not in (1, 2, 3):
             raise ValueError("treecode multipole_order must be 1, 2, or 3")
-        if not isinstance(sort_particle_targets, bool):
-            raise ValueError("treecode sort_particle_targets must be boolean")
-        if (
-            isinstance(traversal_block_dim, bool)
-            or not isinstance(traversal_block_dim, int)
-            or traversal_block_dim < 0
-        ):
+        if traversal_block_dim < 0:
             raise ValueError("treecode traversal_block_dim must be a non-negative integer")
         self.method = "treecode"
-        self.stretching_scheme = stretching_scheme
-        self._stretching_mode = STRETCHING_MODES[stretching_scheme]
-        self.kernel = make_vortex_kernel("gaussian")
-        self.physics: PhysicsBase | None = None
+        self.stretching_scheme = validate_stretching_scheme(stretching_scheme)
+        self._stretching_mode = STRETCHING_MODES[self.stretching_scheme]
         self.theta = float(theta)
-        self.multipole_order = int(multipole_order)
+        self.multipole_order = multipole_order
         self.sort_particle_targets = sort_particle_targets
         self.traversal_block_dim = traversal_block_dim
-        self.max_n_particles = 1
-        self.diagnostics: TreecodeDiagnostics = {
-            "stretching_scheme": self.stretching_scheme,
-            "stage_evaluations": 0,
-            "gradient_evaluations": 0,
-            "hierarchical_strength_rates": 0,
-            "direct_strength_rate_fallbacks": 0,
-        }
-
-    @classmethod
-    def _for_testing(
-        cls,
-        *,
-        theta: float = _TREECODE_THETA,
-        multipole_order: int = _TREECODE_MULTIPOLE_ORDER,
-        sort_particle_targets: bool = _TREECODE_SORT_PARTICLE_TARGETS,
-        traversal_block_dim: int = _TREECODE_TRAVERSAL_BLOCK_DIM,
-        stretching_scheme: str = "transposed",
-    ) -> Self:
-        """Construct a tuned evaluator for controlled qualification studies."""
-        if not 0.0 < float(theta) < 2.0:
-            raise ValueError("treecode theta must be in (0, 2)")
-        if int(multipole_order) not in (1, 2, 3):
-            raise ValueError("treecode multipole_order must be 1, 2, or 3")
-        if int(traversal_block_dim) < 0:
-            raise ValueError("treecode traversal_block_dim must be non-negative")
-        instance = cls(stretching_scheme=stretching_scheme)
-        instance.theta = float(theta)
-        instance.multipole_order = int(multipole_order)
-        instance.sort_particle_targets = bool(sort_particle_targets)
-        instance.traversal_block_dim = int(traversal_block_dim)
-        return instance
+        self.kernel = make_vortex_kernel("gaussian")
+        self.physics: PhysicsEngine | None = None
+        self._tree: TaichiTreecode | None = None
+        # Whether the tree holds the sources of an open fixed_source_targets scope
+        self._sources_fixed = False
 
     def configuration(self) -> dict[str, Any]:
         """Return the restart record of this backend."""
@@ -181,48 +103,62 @@ class TreecodeInduction:
         }
 
     def build(self) -> Self:
-        """Return a fresh unbound evaluator preserving tree settings."""
-        return type(self)._for_testing(
+        """Return a fresh unbound backend with the same settings."""
+        return type(self)(
+            stretching_scheme=self.stretching_scheme,
             theta=self.theta,
             multipole_order=self.multipole_order,
             sort_particle_targets=self.sort_particle_targets,
             traversal_block_dim=self.traversal_block_dim,
-            stretching_scheme=self.stretching_scheme,
         )
 
-    def bind(self, physics: "PhysicsBase", *, kernel: RadialVortexKernel | None = None) -> Self:
-        """Bind this evaluator to a physics workspace and configure LBVH.
-
-        Parameters
-        ----------
-        physics : PhysicsEngine
-            Workspace owning f32 tree fields and device kernels.
-        kernel : RadialVortexKernel or None, default=None
-            Optional Gaussian or Winckelmans kernel selected for this run.
-
-        Returns
-        -------
-        TreecodeInduction
-            This bound evaluator.
-
-        Notes
-        -----
-        Binding stores the workspace reference and applies the opening angle,
-        multipole, sorting, and traversal settings to it. It does not build a
-        tree; every stage rebuilds the tree from the supplied stage state.
-        """
+    def bind(self, physics: "PhysicsEngine", *, kernel: RadialVortexKernel | None = None) -> Self:
+        """Bind the backend to ``physics``; the tree is allocated by the first evaluation."""
         self.physics = physics
-        physics.configure_velocity(
-            "treecode",
-            self.theta,
-            multipole_order=self.multipole_order,
-            sort_particle_targets=self.sort_particle_targets,
-            traversal_block_dim=self.traversal_block_dim,
-        )
-        if kernel is not None:
-            self.kernel = kernel
-        self.max_n_particles = physics.max_n_particles
+        self.kernel = make_vortex_kernel(physics.particle_kernel) if kernel is None else kernel
         return self
+
+    @property
+    def _bound_physics(self) -> "PhysicsEngine":
+        if self.physics is None:
+            raise RuntimeError("TreecodeInduction must be bound before evaluation")
+        return self.physics
+
+    def estimated_workspace_bytes(self, max_n_particles: int) -> int:
+        """Return the approximate device memory of the tree for a particle capacity."""
+        # Velocity and gradient at the particles take 12 words each.
+        return tree_storage_bytes(max_n_particles) + 4 * 12 * max_n_particles
+
+    def _build_tree(
+        self,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
+    ) -> TaichiTreecode:
+        """Build the tree of the given sources, in larger storage when they outgrow it."""
+        physics = self._bound_physics
+        tree = self._tree
+        if count > physics.max_n_particles:
+            raise ValueError(
+                f"source count {count} exceeds treecode capacity {physics.max_n_particles}"
+            )
+        if tree is None or count > tree.max_n_particles:
+            capacity = max(_MIN_TREE_CAPACITY, count, 2 * tree.max_n_particles if tree else 0)
+            if tree is not None:
+                self._tree = None
+                ti.sync()
+                tree.destroy()
+            tree = self._tree = TaichiTreecode(
+                min(physics.max_n_particles, capacity),
+                self.kernel.name,
+                theta=self.theta,
+                multipole_order=self.multipole_order,
+                sort_particle_targets=self.sort_particle_targets,
+                traversal_block_dim=self.traversal_block_dim,
+            )
+        tree.build(position, vortex_strength, core_radius, count)
+        return tree
 
     def evaluate_stage(
         self,
@@ -236,83 +172,44 @@ class TreecodeInduction:
         velocity_gradient_out: TaichiField | None = None,
         strength_rate_enabled: bool = True,
     ) -> None:
-        """Evaluate one complete particle stage with a rebuilt LBVH tree.
+        """Evaluate velocity, stretching rate and optional gradient of one stage.
 
-        Parameters
-        ----------
-        position : ti.Field
-            Stage positions, logical shape ``(count, 3)``, in m.
-        vortex_strength : ti.Field
-            Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m^3/s.
-        core_radius : ti.Field
-            Stage core radii, shape ``(count,)``, in m.
-        count : int
-            Active source/target prefix. Work is approximately O(count log N)
-            for well-distributed particles, with accuracy controlled by
-            ``theta``.
-        velocity_out : ti.Field
-            Output velocity field, shape ``(count, 3)``, in m/s.
-        vortex_strength_rate_out : ti.Field
-            Output stretching rate, shape ``(count, 3)``, in m^3/s^2.
-        velocity_gradient_out : ti.Field or None, default=None
-            Optional gradient output, shape ``(count, 3, 3)``, in 1/s.
-        strength_rate_enabled : bool, default=True
-            If true, contract the same hierarchical gradient used by the
-            backend. If false, explicitly zero the rate field.
-
-        Raises
-        ------
-        RuntimeError
-            If the evaluator is not bound.
-        ValueError
-            If ``count`` is outside the configured particle capacity.
-
-        Notes
-        -----
-        The tree is rebuilt for each call so changed RK-stage positions,
-        strengths, and core radii cannot reuse stale moments. The source fields
-        are not mutated; output fields and backend diagnostics are.
+        The arguments are those of :meth:`InductionMethod.evaluate_stage`.
         """
-        if self.physics is None:
-            raise RuntimeError("TreecodeInduction must be bound before evaluation")
-        count = int(count)
-        if count < 0 or count > self.max_n_particles:
-            raise ValueError(f"stage count {count} exceeds treecode capacity")
         if count == 0:
             return
-
-        self.diagnostics["stage_evaluations"] += 1
-
-        tree = self.physics._get_or_create_treecode(count, self.theta)
-        tree.build(position, vortex_strength, core_radius, count)
-        self.physics._target_tree_key = None
-        self.physics.configure_velocity(
-            "treecode",
-            self.theta,
-            multipole_order=self.multipole_order,
-            sort_particle_targets=self.sort_particle_targets,
-            traversal_block_dim=self.traversal_block_dim,
-        )
-        if strength_rate_enabled or velocity_gradient_out is not None:
-            tree.compute_velocity_and_gradient_gpu()
-            self.diagnostics["gradient_evaluations"] += 1
-        else:
-            tree.compute_velocities_gpu(background_field=self.physics._zero_velocity)
-        self.physics._copy_vec3(tree.velocity, velocity_out, count)
+        tree = self._build_tree(position, vortex_strength, core_radius, count)
+        with_gradient = strength_rate_enabled or velocity_gradient_out is not None
+        tree.evaluate_particles(with_gradient=with_gradient)
+        copy_entries(tree.velocity, velocity_out, count)
         if velocity_gradient_out is not None:
-            self.physics._copy_mat3(tree.velocity_gradient, velocity_gradient_out, count)
-
+            copy_entries(tree.velocity_gradient, velocity_gradient_out, count)
         if strength_rate_enabled:
-            _rate_from_gradient(
+            compute_stretching_rates(
                 tree.velocity_gradient,
                 tree.vortex_strength,
                 vortex_strength_rate_out,
                 self._stretching_mode,
                 count,
             )
-            self.diagnostics["hierarchical_strength_rates"] += 1
         else:
-            self.physics._zero_vec3_field(vortex_strength_rate_out, count)
+            zero_vectors(vortex_strength_rate_out, count)
+
+    @contextmanager
+    def fixed_source_targets(
+        self,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
+    ) -> Iterator[None]:
+        """Build the tree of the sources once for all target batches of the scope."""
+        self._build_tree(position, vortex_strength, core_radius, count)
+        self._sources_fixed = True
+        try:
+            yield
+        finally:
+            self._sources_fixed = False
 
     def evaluate_targets(
         self,
@@ -321,75 +218,43 @@ class TreecodeInduction:
         source_position: TaichiField,
         source_vortex_strength: TaichiField,
         source_core_radius: TaichiField,
-        target_velocity: TaichiField,
-        target_velocity_gradient: TaichiField,
+        target_velocity: TaichiField | None,
+        target_velocity_gradient: TaichiField | None,
         target_count: int,
         source_count: int,
         include_freestream: bool,
         background_velocity: TaichiField,
     ) -> None:
-        """Evaluate target velocity and/or gradient with the LBVH operator.
+        """Evaluate the sources at arbitrary points.
 
-        Parameters
-        ----------
-        target_position : ti.Field
-            Target coordinates, shape ``(target_count, 3)``, in m.
-        source_position, source_vortex_strength, source_core_radius : object
-            Source fields with shapes ``(source_count, 3)``, ``(source_count,
-            3)``, and ``(source_count,)`` in m, m^3/s, and m.
-        target_velocity : ti.Field or None
-            Optional output, shape ``(target_count, 3)``, in m/s.
-        target_velocity_gradient : ti.Field or None
-            Optional output, shape ``(target_count, 3, 3)``, in 1/s.
-        target_count, source_count : int
-            Active target and source counts; inactive capacity entries are
-            ignored.
-        include_freestream : bool
-            Add ``background_velocity`` to velocity output when true.
-        background_velocity : array_like
-            Three-vector freestream in m/s.
-
-        Raises
-        ------
-        RuntimeError
-            If the evaluator is not bound.
-
-        Notes
-        -----
-        The source tree is rebuilt for every call. Target arrays are copied
-        through host memory by the current implementation, so this operation
-        is not fully device-resident even though the tree traversal is.
+        The arguments are those of :meth:`InductionMethod.evaluate_targets`. The tree is
+        rebuilt unless a :meth:`fixed_source_targets` scope is open.
         """
-        if self.physics is None:
-            raise RuntimeError("TreecodeInduction must be bound before target evaluation")
-        target_count = int(target_count)
-        source_count = int(source_count)
-        tree = self.physics._get_or_create_treecode(source_count, self.theta)
-        tree.build(source_position, source_vortex_strength, source_core_radius, source_count)
-        self.physics._target_tree_key = None
-        target_np = self.physics.download_vector_field(target_position, target_count)
-        background_np = None
-        if include_freestream:
-            background_np = np.asarray(
-                [
-                    background_velocity[None][0],
-                    background_velocity[None][1],
-                    background_velocity[None][2],
-                ],
-                dtype=np.float32,
+        tree = self._tree
+        if tree is None or not self._sources_fixed:
+            tree = self._build_tree(
+                source_position, source_vortex_strength, source_core_radius, source_count
             )
-        if target_velocity is not None and target_velocity_gradient is not None:
-            velocity, gradient = tree.compute_target_velocity_and_gradients(
-                target_np, background_np
-            )
-            self.physics.upload_vector_array(velocity, target_velocity, target_count)
-            self.physics._upload_matrix_array(gradient, target_velocity_gradient, target_count)
-        elif target_velocity is not None:
-            velocity = tree.compute_target_velocity(target_np, background_np)
-            self.physics.upload_vector_array(velocity, target_velocity, target_count)
-        elif target_velocity_gradient is not None:
-            gradient = tree.compute_target_velocity_gradient(target_np)
-            self.physics._upload_matrix_array(gradient, target_velocity_gradient, target_count)
+        tree.evaluate_targets(
+            target_position,
+            target_velocity,
+            target_velocity_gradient,
+            background_velocity if include_freestream else self._bound_physics.zero_velocity,
+            target_count,
+        )
+
+    def evaluate_gaussian_source_vorticity(
+        self,
+        *,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
+        vorticity_out: TaichiField,
+    ) -> None:
+        """Evaluate the f32 vorticity of Gaussian cores at the supplied sources."""
+        tree = self._build_tree(position, vortex_strength, core_radius, count)
+        tree.compute_gaussian_particle_vorticity(vorticity_out, count)
 
 
 __all__ = ["TreecodeInduction"]

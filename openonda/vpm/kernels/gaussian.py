@@ -108,6 +108,15 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         return ti.cast(ONE_OVER_PI_15 * ti.exp(-density * density), dtype)
 
     @ti.func
+    def zeta_prime_(density: ti.template()) -> ti.template():
+        return -2.0 * density * zeta_(density)
+
+    @ti.func
+    def zeta_double_prime_(density: ti.template()) -> ti.template():
+        d2 = density * density
+        return (4.0 * d2 - 2.0) * zeta_(density)
+
+    @ti.func
     def q_(density: ti.template()) -> ti.template():
         # Enclosed-circulation fraction of the Gaussian blob, with the 1/4pi of
         # the Biot-Savart law folded in:
@@ -190,6 +199,8 @@ def create_gaussian_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
     return {
         "q_": q_,
         "zeta_": zeta_,
+        "zeta_prime_": zeta_prime_,
+        "zeta_double_prime_": zeta_double_prime_,
         "radial_factors_": radial_factors_,
         "g_": g_,
         "diffusivity_constant_": diffusivity_constant_,
@@ -251,5 +262,5 @@ DEFINITION = KernelDefinition(
     second_moment=SECOND_MOMENT,
     # The slab image mesh is itself Gaussian, so there is no residual.
     slab_split=SlabImageSplit(),
-    treecode_kernel_id=0,
+    supports_treecode=True,
 )

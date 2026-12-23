@@ -25,11 +25,17 @@ class _TranslatingFrame:
 class _Physics:
     """The two transfers of particle fields that the projection uses."""
 
-    def download_vector_field(self, field, count):
+    last_solid_projection = None
+
+    @property
+    def transfers(self):
+        return self
+
+    def download(self, field, count):
         return field[:count].copy()
 
-    def upload_vector_array(self, values, field, count):
-        field[:count] = values[:count]
+    def upload(self, values, field):
+        field[: len(values)] = values
 
 
 class _State:

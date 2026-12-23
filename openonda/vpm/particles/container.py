@@ -11,7 +11,7 @@ import taichi as ti
 from openonda.core import log_style
 
 from ..config.constants import MAX_N_PARTICLES
-from ..runtime.host_staging import HostStagingBuffers
+from ..runtime.host_transfers import HostTransfers
 
 FIELD_TRAILING_SHAPES: dict[str, tuple[int, ...]] = {
     "core_radius": (),
@@ -28,10 +28,12 @@ FIELD_TRAILING_SHAPES: dict[str, tuple[int, ...]] = {
     "velocity_gradient": (3, 3),
     "strain_rate": (3, 3),
 }
-"""Trailing shape of every particle field that :meth:`Particles.set_field` accepts;
-the leading dimension is the active particle count."""
+"""Shape of one entry of every particle field."""
 
-_INTEGER_FIELDS = ("group_id", "zone_id")
+_STORED_FIELDS = tuple(
+    name for name in FIELD_TRAILING_SHAPES if name not in ("vorticity", "effective_viscosity")
+)
+"""Fields that define a particle; the other two follow from them."""
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -250,8 +252,6 @@ class Particles:
     :meth:`touch_state`; the provided mutators do so automatically.
     """
 
-    _COPY_CHUNK_SIZE = 65_536
-
     def __init__(
         self,
         max_n_particles: int = MAX_N_PARTICLES,
@@ -272,18 +272,11 @@ class Particles:
         self.float_dtype = float_dtype or "f32"
         self._taichi_dtype = ti.f32 if self.float_dtype == "f32" else ti.f64
         self.n_particles_total = 0
-        # Monotone source-state version for consumers that cache spatial
-        # acceleration structures.  Velocity/diagnostic writes do not affect
-        # Biot-Savart sources; position, vortex strength, core_radius, and particle count do.
+        # Version of the Biot-Savart sources (position, vortex strength, core radius and
+        # count), read by the consumers that cache a source tree or a host copy.
         self._state_revision = 0
-        # NumPy dtype matching Taichi float precision (avoids repeated branching)
         self._np_float_dtype = np.float32 if self.float_dtype == "f32" else np.float64
-        # External ndarray bindings are cached by Taichi's Vulkan/Metal
-        # backends.  Reusing one ndarray for kernels specialised on different
-        # template fields can eventually alias those bindings in long runs
-        # (for example a vortex strength download returning position).  Give each
-        # field and transfer direction its own fixed-shape staging array.
-        self._host_staging = HostStagingBuffers(self._COPY_CHUNK_SIZE)
+        self._transfers = HostTransfers()
         self._init_taichi_fields()
 
     @property
@@ -301,142 +294,51 @@ class Particles:
         self._state_revision += 1
 
     def _init_taichi_fields(self) -> None:
-        """Initialize all Taichi fields for particle data storage with configurable dtype."""
+        """Allocate every particle field at the full capacity."""
         dtype = self._taichi_dtype
-        # Vector fields for 3D properties
         self.position = ti.Vector.field(3, dtype=dtype, shape=self._max_particles)
         self.velocity = ti.Vector.field(3, dtype=dtype, shape=self._max_particles)
         self.vortex_strength = ti.Vector.field(3, dtype=dtype, shape=self._max_particles)
         self.vorticity = ti.Vector.field(3, dtype=dtype, shape=self._max_particles)
-        # Scalar fields
         self.core_radius = ti.field(dtype=dtype, shape=self._max_particles)
         self.particle_volume = ti.field(dtype=dtype, shape=self._max_particles)
         self.kinematic_viscosity = ti.field(dtype=dtype, shape=self._max_particles)
         self.eddy_viscosity = ti.field(dtype=dtype, shape=self._max_particles)
         self.effective_viscosity = ti.field(dtype=dtype, shape=self._max_particles)
         self.group_id = ti.field(dtype=ti.i32, shape=self._max_particles)
-        # Matrix fields
+        self.zone_id = ti.field(dtype=ti.i32, shape=self._max_particles)
         self.velocity_gradient = ti.Matrix.field(3, 3, dtype=dtype, shape=self._max_particles)
         self.strain_rate = ti.Matrix.field(3, 3, dtype=dtype, shape=self._max_particles)
-        self.zone_id = ti.field(dtype=ti.i32, shape=self._max_particles)
 
-        # Removal tag field for GPU-based particle filtering (1 = remove, 0 = keep)
-
-        # Device-side accumulators for subset moment reductions (e.g. vortex strength
-        # and linear impulse of removed particles) - kept on device to avoid a
-        # full position/vortex strength download just to sum a handful of indices.
-        self._subset_vortex_strength = ti.Vector.field(3, dtype=dtype, shape=())
+        # Device-side sum of the vortex strength, read back as one vector.
+        self._net_vortex_strength = ti.Vector.field(3, dtype=dtype, shape=())
 
         # Global background velocity (single 3D vector shared by all particles)
         self.velocity_background = ti.Vector.field(3, dtype=dtype, shape=())
         self.velocity_background[None] = [0.0, 0.0, 0.0]
 
-    def _grow_capacity(self, needed: int) -> None:
-        """Validate that a particle insertion fits the startup allocation."""
-        current = int(self.n_particles_total)
-        requested = max(0, int(needed) - current)
+    def _check_capacity(self, needed: int) -> None:
+        """Raise if ``needed`` particles do not fit the fields allocated at start-up."""
         if needed <= self._max_particles:
             return
+        current = int(self.n_particles_total)
         raise ValueError(
             f"Particle insertion would exceed capacity: current particle count={current}, "
-            f"requested new particles={requested}, configured capacity={self._max_particles}. "
-            f"Increase max_n_particles before "
-            "constructing the solver; runtime Taichi field resizing is disabled "
-            "because replaced fields retain device memory."
+            f"requested new particles={max(0, needed - current)}, "
+            f"configured capacity={self._max_particles}. "
+            "Increase max_n_particles before constructing the solver; the fields cannot grow "
+            "at run time because Taichi keeps the memory of replaced fields."
         )
 
     def _warn_near_capacity(self) -> None:
         """Warn once when the active particle count reaches 80% of capacity."""
-        if (
-            not self._capacity_warning_emitted
-            and self.n_particles_total >= 0.80 * self._max_particles
-        ):
+        full = self.n_particles_total >= 0.80 * self._max_particles
+        if full and not self._capacity_warning_emitted:
             self._capacity_warning_emitted = True
             self._logger.warning(
                 f"Particle capacity warning: active particle count={self.n_particles_total}, "
                 f"configured capacity={self._max_particles}, threshold=80%"
             )
-
-    # Prefix-extraction helpers (GPU -> CPU, only active prefix)
-
-    def _host_transfer_buffer(self, family: str, field: ti.Field, direction: str) -> np.ndarray:
-        """Return a fixed-shape staging array unique to a field and direction.
-
-        See :mod:`openonda.vpm.runtime.host_staging` for why the shape is fixed.
-        """
-        dtype = np.int32 if family == "int" else self._np_float_dtype
-        return self._host_staging.get(family, field, direction, dtype)
-
-    def _extract_scalar(self, field: ti.Field, n: int) -> np.ndarray:
-        """Return a detached NumPy copy of the first ``n`` scalar entries.
-
-        Use bounded, field-specific transfers instead of ``field.to_numpy()``.
-        Full-allocation Vulkan readbacks have returned corrupted data after a
-        long mixed treecode/grid workload even though the device field itself
-        remained valid.  The fixed staging identity also prevents Taichi from
-        accumulating one external allocation for every changing active count.
-        """
-        if n == 0:
-            return np.empty((0,), dtype=self._np_float_dtype)
-        out = np.empty((n,), dtype=self._np_float_dtype)
-        buf = self._host_transfer_buffer("scalar", field, "download")
-        for lo in range(0, n, self._COPY_CHUNK_SIZE):
-            count = min(self._COPY_CHUNK_SIZE, n - lo)
-            self._extract_scalar_prefix(field, buf, lo, count)
-            ti.sync()
-            out[lo : lo + count] = buf[:count]
-        return out
-
-    def _extract_vector(self, field: ti.Field, n: int) -> np.ndarray:
-        """Return a detached NumPy copy of the first ``n`` vector entries."""
-        if n == 0:
-            return np.empty((0, 3), dtype=self._np_float_dtype)
-        out = np.empty((n, 3), dtype=self._np_float_dtype)
-        buf = self._host_transfer_buffer("vector", field, "download")
-        for lo in range(0, n, self._COPY_CHUNK_SIZE):
-            count = min(self._COPY_CHUNK_SIZE, n - lo)
-            self._extract_vector_prefix(field, buf, lo, count)
-            ti.sync()
-            out[lo : lo + count] = buf[:count]
-        return out
-
-    def _extract_matrix(self, field: ti.Field, n: int) -> np.ndarray:
-        """Return a detached NumPy copy of the first ``n`` matrix entries."""
-        if n == 0:
-            return np.empty((0, 3, 3), dtype=self._np_float_dtype)
-        out = np.empty((n, 3, 3), dtype=self._np_float_dtype)
-        buf = self._host_transfer_buffer("matrix", field, "download")
-        for lo in range(0, n, self._COPY_CHUNK_SIZE):
-            count = min(self._COPY_CHUNK_SIZE, n - lo)
-            self._extract_matrix_prefix(field, buf, lo, count)
-            ti.sync()
-            out[lo : lo + count] = buf[:count]
-        return out
-
-    def _extract_int(self, field: ti.Field, n: int) -> np.ndarray:
-        """Return a detached NumPy copy of the first ``n`` integer entries."""
-        if n == 0:
-            return np.empty((0,), dtype=np.int32)
-        out = np.empty((n,), dtype=np.int32)
-        buf = self._host_transfer_buffer("int", field, "download")
-        for lo in range(0, n, self._COPY_CHUNK_SIZE):
-            count = min(self._COPY_CHUNK_SIZE, n - lo)
-            self._extract_int_prefix(field, buf, lo, count)
-            ti.sync()
-            out[lo : lo + count] = buf[:count]
-        return out
-
-    def _replace_field_chunked(
-        self, family: str, field: ti.Field, values: np.ndarray, count: int
-    ) -> None:
-        """Replace the active prefix through bounded, field-specific uploads."""
-        copy = {
-            "vector": self._copy_vectors_chunked,
-            "scalar": self._copy_scalars_chunked,
-            "matrix": self._copy_matrices_chunked,
-            "int": self._copy_ints_chunked,
-        }[family]
-        copy(values, field, 0, count)
 
     @ti.kernel
     def _compute_strain_rate_tensor(
@@ -454,72 +356,8 @@ class Particles:
                     )
 
     @ti.kernel
-    def _copy_to_taichi_vectors(
-        self, src: ti.types.ndarray(), dest: ti.template(), start_idx: ti.i32, count: ti.i32
-    ):
-        """Copy NumPy array data to Taichi vector field."""
-        for i in range(count):
-            for k in ti.static(range(3)):
-                dest[start_idx + i][k] = src[i, k]
-
-    @ti.kernel
-    def _copy_to_taichi_scalars(
-        self, src: ti.types.ndarray(), dest: ti.template(), start_idx: ti.i32, count: ti.i32
-    ):
-        """Copy NumPy array data to Taichi scalar field."""
-        for i in range(count):
-            dest[start_idx + i] = src[i]
-
-    @ti.kernel
-    def _copy_to_taichi_matrices(
-        self, src: ti.types.ndarray(), dest: ti.template(), start_idx: ti.i32, count: ti.i32
-    ):
-        """Copy NumPy array data to Taichi matrix field."""
-        for i in range(count):
-            for j in ti.static(range(3)):
-                for k in ti.static(range(3)):
-                    dest[start_idx + i][j, k] = src[i, j, k]
-
-    @ti.kernel
-    def _copy_to_taichi_ints(
-        self, src: ti.types.ndarray(), dest: ti.template(), start_idx: ti.i32, count: ti.i32
-    ):
-        """Copy NumPy integer array data to Taichi field."""
-        for i in range(count):
-            dest[start_idx + i] = src[i]
-
-    # Prefix extraction kernels (avoid full MAX_N_PARTICLES to_numpy())
-
-    @ti.kernel
-    def _extract_scalar_prefix(
-        self, src: ti.template(), dst: ti.types.ndarray(), start_idx: ti.i32, n: ti.i32
-    ):
-        """Copy first n scalar entries from Taichi field to NumPy array."""
-        for i in range(n):
-            dst[i] = src[start_idx + i]
-
-    @ti.kernel
-    def _extract_vector_prefix(
-        self, src: ti.template(), dst: ti.types.ndarray(), start_idx: ti.i32, n: ti.i32
-    ):
-        """Copy first n vector entries from Taichi field to NumPy array."""
-        for i in range(n):
-            for k in ti.static(range(3)):
-                dst[i, k] = src[start_idx + i][k]
-
-    @ti.kernel
-    def _extract_matrix_prefix(
-        self, src: ti.template(), dst: ti.types.ndarray(), start_idx: ti.i32, n: ti.i32
-    ):
-        """Copy first n matrix entries from Taichi field to NumPy array."""
-        for i in range(n):
-            for j in ti.static(range(3)):
-                for k in ti.static(range(3)):
-                    dst[i, j, k] = src[start_idx + i][j, k]
-
-    @ti.kernel
-    def _extract_velocity_curl_prefix(self, dst: ti.types.ndarray(), start_idx: ti.i32, n: ti.i32):
-        """Copy curl(u) of the first n velocity Jacobians to a NumPy array."""
+    def _extract_velocity_curl(self, dst: ti.types.ndarray(), start_idx: ti.i32, n: ti.i32):
+        """Copy curl(u) of ``n`` velocity Jacobians to a NumPy array."""
         for i in range(n):
             gradient = self.velocity_gradient[start_idx + i]
             dst[i, 0] = gradient[2, 1] - gradient[1, 2]
@@ -527,45 +365,32 @@ class Particles:
             dst[i, 2] = gradient[1, 0] - gradient[0, 1]
 
     @ti.kernel
-    def _extract_int_prefix(
-        self, src: ti.template(), dst: ti.types.ndarray(), start_idx: ti.i32, n: ti.i32
-    ):
-        """Copy first n integer entries from Taichi field to NumPy array."""
+    def _sum_vortex_strength(self, n: ti.i32):
+        """Sum the vortex strength of the first ``n`` particles on the device."""
+        self._net_vortex_strength[None] = ti.Vector.zero(self._taichi_dtype, 3)
         for i in range(n):
-            dst[i] = src[start_idx + i]
-
-    @ti.kernel
-    def _accumulate_prefix_vortex_strength(self, n: ti.i32):
-        """Sum ``Gamma`` over the first ``n`` live particles on the device."""
-        self._subset_vortex_strength[None] = ti.Vector.zero(self._taichi_dtype, 3)
-        for i in range(n):
-            self._subset_vortex_strength[None] += self.vortex_strength[i]
+            self._net_vortex_strength[None] += self.vortex_strength[i]
 
     def net_vortex_strength(self) -> np.ndarray:
         """Return the sum of active vortex strengths, shape ``(3,)`` in m^3/s."""
         n = self.n_particles_total
         if n == 0:
             return np.zeros(3, dtype=self._np_float_dtype)
-        self._accumulate_prefix_vortex_strength(n)
-        return self._subset_vortex_strength[None].to_numpy()
+        self._sum_vortex_strength(n)
+        return self._net_vortex_strength[None].to_numpy()
 
     def remove_particles_by_bounds(
         self, bounds: Sequence[float], invert_selection: bool = False
     ) -> int:
-        """
-        Remove particles based on their position relative to a bounding box.
-
-        Classifies the downloaded positions on the host and compacts retained
-        fields together, preserving particle order without GPU write races.
+        """Remove the particles inside a box, or those outside it, and keep the order of the rest.
 
         Parameters
         ----------
-        bounds
-            [xmin, xmax, ymin, ymax, zmin, zmax] defining the reference box. Use -inf/inf for
-            unbounded dimensions.
-        invert_selection
-            If False (default), remove particles INSIDE the box. If True, remove particles OUTSIDE
-            the box (keep those inside).
+        bounds : sequence of float
+            ``[xmin, xmax, ymin, ymax, zmin, zmax]`` in m; an infinite bound leaves its
+            side open.
+        invert_selection : bool, default=False
+            Remove the particles outside the box instead.
 
         Returns
         -------
@@ -574,220 +399,28 @@ class Particles:
 
         Examples
         --------
-        >>> # Remove particles in far wake (x > 10)
-        >>> particles.remove_particles_by_bounds([10, np.inf, -np.inf, np.inf, -np.inf, np.inf])
+        Remove the far wake, beyond x = 10 m:
 
-        >>> # Keep only particles inside domain (remove those outside)
-        >>> particles.remove_particles_by_bounds([-5, 10, -5, 5, -5, 5], invert_selection=True)
+        >>> particles.remove_particles_by_bounds([10, np.inf, -np.inf, np.inf, -np.inf, np.inf])
         """
         n = self.n_particles_total
-        # Reuse the positions required by host compaction. This avoids a separate
-        # device tag dispatch and keeps classification consistent with copied fields.
-        position = self._extract_vector(self.position, n)
-        inside = inside_box(position, bounds)
-        keep_mask = inside if invert_selection else ~inside
-
-        n_remove = n - keep_mask.sum()
-
-        if n_remove == 0:
+        inside = inside_box(self._transfers.download(self.position, n), bounds)
+        keep = inside if invert_selection else ~inside
+        n_removed = n - int(keep.sum())
+        if n_removed == 0:
             return 0
-
-        new_position = position[keep_mask]
-        new_velocity = self._extract_vector(self.velocity, n)[keep_mask]
-        new_vortex_strength = self._extract_vector(self.vortex_strength, n)[keep_mask]
-        new_radius = self._extract_scalar(self.core_radius, n)[keep_mask]
-        new_particle_volume = self._extract_scalar(self.particle_volume, n)[keep_mask]
-        new_kinematic_viscosity = self._extract_scalar(self.kinematic_viscosity, n)[keep_mask]
-        new_eddy_viscosity = self._extract_scalar(self.eddy_viscosity, n)[keep_mask]
-        new_group_id = self._extract_int(self.group_id, n)[keep_mask]
-        new_zone_id = self._extract_int(self.zone_id, n)[keep_mask]
-        new_velocity_gradient = self._extract_matrix(self.velocity_gradient, n)[keep_mask]
-        new_strain_rate = self._extract_matrix(self.strain_rate, n)[keep_mask]
-
         self.replace_from_numpy(
-            position=new_position,
-            velocity=new_velocity,
-            vortex_strength=new_vortex_strength,
-            core_radius=new_radius,
-            particle_volume=new_particle_volume,
-            kinematic_viscosity=new_kinematic_viscosity,
-            eddy_viscosity=new_eddy_viscosity,
-            group_id=new_group_id,
-            zone_id=new_zone_id,
-            velocity_gradient=new_velocity_gradient,
-            strain_rate=new_strain_rate,
+            **{
+                name: self._transfers.download(getattr(self, name), n)[keep]
+                for name in _STORED_FIELDS
+            }
         )
+        return n_removed
 
-        return n_remove
-
-    def _fast_batch_add(
-        self,
-        position: np.ndarray,
-        velocity: np.ndarray,
-        vortex_strength: np.ndarray,
-        vorticity: np.ndarray,
-        core_radius: np.ndarray,
-        particle_volume: np.ndarray,
-        kinematic_viscosity: np.ndarray,
-        eddy_viscosity: np.ndarray,
-        effective_viscosity: np.ndarray,
-        group_id: np.ndarray,
-        zone_id: np.ndarray,
-        velocity_gradient: np.ndarray,
-        strain_rate: np.ndarray,
-    ) -> None:
-        """Fast batch addition using direct NumPy-to-Taichi copy kernels.
-
-        This method uses the pre-compiled _copy_to_taichi_* kernels to copy
-        NumPy arrays directly to Taichi fields at a specified offset.
-
-        IMPORTANT: Does NOT create temporary Taichi fields - this is critical
-        because Taichi fields cannot be garbage collected, so creating temp
-        fields on every call would cause GPU memory exhaustion.
-        """
-        N = position.shape[0]
-        start_idx = self.n_particles_total
-
-        # Copy vectors directly using pre-compiled kernels (no temp fields!)
-        self._copy_vectors_chunked(position, self.position, start_idx, N)
-        self._copy_vectors_chunked(velocity, self.velocity, start_idx, N)
-        self._copy_vectors_chunked(vortex_strength, self.vortex_strength, start_idx, N)
-        self._copy_vectors_chunked(vorticity, self.vorticity, start_idx, N)
-
-        self._copy_scalars_chunked(core_radius, self.core_radius, start_idx, N)
-        self._copy_scalars_chunked(particle_volume, self.particle_volume, start_idx, N)
-        self._copy_scalars_chunked(kinematic_viscosity, self.kinematic_viscosity, start_idx, N)
-        self._copy_scalars_chunked(eddy_viscosity, self.eddy_viscosity, start_idx, N)
-        self._copy_scalars_chunked(effective_viscosity, self.effective_viscosity, start_idx, N)
-
-        self._copy_ints_chunked(group_id, self.group_id, start_idx, N)
-        self._copy_ints_chunked(zone_id, self.zone_id, start_idx, N)
-
-        self._copy_matrices_chunked(velocity_gradient, self.velocity_gradient, start_idx, N)
-        self._copy_matrices_chunked(strain_rate, self.strain_rate, start_idx, N)
-
-    def _copy_vectors_chunked(
-        self, src: np.ndarray, dest: ti.Field, start_idx: int, count: int
-    ) -> None:
-        """Upload vector data in bounded external-array chunks."""
-        buf = self._host_transfer_buffer("vector", dest, "upload")
-        for lo in range(0, count, self._COPY_CHUNK_SIZE):
-            hi = min(lo + self._COPY_CHUNK_SIZE, count)
-            n_chunk = hi - lo
-            buf[:n_chunk] = src[lo:hi]
-            self._copy_to_taichi_vectors(buf, dest, start_idx + lo, n_chunk)
-            ti.sync()
-
-    def _copy_scalars_chunked(
-        self, src: np.ndarray, dest: ti.Field, start_idx: int, count: int
-    ) -> None:
-        """Upload scalar data in bounded external-array chunks."""
-        buf = self._host_transfer_buffer("scalar", dest, "upload")
-        for lo in range(0, count, self._COPY_CHUNK_SIZE):
-            hi = min(lo + self._COPY_CHUNK_SIZE, count)
-            n_chunk = hi - lo
-            buf[:n_chunk] = src[lo:hi]
-            self._copy_to_taichi_scalars(buf, dest, start_idx + lo, n_chunk)
-            ti.sync()
-
-    def _copy_matrices_chunked(
-        self, src: np.ndarray, dest: ti.Field, start_idx: int, count: int
-    ) -> None:
-        """Upload matrix data in bounded external-array chunks."""
-        buf = self._host_transfer_buffer("matrix", dest, "upload")
-        for lo in range(0, count, self._COPY_CHUNK_SIZE):
-            hi = min(lo + self._COPY_CHUNK_SIZE, count)
-            n_chunk = hi - lo
-            buf[:n_chunk] = src[lo:hi]
-            self._copy_to_taichi_matrices(buf, dest, start_idx + lo, n_chunk)
-            ti.sync()
-
-    def _copy_ints_chunked(
-        self, src: np.ndarray, dest: ti.Field, start_idx: int, count: int
-    ) -> None:
-        """Upload integer data in bounded external-array chunks."""
-        buf = self._host_transfer_buffer("int", dest, "upload")
-        for lo in range(0, count, self._COPY_CHUNK_SIZE):
-            hi = min(lo + self._COPY_CHUNK_SIZE, count)
-            n_chunk = hi - lo
-            buf[:n_chunk] = src[lo:hi]
-            self._copy_to_taichi_ints(buf, dest, start_idx + lo, n_chunk)
-            ti.sync()
-
-    def _validate_numpy_input(
-        self, arr: np.ndarray, expected_shape_suffix: tuple[int, ...], name: str
-    ) -> np.ndarray:
-        """Validate NumPy array input for Taichi kernels."""
-        if not arr.flags["C_CONTIGUOUS"]:
-            raise ValueError(f"{name} array must be C-contiguous")
-        if len(expected_shape_suffix) > 0 and arr.shape[1:] != expected_shape_suffix:
-            raise ValueError(
-                f"{name} array must have shape (N, {', '.join(map(str, expected_shape_suffix))}), got {arr.shape}"
-            )
-
-        if arr.dtype.kind == "f":  # floating point
-            return np.ascontiguousarray(arr, dtype=self._np_float_dtype)
-        elif arr.dtype.kind == "i":  # integer
-            return np.ascontiguousarray(arr, dtype=np.int32)
-        else:
-            return arr
-
-    def _populate_from_numpy(
-        self,
-        position: np.ndarray,
-        velocity: np.ndarray,
-        vortex_strength: np.ndarray,
-        core_radius: np.ndarray,
-        particle_volume: np.ndarray,
-        kinematic_viscosity: np.ndarray,
-        eddy_viscosity: np.ndarray,
-        effective_viscosity: np.ndarray,
-        group_id: np.ndarray,
-        velocity_gradient: np.ndarray,
-        strain_rate: np.ndarray,
-        vorticity: np.ndarray,
-        zone_id: np.ndarray,
-    ) -> None:
-        """Populate Taichi fields from NumPy arrays."""
-        count = position.shape[0]
-
-        # Validate all inputs and convert to f32/i32
-        position = self._validate_numpy_input(position, (3,), "position")
-        velocity = self._validate_numpy_input(velocity, (3,), "velocity")
-        vortex_strength = self._validate_numpy_input(vortex_strength, (3,), "vortex_strength")
-        vorticity = self._validate_numpy_input(vorticity, (3,), "vorticity")
-        core_radius = self._validate_numpy_input(core_radius, (), "core_radius")
-        particle_volume = self._validate_numpy_input(particle_volume, (), "particle_volume")
-        kinematic_viscosity = self._validate_numpy_input(
-            kinematic_viscosity, (), "kinematic_viscosity"
-        )
-        eddy_viscosity = self._validate_numpy_input(eddy_viscosity, (), "eddy_viscosity")
-        effective_viscosity = self._validate_numpy_input(
-            effective_viscosity, (), "effective_viscosity"
-        )
-        group_id = self._validate_numpy_input(group_id, (), "group_id")
-        zone_id = self._validate_numpy_input(zone_id, (), "zone_id")
-        velocity_gradient = self._validate_numpy_input(
-            velocity_gradient, (3, 3), "velocity_gradient"
-        )
-        strain_rate = self._validate_numpy_input(strain_rate, (3, 3), "strain_rate")
-
-        # Replacement and appending use the same bounded, field-specific transfers.
-        self._replace_field_chunked("vector", self.position, position, count)
-        self._replace_field_chunked("vector", self.velocity, velocity, count)
-        self._replace_field_chunked("vector", self.vortex_strength, vortex_strength, count)
-        self._replace_field_chunked("vector", self.vorticity, vorticity, count)
-        self._replace_field_chunked("scalar", self.core_radius, core_radius, count)
-        self._replace_field_chunked("scalar", self.particle_volume, particle_volume, count)
-        self._replace_field_chunked("scalar", self.kinematic_viscosity, kinematic_viscosity, count)
-        self._replace_field_chunked("scalar", self.eddy_viscosity, eddy_viscosity, count)
-        self._replace_field_chunked("scalar", self.effective_viscosity, effective_viscosity, count)
-        self._replace_field_chunked("int", self.group_id, group_id, count)
-        self._replace_field_chunked("int", self.zone_id, zone_id, count)
-        self._replace_field_chunked("matrix", self.velocity_gradient, velocity_gradient, count)
-        self._replace_field_chunked("matrix", self.strain_rate, strain_rate, count)
-
-        self.n_particles_total = count
+    def _upload_batch(self, batch: _ParticleBatch, start: int) -> None:
+        """Write a particle batch into every field from entry ``start``."""
+        for name in FIELD_TRAILING_SHAPES:
+            self._transfers.upload(getattr(batch, name), getattr(self, name), start=start)
 
     # Host copies of the Biot-Savart source fields are cached per state revision;
     # every other field is downloaded on each call.
@@ -798,53 +431,53 @@ class Particles:
         The result contains only the active prefix. The cache is invalidated
         by :meth:`touch_state`; pass ``use_cache=False`` for a fresh transfer.
         """
-        return self._extract_vector(self.position, self.n_particles_total)
+        return self._transfers.download(self.position, self.n_particles_total)
 
     def velocity_cpu(self) -> np.ndarray:
         """Return active velocities as a CPU copy, shape ``(N, 3)`` in m/s."""
-        return self._extract_vector(self.velocity, self.n_particles_total)
+        return self._transfers.download(self.velocity, self.n_particles_total)
 
     @cached_particle_property
     def vortex_strength_cpu(self) -> np.ndarray:
         """Return active vortex strengths as a CPU copy, shape ``(N, 3)`` in m^3/s."""
-        return self._extract_vector(self.vortex_strength, self.n_particles_total)
+        return self._transfers.download(self.vortex_strength, self.n_particles_total)
 
     @cached_particle_property
     def core_radius_cpu(self) -> np.ndarray:
         """Return active core radii as a CPU copy, shape ``(N,)`` in m."""
-        return self._extract_scalar(self.core_radius, self.n_particles_total)
+        return self._transfers.download(self.core_radius, self.n_particles_total)
 
     def particle_volume_cpu(self) -> np.ndarray:
         """Return active quadrature volumes as a CPU copy, shape ``(N,)`` in m^3."""
-        return self._extract_scalar(self.particle_volume, self.n_particles_total)
+        return self._transfers.download(self.particle_volume, self.n_particles_total)
 
     def kinematic_viscosity_cpu(self) -> np.ndarray:
         """Return molecular viscosity as a CPU copy, shape ``(N,)`` in m^2/s."""
-        return self._extract_scalar(self.kinematic_viscosity, self.n_particles_total)
+        return self._transfers.download(self.kinematic_viscosity, self.n_particles_total)
 
     def eddy_viscosity_cpu(self) -> np.ndarray:
         """Return modeled turbulent viscosity as a CPU copy, shape ``(N,)`` in m^2/s."""
-        return self._extract_scalar(self.eddy_viscosity, self.n_particles_total)
+        return self._transfers.download(self.eddy_viscosity, self.n_particles_total)
 
     def effective_viscosity_cpu(self) -> np.ndarray:
         """Return molecular plus eddy viscosity as a CPU copy, shape ``(N,)`` in m^2/s."""
-        return self._extract_scalar(self.effective_viscosity, self.n_particles_total)
+        return self._transfers.download(self.effective_viscosity, self.n_particles_total)
 
     def group_id_cpu(self) -> np.ndarray:
         """Return int32 group labels as a CPU copy, shape ``(N,)``."""
-        return self._extract_int(self.group_id, self.n_particles_total)
+        return self._transfers.download(self.group_id, self.n_particles_total)
 
     def velocity_gradient_cpu(self) -> np.ndarray:
         """Return velocity Jacobians as a CPU copy, shape ``(N, 3, 3)`` in 1/s."""
-        return self._extract_matrix(self.velocity_gradient, self.n_particles_total)
+        return self._transfers.download(self.velocity_gradient, self.n_particles_total)
 
     def strain_rate_cpu(self) -> np.ndarray:
         """Return symmetric strain tensors as a CPU copy, shape ``(N, 3, 3)`` in 1/s."""
-        return self._extract_matrix(self.strain_rate, self.n_particles_total)
+        return self._transfers.download(self.strain_rate, self.n_particles_total)
 
     def vorticity_cpu(self) -> np.ndarray:
         """Return vorticity vectors as a CPU copy, shape ``(N, 3)`` in 1/s."""
-        return self._extract_vector(self.vorticity, self.n_particles_total)
+        return self._transfers.download(self.vorticity, self.n_particles_total)
 
     def velocity_curl_cpu(self) -> np.ndarray:
         """Return curl(u) from the current velocity Jacobians, shape ``(N, 3)`` in 1/s.
@@ -855,17 +488,17 @@ class Particles:
         """
         n = self.n_particles_total
         out = np.empty((n, 3), dtype=self._np_float_dtype)
-        buf = self._host_transfer_buffer("vector", self.velocity_gradient, "curl download")
-        for lo in range(0, n, self._COPY_CHUNK_SIZE):
-            count = min(self._COPY_CHUNK_SIZE, n - lo)
-            self._extract_velocity_curl_prefix(buf, lo, count)
+        buffer = self._transfers.buffer(self.velocity_gradient, "curl", (3,))
+        for low in range(0, n, len(buffer)):
+            count = min(len(buffer), n - low)
+            self._extract_velocity_curl(buffer, low, count)
             ti.sync()
-            out[lo : lo + count] = buf[:count]
+            out[low : low + count] = buffer[:count]
         return out
 
     def zone_id_cpu(self) -> np.ndarray:
         """Return int32 zone labels as a CPU copy, shape ``(N,)``."""
-        return self._extract_int(self.zone_id, self.n_particles_total)
+        return self._transfers.download(self.zone_id, self.n_particles_total)
 
     def velocity_background_cpu(self) -> np.ndarray:
         """Return the uniform background velocity as a copy, shape ``(3,)`` in m/s."""
@@ -1022,15 +655,12 @@ class Particles:
         core_radius: np.ndarray,
         particle_volume: np.ndarray,
         kinematic_viscosity: np.ndarray,
-        eddy_viscosity: np.ndarray = None,
-        group_id: np.ndarray = None,
-        zone_id: np.ndarray = None,
-        velocity_gradient: np.ndarray = None,
+        eddy_viscosity: np.ndarray | None = None,
+        group_id: np.ndarray | None = None,
+        zone_id: np.ndarray | None = None,
+        velocity_gradient: np.ndarray | None = None,
     ) -> None:
-        """
-        Append a validated batch of particles from NumPy-compatible arrays.
-
-        **All primary inputs are checked for finite values before insertion.**
+        """Append a batch of particles after a check of its shapes and values.
 
         Parameters
         ----------
@@ -1057,9 +687,6 @@ class Particles:
         ``vortex_strength / particle_volume``, initializes missing diagnostic
         tensors to zero, and increments the source-state revision.
         """
-
-        # The Taichi fields use the configured precision, so the host arrays are
-        # converted to it once and the upload is exact.
         float_dtype = self._np_float_dtype
         arrays = _host_batch_arrays(
             float_dtype,
@@ -1078,27 +705,11 @@ class Particles:
         )
         N = len(batch.position)
         total_particles = self.n_particles_total + N
-        self._grow_capacity(total_particles)
-        self._fast_batch_add(
-            batch.position,
-            batch.velocity,
-            batch.vortex_strength,
-            batch.vorticity,
-            batch.core_radius,
-            batch.particle_volume,
-            batch.kinematic_viscosity,
-            batch.eddy_viscosity,
-            batch.effective_viscosity,
-            batch.group_id,
-            batch.zone_id,
-            batch.velocity_gradient,
-            batch.strain_rate,
-        )
-
+        self._check_capacity(total_particles)
+        self._upload_batch(batch, self.n_particles_total)
         self.n_particles_total = total_particles
 
         self.touch_state()
-        self._warn_near_capacity()
         self._log_particles_added(N)
 
     def replace_from_numpy(
@@ -1109,11 +720,11 @@ class Particles:
         core_radius: np.ndarray,
         particle_volume: np.ndarray,
         kinematic_viscosity: np.ndarray,
-        eddy_viscosity: np.ndarray = None,
-        group_id: np.ndarray = None,
-        zone_id: np.ndarray = None,
-        velocity_gradient: np.ndarray = None,
-        strain_rate: np.ndarray = None,
+        eddy_viscosity: np.ndarray | None = None,
+        group_id: np.ndarray | None = None,
+        zone_id: np.ndarray | None = None,
+        velocity_gradient: np.ndarray | None = None,
+        strain_rate: np.ndarray | None = None,
     ) -> None:
         """Replace the active particle cloud from validated NumPy arrays.
 
@@ -1169,22 +780,9 @@ class Particles:
         batch = _complete_batch(
             float_dtype, arrays, eddy_viscosity, group_id, zone_id, velocity_gradient, strain_rate
         )
-        self._grow_capacity(N)
-        self._populate_from_numpy(
-            batch.position,
-            batch.velocity,
-            batch.vortex_strength,
-            batch.core_radius,
-            batch.particle_volume,
-            batch.kinematic_viscosity,
-            batch.eddy_viscosity,
-            batch.effective_viscosity,
-            batch.group_id,
-            batch.velocity_gradient,
-            batch.strain_rate,
-            batch.vorticity,
-            batch.zone_id,
-        )
+        self._check_capacity(N)
+        self._upload_batch(batch, 0)
+        self.n_particles_total = N
         self.touch_state()
         self._log_particles_replaced(previous)
 
@@ -1212,36 +810,19 @@ class Particles:
         Raises
         ------
         ValueError
-            If the field is unknown, the active count does not match, the
-            trailing shape is invalid, or values are non-finite.
+            If the field is unknown or the shape of ``values`` does not match it.
 
-        Side Effects
-        ------------
-        Uploads the field in place. Position, strength, and core-radius writes
-        invalidate source caches; diagnostic-only writes do not.
+        Notes
+        -----
+        The values are not checked for finiteness. Every write invalidates the cached
+        host copies and source trees.
         """
-        if not hasattr(self, field_name):
-            raise ValueError(f"Field '{field_name}' does not exist in Particles class.")
-
-        field = getattr(self, field_name)
-        count = self.n_particles_total
-        if values.shape[0] != count:
-            raise ValueError(
-                f"Values for field '{field_name}' must have the same number of particles ({count})."
-            )
-
-        trailing_shape = FIELD_TRAILING_SHAPES.get(field_name)
-        if trailing_shape is None:
-            raise ValueError(f"Field '{field_name}' type not recognized for set_field.")
-        values = self._validate_numpy_input(values, trailing_shape, field_name)
-        if trailing_shape == (3, 3):
-            self._copy_matrices_chunked(values, field, 0, count)
-        elif trailing_shape == (3,):
-            self._copy_vectors_chunked(values, field, 0, count)
-        elif field_name in _INTEGER_FIELDS:
-            self._copy_ints_chunked(values, field, 0, count)
-        else:
-            self._copy_scalars_chunked(values, field, 0, count)
+        if field_name not in FIELD_TRAILING_SHAPES:
+            raise ValueError(f"unknown particle field {field_name!r}")
+        shape = (self.n_particles_total, *FIELD_TRAILING_SHAPES[field_name])
+        if values.shape != shape:
+            raise ValueError(f"{field_name} must have shape {shape}, got {values.shape}")
+        self._transfers.upload(values, getattr(self, field_name))
         self.touch_state()
 
     @ti.kernel
@@ -1290,8 +871,7 @@ class Particles:
         group_id: ti.template(),
         kinematic_viscosity: float = 1.5e-5,
     ) -> bool:
-        """
-        Add particles directly from Taichi fields with per-particle group IDs.
+        """Append particles from Taichi fields, each with its own group label.
 
         Parameters
         ----------

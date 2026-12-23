@@ -46,6 +46,17 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
         return ti.cast(7.5 / (base * base * base * ti.sqrt(base)) * ONE_OVER_FOUR_PI, dtype)
 
     @ti.func
+    def zeta_prime_(density: ti.template()) -> ti.template():
+        base = density * density + 1.0
+        return -7.0 * density * zeta_(density) / base
+
+    @ti.func
+    def zeta_double_prime_(density: ti.template()) -> ti.template():
+        d2 = density * density
+        base = d2 + 1.0
+        return zeta_(density) * (56.0 * d2 - 7.0) / (base * base)
+
+    @ti.func
     def q_(density: ti.template()) -> ti.template():
         d2 = density * density
         base = d2 + 1.0
@@ -100,6 +111,8 @@ def create_winckelmans_kernels(dtype: object = ti.f32) -> dict[str, Callable]:
     return {
         "q_": q_,
         "zeta_": zeta_,
+        "zeta_prime_": zeta_prime_,
+        "zeta_double_prime_": zeta_double_prime_,
         "radial_factors_": radial_factors_,
         "g_": g_,
         "diffusivity_constant_": diffusivity_constant_,
@@ -214,5 +227,5 @@ DEFINITION = KernelDefinition(
         residual_cuda=WINCKELMANS_RESIDUAL_CUDA,
         defect_envelope=WINCKELMANS_DEFECT,
     ),
-    treecode_kernel_id=1,
+    supports_treecode=True,
 )

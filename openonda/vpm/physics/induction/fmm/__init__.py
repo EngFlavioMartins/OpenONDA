@@ -1,6 +1,5 @@
-"""Regularized vortex FMM backend."""
+"""Fast multipole induction."""
 
 from .device import FMMInduction
-from .diagnostics import FMMDiagnostics
 
-__all__ = ["FMMDiagnostics", "FMMInduction"]
+__all__ = ["FMMInduction"]

@@ -207,7 +207,7 @@ class WallProjection:
     def _project(self, position, strength, count, *, accepted, starts=None, overtaken=False):
         if self.boundary.revision != self.revision:
             raise RuntimeError("Solid geometry changed after the GBD mask was built")
-        positions = self.physics.download_vector_field(position, count)
+        positions = self.physics.transfers.download(position, count)
         if count == 0:
             return positions, False
         # Only particles within reach of a wall can be inside it or cross it: a
@@ -234,10 +234,10 @@ class WallProjection:
         corrected[rows] = corrected_rows
         changed = np.zeros(count, dtype=bool)
         changed[rows[changed_rows]] = True
-        strengths = self.physics.download_vector_field(strength, count)[changed]
-        self.physics.upload_vector_array(corrected, position, count)
+        strengths = self.physics.transfers.download(strength, count)[changed]
+        self.physics.transfers.upload(corrected, position)
         impulse_change = 0.5 * np.cross(delta, strengths).sum(axis=0)
-        budget = getattr(self.physics, "last_solid_projection", None)
+        budget = self.physics.last_solid_projection
         if budget is None:
             budget = {
                 "stage_count": 0,

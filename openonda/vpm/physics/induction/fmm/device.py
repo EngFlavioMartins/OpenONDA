@@ -1,14 +1,9 @@
-"""Device-resident Cartesian FMM for coupled VPM stages.
+"""Fast multipole induction on the particle tree, entirely on the compute device.
 
-The workspace reuses the verified device LBVH for hierarchy construction and
-target queries. Particle evaluation is a separate dual-tree path with P2M,
-M2M, M2L, L2L, L2P, and an exact kernel-specific near-field P2P pass. Particle
-state never crosses to NumPy during an RK stage.
-
-The source and local expansions use a fixed p=3 Cartesian basis. The internal
-admissibility test keeps the omitted Taylor and regularisation tails in the
-near list, while analytic local derivatives supply the complete velocity
-gradient. Expansion and traversal settings are not part of the public API.
+One evaluation builds the binary particle tree, forms the source moments of its cells (P2M,
+M2M), classifies the cell pairs, translates distant pairs into local expansions (M2L, L2L,
+L2P) and sums the remaining near pairs exactly with the regularized kernel (P2P). The
+velocity gradient is the analytic derivative of the same local expansion.
 """
 
 from collections.abc import Callable, Iterator
@@ -22,21 +17,20 @@ import taichi as ti
 
 from ....kernels.base import RadialVortexKernel, make_vortex_kernel
 from ....kernels.registry import kernel_names, treecode_kernel_names
+from ....numerics.tensors import compute_stretching_rates, skew
+from ....runtime.device_fields import DeviceFields, copy_entries, zero_vectors
 from ..base import STRETCHING_MODES, TaichiField, validate_stretching_scheme
-from ..stretching import stretching_rate
-from ..treecode.evaluator import _TREECODE_MULTIPOLE_ORDER, _TREECODE_THETA
+from ..treecode.evaluator import DEFAULT_MULTIPOLE_ORDER, DEFAULT_THETA
 from ..treecode.lbvh import (
-    _CUDA_TRAVERSAL_BATCH_SIZE,
+    MAX_TREE_DEPTH,
     TaichiTreecode,
-    _DeviceFields,
-    traversal_batch_size,
+    tree_storage_bytes,
 )
-from .diagnostics import FMMDiagnostics
 
 if TYPE_CHECKING:
-    from ...base import PhysicsBase
+    from ...engine import PhysicsEngine
 
-_EXPANSION_ORDER = 3
+# Powers (a, b, c) of the third-order Cartesian expansion of moments and locals
 _MULTI_INDICES = (
     (0, 0, 0),
     (0, 0, 1),
@@ -61,11 +55,9 @@ _MULTI_INDICES = (
 )
 _MOMENT_COUNT = len(_MULTI_INDICES)
 _LOCAL_COUNT = len(_MULTI_INDICES)
-# The M2L keeps the terms with |alpha| + |beta| <= 4. Orders 5 and 6 changed no
-# velocity, gradient or stretching error at two digits (57k-particle block, leaf
-# sizes 8 and 32) and cost a quarter of the M2L time.
-_M2L_TOTAL_ORDER = 4
-_DERIVATIVE_ORDER = _M2L_TOTAL_ORDER
+# The M2L keeps the terms with |alpha| + |beta| <= 4: orders 5 and 6 change no error at
+# two digits and cost a quarter of the M2L time.
+_DERIVATIVE_ORDER = 4
 _DERIVATIVE_INDICES = tuple(
     (a, b, total - a - b)
     for total in range(_DERIVATIVE_ORDER + 1)
@@ -84,92 +76,69 @@ _M2L_TERMS = tuple(
             (-1.0) ** sum(alpha) / math.prod(math.factorial(value) for value in beta),
         )
         for alpha_index, alpha in enumerate(_MULTI_INDICES)
-        if sum(alpha) + sum(beta) <= _M2L_TOTAL_ORDER
+        if sum(alpha) + sum(beta) <= _DERIVATIVE_ORDER
     )
     for beta in _MULTI_INDICES
 )
-# Image locals are optional execution scratch, unlike the physical-source
-# operator. Dense source/target overlap must use the established target walk,
-# not grow eight pair arrays until a small accelerator runs out of memory.
-DEFAULT_LEAF_SIZE = 32
-_MAX_TREE_LEVELS = 96
-# Queue pairs one traversal thread classifies before it reserves its output
-# slots: the shared list counters are the bottleneck of the traversal, which
-# visits several million cell pairs at small leaf sizes.
-_TRAVERSAL_CHUNK = 16
-# Start each list at 16 pairs per particle, then grow from observed demand.
-# Overflowed final lists are never consumed by the field passes.
-_PAIR_CAPACITY_FACTOR = 16
-# Expansions live on the active cells of the interaction tree only, about one per eight
-# particles; start at one per four particles, then grow from observed demand.
-_ACTIVE_CELL_FRACTION = 0.25
-# Particle-capacity growth of the workspace; doubling a million-particle workspace
-# would not fit a 6 GB device.
-_CAPACITY_GROWTH = 1.25
-# Below this many particles the workspace doubles instead. Every growth compiles
-# all FMM kernels again, and a run growing from 1e4 to 3e6 particles by 1.25
-# alone would recompile about 26 times; doubling first halves that.
-_CAPACITY_DOUBLING_LIMIT = 1_000_000
-_MAX_PAIR_CAPACITY = (1 << 30) - 1  # A queued pair can produce two i32 entries.
-_MAX_LIST_GROWTH_RETRIES = 8
 _ONE_OVER_FOUR_PI = 0.07957747154594767
+
+DEFAULT_LEAF_SIZE = 32
 DEFAULT_SEPARATION_FACTOR = 3.0
 _VELOCITY_TAIL_RELATIVE_TOLERANCE = 1.0e-5
 _GRADIENT_TAIL_RELATIVE_TOLERANCE = 1.0e-5
 
-
-def _active_cell_fraction(leaf_size: int) -> float:
-    # About 2.3 active cells per leaf of particles; 0.25 covers the default leaf of 32.
-    return max(_ACTIVE_CELL_FRACTION, 3.0 / leaf_size)
+# Cell pairs that one traversal thread classifies before it reserves output slots, because
+# the shared list counters limit the speed of the traversal
+_TRAVERSAL_CHUNK = 16
+# Pairs per particle and active cells per particle of a new workspace; both grow on demand
+_PAIR_CAPACITY_FACTOR = 16
+_ACTIVE_CELL_FRACTION = 0.25
+_MAX_PAIR_CAPACITY = (1 << 30) - 1  # A queued pair can produce two i32 entries.
+_MAX_LIST_GROWTH_RETRIES = 8
+# The workspace doubles up to the limit, since every growth compiles the kernels again, and
+# grows by the factor beyond it, where a doubled workspace would not fit a small device.
+_CAPACITY_DOUBLING_LIMIT = 1_000_000
+_CAPACITY_GROWTH = 1.25
 
 
 class _ListCapacities(NamedTuple):
+    """Cell pairs that the interaction lists and the traversal queues hold."""
+
     m2l: int
     near: int
     queue: int
 
     @property
     def storage_bytes(self) -> int:
+        """Bytes of the pair arrays."""
         # M2L sources become ordered near sources after the far-field pass.
         return 4 * (self.m2l + max(self.m2l, self.near) + 2 * self.near + 4 * self.queue)
 
 
-def _normalize_list_capacities(value: int | tuple[int, ...]) -> _ListCapacities:
-    values = value if isinstance(value, tuple) else (value,) * 3
-    if len(values) != 3:
-        raise ValueError("FMM scratch requires three interaction-list capacities")
-    capacities = _ListCapacities(*(int(item) for item in values))
-    if any(not 1 <= item <= _MAX_PAIR_CAPACITY for item in capacities):
-        raise ValueError("FMM interaction-list capacity is outside the safe i32 range")
-    return capacities
+def _initial_list_capacities(max_n_particles: int) -> _ListCapacities:
+    """Return the list capacities of a new workspace."""
+    pairs = min(_PAIR_CAPACITY_FACTOR * max_n_particles, _MAX_PAIR_CAPACITY)
+    return _ListCapacities(pairs, pairs, pairs)
+
+
+def _initial_active_cells(max_n_particles: int, leaf_size: int) -> int:
+    """Return the active cells a new workspace stores, about 2.3 per full leaf of particles."""
+    return math.ceil(max(_ACTIVE_CELL_FRACTION, 3.0 / leaf_size) * max_n_particles)
 
 
 class _InteractionListCapacityError(RuntimeError):
-    """A scratch-storage shortage, raised before any list is consumed."""
+    """The pair lists are too small; raised before any list is consumed."""
 
-    def __init__(
-        self,
-        capacity: "_ListCapacities | int | tuple[int, int, int]",
-        *,
-        m2l: int,
-        near: int,
-        queue_a: int,
-        queue_b: int,
-        queue_peak: int = 0,
-    ):
-        self.capacities = _normalize_list_capacities(capacity)
-        self.counts = _ListCapacities(m2l, near, max(queue_a, queue_b, queue_peak))
-        super().__init__(
-            "FMM interaction-list capacity was exceeded "
-            f"(capacities={self.capacities}, observed={self.counts})"
-        )
+    def __init__(self, capacities: _ListCapacities, counts: _ListCapacities):
+        self.counts = counts
+        super().__init__(f"FMM interaction lists hold {capacities}; the traversal needs {counts}")
 
 
 class _ExpansionCapacityError(RuntimeError):
-    """Too few expansion slots for the active cells, raised before any expansion is written."""
+    """The expansion storage is too small; raised before any expansion is written."""
 
     def __init__(self, capacity: int, active_cells: int):
-        self.active_cells = int(active_cells)
+        self.active_cells = active_cells
         super().__init__(
             f"FMM expansion storage holds {capacity} cells; the source tree has {active_cells}"
         )
@@ -225,126 +194,75 @@ _DERIVATIVE_FORMULAS = _derivative_formulas()
 
 @ti.data_oriented
 class FMMDeviceWorkspace:
-    """Preallocated f32 fields implementing the fixed-order device FMM.
-
-    The workspace stores source moments, local
-    expansions, interaction lists, near-field pairs, output rates, and scalar
-    diagnostics for one fixed particle capacity. The algorithm uses a
-    Cartesian expansion of order three, exact kernel-specific P2P interactions
-    for non-admissible pairs, and analytic local derivatives for gradients.
+    """Fields and kernels of the FMM for a fixed particle capacity, in single precision.
 
     Parameters
     ----------
     max_n_particles : int
-        Fixed particle capacity. Allocation scales with capacity, not active
-        count.
+        Particle capacity.
+    kernel_name : str
+        Vortex kernel of the target queries.
     radial_factors : callable
-        Kernel-specific finite P2P velocity/Jacobian factors in m^-3 and m^-5.
-    kernel_name : {"gaussian", "winckelmans"}
-        Radial kernel used by the shared strict LBVH target traversal. Other
-        FMM kernels use the exact direct arbitrary-target operator.
+        Taichi function of ``(r / sigma, sigma, with_gradient)`` that returns the velocity
+        and gradient factors of a particle pair in m^-3 and m^-5.
     velocity_tail_cutoff, gradient_tail_cutoff : float
-        Dimensionless regularization-tail multipliers used by admissibility.
-    max_evaluation_points : int
-        Maximum arbitrary-target batch size. Target traversal storage scales
-        with the smaller of this value and particle capacity.
-
-    Notes
-    -----
-    All numerical fields use f32. The workspace is not thread-safe and must
-    be used by one induction evaluator at a time.
+        Distance in core radii beyond which the kernel acts as a point vortex.
+    leaf_size : int
+        Most particles in a leaf cell.
+    separation_factor : float
+        A cell pair is expanded when its centre distance exceeds this factor times the sum
+        of the cell sizes.
+    list_capacities : _ListCapacities
+        Capacity of the pair lists.
+    max_active_cells : int
+        Number of cells with an expansion.
     """
 
     def __init__(
         self,
         max_n_particles: int,
-        radial_factors: Callable,
+        *,
         kernel_name: str,
+        radial_factors: Callable,
         velocity_tail_cutoff: float,
         gradient_tail_cutoff: float,
-        max_evaluation_points: int,
-        *,
-        leaf_size: int = DEFAULT_LEAF_SIZE,
-        separation_factor: float = DEFAULT_SEPARATION_FACTOR,
-        _list_capacities: _ListCapacities | None = None,
-        _active_cell_capacity: int | None = None,
+        leaf_size: int,
+        separation_factor: float,
+        list_capacities: _ListCapacities,
+        max_active_cells: int,
     ) -> None:
-        """Allocate fixed-capacity f32 storage for one device FMM evaluator.
-
-        Parameters
-        ----------
-        max_n_particles : int
-            Maximum active source/target count. Device fields are allocated
-            for this capacity, so increasing it changes memory use.
-        radial_factors : callable
-            Taichi function of ``(r/sigma, sigma, with_gradient)`` returning
-            the finite induced velocity and Jacobian factors in m^-3 and m^-5.
-        kernel_name : str
-            Radial-kernel name used by the shared LBVH target traversal.
-        velocity_tail_cutoff, gradient_tail_cutoff : float
-            Dimensionless tail thresholds used when deciding whether a cell
-            interaction is admissible for velocity and gradient evaluation.
-        max_evaluation_points : int
-            Maximum arbitrary-target batch size. Larger queries are processed
-            in consecutive batches without changing their results.
-        leaf_size, separation_factor : int, float
-            See :class:`FMMInduction`. Both are compiled into the kernels.
-
-        Notes
-        -----
-        Allocation has a device-side memory cost and is not thread-safe. All
-        numerical fields use ``ti.f32``; the caller must reuse this workspace
-        only with a compatible fixed-capacity evaluator.
-        """
-        self.max_n_particles = int(max_n_particles)
-        self.max_nodes = 2 * self.max_n_particles
-        self.leaf_size = int(leaf_size)
-        self.separation_factor = float(separation_factor)
-        self.list_capacities = _normalize_list_capacities(
-            _PAIR_CAPACITY_FACTOR * self.max_n_particles
-            if _list_capacities is None
-            else _list_capacities
-        )
-        self.max_m2l_pairs, self.max_near_pairs, self.max_queue_pairs = self.list_capacities
-        self.max_active_cells = (
-            max(1, math.ceil(_active_cell_fraction(self.leaf_size) * self.max_n_particles))
-            if _active_cell_capacity is None
-            else int(_active_cell_capacity)
-        )
+        self.max_n_particles = max_n_particles
+        self.max_nodes = 2 * max_n_particles
         self.radial_factors = radial_factors
-        self.velocity_tail_cutoff = float(velocity_tail_cutoff)
-        self.gradient_tail_cutoff = float(gradient_tail_cutoff)
-        self.target_batch_capacity = min(max(1, int(max_evaluation_points)), traversal_batch_size())
-        self.kernel_name = kernel_name
-        # Target queries walk this tree with the opening angle and multipole
-        # order of TreecodeInduction, so both backends return the same target
-        # fields. Kernels without an LBVH leaf kernel use the tree as the
-        # hierarchy only; their target queries raise.
+        self.velocity_tail_cutoff = velocity_tail_cutoff
+        self.gradient_tail_cutoff = gradient_tail_cutoff
+        self.leaf_size = leaf_size
+        self.separation_factor = separation_factor
+        self.list_capacities = list_capacities
+        self.max_m2l_pairs, self.max_near_pairs, self.max_queue_pairs = list_capacities
+        self.max_active_cells = max_active_cells
+        # Target queries walk this tree at the settings of TreecodeInduction. Kernels that
+        # the tree does not support use it as the cell hierarchy only.
         self.tree = TaichiTreecode(
-            max_n_particles=self.max_n_particles,
-            max_nodes=self.max_nodes,
-            theta=_TREECODE_THETA,
-            max_leaf_size=1,
-            kernel_type=kernel_name if kernel_name in treecode_kernel_names() else "gaussian",
-            multipole_order=_TREECODE_MULTIPOLE_ORDER,
-            sort_particle_targets=False,
+            max_n_particles,
+            kernel_name if kernel_name in treecode_kernel_names() else "gaussian",
+            theta=DEFAULT_THETA,
+            multipole_order=DEFAULT_MULTIPOLE_ORDER,
             traversal_block_dim=0,
             hierarchy_only=True,
-            max_evaluation_points=self.target_batch_capacity,
         )
-        fields = _DeviceFields()
-        # Expansions are needed only on the interaction tree, which stops at
-        # maximal <=32-particle cells, not at every singleton LBVH leaf: they are
-        # stored per active cell, at the slot the active-cell schedule assigns.
+        fields = DeviceFields()
+        # The interaction tree stops at the leaf cells, above the single particles where the
+        # binary tree ends. Only its active cells have an expansion, in slots of their own.
         self.multipole = fields.vector(3, dtype=ti.f32, shape=self.max_active_cells * _MOMENT_COUNT)
         self.local = fields.vector(3, dtype=ti.f32, shape=self.max_active_cells * _LOCAL_COUNT)
         self._expansion_slot = fields.scalar(dtype=ti.i32, shape=self.max_nodes)
         self._active_internal_nodes = fields.scalar(dtype=ti.i32, shape=self.max_nodes)
         self._active_leaf_nodes = fields.scalar(dtype=ti.i32, shape=self.max_n_particles)
         self._particle_cell = fields.scalar(dtype=ti.i32, shape=self.max_n_particles)
-        self._level_node_count = fields.scalar(dtype=ti.i32, shape=_MAX_TREE_LEVELS)
-        self._level_node_start = fields.scalar(dtype=ti.i32, shape=_MAX_TREE_LEVELS)
-        self._level_node_cursor = fields.scalar(dtype=ti.i32, shape=_MAX_TREE_LEVELS)
+        self._level_node_count = fields.scalar(dtype=ti.i32, shape=MAX_TREE_DEPTH)
+        self._level_node_start = fields.scalar(dtype=ti.i32, shape=MAX_TREE_DEPTH)
+        self._level_node_cursor = fields.scalar(dtype=ti.i32, shape=MAX_TREE_DEPTH)
         self._active_internal_count = fields.scalar(dtype=ti.i32, shape=())
         self._active_leaf_count = fields.scalar(dtype=ti.i32, shape=())
         self._coefficient_a = fields.scalar(dtype=ti.i32, shape=_MOMENT_COUNT)
@@ -359,37 +277,34 @@ class FMMDeviceWorkspace:
         self._m2l_count = fields.scalar(dtype=ti.i32, shape=())
         self._near_count = fields.scalar(dtype=ti.i32, shape=())
         self._list_error = fields.scalar(dtype=ti.i32, shape=())
-        self._nonzero_l2l_count = fields.scalar(dtype=ti.i32, shape=())
-        self._queue_target_a = fields.scalar(dtype=ti.i32, shape=self.max_queue_pairs)
-        self._queue_source_a = fields.scalar(dtype=ti.i32, shape=self.max_queue_pairs)
-        self._queue_target_b = fields.scalar(dtype=ti.i32, shape=self.max_queue_pairs)
-        self._queue_source_b = fields.scalar(dtype=ti.i32, shape=self.max_queue_pairs)
-        self._queue_count_a = fields.scalar(dtype=ti.i32, shape=())
-        self._queue_count_b = fields.scalar(dtype=ti.i32, shape=())
+        # Target cells, source cells and pair count of the two alternating traversal queues
+        self._queues = tuple(
+            (
+                fields.scalar(dtype=ti.i32, shape=self.max_queue_pairs),
+                fields.scalar(dtype=ti.i32, shape=self.max_queue_pairs),
+                fields.scalar(dtype=ti.i32, shape=()),
+            )
+            for _ in range(2)
+        )
         self._queue_peak_count = fields.scalar(dtype=ti.i32, shape=())
         self._near_target_count = fields.scalar(dtype=ti.i32, shape=self.max_nodes)
         self._near_scan_a = fields.scalar(dtype=ti.i32, shape=self.max_nodes)
         self._near_scan_b = fields.scalar(dtype=ti.i32, shape=self.max_nodes)
         self.velocity = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
         self.gradient = fields.matrix(3, 3, dtype=ti.f32, shape=self.max_n_particles)
-        self.rate = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
-        # Source data in tree (Morton) order, so the near-field pair loop reads
-        # the particles of a cell contiguously instead of through sorted_indices.
+        # Sources in the order of the tree, so that the near field reads a cell contiguously
         self._sorted_position = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
         self._sorted_strength = fields.vector(3, dtype=ti.f32, shape=self.max_n_particles)
         self._sorted_core_radius = fields.scalar(dtype=ti.f32, shape=self.max_n_particles)
-        self._rate_sum = fields.vector(3, dtype=ti.f32, shape=())
-        self._rate_norm_sum = fields.scalar(dtype=ti.f32, shape=())
-        self._rate_defect = fields.scalar(dtype=ti.f32, shape=())
         fields.finalize()
         self._device_fields = fields
-        coefficient_array = np.asarray(_MULTI_INDICES, dtype=np.int32)
-        self._coefficient_a.from_numpy(coefficient_array[:, 0])
-        self._coefficient_b.from_numpy(coefficient_array[:, 1])
-        self._coefficient_c.from_numpy(coefficient_array[:, 2])
+        powers = np.asarray(_MULTI_INDICES, dtype=np.int32)
+        self._coefficient_a.from_numpy(powers[:, 0])
+        self._coefficient_b.from_numpy(powers[:, 1])
+        self._coefficient_c.from_numpy(powers[:, 2])
 
     def destroy(self) -> None:
-        """Release the disposable FMM and hierarchy scratch fields."""
+        """Release the fields of the FMM and its tree."""
         self.tree.destroy()
         self._device_fields.destroy()
 
@@ -445,7 +360,7 @@ class FMMDeviceWorkspace:
 
     @ti.kernel
     def _count_active_cells(self, node_count: ti.i32):
-        for level in range(_MAX_TREE_LEVELS):
+        for level in range(MAX_TREE_DEPTH):
             self._level_node_count[level] = 0
         self._active_leaf_count[None] = 0
         for node in range(node_count):
@@ -456,7 +371,7 @@ class FMMDeviceWorkspace:
     def _initialize_active_cell_offsets(self):
         total = 0
         ti.loop_config(serialize=True)
-        for level in range(_MAX_TREE_LEVELS):
+        for level in range(MAX_TREE_DEPTH):
             self._level_node_start[level] = total
             self._level_node_cursor[level] = total
             total += self._level_node_count[level]
@@ -478,22 +393,9 @@ class FMMDeviceWorkspace:
                     self._particle_cell[slot] = node
 
     @ti.kernel
-    def _zero_pass(self, node_count: ti.i32, particle_count: ti.i32):
-        self._nonzero_l2l_count[None] = 0
-        for node in range(node_count):
-            if self._is_active_cell(node) != 0:
-                for coefficient in ti.static(range(_MOMENT_COUNT)):
-                    self.multipole[self._expansion_slot[node] * _MOMENT_COUNT + coefficient] = (
-                        ti.Vector([0.0, 0.0, 0.0])
-                    )
-                for coefficient in ti.static(range(_LOCAL_COUNT)):
-                    self.local[self._expansion_slot[node] * _LOCAL_COUNT + coefficient] = ti.Vector(
-                        [0.0, 0.0, 0.0]
-                    )
-        for particle in range(particle_count):
-            self.velocity[particle] = ti.Vector([0.0, 0.0, 0.0])
-            self.gradient[particle] = ti.Matrix.zero(ti.f32, 3, 3)
-            self.rate[particle] = ti.Vector([0.0, 0.0, 0.0])
+    def _zero_locals(self, active_cell_count: ti.i32):
+        for coefficient in range(active_cell_count * _LOCAL_COUNT):
+            self.local[coefficient] = ti.Vector([0.0, 0.0, 0.0])
 
     @ti.kernel
     def _p2m_pass(self):
@@ -555,15 +457,16 @@ class FMMDeviceWorkspace:
                 self.multipole[node_base + alpha_index] = translated
 
     @ti.kernel
-    def _initialize_interaction_lists(self):
+    def _start_traversal(
+        self, targets: ti.template(), sources: ti.template(), queue_count: ti.template()
+    ):
+        """Empty the pair lists and queue the pair of the root cell with itself."""
         self._m2l_count[None] = 0
         self._near_count[None] = 0
         self._list_error[None] = 0
-        root = self.tree._root[None]
-        self._queue_target_a[0] = root
-        self._queue_source_a[0] = root
-        self._queue_count_a[None] = 1
-        self._queue_count_b[None] = 0
+        targets[0] = self.tree._root[None]
+        sources[0] = self.tree._root[None]
+        queue_count[None] = 1
         self._queue_peak_count[None] = 1
 
     @ti.func
@@ -587,24 +490,33 @@ class FMMDeviceWorkspace:
                 action = 2 if split_target else 3
         return action
 
-    @ti.func
+    @ti.kernel
     def _dual_tree_pass(
         self,
-        source_count: ti.i32,
         in_target: ti.template(),
         in_source: ti.template(),
+        in_count: ti.template(),
         out_target: ti.template(),
         out_source: ti.template(),
         out_count: ti.template(),
     ):
-        for chunk in range((source_count + _TRAVERSAL_CHUNK - 1) // _TRAVERSAL_CHUNK):
+        """Classify every queued pair; the pairs to split enter the other queue.
+
+        A queue that overflowed in an earlier pass is incomplete, so nothing is read from it.
+        """
+        self._queue_peak_count[None] = ti.max(self._queue_peak_count[None], in_count[None])
+        pair_count = 0
+        if self._queue_peak_count[None] <= self.max_queue_pairs:
+            out_count[None] = 0
+            pair_count = in_count[None]
+        for chunk in range((pair_count + _TRAVERSAL_CHUNK - 1) // _TRAVERSAL_CHUNK):
             first = chunk * _TRAVERSAL_CHUNK
             action = ti.Vector([-1] * _TRAVERSAL_CHUNK, dt=ti.i32)
             m2l_total = 0
             near_total = 0
             queue_total = 0
             for j in ti.static(range(_TRAVERSAL_CHUNK)):
-                if first + j < source_count:
+                if first + j < pair_count:
                     action[j] = self._dual_tree_action(in_target[first + j], in_source[first + j])
                     if action[j] == 0:
                         m2l_total += 1
@@ -653,61 +565,27 @@ class FMMDeviceWorkspace:
                             out_source[queue_slot + 1] = self.tree.node_right[source]
                             queue_slot += 2
 
-    @ti.kernel
-    def _dual_tree_a_to_b(self):
-        self._queue_peak_count[None] = ti.max(
-            self._queue_peak_count[None], self._queue_count_a[None]
-        )
-        source_count = 0
-        if self._queue_peak_count[None] <= self.max_queue_pairs:
-            self._queue_count_b[None] = 0
-            source_count = self._queue_count_a[None]
-        self._dual_tree_pass(
-            source_count,
-            self._queue_target_a,
-            self._queue_source_a,
-            self._queue_target_b,
-            self._queue_source_b,
-            self._queue_count_b,
-        )
+    def _build_interaction_lists(self, level_count: int) -> None:
+        """Sort all cell pairs into the M2L and near lists.
 
-    @ti.kernel
-    def _dual_tree_b_to_a(self):
-        self._queue_peak_count[None] = ti.max(
-            self._queue_peak_count[None], self._queue_count_b[None]
-        )
-        source_count = 0
-        if self._queue_peak_count[None] <= self.max_queue_pairs:
-            self._queue_count_a[None] = 0
-            source_count = self._queue_count_b[None]
-        self._dual_tree_pass(
-            source_count,
-            self._queue_target_b,
-            self._queue_source_b,
-            self._queue_target_a,
-            self._queue_source_a,
-            self._queue_count_a,
-        )
-
-    @ti.kernel
-    def _finalize_interaction_lists(self):
-        self._queue_peak_count[None] = ti.max(
-            self._queue_peak_count[None], self._queue_count_a[None], self._queue_count_b[None]
-        )
-        if (self._queue_count_a[None] != 0 or self._queue_count_b[None] != 0) and self._list_error[
-            None
-        ] == 0:
-            self._list_error[None] = 2
-
-    def _build_interaction_lists(self, pass_count: int) -> None:
-        """Build a partitioning dual-tree list with fixed device passes."""
-        self._initialize_interaction_lists()
-        for pass_index in range(pass_count):
-            if pass_index % 2 == 0:
-                self._dual_tree_a_to_b()
-            else:
-                self._dual_tree_b_to_a()
-        self._finalize_interaction_lists()
+        Every pass descends one level of one of the two trees, so twice the level count
+        empties the queue.
+        """
+        self._start_traversal(*self._queues[0])
+        for index in range(2 * level_count):
+            self._dual_tree_pass(*self._queues[index % 2], *self._queues[1 - index % 2])
+        counts = [int(count[None]) for _, _, count in self._queues]
+        if int(self._list_error[None]):
+            raise _InteractionListCapacityError(
+                self.list_capacities,
+                _ListCapacities(
+                    int(self._m2l_count[None]),
+                    int(self._near_count[None]),
+                    max(*counts, int(self._queue_peak_count[None])),
+                ),
+            )
+        if any(counts):
+            raise RuntimeError("the FMM traversal did not finish within its passes")
 
     @ti.kernel
     def _m2l_pass(self, m2l_count: ti.i32):
@@ -765,7 +643,6 @@ class FMMDeviceWorkspace:
                 offset = self.tree.node_centre[child] - self.tree.node_centre[node]
                 parent_base = self._expansion_slot[node] * _LOCAL_COUNT
                 child_base = self._expansion_slot[child] * _LOCAL_COUNT
-                translation_norm_sq = 0.0
                 for beta_index in range(_LOCAL_COUNT):
                     beta_a = self._coefficient_a[beta_index]
                     beta_b = self._coefficient_b[beta_index]
@@ -795,9 +672,6 @@ class FMMDeviceWorkspace:
                             )
                             translated += self.local[parent_base + gamma_index] * scale
                     self.local[child_base + beta_index] += translated
-                    translation_norm_sq += translated.dot(translated)
-                if translation_norm_sq > 0.0:
-                    ti.atomic_add(self._nonzero_l2l_count[None], 1)
 
     @ti.kernel
     def _l2p_pass(self, count: ti.i32):
@@ -807,14 +681,12 @@ class FMMDeviceWorkspace:
             base = self._expansion_slot[node] * _LOCAL_COUNT
             offset = self.tree.position[particle] - self.tree.node_centre[node]
             x, y, z = offset[0], offset[1], offset[2]
-            # The local is now evaluated at a multi-particle cell instead of
-            # being translated down to a singleton centre. All cubic terms
-            # must therefore contribute to the velocity and its Jacobian.
+            # Gradient and second derivatives of the vector potential at the particle
             a_x = (
                 self.local[base + 3]
-                + 2.0 * self.local[base + 9] * offset[0]
-                + self.local[base + 8] * offset[1]
-                + self.local[base + 7] * offset[2]
+                + 2.0 * self.local[base + 9] * x
+                + self.local[base + 8] * y
+                + self.local[base + 7] * z
                 + 3.0 * self.local[base + 19] * x * x
                 + 2.0 * self.local[base + 18] * x * y
                 + 2.0 * self.local[base + 17] * x * z
@@ -824,9 +696,9 @@ class FMMDeviceWorkspace:
             )
             a_y = (
                 self.local[base + 2]
-                + self.local[base + 8] * offset[0]
-                + 2.0 * self.local[base + 6] * offset[1]
-                + self.local[base + 5] * offset[2]
+                + self.local[base + 8] * x
+                + 2.0 * self.local[base + 6] * y
+                + self.local[base + 5] * z
                 + self.local[base + 18] * x * x
                 + 2.0 * self.local[base + 16] * x * y
                 + self.local[base + 15] * x * z
@@ -836,9 +708,9 @@ class FMMDeviceWorkspace:
             )
             a_z = (
                 self.local[base + 1]
-                + self.local[base + 7] * offset[0]
-                + self.local[base + 5] * offset[1]
-                + 2.0 * self.local[base + 4] * offset[2]
+                + self.local[base + 7] * x
+                + self.local[base + 5] * y
+                + 2.0 * self.local[base + 4] * z
                 + self.local[base + 17] * x * x
                 + self.local[base + 15] * x * y
                 + 2.0 * self.local[base + 14] * x * z
@@ -899,11 +771,6 @@ class FMMDeviceWorkspace:
             ti.atomic_add(self._near_target_count[self.near_target[pair]], 1)
 
     @ti.kernel
-    def _copy_near_counts(self, node_count: ti.i32):
-        for node in range(node_count):
-            self._near_scan_a[node] = self._near_target_count[node]
-
-    @ti.kernel
     def _scan_near_counts(
         self,
         source: ti.template(),
@@ -911,7 +778,7 @@ class FMMDeviceWorkspace:
         node_count: ti.i32,
         stride: ti.i32,
     ):
-        """Perform one parallel inclusive-scan step over target-node counts."""
+        """Add the partial sum ``stride`` nodes earlier: one step of a parallel prefix sum."""
         for node in range(node_count):
             value = source[node]
             if node >= stride:
@@ -930,7 +797,7 @@ class FMMDeviceWorkspace:
 
     @ti.kernel
     def _order_near_sources(self, cursor: ti.template(), pair_count: ti.i32):
-        """Group source cells by target cell in the reusable M2L source array."""
+        """Group the source cells by target cell in the M2L source array, free at this point."""
         for pair in range(pair_count):
             target = self.near_target[pair]
             destination = ti.atomic_add(cursor[target], 1)
@@ -946,7 +813,7 @@ class FMMDeviceWorkspace:
 
     @ti.kernel
     def _near_field_target_pass(self, inclusive_count: ti.template(), particle_count: ti.i32):
-        """Accumulate exact near interactions once per target particle."""
+        """Add the exact near field to the velocity and gradient of every particle."""
         for target_slot in range(particle_count):
             target = self.tree.sorted_indices[target_slot]
             target_node = self._particle_cell[target_slot]
@@ -967,35 +834,18 @@ class FMMDeviceWorkspace:
                     source_strength = self._sorted_strength[source_slot]
                     factors = self.radial_factors(radius / sigma, sigma, True)
                     velocity += source_strength.cross(displacement) * factors[0]
-                    cross_value = displacement.cross(source_strength)
-                    for row in ti.static(range(3)):
-                        for column in ti.static(range(3)):
-                            skew_value = 0.0
-                            if row == 0 and column == 1:
-                                skew_value = -source_strength[2]
-                            elif row == 0 and column == 2:
-                                skew_value = source_strength[1]
-                            elif row == 1 and column == 0:
-                                skew_value = source_strength[2]
-                            elif row == 1 and column == 2:
-                                skew_value = -source_strength[0]
-                            elif row == 2 and column == 0:
-                                skew_value = -source_strength[1]
-                            elif row == 2 and column == 1:
-                                skew_value = source_strength[0]
-                            gradient[row, column] += (
-                                factors[0] * skew_value
-                                + factors[1] * cross_value[row] * displacement[column]
-                            )
+                    cross_product = factors[1] * displacement.cross(source_strength)
+                    gradient += factors[0] * skew(source_strength) + cross_product.outer_product(
+                        displacement
+                    )
             self.velocity[target] = velocity
             self.gradient[target] = gradient
 
     def _near_field_pass(self, node_count: int, particle_count: int, pair_count: int) -> None:
-        """Build target adjacency and evaluate exact near fields without output atomics."""
+        """Group the near pairs by target cell and add their exact sums to the outputs."""
         self._count_near_targets(node_count, pair_count)
-        self._copy_near_counts(node_count)
-        source = self._near_scan_a
-        destination = self._near_scan_b
+        source, destination = self._near_scan_a, self._near_scan_b
+        copy_entries(self._near_target_count, source, node_count)
         stride = 1
         while stride < node_count:
             self._scan_near_counts(source, destination, node_count, stride)
@@ -1006,255 +856,92 @@ class FMMDeviceWorkspace:
         self._sort_sources(particle_count)
         self._near_field_target_pass(source, particle_count)
 
-    @ti.kernel
-    def _empty_target_pass(
-        self,
-        target_velocity: ti.template(),
-        target_gradient: ti.template(),
-        background_velocity: ti.template(),
-        target_count: ti.i32,
-        write_velocity: ti.template(),
-        write_gradient: ti.template(),
-    ):
-        """Write freestream velocity and zero gradient for an empty source cloud."""
-        for target in range(target_count):
-            if ti.static(write_velocity):
-                target_velocity[target] = background_velocity[None]
-            if ti.static(write_gradient):
-                target_gradient[target] = ti.Matrix.zero(ti.f32, 3, 3)
-
-    @ti.kernel
-    def _reset_rate_diagnostics(self):
-        self._rate_sum[None] = ti.Vector([0.0, 0.0, 0.0])
-        self._rate_norm_sum[None] = 0.0
-        self._rate_defect[None] = 0.0
-
-    @ti.kernel
-    def _rate_pass(self, count: ti.i32, stretching_mode: ti.i32):
-        for particle in range(count):
-            rate = stretching_rate(
-                self.gradient[particle], self.tree.vortex_strength[particle], stretching_mode
-            )
-            self.rate[particle] = rate
-            for component in ti.static(range(3)):
-                ti.atomic_add(self._rate_sum[None][component], rate[component])
-            ti.atomic_add(self._rate_norm_sum[None], ti.sqrt(rate.dot(rate)))
-
-    @ti.kernel
-    def _finalize_rate_diagnostics(self):
-        self._rate_defect[None] = ti.sqrt(self._rate_sum[None].dot(self._rate_sum[None]))
-
     def evaluate(
         self,
         position: TaichiField,
         vortex_strength: TaichiField,
         core_radius: TaichiField,
         count: int,
-        stretching_mode: int,
     ) -> None:
-        """Run all FMM passes for one particle stage.
+        """Compute ``velocity`` and ``gradient`` of the workspace at ``count`` particles.
 
         Parameters
         ----------
-        position : ti.Vector.field
-            Source/target positions with logical shape ``(count, 3)`` in m.
-        vortex_strength : ti.Vector.field
-            Particle-strength vectors ``Gamma`` with shape ``(count, 3)`` in m^3/s.
-        core_radius : ti.field
-            Core radii with shape ``(count,)`` in m.
+        position, vortex_strength, core_radius : ti.Field
+            Particle fields in m, m^3/s and m; only the first ``count`` entries are read.
         count : int
-            Active particle count; only the prefix is read.
-        stretching_mode : int
-            Internal code for the direct, transposed, or mixed strength-rate
-            contraction.
+            Number of particles, at least 1.
 
         Raises
         ------
-        RuntimeError
-            If the fixed interaction-list capacity is exceeded.
-
-        Notes
-        -----
-        The method mutates workspace outputs and diagnostics. It rebuilds the
-        hierarchy from the supplied stage so Runge--Kutta position, strength,
-        and core-radius changes are represented in the source moments.
+        _ExpansionCapacityError, _InteractionListCapacityError
+            If the storage is too small for these particles; no output has been written.
         """
-        count = int(count)
         self.tree.build(position, vortex_strength, core_radius, count)
-        node_count = 2 * count - 1
-        level_count = self.prepare_source_multipoles(count)
-        self._build_interaction_lists(2 * level_count)
-        list_error = int(self._list_error[None])
-        if list_error == 1:
-            raise _InteractionListCapacityError(
-                self.list_capacities,
-                m2l=int(self._m2l_count[None]),
-                near=int(self._near_count[None]),
-                queue_a=int(self._queue_count_a[None]),
-                queue_b=int(self._queue_count_b[None]),
-                queue_peak=int(self._queue_peak_count[None]),
-            )
-        if list_error:
-            raise RuntimeError("FMM dual-tree traversal did not finish within its pass limit")
+        level_count = self._compute_multipoles(count)
+        self._build_interaction_lists(level_count)
         m2l_count = int(self._m2l_count[None])
         if m2l_count > 0:
             self._m2l_pass(m2l_count)
         for level in range(level_count):
             self._l2l_level(level)
         self._l2p_pass(count)
-        self._near_field_pass(node_count, count, int(self._near_count[None]))
-        self._reset_rate_diagnostics()
-        self._rate_pass(count, stretching_mode)
-        self._finalize_rate_diagnostics()
+        self._near_field_pass(2 * count - 1, count, int(self._near_count[None]))
         ti.sync()
 
-    def prepare_source_multipoles(self, count: int) -> int:
-        """Prepare p=3 moments on the active cells of an already-built source tree.
-
-        The source tree must represent the current position, strength and core
-        fields. Below maximal interaction leaves no moment is valid or needed:
-        consumers must direct-sum those cells rather than descend further.
-        This also clears local/output scratch for a subsequent particle solve.
-        Field identity is not a validity token; callers must rerun this method
-        after changing or rebuilding sources.
-
-        Returns the hierarchy level count. The generation counter advances
-        after the ordered device work is submitted, for explicit immutable
-        source scopes; it does not detect external in-place mutations.
-        """
-        count = int(count)
-        if count < 1 or count > self.max_n_particles:
-            raise ValueError("source count must fit the positive FMM active prefix")
+    def _compute_multipoles(self, count: int) -> int:
+        """Compute the moments of the active cells of the built tree; return the level count."""
         node_count = 2 * count - 1
         level_count = int(self.tree._max_depth[None]) + 1
-        if level_count > _MAX_TREE_LEVELS:
-            raise RuntimeError("FMM source tree exceeds the active-cell level capacity")
         self._count_active_cells(node_count)
         self._initialize_active_cell_offsets()
         self._write_active_cell_schedule(node_count)
         active_cells = int(self._active_internal_count[None]) + int(self._active_leaf_count[None])
         if active_cells > self.max_active_cells:
             raise _ExpansionCapacityError(self.max_active_cells, active_cells)
-        self._zero_pass(node_count, count)
+        self._zero_locals(active_cells)
         self._p2m_pass()
         for level in range(level_count - 1, -1, -1):
             self._m2m_level(level)
         return level_count
 
-    def evaluate_targets(
-        self,
-        target_position: TaichiField,
-        source_position: TaichiField,
-        source_vortex_strength: TaichiField,
-        source_core_radius: TaichiField,
-        target_velocity: TaichiField,
-        target_gradient: TaichiField,
-        target_count: int,
-        source_count: int,
-        background_velocity: TaichiField,
-        reuse_source_tree: bool = False,
-    ) -> None:
-        """Evaluate arbitrary targets without transferring particle fields to the host.
 
-        The source LBVH is rebuilt from the supplied active source prefix.
-        Targets then use the same strict device tree traversal as the qualified
-        treecode, without host staging or a second hierarchy build. Particle
-        stages remain fixed-order p=3 FMM evaluations.
-
-        Target batches reuse the LBVH traversal stack, so target count is not
-        limited by particle capacity. Only active source and target prefixes
-        are read or written.
-        """
-        target_count = int(target_count)
-        source_count = int(source_count)
-        if target_count < 0:
-            raise ValueError("target_count must be non-negative")
-        if source_count < 0 or source_count > self.max_n_particles:
-            raise ValueError(
-                f"source count {source_count} exceeds FMM capacity {self.max_n_particles}"
-            )
-        if target_velocity is None and target_gradient is None:
-            raise ValueError("at least one target output is required")
-        if target_count == 0:
-            return
-        write_velocity = target_velocity is not None
-        write_gradient = target_gradient is not None
-        velocity_output = self.velocity if target_velocity is None else target_velocity
-        gradient_output = self.gradient if target_gradient is None else target_gradient
-        if source_count == 0:
-            self._empty_target_pass(
-                velocity_output,
-                gradient_output,
-                background_velocity,
-                target_count,
-                write_velocity,
-                write_gradient,
-            )
-            return
-
-        if not reuse_source_tree:
-            self.tree.build(
-                source_position,
-                source_vortex_strength,
-                source_core_radius,
-                source_count,
-            )
-        self.tree.compute_external_target_fields(
-            target_position,
-            velocity_output,
-            gradient_output,
-            background_velocity,
-            target_count,
-            self.target_batch_capacity,
-            write_velocity=write_velocity,
-            write_gradient=write_gradient,
-        )
-
-
-@ti.data_oriented
 class FMMInduction:
-    """Device-resident fixed-order FMM induction backend.
+    """Fast multipole induction, at a cost of O(N) in single precision.
 
-    The backend performs P2M, M2M, M2L, L2L, L2P, and kernel-specific near-field
-    P2P passes on device-resident particle fields. It computes a velocity
-    gradient from the same expansion and contracts that gradient into the
-    requested particle-strength rate. The stretching formulation is
-    independent of the FMM approximation.
+    The velocity gradient follows from the same expansions as the velocity, and the
+    stretching rate is its contraction with the vortex strength. The expansions are of
+    third order. Every registered vortex kernel is supported for the particles. Target
+    points walk the source tree at the settings of :class:`TreecodeInduction`, which
+    supports the Gaussian and Winckelmans kernels only.
 
-    Supported production combinations are CPU, Vulkan, Metal, CUDA, and AUTO
-    resolution; f32 precision; and Gaussian, high-order Gaussian, super-Gaussian, or
-    Winckelmans radial kernels. Arbitrary target queries walk the source LBVH
-    with third-order multipoles at an opening angle of 0.4, the setting of
-    ``TreecodeInduction``, and exact regularized near interactions on the
-    device, for the Gaussian and Winckelmans kernels only.
+    Relative L2 errors at the default settings against an f64 direct sum, on a Gaussian
+    vortex ring of 9,528 particles (radius R, core 0.1 R, spacing 0.05 R): 4.1e-4 for the
+    velocity, 1.7e-3 for its gradient and 1.2e-2 for the transposed stretching rate, and at
+    target points 4.4e-4 for the velocity and 1.6e-3 for the gradient.
 
-    The expansion order (p=3) is fixed and the M2L keeps terms to total order
-    4. By default a leaf holds at most 32 particles and a cell pair is expanded
-    when its centre distance exceeds three times the sum of the cell radii;
-    ``leaf_size`` and ``separation_factor`` change both. Measured at the
-    defaults on CPU in f32 against float64 direct summation
-    on a 9,528-particle lattice vortex ring (ring radius R, Gaussian core of
-    0.1 R, spacing h = 0.05 R, core radius 1.5 h), the relative L2 errors of
-    the Gaussian kernel are 4.1e-4 for the velocity, 1.7e-3 for its gradient
-    and 1.2e-2 for the transposed stretching rate; the high-order and
-    super-Gaussian kernels give 3.6e-4, 1.4e-3 and 9.1e-3. The algebraic tail
-    of the Winckelmans kernel sends four times as many cell pairs of that cloud
-    to the exact near field as the Gaussian kernel, and its errors are 1e-5 or
-    below. Target queries in and around the ring reach 4.4e-4 for the velocity
-    and 1.6e-3 for the gradient. A qualification test holds every value within
-    a factor of two.
+    Parameters
+    ----------
+    stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
+        Formulation of ``dGamma/dt``. The induced velocity does not depend on it.
+    leaf_size : int, default=32
+        Most particles in a leaf cell.
+    separation_factor : float, default=3.0
+        A cell pair is expanded when its centre distance exceeds this factor times the sum
+        of the cell sizes; closer pairs are summed exactly. Smaller leaves and a smaller
+        factor are faster and less accurate: on a dense block of 57,344 particles the
+        relative gradient error and time are 7.1e-3 and 1.0 for 32 and 3.0, 1.2e-2 and 0.6
+        for 8 and 3.0, 2.2e-2 and 0.35 for 16 and 2.0.
+
+    Raises
+    ------
+    ValueError
+        If the stretching formulation, leaf size or separation factor is not supported.
     """
 
-    # AUTO is accepted as a request to resolve a backend at solver construction;
-    # the resolved backend is checked again before any FMM workspace is built.
-    # Only the backends exercised by the production qualification are advertised.
     supported_devices = frozenset({"auto", "cpu", "vulkan", "metal", "cuda"})
     supported_kernels = kernel_names()
-    supports_gradient = True
-    supports_variable_core_radius = True
     supports_f64 = False
-    supports_target_fields = True
-    device_resident = True
 
     def __init__(
         self,
@@ -1263,58 +950,22 @@ class FMMInduction:
         leaf_size: int = DEFAULT_LEAF_SIZE,
         separation_factor: float = DEFAULT_SEPARATION_FACTOR,
     ) -> None:
-        """Create an unbound FMM evaluator.
-
-        Parameters
-        ----------
-        stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
-            Formulation that turns the computed velocity gradient into
-            ``dGamma/dt``. It does not change hierarchy construction or
-            induced velocity.
-        leaf_size : int, default=32
-            Most particles in a leaf cell.
-        separation_factor : float, default=3.0
-            A cell pair is expanded when its centre distance exceeds this
-            factor times the sum of the cell half-sizes; closer pairs are
-            summed exactly. Smaller leaves and a smaller factor trade accuracy
-            for speed. On a dense 57,344-particle block (CPU, f32), the relative
-            L2 gradient error and the time were 7.1e-3 and 1.0 for 32/3.0,
-            1.2e-2 and 0.6 for 8/3.0, 2.2e-2 and 0.35 for 16/2.0.
-
-        Notes
-        -----
-        Construction allocates no FMM workspace. :meth:`bind` performs the
-        precision check and allocates one-source scratch, which grows with the
-        active source count.
-
-        Raises
-        ------
-        ValueError
-            If ``stretching_scheme`` is unsupported.
-        """
+        if leaf_size < 1:
+            raise ValueError(f"leaf_size must be at least 1; got {leaf_size!r}")
+        if separation_factor < 1.0:
+            raise ValueError(f"separation_factor must be at least 1; got {separation_factor!r}")
+        self.method = "fmm"
         self.stretching_scheme = validate_stretching_scheme(stretching_scheme)
+        self._stretching_mode = STRETCHING_MODES[self.stretching_scheme]
         self.leaf_size = int(leaf_size)
         self.separation_factor = float(separation_factor)
-        if self.leaf_size < 1:
-            raise ValueError(f"leaf_size must be at least 1; got {leaf_size!r}")
-        if self.separation_factor < 1.0:
-            raise ValueError(f"separation_factor must be at least 1; got {separation_factor!r}")
-        self._stretching_mode = STRETCHING_MODES[self.stretching_scheme]
-        self.method = "fmm"
-        self.physics: PhysicsBase | None = None
-        self.kernel: RadialVortexKernel = make_vortex_kernel("gaussian")
-        self.max_n_particles = 1
-        self.workspace: FMMDeviceWorkspace | None = None
+        self.kernel = make_vortex_kernel("gaussian")
+        self.physics: PhysicsEngine | None = None
+        self._workspace: FMMDeviceWorkspace | None = None
+        # Releases the cache of a wrapping backend before the workspace grows
         self._reclaim_stage_cache: Callable[[], None] | None = None
-        # Source fields and count of an open fixed-source target scope.
-        self._fixed_source_key: tuple[TaichiField, TaichiField, TaichiField, int] | None = None
-        self.diagnostics = FMMDiagnostics(stretching_scheme=self.stretching_scheme)
-
-    @property
-    def _bound_workspace(self) -> "FMMDeviceWorkspace":
-        if self.workspace is None:
-            raise RuntimeError("FMMInduction must be bound before evaluation")
-        return self.workspace
+        # Whether the tree holds the sources of an open fixed_source_targets scope
+        self._sources_fixed = False
 
     def configuration(self) -> dict[str, Any]:
         """Return the restart record of this backend."""
@@ -1326,271 +977,150 @@ class FMMInduction:
         }
 
     def build(self) -> Self:
-        """Return a fresh unbound FMM evaluator preserving the scheme."""
+        """Return a fresh unbound backend with the same settings."""
         return type(self)(
             stretching_scheme=self.stretching_scheme,
             leaf_size=self.leaf_size,
             separation_factor=self.separation_factor,
         )
 
-    def bind(self, physics: "PhysicsBase", *, kernel: RadialVortexKernel | None = None) -> Self:
-        """Bind and allocate the evaluator for one f32 physics workspace.
-
-        Parameters
-        ----------
-        physics : PhysicsEngine
-            Runtime VPM workspace. Its capacity, particle kernel, device
-            functions, and f32 accumulator dtype determine allocation.
-        kernel : RadialVortexKernel or None, default=None
-            Optional already-constructed kernel. If omitted, the kernel named
-            by ``physics.particle_kernel`` is created.
-
-        Returns
-        -------
-        FMMInduction
-            This bound evaluator.
-
-        Raises
-        ------
-        ValueError
-            If the workspace uses f64 accumulators.
-
-        Notes
-        -----
-        Binding allocates one-source scratch. Later evaluations grow scratch
-        to fit active sources without changing the declared particle ceiling.
-        """
+    def bind(self, physics: "PhysicsEngine", *, kernel: RadialVortexKernel | None = None) -> Self:
+        """Bind the backend to ``physics``; the first evaluation allocates the workspace."""
         if physics.accumulator_dtype != ti.f32:
-            raise ValueError("FMMInduction currently supports precision='f32' only")
-        if self.workspace is not None:
-            previous = self.workspace
-            self.workspace = None
-            ti.sync()
-            previous.destroy()
-        self._fixed_source_key = None
+            raise ValueError("FMMInduction supports precision='f32' only")
+        self.close()
         self.physics = physics
         self.kernel = make_vortex_kernel(physics.particle_kernel) if kernel is None else kernel
-        self.max_n_particles = int(physics.max_n_particles)
-        self._velocity_tail_cutoff, self._gradient_tail_cutoff = (
-            self.kernel.dimensionless_tail_cutoffs(
-                _VELOCITY_TAIL_RELATIVE_TOLERANCE,
-                _GRADIENT_TAIL_RELATIVE_TOLERANCE,
-            )
-        )
-        self._radial_factors = physics._kernel_functions["radial_factors_"]
-        self._max_evaluation_points = physics.max_evaluation_points
-        self.workspace = FMMDeviceWorkspace(
-            1,
-            self._radial_factors,
-            self.kernel.name,
-            self._velocity_tail_cutoff,
-            self._gradient_tail_cutoff,
-            self._max_evaluation_points,
-            leaf_size=self.leaf_size,
-            separation_factor=self.separation_factor,
-        )
         return self
 
-    @contextmanager
-    def stage_workspace(self, count: int, *, reclaim: Callable[[], None] | None) -> Iterator[None]:
-        """Reserve native scratch before a composed operator allocates its cache.
+    @property
+    def _bound_physics(self) -> "PhysicsEngine":
+        if self.physics is None:
+            raise RuntimeError("FMMInduction must be bound before evaluation")
+        return self.physics
 
-        Reclaim that disposable cache only on source or interaction-list growth.
-        The callback must preserve stage inputs and any completed host results.
+    def close(self) -> None:
+        """Release the device storage; the next evaluation allocates it again."""
+        workspace, self._workspace = self._workspace, None
+        if workspace is not None:
+            ti.sync()
+            workspace.destroy()
+
+    @contextmanager
+    def stage_workspace(self, count: int, *, reclaim: Callable[[], None]) -> Iterator[None]:
+        """Reserve the storage for ``count`` particles before a wrapping backend allocates.
+
+        ``reclaim`` releases the cache of that backend when an evaluation in this scope has
+        to grow the storage.
         """
-        previous = self._reclaim_stage_cache
         self._reclaim_stage_cache = reclaim
         try:
             self._ensure_workspace(count)
             yield
         finally:
-            self._reclaim_stage_cache = previous
+            self._reclaim_stage_cache = None
 
-    def _ensure_workspace(self, source_count: int) -> None:
-        """Grow disposable scratch to fit the active source prefix."""
-        if source_count > self.max_n_particles:
-            raise ValueError(
-                f"source count {source_count} exceeds FMM capacity {self.max_n_particles}"
-            )
-        current = self.workspace
+    def _ensure_workspace(self, count: int) -> FMMDeviceWorkspace:
+        """Return a workspace that holds ``count`` particles."""
+        limit = self._bound_physics.max_n_particles
+        if count > limit:
+            raise ValueError(f"source count {count} exceeds FMM capacity {limit}")
+        current = self._workspace
         if current is None:
-            raise RuntimeError("FMMInduction must be bound before evaluation")
-        if source_count <= current.max_n_particles:
-            return
-        if self._fixed_source_key is not None:
-            raise RuntimeError("cannot grow FMM workspace inside fixed-source target scope")
+            return self._replace_workspace(
+                count, _initial_list_capacities(count), _initial_active_cells(count, self.leaf_size)
+            )
+        if count <= current.max_n_particles:
+            return current
         capacity = min(
-            self.max_n_particles,
+            limit,
             max(
-                source_count,
+                count,
                 math.ceil(_CAPACITY_GROWTH * current.max_n_particles),
                 min(2 * current.max_n_particles, _CAPACITY_DOUBLING_LIMIT),
             ),
         )
-        pairs = _ListCapacities(
-            *(max(_PAIR_CAPACITY_FACTOR * capacity, item) for item in current.list_capacities)
+        return self._replace_workspace(
+            capacity,
+            _ListCapacities(*map(max, _initial_list_capacities(capacity), current.list_capacities)),
+            max(_initial_active_cells(capacity, self.leaf_size), current.max_active_cells),
         )
-        active_cells = max(
-            math.ceil(_active_cell_fraction(self.leaf_size) * capacity), current.max_active_cells
-        )
-        self._replace_workspace(capacity, pairs, active_cells)
 
     def _replace_workspace(
-        self, capacity: int, max_pairs: int | _ListCapacities, active_cells: int
-    ) -> None:
-        """Replace only disposable scratch; stage inputs and published outputs stay intact."""
-        if self._fixed_source_key is not None:
-            raise RuntimeError("cannot grow FMM workspace inside fixed-source target scope")
-        current = self.workspace
-        if current is None:
-            raise RuntimeError("FMMInduction must be bound before evaluation")
-        pairs = _normalize_list_capacities(max_pairs)
+        self, capacity: int, list_capacities: _ListCapacities, active_cells: int
+    ) -> FMMDeviceWorkspace:
+        """Release the workspace, then allocate one of the given size."""
         if self._reclaim_stage_cache is not None:
             self._reclaim_stage_cache()
-        ti.sync()
-        self.workspace = None
-        current.destroy()
-        del current
-        self.workspace = FMMDeviceWorkspace(
+        self.close()
+        physics = self._bound_physics
+        velocity_tail, gradient_tail = self.kernel.dimensionless_tail_cutoffs(
+            _VELOCITY_TAIL_RELATIVE_TOLERANCE, _GRADIENT_TAIL_RELATIVE_TOLERANCE
+        )
+        self._workspace = FMMDeviceWorkspace(
             capacity,
-            self._radial_factors,
-            self.kernel.name,
-            self._velocity_tail_cutoff,
-            self._gradient_tail_cutoff,
-            self._max_evaluation_points,
+            kernel_name=self.kernel.name,
+            radial_factors=physics.radial_functions["radial_factors_"],
+            velocity_tail_cutoff=velocity_tail,
+            gradient_tail_cutoff=gradient_tail,
             leaf_size=self.leaf_size,
             separation_factor=self.separation_factor,
-            _list_capacities=pairs,
-            _active_cell_capacity=active_cells,
+            list_capacities=list_capacities,
+            max_active_cells=active_cells,
         )
+        return self._workspace
 
-    def close(self) -> None:
-        """Release this evaluator's scratch, never caller physics/particle fields.
+    def _grow_workspace(
+        self,
+        workspace: FMMDeviceWorkspace,
+        error: _InteractionListCapacityError | _ExpansionCapacityError,
+    ) -> FMMDeviceWorkspace:
+        """Enlarge the storage that ``error`` reports as too small.
 
-        Call before resetting its Taichi runtime. A wrapper which borrows this
-        evaluator must not close it implicitly; the evaluator's solver chooses
-        teardown. Rebinding a closed evaluator is supported.
+        Only a full queue stops the traversal. Without one the counts are the complete
+        demand; after one they are lower bounds, so an overflowed list grows by at least half.
         """
-        if self._fixed_source_key is not None:
-            raise RuntimeError("cannot close FMM scratch inside an immutable-source scope")
-        current = self.workspace
-        if current is not None:
-            ti.sync()
-            self.workspace = None
-            current.destroy()
-
-    def _grow_interaction_lists(self, error: _InteractionListCapacityError) -> None:
-        """Grow the overflowed lists from observed demand, without changing FMM accuracy.
-
-        Only a full queue stops the traversal. While the queue holds, the M2L and
-        near counts are the complete demand, so an overflowed list grows once to
-        it. After a queue overflow the counts are lower bounds, and an overflowed
-        list grows by at least half. A list that did not overflow keeps its size:
-        the discarded workspace returns its device memory before the new one is
-        allocated, so retries cost traversal time, not memory.
-        """
-        current = self.workspace
-        assert current is not None
-        queue_complete = error.counts.queue <= current.list_capacities.queue
-        proposed = _ListCapacities(
-            *(
-                capacity
-                if required <= capacity
-                else math.ceil(1.25 * required)
-                if queue_complete and name != "queue"
-                else max(math.ceil(1.5 * capacity), math.ceil(1.25 * required))
-                for name, capacity, required in zip(
-                    _ListCapacities._fields, current.list_capacities, error.counts, strict=True
-                )
-            )
-        )
-        if max(proposed) > _MAX_PAIR_CAPACITY:
-            raise RuntimeError("FMM interaction lists exceed the safe i32 capacity") from error
+        pairs, active_cells = workspace.list_capacities, workspace.max_active_cells
+        if isinstance(error, _ExpansionCapacityError):
+            active_cells = math.ceil(1.25 * error.active_cells)
+            change = f"expansion storage from {workspace.max_active_cells} to {active_cells} cells"
+        else:
+            queue_complete = error.counts.queue <= pairs.queue
+            grown = {}
+            for name, capacity, required in zip(pairs._fields, pairs, error.counts, strict=True):
+                if required > capacity:
+                    grown[name] = math.ceil(1.25 * required)
+                    if name == "queue" or not queue_complete:
+                        grown[name] = max(math.ceil(1.5 * capacity), grown[name])
+            pairs = pairs._replace(**grown)
+            if max(pairs) > _MAX_PAIR_CAPACITY:
+                raise RuntimeError("FMM interaction lists exceed the i32 range") from error
+            change = f"interaction-list storage from {workspace.list_capacities} to {pairs}"
         warnings.warn(
-            f"Growing FMM interaction-list storage from {current.list_capacities} to {proposed}; "
-            "retrying the unchanged particle stage",
+            f"Growing FMM {change}; retrying the unchanged particle stage",
             RuntimeWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
-        self._replace_workspace(current.max_n_particles, proposed, current.max_active_cells)
-
-    def _grow_expansion_storage(self, error: _ExpansionCapacityError) -> None:
-        """Grow the expansion storage to the observed active cells, without changing FMM accuracy."""
-        current = self.workspace
-        assert current is not None
-        active_cells = math.ceil(1.25 * error.active_cells)
-        warnings.warn(
-            f"Growing FMM expansion storage from {current.max_active_cells} to {active_cells} "
-            "active cells; retrying the unchanged particle stage",
-            RuntimeWarning,
-            stacklevel=2,
-        )
-        self._replace_workspace(current.max_n_particles, current.list_capacities, active_cells)
+        return self._replace_workspace(workspace.max_n_particles, pairs, active_cells)
 
     def estimated_workspace_bytes(self, max_n_particles: int) -> int:
-        """Estimate fixed FMM and hierarchy field arrays for a capacity.
+        """Return the approximate device memory of the FMM fields for a particle capacity.
 
-        Parameters
-        ----------
-        max_n_particles : int
-            Positive source-particle capacity used to size hierarchy,
-            interaction-list, and particle-output arrays. The arbitrary-target
-            batch uses the bound workspace's capacity when available.
-
-        Returns
-        -------
-        int
-            Approximate bytes for the fixed FMM and LBVH field arrays,
-            including target traversal stacks. Taichi allocator metadata,
-            compiled kernels, and driver allocations are excluded.
-
-        Raises
-        ------
-        ValueError
-            If ``max_n_particles`` is less than one.
+        The estimate holds the initial interaction lists; allocator metadata and compiled
+        kernels are not part of it.
         """
-        capacity = int(max_n_particles)
-        if capacity < 1:
-            raise ValueError("max_n_particles must be positive")
-        evaluation_capacity = (
-            self.workspace.target_batch_capacity if self.workspace is not None else capacity
+        nodes = 2 * max_n_particles
+        cells = _initial_active_cells(max_n_particles, self.leaf_size)
+        words = (
+            3 * cells * (_MOMENT_COUNT + _LOCAL_COUNT)
+            + 5 * nodes  # Expansion slots, internal cells and near-pair counts
+            + 2 * max_n_particles  # Leaf cells and the cell of every particle
+            + 19 * max_n_particles  # Velocity, gradient and sorted sources
         )
-        # The runtime may not have started, so take the largest batch of any backend.
-        evaluation_capacity = min(evaluation_capacity, _CUDA_TRAVERSAL_BATCH_SIZE)
-        node_count = 2 * capacity
-        pairs = _normalize_list_capacities(_PAIR_CAPACITY_FACTOR * capacity)
-        active_cells = max(1, math.ceil(_active_cell_fraction(self.leaf_size) * capacity))
-        coefficient_bytes = active_cells * 3 * 4 * (_MOMENT_COUNT + _LOCAL_COUNT) + node_count * 4
-        interaction_bytes = pairs.storage_bytes + 4  # Queue high-water counter.
-        near_adjacency_bytes = node_count * 3 * 4
-        active_schedule_bytes = (node_count + 2 * capacity + 3 * _MAX_TREE_LEVELS + 2) * 4
-        output_bytes = capacity * (3 + 9 + 3 + 7) * 4  # Outputs and sorted sources.
-        # ``hierarchy_only`` retains only source-tree state plus the target
-        # traversal stack.  The unused particle stack and target outputs are
-        # one-element stubs, so they are not capacity-scaled.
-        source_particle_bytes = capacity * (3 + 3 + 1) * 4
-        node_metadata_bytes = node_count * (3 + 1 + 3 + 1 + 3 + 3 + 6 + 2 + 6) * 4
-        # Dipole and quadrupole moments of the target walk, 144 bytes per node.
-        target_moment_bytes = node_count * (9 + 27) * 4
-        sort_capacity = 1 << (capacity - 1).bit_length()
-        # Leaf list, Morton codes, sorted indices and sort keys, the last two
-        # padded to the power-of-two sort capacity.
-        sort_and_leaf_bytes = capacity * 4 * 4 + (sort_capacity - capacity) * 2 * 4
-        target_stack_depth = (
-            self.workspace.tree.max_stack_depth if self.workspace is not None else 48
-        )
-        target_stack_bytes = evaluation_capacity * target_stack_depth * 4
-        return int(
-            coefficient_bytes
-            + interaction_bytes
-            + near_adjacency_bytes
-            + active_schedule_bytes
-            + output_bytes
-            + source_particle_bytes
-            + node_metadata_bytes
-            + target_moment_bytes
-            + sort_and_leaf_bytes
-            + target_stack_bytes
+        return (
+            4 * words
+            + _initial_list_capacities(max_n_particles).storage_bytes
+            + tree_storage_bytes(max_n_particles)
         )
 
     def evaluate_stage(
@@ -1605,95 +1135,94 @@ class FMMInduction:
         velocity_gradient_out: TaichiField | None = None,
         strength_rate_enabled: bool = True,
     ) -> None:
-        """Evaluate velocity, gradient, and strength rate for one RK stage.
+        """Evaluate velocity, stretching rate and optional gradient of one stage.
 
-        Parameters
-        ----------
-        position : ti.Field
-            Stage positions, logical shape ``(count, 3)``, in m.
-        vortex_strength : ti.Field
-            Stage particle-strength vectors ``Gamma``, shape ``(count, 3)``, in m^3/s.
-        core_radius : ti.Field
-            Stage core radii, shape ``(count,)``, in m.
-        count : int
-            Active particle prefix.
-        velocity_out : ti.Field
-            Output velocity field, shape ``(count, 3)``, in m/s.
-        vortex_strength_rate_out : ti.Field
-            Output strength-rate field, shape ``(count, 3)``, in m^3/s^2.
-        velocity_gradient_out : ti.Field or None, default=None
-            Optional output gradient, shape ``(count, 3, 3)``, in 1/s.
-        strength_rate_enabled : bool, default=True
-            Copy the FMM stretching rate when true; otherwise explicitly zero
-            the output rate.
-
-        Raises
-        ------
-        RuntimeError
-            If unbound, traversal is incomplete, or bounded scratch growth
-            cannot accommodate an interaction list. No partial output is copied.
-        ValueError
-            If ``count`` exceeds the bound capacity.
-
-        Notes
-        -----
-        Source stage fields are read-only. Output fields, workspace storage,
-        and :attr:`diagnostics` are mutated. The stage gradient is computed
-        even when only a strength rate is requested because it defines that
-        discrete rate.
+        The arguments are those of :meth:`InductionMethod.evaluate_stage`. Storage that is
+        too small is enlarged and the evaluation repeated before any output is written.
         """
-        if self.physics is None or self.workspace is None:
-            raise RuntimeError("FMMInduction must be bound before evaluation")
-        if self._fixed_source_key is not None:
-            raise RuntimeError("cannot advance an FMM stage inside an immutable-source scope")
-        count = int(count)
-        if count < 0 or count > self.max_n_particles:
-            raise ValueError(f"stage count {count} exceeds FMM capacity {self.max_n_particles}")
         if count == 0:
             return
-        self._ensure_workspace(count)
+        workspace = self._ensure_workspace(count)
         for attempt in range(_MAX_LIST_GROWTH_RETRIES + 1):
             try:
-                self.workspace.evaluate(
-                    position, vortex_strength, core_radius, count, self._stretching_mode
-                )
+                workspace.evaluate(position, vortex_strength, core_radius, count)
                 break
             except (_InteractionListCapacityError, _ExpansionCapacityError) as error:
                 if attempt == _MAX_LIST_GROWTH_RETRIES:
                     raise RuntimeError(
-                        "FMM interaction-list or expansion storage still insufficient after "
-                        "bounded growth; no stage output was published"
+                        "the FMM storage is still too small after "
+                        f"{_MAX_LIST_GROWTH_RETRIES} enlargements"
                     ) from error
-                if isinstance(error, _ExpansionCapacityError):
-                    self._grow_expansion_storage(error)
-                else:
-                    self._grow_interaction_lists(error)
-        self.physics._copy_vec3(self.workspace.velocity, velocity_out, count)
+                workspace = self._grow_workspace(workspace, error)
+        copy_entries(workspace.velocity, velocity_out, count)
         if velocity_gradient_out is not None:
-            self.physics._copy_mat3(self.workspace.gradient, velocity_gradient_out, count)
+            copy_entries(workspace.gradient, velocity_gradient_out, count)
         if strength_rate_enabled:
-            self.physics._copy_vec3(self.workspace.rate, vortex_strength_rate_out, count)
+            compute_stretching_rates(
+                workspace.gradient,
+                workspace.tree.vortex_strength,
+                vortex_strength_rate_out,
+                self._stretching_mode,
+                count,
+            )
         else:
-            self.physics._zero_vec3_field(vortex_strength_rate_out, count)
-        m2l_count = int(self.workspace._m2l_count[None])
-        self.diagnostics.stage_evaluations += 1
-        self.diagnostics.hierarchy_builds += 1
-        active_internal_count = int(self.workspace._active_internal_count[None])
-        active_leaf_count = int(self.workspace._active_leaf_count[None])
-        self.diagnostics.m2l_interactions += m2l_count
-        self.diagnostics.l2l_operations += 2 * active_internal_count
-        self.diagnostics.nonzero_l2l_operations += int(self.workspace._nonzero_l2l_count[None])
-        self.diagnostics.hierarchical_strength_rates += int(strength_rate_enabled)
-        self.diagnostics.host_particle_transfers = 0
-        self.diagnostics.last_uncorrected_rate_defect = float(self.workspace._rate_defect[None])
-        self.diagnostics.last_strength_rate_norm = float(self.workspace._rate_norm_sum[None])
-        rate_norm = self.diagnostics.last_strength_rate_norm
-        rate_floor = np.finfo(np.float32).eps
-        self.diagnostics.last_relative_rate_defect = float(
-            self.diagnostics.last_uncorrected_rate_defect
-            / (rate_floor if rate_floor > rate_norm else rate_norm)
+            zero_vectors(vortex_strength_rate_out, count)
+
+    @contextmanager
+    def fixed_source_targets(
+        self,
+        position: TaichiField,
+        vortex_strength: TaichiField,
+        core_radius: TaichiField,
+        count: int,
+    ) -> Iterator[None]:
+        """Build the tree of the sources once for all target batches of the scope."""
+        self._ensure_workspace(count).tree.build(position, vortex_strength, core_radius, count)
+        self._sources_fixed = True
+        try:
+            yield
+        finally:
+            self._sources_fixed = False
+
+    def evaluate_targets(
+        self,
+        *,
+        target_position: TaichiField,
+        source_position: TaichiField,
+        source_vortex_strength: TaichiField,
+        source_core_radius: TaichiField,
+        target_velocity: TaichiField | None,
+        target_velocity_gradient: TaichiField | None,
+        target_count: int,
+        source_count: int,
+        include_freestream: bool,
+        background_velocity: TaichiField,
+    ) -> None:
+        """Evaluate the sources at arbitrary points.
+
+        The arguments are those of :meth:`InductionMethod.evaluate_targets`. The tree is
+        rebuilt unless a :meth:`fixed_source_targets` scope is open.
+
+        Raises
+        ------
+        NotImplementedError
+            If the tree does not support the vortex kernel.
+        """
+        if self.kernel.name not in treecode_kernel_names():
+            raise NotImplementedError(
+                f"FMMInduction has no target queries for the {self.kernel.name} kernel; "
+                f"use DirectInduction or one of the kernels {sorted(treecode_kernel_names())}"
+            )
+        tree = self._ensure_workspace(source_count).tree
+        if not self._sources_fixed:
+            tree.build(source_position, source_vortex_strength, source_core_radius, source_count)
+        tree.evaluate_targets(
+            target_position,
+            target_velocity,
+            target_velocity_gradient,
+            background_velocity if include_freestream else self._bound_physics.zero_velocity,
+            target_count,
         )
-        self.diagnostics.last_active_cell_count = active_internal_count + active_leaf_count
 
     def evaluate_gaussian_source_vorticity(
         self,
@@ -1704,121 +1233,10 @@ class FMMInduction:
         count: int,
         vorticity_out: TaichiField,
     ) -> None:
-        """Reconstruct f32 Gaussian vorticity at the supplied source centres.
-
-        Sum only the supplied physical sources, including self terms, with
-        pair-mean core radii. No images or background field are added. Rebuild
-        the hierarchy because unchanged field identities can hold new values.
-        """
-        with self.fixed_source_targets(position, vortex_strength, core_radius, count):
-            self._bound_workspace.tree.compute_gaussian_particle_vorticity(vorticity_out, count)
-
-    @contextmanager
-    def fixed_source_targets(
-        self,
-        position: TaichiField,
-        strength: TaichiField,
-        radius: TaichiField,
-        count: int,
-    ) -> Iterator[None]:
-        """Reuse one LBVH for target batches while source fields are immutable.
-
-        The caller owns a short evaluation scope and must not mutate any of the
-        three source fields inside it. The scope ends before the next RK stage.
-        """
-        if self.workspace is None:
-            raise RuntimeError("FMMInduction must be bound before fixed-source targets")
-        if self._fixed_source_key is not None:
-            raise RuntimeError("nested fixed-source target scopes are unsupported")
-        if int(count) < 0:
-            raise ValueError("source count must be non-negative")
-        key = (position, strength, radius, int(count))
-        self._ensure_workspace(int(count))
-        if int(count) > 0:
-            self.workspace.tree.build(*key)
-        self._fixed_source_key = key
-        try:
-            yield
-        finally:
-            self._fixed_source_key = None
-
-    def evaluate_targets(
-        self,
-        *,
-        target_position: TaichiField,
-        source_position: TaichiField,
-        source_vortex_strength: TaichiField,
-        source_core_radius: TaichiField,
-        target_velocity: TaichiField,
-        target_velocity_gradient: TaichiField,
-        target_count: int,
-        source_count: int,
-        include_freestream: bool,
-        background_velocity: TaichiField,
-    ) -> None:
-        """Evaluate arbitrary target fields with a device-resident hierarchy.
-
-        Parameters
-        ----------
-        target_position : ti.Field
-            Target points, shape ``(target_count, 3)``, in m.
-        source_position, source_vortex_strength, source_core_radius : object
-            Source fields with shapes ``(source_count, 3)``, ``(source_count,
-            3)``, and ``(source_count,)`` in m, m^3/s, and m.
-        target_velocity : ti.Field or None
-            Optional velocity output, shape ``(target_count, 3)``, in m/s.
-        target_velocity_gradient : ti.Field or None
-            Optional gradient output, shape ``(target_count, 3, 3)``, in 1/s.
-        target_count, source_count : int
-            Active target and source counts.
-        include_freestream : bool
-            Add ``background_velocity`` to velocity output when true.
-        background_velocity : array_like
-            Freestream vector in m/s.
-
-        Raises
-        ------
-        RuntimeError
-            If the evaluator is not bound.
-        NotImplementedError
-            For a kernel that the LBVH target traversal does not implement.
-
-        Notes
-        -----
-        Particle stages use the p=3 FMM. Arbitrary targets walk its source
-        LBVH with third-order multipoles at an opening angle of 0.4, the
-        setting of :class:`TreecodeInduction`, so no particle field is
-        downloaded and no second hierarchy is built. The LBVH implements the
-        Gaussian and Winckelmans leaf kernels only.
-        """
-        if self.physics is None or self.workspace is None:
-            raise RuntimeError("FMMInduction must be bound before target evaluation")
-        if self.kernel.name not in treecode_kernel_names():
-            raise NotImplementedError(
-                f"FMMInduction has no target-query operator for the {self.kernel.name} kernel; "
-                f"use DirectInduction or one of the kernels {sorted(treecode_kernel_names())}"
-            )
-        fixed = self._fixed_source_key
-        if fixed is not None and not (
-            fixed[0] is source_position
-            and fixed[1] is source_vortex_strength
-            and fixed[2] is source_core_radius
-            and fixed[3] == int(source_count)
-        ):
-            raise RuntimeError("fixed-source target scope received different source fields")
-        self._ensure_workspace(int(source_count))
-        self.workspace.evaluate_targets(
-            target_position,
-            source_position,
-            source_vortex_strength,
-            source_core_radius,
-            target_velocity,
-            target_velocity_gradient,
-            int(target_count),
-            int(source_count),
-            background_velocity if include_freestream else self.physics._zero_velocity,
-            reuse_source_tree=fixed is not None,
-        )
+        """Evaluate the f32 vorticity of Gaussian cores at the supplied sources."""
+        tree = self._ensure_workspace(count).tree
+        tree.build(position, vortex_strength, core_radius, count)
+        tree.compute_gaussian_particle_vorticity(vorticity_out, count)
 
 
-__all__ = ["FMMDeviceWorkspace", "FMMInduction"]
+__all__ = ["FMMInduction"]

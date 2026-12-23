@@ -112,6 +112,12 @@ listed at the top.
   between CUDA and host FFTs.
 - A resumed coupled run may change the coupling iteration tolerances.
 - A resumed VPM run may raise `max_n_particles`.
+- The velocity at target points (coupling faces, samples) takes about a fifth less time on a CPU.
+  The treecode compiles its kernels for one vortex kernel and expansion order, which changes the
+  last digits of its results: at most 3e-6 of the largest velocity, against an error of the
+  method of 3e-4. Runs with the fast multipole method are unchanged at the particles.
+- The fast multipole method reads less data back from the GPU in every Runge-Kutta stage. The
+  run log names the "estimated induction workspace" for every induction method that has one.
 - The vibrating tandem cylinders run to 10 natural periods (60 s) instead of 14. Their full span
   holds up to 8 million particles and the coupled wing up to 9.5 million.
 - The coupled cube, wing and vibrating tandem cylinders write coupled backups every 1.0, 0.8 and
@@ -128,6 +134,8 @@ listed at the top.
 
 ### Fixed
 
+- `SlipSlabInduction` over a `TreecodeInduction` left the images out of the velocity and gradient
+  at the coupling faces and at sample points. Runs over a `FMMInduction` were not affected.
 - A run between slip planes no longer stops with "finite sources inside physical slab" when
   round-off leaves a particle on or just past a plane: after a random walk, within a Runge-Kutta
   stage, or on a grid node in a plane, as in a slab an odd number of half cells wide.

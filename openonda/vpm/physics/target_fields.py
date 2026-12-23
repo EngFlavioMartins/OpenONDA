@@ -27,7 +27,6 @@ def compute_velocity_at_points(
     time: float,
     evaluation_position: np.ndarray,
     include_freestream: bool = True,
-    zone_mask: np.ndarray | None = None,
     include_body: bool = True,
 ) -> np.ndarray:
     """Evaluate complete velocity at arbitrary target points.
@@ -41,9 +40,6 @@ def compute_velocity_at_points(
         Target coordinates, shape ``(N, 3)``, in m.
     include_freestream : bool, default=True
         Include the uniform background velocity in the particle induction.
-    zone_mask : numpy.ndarray or None, default=None
-        Optional boolean/int mask selecting source particles. Its length
-        must match the active particle count.
     include_body : bool, default=True
         Include the velocity of the attached vortex lattice.
 
@@ -53,10 +49,7 @@ def compute_velocity_at_points(
         Velocity vectors, shape ``(N, 3)``, in m/s.
     """
     velocity = physics.compute_target_velocity(
-        particles,
-        evaluation_position,
-        include_freestream=include_freestream,
-        zone_mask=zone_mask,
+        particles, evaluation_position, include_freestream=include_freestream
     )
     return _add_lattice_velocity(
         physics, vlm_solver, time, evaluation_position, velocity, include_body=include_body
@@ -101,13 +94,11 @@ def compute_velocity_and_gradient_at_points(
     points = np.asarray(evaluation_position, dtype=np.float64).reshape(-1, 3)
     # One fused particle evaluation: the velocity and the Jacobian use the same
     # approximation, which a direct Jacobian beside a treecode velocity would not.
-    velocity, gradient = physics.compute_target_velocity_and_gradients_consistent(
-        particles, points, include_freestream=True
-    )
+    velocity, gradient = physics.compute_target_velocity_and_gradient(particles, points)
     complete_velocity = _add_lattice_velocity(
         physics, vlm_solver, time, points, velocity, include_body=True
     )
-    complete_gradient = np.asarray(gradient, dtype=np.float64).reshape(-1, 3, 3).copy()
+    complete_gradient = np.array(gradient, dtype=np.float64)
     if len(points) == 0 or not _lattice_solved(vlm_solver):
         return complete_velocity, complete_gradient
 
@@ -172,15 +163,13 @@ def compute_velocity_and_tangential_normal_gradient_at_points(
         raise ValueError("target normal must be finite and non-zero")
     unit_normals = face_normals / normal_magnitude[:, None]
 
-    velocity, gradient = physics.compute_target_velocity_and_gradients_consistent(
-        particles, points, include_freestream=True
-    )
+    velocity, gradient = physics.compute_target_velocity_and_gradient(particles, points)
 
     complete_velocity = _add_lattice_velocity(
         physics, vlm_solver, time, points, velocity, include_body=True
     )
     normal_velocity_gradient = np.einsum(
-        "fij,fj->fi", np.asarray(gradient, dtype=np.float64).reshape(-1, 3, 3), unit_normals
+        "fij,fj->fi", np.asarray(gradient, dtype=np.float64), unit_normals
     )
     if _lattice_solved(vlm_solver):
         step = _difference_step(particle_spacing)
@@ -222,14 +211,14 @@ def _add_lattice_velocity(
         raise ValueError("target velocity and position counts must match")
 
     if include_body and _lattice_solved(vlm_solver):
-        for start, stop in physics._target_batch_slices(len(points)):
+        for start, stop in physics.target_batches(len(points)):
             count = stop - start
-            positions = physics.target_position
-            velocities = physics.target_velocity
-            physics.upload_vector_array(points[start:stop], positions, count)
-            physics.upload_vector_array(velocity[start:stop], velocities, count)
-            vlm_solver.add_stage_velocity(positions, velocities, count, time)
-            velocity[start:stop] = physics.extract_target_velocity(count)
+            physics.transfers.upload(points[start:stop], physics.target_position)
+            physics.transfers.upload(velocity[start:stop], physics.target_velocity)
+            vlm_solver.add_stage_velocity(
+                physics.target_position, physics.target_velocity, count, time
+            )
+            velocity[start:stop] = physics.transfers.download(physics.target_velocity, count)
 
     return velocity
 

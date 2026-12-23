@@ -1,17 +1,12 @@
-"""Random Walk Method (RWM) viscous diffusion.
+"""Random Walk Method: diffusion by Gaussian displacements of the particles.
 
-RWM models diffusion by adding Gaussian random displacements
-Dx = eta * sqrt(2*kinematic_viscosity*dt).  O(N), works for any particle distribution; it is a
-stochastic method that converges to the exact solution in the many-particle,
-small-step limit.
+Every step moves each particle by ``eta sqrt(2 nu dt)`` in each direction, with ``eta`` a
+standard normal variate. The method is stochastic and converges with the number of
+particles and the step size.
 
-``make_random_walk_kernel`` builds the ``update_position_rwm_kernel`` Taichi kernel, which the
-owning physics object binds and calls.
-
-Between free-slip planes a walk that crosses a plane continues as the walk of
-the particle's image: the particle is folded back into the slab and an odd
-number of reflections reverses its in-plane strength. This is the reflected
-Brownian motion of the heat equation with the slab's image symmetry.
+A walk that crosses a free-slip plane continues as the walk of the particle's image: the
+particle is folded back into the slab, and an odd number of reflections reverses its
+in-plane strength. This is the reflected Brownian motion of the heat equation in the slab.
 """
 
 from collections.abc import Callable
@@ -21,11 +16,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 import taichi as ti
 
-from ..induction.base import TaichiDataType
+from ...runtime.device_fields import TaichiDataType
 
 if TYPE_CHECKING:
     from ...particles.container import Particles
-    from ..base import PhysicsBase
+    from ..engine import PhysicsEngine
 
 
 @functools.cache
@@ -59,61 +54,58 @@ def _fold_into_slab_kernel(dtype: TaichiDataType) -> Callable:
 
 
 def apply_random_walk(
-    physics: "PhysicsBase",
+    physics: "PhysicsEngine",
     particles: "Particles",
     time_step_size: float,
     *,
     random_seed: int,
     accepted_step: int,
 ) -> None:
-    """Apply deterministic counter-based RWM diffusion for one accepted step."""
-    N = len(particles)
-    if N == 0 or time_step_size <= 0.0:
+    """Displace the particles by the diffusion over ``time_step_size`` seconds.
+
+    ``random_seed`` and ``accepted_step`` determine every variate, so a continued run
+    repeats the walk of an uninterrupted one.
+    """
+    count = len(particles)
+    if count == 0 or time_step_size <= 0.0:
         return
 
-    # A source-dependent random displacement is the Fokker--Planck operator
-    # ``laplacian(nu_eff * omega)``.  The conservative grid schemes instead
-    # advance ``div(nu_eff * grad(omega))``.  RWM has no drift/viscosity
-    # gradient correction, so refuse variable effective viscosity rather than
-    # silently running a different PDE (LES is rejected at case validation).
-    stored_viscosity = particles.effective_viscosity_cpu()[:N]
+    # A viscosity that varies in space makes a walk without drift advance
+    # laplacian(nu omega), while the grid schemes advance div(nu grad(omega)).
+    stored_viscosity = particles.effective_viscosity_cpu()[:count]
     effective_viscosity = np.asarray(stored_viscosity, dtype=np.float64)
     if not np.all(np.isfinite(effective_viscosity)) or np.any(effective_viscosity < 0.0):
         raise ValueError("RWM requires finite, non-negative effective viscosity")
-    reference = float(effective_viscosity[0])
-    storage_epsilon = float(np.finfo(stored_viscosity.dtype).eps)
-    scale = max(float(np.max(np.abs(effective_viscosity))), abs(reference))
-    tolerance = 8.0 * storage_epsilon * scale
+    reference = effective_viscosity[0]
+    tolerance = 8.0 * float(np.finfo(stored_viscosity.dtype).eps) * np.max(effective_viscosity)
     if np.any(np.abs(effective_viscosity - reference) > tolerance):
         raise ValueError(
             "RWM requires spatially uniform effective viscosity; "
             "use DVH or GBD for variable-viscosity diffusion"
         )
 
-    # No temp field is touched, so the temp-field zeroing is skipped.
     physics.update_position_rwm_kernel(
         particles.position,
         particles.effective_viscosity,
         time_step_size,
-        N,
+        count,
         random_seed,
         accepted_step,
     )
-    slab = physics._slip_slab_bounds
+    slab = physics.lattice.slip_slab_bounds
     if slab is not None:
-        _fold_into_slab_kernel(ti.f64 if particles.position.dtype == ti.f64 else ti.f32)(
-            particles.position, particles.vortex_strength, N, float(slab[0]), float(slab[1])
+        _fold_into_slab_kernel(particles.position.dtype)(
+            particles.position, particles.vortex_strength, count, *slab
         )
-    # The Taichi kernels mutate the particle fields in place.
+    # The kernels write the particle fields, so the host copies are out of date
     particles.touch_state()
 
 
-def make_random_walk_kernel() -> Callable:
-    """Create the counter-based Random Walk Method kernel.
+def make_random_walk_kernel(dtype: TaichiDataType) -> Callable:
+    """Create the Random Walk Method kernel for particle fields of precision ``dtype``.
 
-    The random variates are a pure function of the declared seed, accepted
-    step, particle index, and draw index.  They therefore do not depend on an
-    opaque backend RNG cursor and survive fresh processes and restarts exactly.
+    The variates are a hash of the seed, the accepted step, the particle index and the draw,
+    so they do not depend on the state of a random generator.
     """
 
     @ti.func
@@ -131,31 +123,22 @@ def make_random_walk_kernel() -> Callable:
         key ^= ti.cast(accepted_step, ti.u32) * ti.u32(0x9E3779B9)
         key ^= ti.cast(particle + 1, ti.u32) * ti.u32(0x85EBCA6B)
         key ^= ti.cast(draw + 1, ti.u32) * ti.u32(0xC2B2AE35)
-        # Midpoint conversion avoids exact zero and one, which keeps the
-        # Box--Muller logarithm finite on every backend.
+        # The half offset keeps the sample off zero, where the logarithm is infinite
         return (ti.cast(hash_u32(key), ti.f32) + 0.5) * ti.f32(1.0 / 4294967296.0)
 
     @ti.kernel
     def update_position_rwm_kernel(
         position: ti.template(),
-        viscosities_eff: ti.template(),
-        time_step_size: ti.template(),
-        n_particles_total: ti.i32,
+        effective_viscosity: ti.template(),
+        time_step_size: dtype,
+        count: ti.i32,
         random_seed: ti.i32,
         accepted_step: ti.i32,
     ):
-        """Apply the Random Walk Method (RWM) with Brownian displacements.
-
-        Uses a stateless integer hash plus a manual Box--Muller transform.  The
-        result is reproducible across repeated calls, fresh processes, and
-        save/restart continuation for a fixed backend and precision.
-        """
         two_pi: ti.f32 = 6.28318530717959
-        N = n_particles_total
-        for i in range(N):
-            effective_viscosity = viscosities_eff[i]
-            displacement_factor = ti.sqrt(2.0 * effective_viscosity * time_step_size)
-            # The Box-Muller transform turns two uniform samples into two standard normals.
+        for i in range(count):
+            displacement_factor = ti.sqrt(2.0 * effective_viscosity[i] * time_step_size)
+            # The Box-Muller transform turns two uniform samples into two standard normals
             u1 = uniform_01(random_seed, accepted_step, i, 0)
             u2 = uniform_01(random_seed, accepted_step, i, 1)
             u3 = uniform_01(random_seed, accepted_step, i, 2)

@@ -245,7 +245,6 @@ def evaluate_vpm_velocity(
             vpm.time,
             face_centre,
             include_freestream=True,
-            zone_mask=None,
             include_body=True,
         )
     velocity = np.asarray(evaluated_velocity, dtype=np.float64).reshape(-1, 3)

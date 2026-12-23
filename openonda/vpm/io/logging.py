@@ -117,13 +117,12 @@ def _particle_system_rows(system: "VPMSolver") -> list[log_style.Row]:
         ("particles, maximum", capacity),
         ("precision", str(system.precision)),
     ]
-    if system.fmm_workspace_bytes is not None:
+    if system.induction_workspace_bytes:
+        workspace = f"{system.induction_workspace_bytes / 1024**2:.3f}"
         rows.extend(
             (
-                ("FMM particle capacity", capacity),
-                ("estimated FMM workspace", f"{system.fmm_workspace_bytes / 1024**2:.3f}", "MiB"),
+                ("estimated induction workspace", workspace, "MiB"),
                 ("selected device", str(system.compute_device)),
-                ("selected precision", str(system.precision)),
                 ("particle kernel", str(system.particle_kernel)),
             )
         )

@@ -58,7 +58,7 @@ from .wake import augment_near_wake_particles, prepare_near_wake, shed_wake_part
 
 if TYPE_CHECKING:
     from ..particles.container import Particles
-    from ..physics.base import PhysicsBase
+    from ..physics.engine import PhysicsEngine
     from ..physics.induction.base import StageRates, StageState
 
 # Lattice fields that move rigidly with their surface.
@@ -874,7 +874,7 @@ class VLMSolver:
     def advance_coupled(
         self,
         particles: "Particles",
-        physics: "PhysicsBase",
+        physics: "PhysicsEngine",
         freestream_velocity: tuple[float, float, float],
         time_step_size: float,
         time: float | None = None,
@@ -905,15 +905,10 @@ class VLMSolver:
         self._last_reference_velocity = reference_velocity
 
         # The old wake has already moved; new particles are shed after this solve.
-        physics.compute_target_velocity(
-            particles,
-            self.lattice.collocation_point,
-            self.lattice.external_velocity,
-            include_freestream=True,
-        )
-
+        collocation_points = self.lattice.get_collocation_points()
+        external_velocity = physics.compute_target_velocity(particles, collocation_points)
         prepare_near_wake(self, time_step_size, physics, particles)
-        self.solve(external_velocity=None, coupled=True)
+        self.solve(external_velocity=external_velocity, coupled=True)
 
         shed_wake_particles(self)
         n_particles_shed = self.lattice.n_wake_particles[None]
@@ -935,17 +930,9 @@ class VLMSolver:
                 )
 
         self._bound_transport_ready = False
-        physics.compute_target_velocity(
-            particles,
-            self.lattice.collocation_point,
-            self.lattice.external_velocity,
-            include_freestream=True,
-        )
-        external_velocity = self.lattice.external_velocity.to_numpy()[:n_panels]
+        external_velocity = physics.compute_target_velocity(particles, collocation_points)
         bound_external_velocity = physics.compute_target_velocity(
-            particles,
-            self.lattice.bound_vortex_midpoint.to_numpy()[:n_panels],
-            include_freestream=True,
+            particles, self.lattice.bound_vortex_midpoint.to_numpy()[:n_panels]
         )
         self.compute_postprocess(
             external_velocity,

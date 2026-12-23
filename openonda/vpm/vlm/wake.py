@@ -7,7 +7,7 @@ import taichi as ti
 
 if TYPE_CHECKING:
     from ..particles.container import Particles
-    from ..physics.base import PhysicsBase
+    from ..physics.engine import PhysicsEngine
     from .solver import VLMSolver
 
 # One near-wake source: (position, core radius, strip-circulation
@@ -191,7 +191,7 @@ def compute_cumulative_circulation(vlm: "VLMSolver") -> None:
 
 
 def prepare_near_wake(
-    vlm: "VLMSolver", time_step_size: float, physics: "PhysicsBase", particles: "Particles"
+    vlm: "VLMSolver", time_step_size: float, physics: "PhysicsEngine", particles: "Particles"
 ) -> None:
     """Construct one row from previous TE positions convected to the new clock."""
     n = vlm.lattice.n_panels
@@ -199,9 +199,7 @@ def prepare_near_wake(
     old = corners if vlm._previous_panel_corners is None else vlm._previous_panel_corners
     indices = np.flatnonzero(vlm.lattice.is_trailing_edge.to_numpy()[:n])
     points = corners[indices][:, [3, 2]].reshape(-1, 3)
-    target_velocity = physics.compute_target_velocity(particles, points, include_freestream=True)
-    fluid = np.zeros_like(points) if target_velocity is None else target_velocity
-    fluid = fluid.reshape(-1, 2, 3)
+    fluid = physics.compute_target_velocity(particles, points).reshape(-1, 2, 3)
     offset = vlm.lattice.wake_offset.to_numpy()
     velocity = vlm.lattice.trailing_edge_velocity.to_numpy()
     offset[indices] = old[indices][:, [3, 2]] - corners[indices][:, [3, 2]] + fluid * time_step_size

@@ -1,11 +1,8 @@
-"""The stateful grid of the DVH and GBD viscous-diffusion schemes.
+"""The grid of the DVH and GBD diffusion schemes.
 
-:class:`DiffusionLattice` owns the Taichi scratch grids (the vortex-strength ping-pong pair,
-the body mask and wall links, the node viscosity), the fixed lattice origin and maximum
-extent, the active box of one step, the explicit Laplacian kernels, and the chunked
-transfers between the grids and host arrays. The schemes themselves are in ``dvh.py`` and
-``gbd.py``; the solid body is :class:`~openonda.vpm.physics.diffusion.wall.BodyWall`, held
-as ``lattice.wall``.
+:class:`DiffusionLattice` owns the device grids, their fixed origin and largest extent, the
+diffusion kernels and the copies between the grids and host arrays. ``dvh.py`` and ``gbd.py``
+hold the schemes; :class:`~openonda.vpm.physics.diffusion.wall.BodyWall` marks the solid.
 """
 
 from collections.abc import Sequence
@@ -17,8 +14,8 @@ import taichi as ti
 from openonda.core.log_style import StepLog
 from openonda.core.profiling import Profiler
 
-from ...runtime.host_staging import HostStagingBuffers
-from ..induction.base import TaichiField
+from ...runtime.device_fields import TaichiField
+from ...runtime.host_transfers import TRANSFER_CHUNK_SIZE, HostTransfers
 from .wall import BodyWall
 
 # Core radius of a regenerated particle in units of the particle spacing.
@@ -49,20 +46,57 @@ def empty_gbd_wall_transfer() -> dict[str, int | float]:
     }
 
 
+@ti.func
+def _node_indices(index: ti.i32, ny: ti.i32, nz: ti.i32) -> ti.math.ivec3:
+    """Return the grid indices of the node at position ``index`` of the flat active box."""
+    i = index // (ny * nz)
+    remainder = index - i * ny * nz
+    j = remainder // nz
+    return ti.Vector([i, j, remainder - j * nz])
+
+
+@ti.kernel
+def _upload_nodes(
+    source: ti.types.ndarray(),
+    grid: ti.template(),
+    start: ti.i32,
+    count: ti.i32,
+    ny: ti.i32,
+    nz: ti.i32,
+    is_vector: ti.template(),
+):
+    """Write one host chunk into the nodes from ``start`` of the flat active box."""
+    for t in range(count):
+        node = _node_indices(start + t, ny, nz)
+        if ti.static(is_vector):
+            grid[node] = ti.Vector([source[t, 0], source[t, 1], source[t, 2]])
+        else:
+            grid[node] = source[t]
+
+
+@ti.kernel
+def _download_nodes(
+    grid: ti.template(),
+    target: ti.types.ndarray(),
+    start: ti.i32,
+    count: ti.i32,
+    ny: ti.i32,
+    nz: ti.i32,
+):
+    """Read the nodes from ``start`` of the flat active box into one host chunk."""
+    for t in range(count):
+        value = grid[_node_indices(start + t, ny, nz)]
+        for a in ti.static(range(3)):
+            target[t, a] = value[a]
+
+
 @ti.data_oriented
 class DiffusionLattice:
     """Grid scratch, lattice origin and kernels shared by the DVH and GBD steps."""
 
-    # Nodes per chunk of a transfer between a grid and a host array.
-    TRANSFER_CHUNK = 65536
-
     # Geometric growth amortizes grid allocation and kernel recompilation.
     _ALLOC_HEADROOM = 1.5
     _REALLOC_HEADROOM = 2.0
-
-    @property
-    def _has_body_links(self) -> bool:
-        return self.body_link_grid is not None
 
     def __init__(self) -> None:
         """Create an empty lattice; the grids are allocated by the first step."""
@@ -90,7 +124,9 @@ class DiffusionLattice:
         self._grid_a: TaichiField = None
         self._grid_b: TaichiField = None
         self.body_mask_grid: TaichiField = None  # 1=inside solid, 0=fluid
-        self.body_link_grid = None  # Three bits: positive x/y/z links that cross the wall.
+        self.body_link_grid: TaichiField = (
+            None  # Three bits: positive x/y/z links that cross the wall.
+        )
         self.effective_viscosity_grid: TaichiField = None
         self._grid_shape: tuple[int, ...] | None = None
 
@@ -100,7 +136,7 @@ class DiffusionLattice:
         self.wall = BodyWall(self)
 
         self._require_fixed_grid_allocation: bool = False
-        self._grid_staging = HostStagingBuffers(self.TRANSFER_CHUNK)
+        self.transfers = HostTransfers()
 
         # Step profiler of the owning solver; it times the GBD phases.
         self.profiler = Profiler(enabled=False)
@@ -225,9 +261,8 @@ class DiffusionLattice:
         self.body_mask_grid = self.body_link_grid = None
         self.effective_viscosity_grid = None
         self._grid_shape = None
-        self.wall.mask_cache_key = None
-        self.wall.mask_host = self.wall.links_host = None
-        self._grid_staging = HostStagingBuffers(self.TRANSFER_CHUNK)
+        self.wall.uploaded = False
+        self.transfers = HostTransfers()
 
         fields = (
             ti.Vector.field(3, dtype=ti.f32),
@@ -410,16 +445,15 @@ class DiffusionLattice:
 
     @ti.func
     def _fluid_link_open(self, body_mask: ti.template(), i, j, k, ni, nj, nk):
-        fluid_link = body_mask[ni, nj, nk] == 0
-        if ti.static(self._has_body_links):
-            axis = 0
-            if nj != j:
-                axis = 1
-            elif nk != k:
-                axis = 2
-            bits = self.body_link_grid[ti.min(i, ni), ti.min(j, nj), ti.min(k, nk)]
-            fluid_link = fluid_link and ((bits & (1 << axis)) == 0)
-        return fluid_link
+        """Return whether the neighbour is a fluid node on the same side of every wall."""
+        is_fluid = body_mask[ni, nj, nk] == 0
+        axis = 0
+        if nj != j:
+            axis = 1
+        elif nk != k:
+            axis = 2
+        bits = self.body_link_grid[ti.min(i, ni), ti.min(j, nj), ti.min(k, nk)]
+        return is_fluid and ((bits & (1 << axis)) == 0)
 
     @ti.kernel
     def laplacian_step_gpu_kernel(
@@ -432,14 +466,10 @@ class DiffusionLattice:
         ny: ti.i32,
         nz: ti.i32,
     ):
-        """GPU 7-point explicit Laplacian diffusion step with Neumann BC.
+        """Advance the heat equation by one explicit step of the 7-point Laplacian.
 
-        Computes dst = src + alpha*grad ^2src where alpha = kinematic_viscosity*dt/particle_spacing^2.  Boundary nodes use
-        index clamping (Neumann / zero-gradient), which is equivalent to the
-        ``np.pad(mode='edge')`` used in the CPU path.
-
-        Only the active sub-particle_volume ``[0, nx) x [0, ny) x [0, nz)`` is updated;
-        cells beyond (due to headroom allocation) are left at zero.
+        ``alpha = nu dt / h^2`` is the diffusion number. There is no flux through the edge of
+        the active box ``[0, nx) x [0, ny) x [0, nz)`` or through a wall.
         """
         for i, j, k in ti.ndrange(nx, ny, nz):
             if body_mask[i, j, k] != 0:
@@ -549,112 +579,38 @@ class DiffusionLattice:
         ny: ti.i32,
         nz: ti.i32,
     ):
-        """Zero the active sub-particle_volume of a vec3 grid field."""
+        """Set a vector grid to zero in the active box."""
         for i, j, k in ti.ndrange(nx, ny, nz):
             field[i, j, k] = ti.Vector.zero(ti.f32, 3)
 
-    @ti.kernel
-    def _download_vec_chunk_kernel(
-        self,
-        src: ti.template(),
-        dst: ti.types.ndarray(),
-        offset: ti.i32,
-        count: ti.i32,
-        ny: ti.i32,
-        nz: ti.i32,
-    ):
-        """Copy active-box nodes [offset, offset+count) into a flat host chunk."""
-        for t in range(count):
-            idx = offset + t
-            i = idx // (ny * nz)
-            rem = idx - i * ny * nz
-            j = rem // nz
-            k = rem - j * nz
-            v = src[i, j, k]
-            dst[t, 0] = v[0]
-            dst[t, 1] = v[1]
-            dst[t, 2] = v[2]
-
-    @ti.kernel
-    def _upload_vec_chunk_kernel(
-        self,
-        dst: ti.template(),
-        src: ti.types.ndarray(),
-        offset: ti.i32,
-        count: ti.i32,
-        ny: ti.i32,
-        nz: ti.i32,
-    ):
-        """Write a flat host chunk into active-box nodes [offset, offset+count)."""
-        for t in range(count):
-            idx = offset + t
-            i = idx // (ny * nz)
-            rem = idx - i * ny * nz
-            j = rem // nz
-            k = rem - j * nz
-            dst[i, j, k] = ti.Vector([src[t, 0], src[t, 1], src[t, 2]])
-
-    @ti.kernel
-    def upload_scalar_chunk_kernel(
-        self,
-        dst: ti.template(),
-        src: ti.types.ndarray(),
-        offset: ti.i32,
-        count: ti.i32,
-        ny: ti.i32,
-        nz: ti.i32,
-    ):
-        """Write a flat host chunk into active-box nodes of a scalar grid."""
-        for t in range(count):
-            idx = offset + t
-            i = idx // (ny * nz)
-            rem = idx - i * ny * nz
-            j = rem // nz
-            k = rem - j * nz
-            dst[i, j, k] = src[t]
-
-    def grid_transfer_buffer(self, family: str, field: TaichiField, direction: str) -> np.ndarray:
-        """Return a fixed staging array unique to a grid field and direction."""
-        dtype = np.int32 if family == "scalar" and field.dtype == ti.i32 else np.float32
-        return self._grid_staging.get(family, field, direction, dtype)
-
-    def download_active_vec_grid(self, src: TaichiField, nx: int, ny: int, nz: int) -> np.ndarray:
-        """Return the active box of a vec3 grid as an (nx, ny, nz, 3) host array."""
-        buf = self.grid_transfer_buffer("vector", src, "download")
-        total = int(nx) * int(ny) * int(nz)
-        out = np.empty((total, 3), dtype=np.float32)
-        for offset in range(0, total, self.TRANSFER_CHUNK):
-            count = min(self.TRANSFER_CHUNK, total - offset)
-            self._download_vec_chunk_kernel(src, buf, offset, count, ny, nz)
-            ti.sync()
-            out[offset : offset + count] = buf[:count]
-        return out.reshape(nx, ny, nz, 3)
-
-    def upload_active_vec_grid(
-        self, dst: TaichiField, values: np.ndarray, nx: int, ny: int, nz: int
+    def upload_active_grid(
+        self, grid: TaichiField, values: np.ndarray, *, skip_zeros: bool = False
     ) -> None:
-        """Write an (nx, ny, nz, 3) host array into the active box of a vec3 grid."""
-        buf = self.grid_transfer_buffer("vector", dst, "upload")
-        flat = np.ascontiguousarray(values, dtype=np.float32).reshape(-1, 3)
-        total = int(nx) * int(ny) * int(nz)
-        for offset in range(0, total, self.TRANSFER_CHUNK):
-            count = min(self.TRANSFER_CHUNK, total - offset)
-            buf[:count] = flat[offset : offset + count]
-            self._upload_vec_chunk_kernel(dst, buf, offset, count, ny, nz)
+        """Write a host array of shape ``(nx, ny, nz)`` or ``(nx, ny, nz, 3)`` into a grid.
+
+        ``skip_zeros`` leaves out the chunks without a nonzero value, for a grid that is
+        zero already.
+        """
+        nodes = values.reshape(-1, *values.shape[3:])
+        for start in range(0, len(nodes), TRANSFER_CHUNK_SIZE):
+            chunk = nodes[start : start + TRANSFER_CHUNK_SIZE]
+            if skip_zeros and not np.any(chunk):
+                continue
+            buffer = self.transfers.buffer(grid, "upload")
+            buffer[: len(chunk)] = chunk
+            _upload_nodes(buffer, grid, start, len(chunk), *values.shape[1:3], values.ndim == 4)
             ti.sync()
 
-    def upload_active_scalar_grid(
-        self, dst: TaichiField, values: np.ndarray, nx: int, ny: int, nz: int
-    ) -> None:
-        """Write an (nx, ny, nz) host array into the active box of a scalar grid."""
-        buf = self.grid_transfer_buffer("scalar", dst, "upload")
-        flat = np.ascontiguousarray(values, dtype=np.float32).reshape(-1)
-        total = int(nx) * int(ny) * int(nz)
-        for offset in range(0, total, self.TRANSFER_CHUNK):
-            count = min(self.TRANSFER_CHUNK, total - offset)
-            buf[:count] = flat[offset : offset + count]
-            self.upload_scalar_chunk_kernel(dst, buf, offset, count, ny, nz)
+    def download_active_grid(self, grid: TaichiField, nx: int, ny: int, nz: int) -> np.ndarray:
+        """Return the active box of a vector grid as an array of shape ``(nx, ny, nz, 3)``."""
+        values = np.empty((nx * ny * nz, 3), dtype=np.float32)
+        buffer = self.transfers.buffer(grid, "download")
+        for start in range(0, len(values), TRANSFER_CHUNK_SIZE):
+            count = min(TRANSFER_CHUNK_SIZE, len(values) - start)
+            _download_nodes(grid, buffer, start, count, ny, nz)
             ti.sync()
+            values[start : start + count] = buffer[:count]
+        return values.reshape(nx, ny, nz, 3)
 
     @ti.kernel
     def _apply_body_mask_kernel(

@@ -290,11 +290,8 @@ class VPMSolver:
         """Initialize the Taichi backend at the configured precision."""
         self.precision = final_setup.precision
         self.write_precision = self.case.output.precision
-        workspace_estimate = getattr(self.induction, "estimated_workspace_bytes", None)
-        minimum_pool_bytes = (
-            workspace_estimate(final_setup.max_n_particles) + (1 << 30)
-            if workspace_estimate is not None
-            else 0
+        self.induction_workspace_bytes = self.induction.estimated_workspace_bytes(
+            final_setup.max_n_particles
         )
         self.compute_device = start_taichi(
             self,
@@ -303,7 +300,10 @@ class VPMSolver:
             debug=self.case.logging.mode == "debug",
             random_seed=final_setup.random_seed,
             supported_devices=self.induction.supported_devices,
-            minimum_pool_bytes=minimum_pool_bytes,
+            # One GiB beside the induction workspace for the particles and the diffusion grid
+            minimum_pool_bytes=(
+                self.induction_workspace_bytes + (1 << 30) if self.induction_workspace_bytes else 0
+            ),
             logger=self.logger,
         )
         self._backend_claimed = True
@@ -331,20 +331,9 @@ class VPMSolver:
             accumulator_dtype=self.accumulator_dtype,
         )
 
-        if hasattr(self.induction, "bind"):
-            self.induction.bind(
-                self.physics,
-                kernel=make_vortex_kernel(self.particle_kernel),
-            )
-        # Target diagnostics and coupling queries must use the same selected
-        # induction method as RK particle stages.  PhysicsBase keeps a
-        # direct fallback for standalone users, but a solver-owned backend is
-        # used here (including FMM).
+        self.induction.bind(self.physics, kernel=make_vortex_kernel(self.particle_kernel))
+        # Target and coupling queries use the induction method of the Runge-Kutta stages
         self.physics.induction = self.induction
-        if hasattr(self.induction, "estimated_workspace_bytes"):
-            self.fmm_workspace_bytes = self.induction.estimated_workspace_bytes(max_p)
-        else:
-            self.fmm_workspace_bytes = None
         self.integrator = RungeKutta(
             tableau=self.integrator_tableau,
             max_n_particles=max_p,
@@ -445,7 +434,7 @@ class VPMSolver:
                 state=stabilization_state,
                 mutations=SolverParticleMutations(self, stabilization_state),
                 logger=self.logger,
-                slip_slab=self.physics._slip_slab_bounds,
+                slip_slab=self.physics.lattice.slip_slab_bounds,
             )
         )
         active = self.stabilization.active_mechanisms()
@@ -1134,7 +1123,7 @@ class VPMSolver:
             strength,
             core_radius,
             vorticity=vorticity,
-            slip_slab=self.physics._slip_slab_bounds,
+            slip_slab=self.physics.lattice.slip_slab_bounds,
         )
         limits = (
             ("vorticity_divergence_error", self.state_limits.divergence.maximum),
@@ -1153,7 +1142,7 @@ class VPMSolver:
                 core_radius,
                 vorticity=vorticity,
                 sample_all=True,
-                slip_slab=self.physics._slip_slab_bounds,
+                slip_slab=self.physics.lattice.slip_slab_bounds,
             )
         self._particle_resolution_metrics = metrics
 
@@ -1661,7 +1650,7 @@ class VPMSolver:
                 self.time,
                 StageRates(
                     velocity=self.particles.velocity,
-                    vortex_strength_rate=self.physics.dstr_dt_temp,
+                    vortex_strength_rate=self.physics.discarded_strength_rate,
                     strength_rate_enabled=False,
                 ),
             )
