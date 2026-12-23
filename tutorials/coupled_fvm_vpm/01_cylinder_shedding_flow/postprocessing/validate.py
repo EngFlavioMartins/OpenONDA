@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loads of the coupled cylinder runs against the FVM-only references.
 
-Reads every run in solution/study_2026-12/<name>/samples and the reference at the same Reynolds
+Reads every run in solution/study/<name>/samples and the reference at the same Reynolds
 number, cell size and closure in reference_flow/samples, and prints the mean drag, the lift
 amplitude and the Strouhal number with their errors. analysis/study_errors.csv holds the same table.
 
@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 CASE_DIR = Path(__file__).absolute().parents[1]
-STUDY_DIR = CASE_DIR / "solution/study_2026-12"
+STUDY_DIR = CASE_DIR / "solution/study"
 REFERENCE_SAMPLES = CASE_DIR / "reference_flow/samples"
 OUTPUT_DIR = CASE_DIR / "analysis"
 
@@ -118,7 +118,7 @@ def main():
         )
 
     if not rows:
-        print("No finished run in solution/study_2026-12")
+        print("No finished run in solution/study")
         return
     OUTPUT_DIR.mkdir(exist_ok=True)
     with open(OUTPUT_DIR / "study_errors.csv", "w", newline="") as handle:

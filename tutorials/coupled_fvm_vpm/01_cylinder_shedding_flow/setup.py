@@ -441,7 +441,7 @@ if __name__ == "__main__":
         help="wale: WALE in the FVM and the spectral cusp on the particles; dns: no model in either",
     )
     parser.add_argument(
-        "--name", help="run of the study: solution/study_2026-12/<name>; this directory by default"
+        "--name", help="run of the study: solution/study/<name>; this directory by default"
     )
     arguments = parser.parse_args()
 
@@ -463,7 +463,7 @@ if __name__ == "__main__":
         arguments.cell_size,
         box_downstream,
         interface_cell_size,
-        CASE_DIR / "solution/study_2026-12" / arguments.name if arguments.name else CASE_DIR,
+        CASE_DIR / "solution/study" / arguments.name if arguments.name else CASE_DIR,
         arguments.box_side,
         arguments.band_blending,
         arguments.inflow_ramp,

@@ -50,7 +50,7 @@ python -m postprocessing.validate
 paraview --state=postprocessing/paraview_state.py
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest coupled backup. `--end-time` shortens the run and `--compute-device cpu` keeps the particles off the GPU. The FVM uses 8 MPI ranks and the particles one GPU.
+`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest coupled backup. `--end-time` shortens the run and `--compute-device cpu` keeps the particles off the GPU. The FVM uses 8 MPI ranks and the particles one GPU; with 32 ranks (`--cores 32`) the full run takes about two and a half days.
 
 ## Results
 

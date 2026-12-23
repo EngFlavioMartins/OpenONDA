@@ -28,7 +28,7 @@ from openonda.plotting import (
 )
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-BASE_DIR = CASE_DIR / "solution/study_2026-12/base"  # baseline run of the study
+BASE_DIR = CASE_DIR / "solution/study/base"  # baseline run of the study
 SOLUTION_DIR = BASE_DIR / "solution"
 FORCES = BASE_DIR / "samples" / "forces_history.csv"
 OUTPUT = CASE_DIR / "media" / "cylinder_shedding.gif"

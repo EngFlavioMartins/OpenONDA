@@ -43,7 +43,7 @@ python -m postprocessing.validate
 paraview --state=postprocessing/paraview_state.py
 ```
 
-`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest coupled backup. `--end-time` shortens the run and `--compute-device cpu` keeps the particles off the GPU. The full run takes about ten days with 10 FVM ranks and one GPU.
+`./allrun.sh` starts from $t=0$; `./allcontinue.sh` resumes the latest coupled backup. `--end-time` shortens the run and `--compute-device cpu` keeps the particles off the GPU. The full run takes about a week with 10 FVM ranks and one GPU.
 
 ## Results
 

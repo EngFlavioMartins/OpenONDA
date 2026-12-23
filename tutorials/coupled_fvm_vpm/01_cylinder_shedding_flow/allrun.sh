@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")"
 
 # Calibration study of the coupling. Each run changes the setting that README.md names for its series,
-# writes to solution/study_2026-12/<name> and resumes from its latest coupled backup. The errors are
+# writes to solution/study/<name> and resumes from its latest coupled backup. The errors are
 # measured against the references of reference_flow/allrun.sh by postprocessing/validate.py.
 
 run() { python setup.py --name "$@"; }

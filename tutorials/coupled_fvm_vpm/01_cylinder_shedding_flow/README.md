@@ -41,7 +41,7 @@ python -m postprocessing.validate    # loads and errors of the finished runs
 python setup.py                      # the baseline alone
 ```
 
-`./allrun.sh` resumes each coupled run from its latest coupled backup. `--name <run>` writes a run to `solution/study_2026-12/<run>`. `--compute-device cpu` keeps the particles off the GPU. On one CPU core and a GPU the baseline takes about five minutes of wall time per $D/U_\infty$, so 60 s take about five hours and the whole list about a week.
+`./allrun.sh` resumes each coupled run from its latest coupled backup. `--name <run>` writes a run to `solution/study/<run>`. `--compute-device cpu` keeps the particles off the GPU. On one CPU core and a GPU the baseline takes about five minutes of wall time per $D/U_\infty$, so 60 s take about five hours and the whole list about a week.
 
 ## Results
 
