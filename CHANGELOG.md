@@ -155,6 +155,16 @@ listed at the top.
   remeshing kernel compiles in a fraction of a second. DVH diffusion takes less than half the time.
 - A GBD regeneration that fills the last free particles while it adds nodes to keep the moments
   stops with the message to raise `max_n_particles`. It used to exchange nodes at the limit.
+- A VPM run needs about 60 bytes less device memory per particle, and 36 bytes less again with
+  `DirectInduction`. The particles are unchanged.
+- `vpm.VPMSolver.flow_integrals` holds the integrals of the last output that needed them, in place
+  of the properties `total_kinetic_energy`, `total_enstrophy`, `total_helicity`,
+  `net_vortex_strength` and the others.
+- The methods of `Particles` are called `add`, `replace`, `remove_all`, `remove_by_bounds` and
+  `add_from_fields`; the methods of the solver keep their names. New particles take no
+  `velocity_gradient` or `strain_rate`, which the next step evaluates.
+- A VPM backup that does not fit the case is refused before anything of the solver changes, with
+  all missing and unknown entries in one message.
 
 ### Fixed
 

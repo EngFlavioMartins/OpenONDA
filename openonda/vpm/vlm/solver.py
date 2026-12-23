@@ -620,21 +620,16 @@ class VLMSolver:
         count = shed_wake_particles(self)
         if count == 0:
             return
-        added = particles.add_vortex_particles_from_fields_grouped(
+        particles.add_from_fields(
             count,
-            lattice.wake_position,
-            lattice.wake_velocity,
-            lattice.wake_vortex_strength,
-            lattice.wake_core_radius,
-            lattice.wake_volume,
-            lattice.wake_group_id,
+            position=lattice.wake_position,
+            velocity=lattice.wake_velocity,
+            vortex_strength=lattice.wake_vortex_strength,
+            core_radius=lattice.wake_core_radius,
+            particle_volume=lattice.wake_volume,
+            group_id=lattice.wake_group_id,
             kinematic_viscosity=self.config.kinematic_viscosity,
         )
-        if not added:
-            raise ValueError(
-                f"VLM wake insertion exceeds particle capacity: {particles.n_particles_total}"
-                f" + {count} > {particles.capacity}. Increase max_n_particles."
-            )
 
     def restore_state(
         self,

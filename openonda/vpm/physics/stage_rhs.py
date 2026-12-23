@@ -1,21 +1,17 @@
 """Rates of the particles at one Runge-Kutta stage: self induction plus external sources."""
 
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import replace
+import logging
 from typing import TYPE_CHECKING, Protocol
 
 import taichi as ti
 
 from openonda.core.profiling import Profiler
 
-from ..runtime.device_fields import zero_vectors
-from .induction.base import (
-    STRETCHING_MODES,
-    InductionMethod,
-    StageRates,
-    StageState,
-)
+from ..runtime.device_fields import TaichiField, zero_vectors
+from .induction.base import STRETCHING_MODES, InductionMethod, StageRates, StageState
 from .induction.reuse import AcceptedStateInduction, InductionReuseStatistics
 
 if TYPE_CHECKING:
@@ -25,52 +21,66 @@ if TYPE_CHECKING:
     from .engine import PhysicsEngine
 
 
-class ExternalStageContribution(Protocol):
-    """Add explicitly modelled external rates at one RK stage.
+class ExternalStageContribution:
+    """Rates that a source outside the particles adds at one Runge-Kutta stage.
 
-    A provider may add velocity only, velocity plus a gradient, or a direct
-    vortex-strength rate. It must use the supplied :class:`StageState`; the
-    accepted particle fields are not part of this protocol.
+    A source may add a velocity, its gradient and a rate of the vortex strength. It reads the
+    given stage state, never the particles themselves.
     """
+
+    def integration_step(
+        self, tableau: "RKTableau", time_step_size: float
+    ) -> AbstractContextManager[None]:
+        """Return the scope of one integration step; a source with a step state overrides it."""
+        return nullcontext()
 
     def add_stage_rates(
         self, stage_state: StageState, stage_time: float, stage_rates: StageRates
     ) -> None:
-        """Accumulate external velocity/rate contributions into stage outputs."""
+        """Add the rates of the source to ``stage_rates``."""
+        raise NotImplementedError
 
 
-class VLMStageContribution:
-    """Add the VLM bound field and its strip reaction at RK stage positions.
+class WallGuard(Protocol):
+    """Keeps the particles out of solid walls during a Runge-Kutta step."""
 
-    The accepted circulation is held fixed while the stage targets move.
-    Vortex strength is exchanged with the bound strips only through the
-    accepted RK integration step; no stage query emits wake particles or
-    commits VLM history.
+    logger: logging.Logger
+
+    def stage(self, state: StageState) -> bool:
+        """Project the stage positions in place and return whether any particle moved."""
+
+    def accepted(self, position: TaichiField, strength: TaichiField, count: int) -> None:
+        """Project the positions at the end of the step in place."""
+
+    def begin_trial(self) -> None:
+        """Hold the warnings back until the step is accepted."""
+
+    def end_trial(self, *, accepted: bool) -> list[tuple]:
+        """Return the held log arguments of an accepted step, or an empty list."""
+
+
+class VLMStageContribution(ExternalStageContribution):
+    """Velocity and stretching of the lifting surfaces at the Runge-Kutta stages.
+
+    The bound circulation stays constant during the step. The particles exchange vortex strength
+    with the bound strips only inside :meth:`integration_step`.
     """
 
     def __init__(self, vlm_solver: "VLMSolver", physics: "PhysicsEngine") -> None:
-        """Create the contribution of ``vlm_solver``.
-
-        ``physics`` supplies the stretching scheme of its bound induction backend.
-        """
-        if physics.induction is None:
-            raise RuntimeError("VLM stage coupling requires a bound induction backend")
+        """Create the contribution of ``vlm_solver`` with the stretching scheme of ``physics``."""
         self.vlm_solver = vlm_solver
         self._stretching_mode = STRETCHING_MODES[physics.induction.stretching_scheme]
         self._stage_weights: tuple[float, ...] | None = None
         self._consumed_stage_indices: set[int] = set()
 
     @contextmanager
-    def integration_step(
-        self, tableau: "RKTableau", time_step_size: float, strength_enabled: bool
-    ) -> Iterator[None]:
+    def integration_step(self, tableau: "RKTableau", time_step_size: float) -> Iterator[None]:
         """Weight the strength exchange of each stage by its part of the accepted step.
 
         Each stage index publishes one exchange contribution. A repeated query at the same
         stage evaluates the VLM field again but exchanges nothing.
         """
-        scale = time_step_size if strength_enabled else 0.0
-        self._stage_weights = tuple(scale * weight for weight in tableau.b)
+        self._stage_weights = tuple(time_step_size * weight for weight in tableau.b)
         self._consumed_stage_indices = set()
         try:
             with self.vlm_solver.particle_transport_step():
@@ -79,9 +89,9 @@ class VLMStageContribution:
             self._stage_weights = None
             self._consumed_stage_indices.clear()
 
-    def _weight_for_stage(self, stage_state: StageState, *, publish: bool) -> float:
+    def _weight_for_stage(self, stage_state: StageState) -> float:
         """Return the quadrature weight of a stage, or zero after its first use."""
-        if not publish or self._stage_weights is None:
+        if self._stage_weights is None:
             return 0.0
         stage_index = stage_state.stage_index
         if stage_index is None:
@@ -94,35 +104,36 @@ class VLMStageContribution:
     def add_stage_rates(
         self, stage_state: StageState, stage_time: float, stage_rates: StageRates
     ) -> None:
-        """Add VLM-induced velocity and stretching rates.
-
-        The VLM solution is held fixed during the RK step, but targets are the
-        current temporary stage positions.  ``stage_rates.velocity`` and the
-        optional gradient/rate fields are mutated in place.
-        """
-        weight = self._weight_for_stage(
-            stage_state,
-            publish=bool(stage_rates.strength_rate_enabled),
-        )
+        """Add the velocity and stretching rate induced by the lifting surfaces."""
+        weight = self._weight_for_stage(stage_state) if stage_rates.strength_rate_enabled else 0.0
         self.vlm_solver.add_stage_rates(
-            stage_state,
-            stage_time,
-            stage_rates,
-            self._stretching_mode,
-            weight if stage_rates.strength_rate_enabled else 0.0,
+            stage_state, stage_time, stage_rates, self._stretching_mode, weight
         )
 
 
 class StageRHS:
-    """Combine selected self-induced induction and external stage providers.
+    """Rates of the particles at one stage: self induction, external sources and walls.
 
-    The object has no accepted-state access.  Every provider receives the exact
-    temporary position/strength fields and physical time of the current RK
-    stage.  Providers that only model velocity leave the strength-rate field
-    untouched; providers that model external stretching or forcing explicitly
-    add the corresponding rate.  The self-induced field of one accepted
-    particle revision is stored, so the post-step state refresh and the next
-    step's first RK stage evaluate the induction once.
+    The self-induced field of the last accepted particle state is stored, so the refresh at the
+    end of a step and the first stage of the next one evaluate the induction once.
+
+    Parameters
+    ----------
+    induction : InductionMethod
+        Self-induced velocity, velocity gradient and stretching rate.
+    providers : tuple of ExternalStageContribution, default=()
+        External sources, added in order after the self induction.
+    retain_strength_rate : bool, default=True
+        Evaluate the strength rate also when an accepted state is asked for without it, so that
+        the first stage of the next step can use the stored field. Set it to False when an
+        operator changes the particles before every first stage, as core spreading does.
+    profiler : Profiler or None, default=None
+        Receives the phases ``"Induction"``, ``"Wall projection"`` and ``"External stage rates"``.
+
+    Attributes
+    ----------
+    wall : WallGuard or None
+        Wall projection of a coupled run, set by the coupler.
     """
 
     def __init__(
@@ -130,54 +141,17 @@ class StageRHS:
         induction: InductionMethod,
         providers: tuple[ExternalStageContribution, ...] = (),
         *,
-        strength_enabled: bool = True,
-        reuse_induction: bool = True,
         retain_strength_rate: bool = True,
         profiler: Profiler | None = None,
     ) -> None:
-        """Create a central RHS evaluator for one RK stage.
-
-        Parameters
-        ----------
-        induction : InductionMethod
-            Self-induced velocity, velocity-gradient, and vortex-strength-rate
-            provider.
-        providers : tuple of ExternalStageContribution, default=()
-            Additional stage-consistent providers, evaluated in order after
-            self induction.  Their rates are accumulated into the same output
-            fields.
-        strength_enabled : bool, default=True
-            Global switch for vortex-strength evolution.  False zeros the
-            strength-rate output after all providers run, while velocity and
-            diagnostic gradients remain evaluated.
-        reuse_induction : bool, default=True
-            Reuse the self-induced field of an accepted particle state for
-            later requests at the same ``StageState.accepted_revision``.
-            Providers are evaluated for every request. False evaluates the
-            induction for every request.
-        retain_strength_rate : bool, default=True
-            Also evaluate the self-induced strength rate when an accepted
-            state is evaluated without it, so the next step's first RK stage
-            can reuse that state. Set False when a split operator always
-            changes the sources before the first stage, as core spreading does.
-        profiler : Profiler or None, default=None
-            Step profiler that receives the phases ``"Induction"``,
-            ``"Wall projection"`` and ``"External stage rates"``. ``None``
-            times nothing.
-        """
         self.induction = induction
-        self.providers = tuple(providers)
-        self.strength_enabled = bool(strength_enabled)
-        self.reuse_induction = bool(reuse_induction)
-        self.retain_strength_rate = bool(retain_strength_rate)
+        self.providers = providers
+        self.retain_strength_rate = retain_strength_rate
         self.profiler = Profiler(enabled=False) if profiler is None else profiler
+        self.wall: WallGuard | None = None
         self._accepted_state = AcceptedStateInduction()
         self._reuse_statistics = InductionReuseStatistics()
         self._closed = False
-        # A position guard projects the stage positions in place and returns
-        # True when it moved any of them.
-        self.position_guard: Callable[[StageState], bool] | None = None
-        self.accepted_position_projector: Callable[..., None] | None = None
 
     @property
     def induction_reuse_statistics(self) -> InductionReuseStatistics:
@@ -191,152 +165,99 @@ class StageRHS:
         self._closed = True
         self._accepted_state.close()
 
-    def _reuse_accepted_state(self, stage_state: StageState, stage_rates: StageRates) -> bool:
-        """Publish the stored self-induced field of an unchanged accepted state."""
-        revision = stage_state.accepted_revision
-        if (
-            not self.reuse_induction
-            or revision is None
-            or not self._accepted_state.matches(
-                self.induction,
-                revision,
-                int(stage_state.count),
-                stage_rates.velocity_gradient is not None,
-                bool(stage_rates.strength_rate_enabled),
-            )
-        ):
-            return False
-        self._accepted_state.publish(
-            velocity_out=stage_rates.velocity,
-            vortex_strength_rate_out=stage_rates.vortex_strength_rate,
-            velocity_gradient_out=stage_rates.velocity_gradient,
-            strength_rate_enabled=bool(stage_rates.strength_rate_enabled),
-        )
-        self._reuse_statistics.reuses += 1
-        return True
-
-    def evaluate_induction(self, stage_state: "StageState", stage_rates: "StageRates") -> None:
-        """Evaluate the self-induced field of one stage with the induction backend.
-
-        Every backend evaluation passes through this method and is timed as
-        the phase ``"Induction"``; reused accepted states do not.
-        An accepted state (``stage_state.accepted_revision`` set) is stored
-        for later requests at the same revision. No guard, provider, or
-        particle state check is part of this evaluation.
-        """
-        if self._closed:
-            raise RuntimeError("StageRHS is closed")
-        self._reuse_statistics.evaluations += 1
-        with self.profiler.section("Induction"):
-            self._evaluate_induction(stage_state, stage_rates)
-
-    def _evaluate_induction(self, stage_state: "StageState", stage_rates: "StageRates") -> None:
-        count = int(stage_state.count)
-        revision = stage_state.accepted_revision
-        if not self.reuse_induction or revision is None or count == 0:
-            self.induction.evaluate_stage(
-                position=stage_state.position,
-                vortex_strength=stage_state.vortex_strength,
-                core_radius=stage_state.core_radius,
-                count=stage_state.count,
-                velocity_out=stage_rates.velocity,
-                vortex_strength_rate_out=stage_rates.vortex_strength_rate,
-                velocity_gradient_out=stage_rates.velocity_gradient,
-                strength_rate_enabled=stage_rates.strength_rate_enabled,
-            )
+    def _evaluate_induction(self, state: StageState, rates: StageRates) -> None:
+        """Write the self-induced field, from the store when the accepted state is unchanged."""
+        gradient = rates.velocity_gradient is not None
+        revision = state.accepted_revision
+        if revision is None or state.count == 0:
+            self._reuse_statistics.evaluations += 1
+            with self.profiler.section("Induction"):
+                self.induction.evaluate_stage(
+                    position=state.position,
+                    vortex_strength=state.vortex_strength,
+                    core_radius=state.core_radius,
+                    count=state.count,
+                    velocity_out=rates.velocity,
+                    vortex_strength_rate_out=rates.vortex_strength_rate,
+                    velocity_gradient_out=rates.velocity_gradient,
+                    strength_rate_enabled=rates.strength_rate_enabled,
+                )
             return
-        strength_rate = bool(stage_rates.strength_rate_enabled)
-        self._accepted_state.evaluate(
-            self.induction,
-            revision,
-            position=stage_state.position,
-            vortex_strength=stage_state.vortex_strength,
-            core_radius=stage_state.core_radius,
-            count=count,
-            velocity_out=stage_rates.velocity,
-            gradient=stage_rates.velocity_gradient is not None,
-            strength_rate=strength_rate or self.retain_strength_rate,
-        )
+        if self._accepted_state.matches(
+            self.induction, revision, state.count, gradient, rates.strength_rate_enabled
+        ):
+            self._reuse_statistics.reuses += 1
+        else:
+            self._reuse_statistics.evaluations += 1
+            with self.profiler.section("Induction"):
+                self._accepted_state.evaluate(
+                    self.induction,
+                    revision,
+                    position=state.position,
+                    vortex_strength=state.vortex_strength,
+                    core_radius=state.core_radius,
+                    count=state.count,
+                    velocity_out=rates.velocity,
+                    gradient=gradient,
+                    strength_rate=rates.strength_rate_enabled or self.retain_strength_rate,
+                )
         self._accepted_state.publish(
-            velocity_out=stage_rates.velocity,
-            vortex_strength_rate_out=stage_rates.vortex_strength_rate,
-            velocity_gradient_out=stage_rates.velocity_gradient,
-            strength_rate_enabled=strength_rate,
+            velocity_out=rates.velocity,
+            vortex_strength_rate_out=rates.vortex_strength_rate,
+            velocity_gradient_out=rates.velocity_gradient,
+            strength_rate_enabled=rates.strength_rate_enabled,
         )
 
     @contextmanager
     def integration_step(self, tableau: "RKTableau", time_step_size: float) -> Iterator[None]:
-        """Commit provider exchange increments with the common particle RK step."""
+        """Enclose one Runge-Kutta step in the step scope of every external source."""
         with ExitStack() as stack:
             for provider in self.providers:
-                context = getattr(provider, "integration_step", None)
-                if context is not None:
-                    stack.enter_context(context(tableau, time_step_size, self.strength_enabled))
+                stack.enter_context(provider.integration_step(tableau, time_step_size))
             yield
 
-    @property
-    def requires_velocity_gradient(self) -> bool:
-        """Whether a provider needs the self-induced Jacobian at every stage.
-
-        Most direct induction calls only need velocity and stretching, and can
-        use their fused velocity/rate path, so RK pays for a separate gradient
-        traversal only when a provider asks for it.
-        """
-        return any(
-            bool(getattr(provider, "requires_velocity_gradient", False))
-            for provider in self.providers
-        )
-
     def evaluate(self, stage_state: StageState, stage_time: float, stage_rates: StageRates) -> None:
-        """Evaluate and accumulate all rates for one common RK stage.
+        """Evaluate all rates of one stage into the fields of ``stage_rates``.
 
         Parameters
         ----------
         stage_state : StageState
-            Temporary stage positions, strengths, core radii, active count,
-            and stage time.  No accepted particle field is consulted.
+            Particle state of the stage. A wall projection changes its positions in place.
         stage_time : float
-            Physical stage time in seconds.
+            Time of the stage in s.
         stage_rates : StageRates
-            Writable output fields.  Velocity is m/s, velocity gradient is
-            1/s, and vortex-strength rate is m^3/s^2.
-
-        Notes
-        -----
-        The output fields are mutated in place.  Providers see the same stage
-        state and are evaluated sequentially; disabling strength evolution
-        zeros the final rate after all provider callbacks complete.  When the
-        stage is an accepted state whose self-induced field is stored at the
-        same revision, that field is published instead of evaluated again;
-        the position guard and every provider still run.
+            Fields that receive the velocity in m/s, the strength rate in m^3/s^2 and, when
+            given, the velocity gradient in 1/s.
         """
         if self._closed:
             raise RuntimeError("StageRHS is closed")
-        if self.position_guard is not None:
+        if self.wall is not None:
             with self.profiler.section("Wall projection"):
-                moved = self.position_guard(stage_state)
+                moved = self.wall.stage(stage_state)
             if moved and stage_state.accepted_revision is not None:
-                # The projected positions are no longer the accepted sources.
+                # The projection has moved the particles away from the accepted state
                 self._accepted_state.invalidate()
                 stage_state = replace(stage_state, accepted_revision=None)
-        if not self._reuse_accepted_state(stage_state, stage_rates):
-            self.evaluate_induction(stage_state, stage_rates)
+        self._evaluate_induction(stage_state, stage_rates)
         if self.providers:
             with self.profiler.section("External stage rates"):
                 for provider in self.providers:
                     provider.add_stage_rates(stage_state, stage_time, stage_rates)
-        if not self.strength_enabled or not stage_rates.strength_rate_enabled:
+        if not stage_rates.strength_rate_enabled:
             zero_vectors(stage_rates.vortex_strength_rate, stage_state.count)
+
+    def project_accepted(
+        self, position: TaichiField, vortex_strength: TaichiField, count: int
+    ) -> None:
+        """Project the positions at the end of a step back into the fluid."""
+        if self.wall is not None:
+            with self.profiler.section("Wall projection"):
+                self.wall.accepted(position, vortex_strength, count)
 
 
 @ti.data_oriented
-class ParticleExternalStageContribution:
-    """Add the uniform background velocity to the stage velocity.
-
-    Self-induced induction belongs to the selected induction object; the
-    freestream is the only external term evaluated at the temporary stage
-    positions.
-    """
+class FreestreamContribution(ExternalStageContribution):
+    """Uniform background velocity of the particles."""
 
     def __init__(self, particles: "Particles") -> None:
         self.particles = particles
@@ -350,14 +271,13 @@ class ParticleExternalStageContribution:
         self, stage_state: StageState, stage_time: float, stage_rates: StageRates
     ) -> None:
         """Add the background velocity to the stage velocity."""
-        del stage_time
-        if stage_state.count:
-            self._add_background(stage_rates.velocity, stage_state.count)
+        self._add_background(stage_rates.velocity, stage_state.count)
 
 
 __all__ = [
     "ExternalStageContribution",
-    "ParticleExternalStageContribution",
+    "FreestreamContribution",
     "StageRHS",
     "VLMStageContribution",
+    "WallGuard",
 ]

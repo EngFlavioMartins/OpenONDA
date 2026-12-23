@@ -1,7 +1,7 @@
 """Logging, metadata, and per-step diagnostics for coupled runs."""
 
 from collections.abc import Mapping
-from dataclasses import fields
+from dataclasses import asdict, fields
 import logging
 from pathlib import Path
 import time
@@ -414,13 +414,7 @@ def compute_diagnostics(coupler, transfer_results=None) -> dict:
             )
         # Cumulative counts: a reuse means a request at an unchanged accepted
         # particle state published the stored induction instead of a new sum.
-        stage_rhs = getattr(vpm_solver, "stage_rhs", None)
-        reuse = getattr(stage_rhs, "induction_reuse_statistics", None)
-        if reuse is not None:
-            diagnostics["induction_reuse"] = {
-                "evaluations": int(reuse.evaluations),
-                "reuses": int(reuse.reuses),
-            }
+        diagnostics["induction_reuse"] = asdict(vpm_solver.stage_rhs.induction_reuse_statistics)
     return diagnostics
 
 

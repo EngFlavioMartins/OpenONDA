@@ -720,9 +720,9 @@ class CoupledSolver:
                 segments_cross_wall=boundary.segments_cross_wall,
                 clear_of_solid=boundary.clear_of_solid,
             )
-            projection = WallProjection(boundary, vpm.physics, self.vpm_particle_spacing, logger)
-            vpm.stage_rhs.position_guard = projection.stage
-            vpm.stage_rhs.accepted_position_projector = projection.accepted
+            vpm.stage_rhs.wall = WallProjection(
+                boundary, vpm.physics, self.vpm_particle_spacing, logger
+            )
         if with_walls:
             revisions = [
                 repr(domain.vorticity_transfer.solid_boundary.revision) for domain in with_walls
@@ -794,9 +794,9 @@ class CoupledSolver:
             segments_cross_wall=boundary.segments_cross_wall,
             clear_of_solid=boundary.clear_of_solid,
         )
-        projection = WallProjection(boundary, vpm.physics, self.vpm_particle_spacing, logger)
-        vpm.stage_rhs.position_guard = projection.stage
-        vpm.stage_rhs.accepted_position_projector = projection.accepted
+        vpm.stage_rhs.wall = WallProjection(
+            boundary, vpm.physics, self.vpm_particle_spacing, logger
+        )
 
     def _place_moving_geometry(self, interval: bool | None, time: float) -> None:
         """Place the walls and strain-excluded regions of the meshes that move in the particle frame.

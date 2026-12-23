@@ -1,9 +1,4 @@
-"""Reusable device-only snapshots for provisional particle state updates.
-
-These are disposable scratch buffers, not restart files or source-field caches.
-Every capture copies the current device fields. A monotonically increasing
-generation rejects a stale handle if its named scratch slot has been reused.
-"""
+"""Device copies of the particles, to undo a provisional change of the particle state."""
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -11,155 +6,117 @@ from typing import TYPE_CHECKING
 import numpy as np
 import taichi as ti
 
+from ..runtime.device_fields import DeviceFields, TaichiDataType, TaichiField, copy_entries
+from .container import DERIVED_FIELDS, FIELD_SHAPES
+
 if TYPE_CHECKING:
     from .container import Particles
 
-
-@ti.kernel
-def _copy_fields(source: ti.template(), target: ti.template(), count: int, validate: ti.template()):
-    if ti.static(validate):
-        target._invalid[None] = 0
-    for i in range(count):
-        target.position[i] = source.position[i]
-        target.velocity[i] = source.velocity[i]
-        target.vortex_strength[i] = source.vortex_strength[i]
-        target.core_radius[i] = source.core_radius[i]
-        target.particle_volume[i] = source.particle_volume[i]
-        target.kinematic_viscosity[i] = source.kinematic_viscosity[i]
-        target.eddy_viscosity[i] = source.eddy_viscosity[i]
-        target.group_id[i] = source.group_id[i]
-        target.zone_id[i] = source.zone_id[i]
-        target.velocity_gradient[i] = source.velocity_gradient[i]
-        target.strain_rate[i] = source.strain_rate[i]
-        if ti.static(validate):
-            for field in ti.static(
-                (
-                    source.position,
-                    source.velocity,
-                    source.vortex_strength,
-                    source.velocity_gradient,
-                    source.strain_rate,
-                )
-            ):
-                if ti.math.isnan(field[i]).any() or ti.math.isinf(field[i]).any():
-                    ti.atomic_or(target._invalid[None], 1)
-            for field in ti.static(
-                (
-                    source.core_radius,
-                    source.particle_volume,
-                    source.kinematic_viscosity,
-                    source.eddy_viscosity,
-                )
-            ):
-                if ti.math.isnan(field[i]) or ti.math.isinf(field[i]):
-                    ti.atomic_or(target._invalid[None], 1)
+_COPIED_FIELDS = tuple(name for name in FIELD_SHAPES if name not in DERIVED_FIELDS)
 
 
 @ti.kernel
-def _rebuild_replacement_fields(particles: ti.template(), count: int):
-    # Rebuild these two derived fields when publishing the restored cloud.
+def _count_nonfinite(field: ti.template(), scalar: ti.template(), count: ti.i32) -> ti.i32:
+    """Return the number of entries with a NaN or infinite component."""
+    total = 0
     for i in range(count):
-        particles.vorticity[i] = particles.vortex_strength[i] / particles.particle_volume[i]
-        particles.effective_viscosity[i] = (
-            particles.kinematic_viscosity[i] + particles.eddy_viscosity[i]
-        )
+        invalid = ti.math.isnan(field[i]) | ti.math.isinf(field[i])
+        if ti.static(scalar):
+            total += int(invalid != 0)
+        else:
+            total += int(invalid.any())
+    return total
+
+
+@ti.kernel
+def _derive_fields(
+    vortex_strength: ti.template(),
+    particle_volume: ti.template(),
+    kinematic_viscosity: ti.template(),
+    eddy_viscosity: ti.template(),
+    vorticity: ti.template(),
+    effective_viscosity: ti.template(),
+    count: ti.i32,
+):
+    for i in range(count):
+        vorticity[i] = vortex_strength[i] / particle_volume[i]
+        effective_viscosity[i] = kinematic_viscosity[i] + eddy_viscosity[i]
 
 
 class ParticleSnapshotBuffer:
-    """Own a bounded reusable device allocation for the eleven rollback fields."""
+    """Device storage for one snapshot at a time."""
 
-    def __init__(self, capacity: int, dtype: object):
-        self.capacity = max(1, int(capacity))
+    def __init__(self, capacity: int, dtype: TaichiDataType) -> None:
+        self.capacity = capacity
+        # Number of snapshots taken; a handle of an earlier one is out of date
         self.generation = 0
-        self._tree = None
-        builder = ti.FieldsBuilder()
-        self._invalid = ti.field(dtype=ti.i32)
-        builder.place(self._invalid)
-        fields = []
-        for name in ("position", "velocity", "vortex_strength"):
-            field = ti.Vector.field(3, dtype=dtype)
-            setattr(self, name, field)
-            fields.append(field)
-        for name in ("core_radius", "particle_volume", "kinematic_viscosity", "eddy_viscosity"):
-            field = ti.field(dtype=dtype)
-            setattr(self, name, field)
-            fields.append(field)
-        for name in ("group_id", "zone_id"):
-            field = ti.field(dtype=ti.i32)
-            setattr(self, name, field)
-            fields.append(field)
-        for name in ("velocity_gradient", "strain_rate"):
-            field = ti.Matrix.field(3, 3, dtype=dtype)
-            setattr(self, name, field)
-            fields.append(field)
-        builder.dense(ti.i, self.capacity).place(*fields)
-        self._tree = builder.finalize()
+        self._storage = DeviceFields()
+        self.fields: dict[str, TaichiField] = {}
+        for name in _COPIED_FIELDS:
+            shape = FIELD_SHAPES[name]
+            if len(shape) == 2:
+                field = self._storage.matrix(*shape, dtype=dtype, shape=capacity)
+            elif len(shape) == 1:
+                field = self._storage.vector(*shape, dtype=dtype, shape=capacity)
+            else:
+                label = name.endswith("_id")
+                field = self._storage.scalar(dtype=ti.i32 if label else dtype, shape=capacity)
+            self.fields[name] = field
+        self._storage.finalize()
 
-    def capture(
-        self, particles: "Particles", *, prepare_refinement_reference: bool = False
-    ) -> "ParticleSnapshot":
-        """Copy the active particle fields into this buffer's private storage."""
-        count = int(particles.n_particles_total)
-        if self._tree is None or count > self.capacity:
-            raise RuntimeError("Particle snapshot storage cannot hold the current cloud")
-        _copy_fields(particles, self, count, True)
+    def capture(self, particles: "Particles") -> "ParticleSnapshot":
+        """Copy the particles and return the handle that restores them."""
+        count = len(particles)
+        for name, field in self.fields.items():
+            copy_entries(getattr(particles, name), field, count)
         self.generation += 1
-        snapshot = ParticleSnapshot(self, self.generation, count, particles)
-        if prepare_refinement_reference:
-            snapshot.prepare_refinement_reference()
-        return snapshot
+        return ParticleSnapshot(self, self.generation, count)
 
     def destroy(self) -> None:
-        """Release the buffer's device fields; the buffer cannot capture afterwards."""
-        if self._tree is not None:
-            ti.sync()
-            self._tree.destroy()
-            self._tree = None
+        """Release the device storage."""
+        ti.sync()
+        self._storage.destroy()
+        self.generation += 1
 
 
-@dataclass
+@dataclass(frozen=True)
 class ParticleSnapshot:
-    """Single-generation handle; only its originating particle container may restore it."""
+    """Particles of one instant; valid until its buffer takes the next snapshot."""
 
     buffer: ParticleSnapshotBuffer
     generation: int
     count: int
-    particles: object
-    refinement_reference: tuple[np.ndarray, np.ndarray] | None = None
-    finite_validated: bool = False
-
-    def _validate(self, particles: "Particles") -> None:
-        if particles is not self.particles:
-            raise ValueError("Particle snapshot belongs to another particle container")
-        if self.buffer._tree is None or self.generation != self.buffer.generation:
-            raise RuntimeError("Particle snapshot scratch slot has been reused or released")
-        if self.count > particles.capacity:
-            raise RuntimeError("Particle snapshot exceeds the destination capacity")
-        if not self.finite_validated:
-            if int(self.buffer._invalid[None]):
-                raise ValueError("Particle snapshot contains non-finite replacement fields")
-            self.finite_validated = True
-
-    def prepare_refinement_reference(self) -> tuple[np.ndarray, np.ndarray]:
-        """Preserve refinement bookkeeping only when refinement is active.
-
-        Normal coupling needs no particle downloads. Optional refinement references
-        still live on the host, so its two inputs use the existing float64 norm
-        and cube-root path rather than changing reduction precision.
-        """
-        self._validate(self.particles)
-        if self.refinement_reference is None:
-            strength = self.buffer.vortex_strength.to_numpy()[: self.count].astype(np.float64)
-            volume = self.buffer.particle_volume.to_numpy()[: self.count].copy()
-            self.refinement_reference = (np.linalg.norm(strength, axis=1), volume)
-        return self.refinement_reference
 
     def restore(self, particles: "Particles") -> None:
-        """Write the captured particle state back into the live particle fields."""
-        self._validate(particles)
-        previous = int(particles.n_particles_total)
-        _copy_fields(self.buffer, particles, self.count, False)
-        _rebuild_replacement_fields(particles, self.count)
+        """Write the copied particles back."""
+        if self.generation != self.buffer.generation:
+            raise RuntimeError("the particle snapshot has been replaced by a later one")
+        fields = self.buffer.fields
+        for name, field in fields.items():
+            scalar = FIELD_SHAPES[name] == ()
+            if not name.endswith("_id") and _count_nonfinite(field, scalar, self.count):
+                raise ValueError(f"the particle snapshot holds non-finite values of {name}")
+        previous = len(particles)
+        for name, field in fields.items():
+            copy_entries(field, getattr(particles, name), self.count)
+        _derive_fields(
+            fields["vortex_strength"],
+            fields["particle_volume"],
+            fields["kinematic_viscosity"],
+            fields["eddy_viscosity"],
+            particles.vorticity,
+            particles.effective_viscosity,
+            self.count,
+        )
         particles.n_particles_total = self.count
         particles.touch_state()
-        particles._log_particles_replaced(previous)
+        particles.log_replaced(previous)
+
+    def strength_magnitude_and_volume(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``|Gamma|`` in m^3/s and the particle volume in m^3 of the copied particles."""
+        strength = self.buffer.fields["vortex_strength"].to_numpy()[: self.count]
+        volume = self.buffer.fields["particle_volume"].to_numpy()[: self.count]
+        return np.linalg.norm(strength.astype(np.float64), axis=1), volume
+
+
+__all__ = ["ParticleSnapshot", "ParticleSnapshotBuffer"]

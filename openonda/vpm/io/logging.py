@@ -36,7 +36,7 @@ def flow_diagnostics(system: "VPMSolver") -> None:
     log = system.logger
     if log.muted:
         return
-    values = system._flow_integrals
+    values = system.flow_integrals
     source = values["kinetic_energy_rate_source"]
     rate_label = (
         "viscous estimate / density" if source.endswith("viscous_rate") else "energy rate / density"
@@ -46,23 +46,21 @@ def flow_diagnostics(system: "VPMSolver") -> None:
         (rate_label, values["kinetic_energy_rate"], "m^5/s^3"),
         ("viscous contribution", values["viscous_kinetic_energy_rate"], "m^5/s^3"),
     )
-    rows = [
+    rows = (
         ("strength, magnitude sum", values["vortex_strength_magnitude_sum"], "m^3/s"),
         ("strength, net", tuple(values["net_vortex_strength"]), "m^3/s"),
         ("linear impulse / density", tuple(values["linear_impulse"]), "m^4/s"),
         ("angular impulse / density", tuple(values["angular_impulse"]), "m^5/s"),
         ("enstrophy", values["total_enstrophy"], "m^3/s^2"),
         ("helicity", values["total_helicity"], "m^4/s^2"),
-    ]
-    history = system._diagnostics_history
-    if history["time"] and history["time"][-1] == system.time and history["vortex_centroid"]:
-        rows.append(("centroid", tuple(history["vortex_centroid"][-1]), "m"))
+        ("centroid", tuple(values["vortex_centroid"]), "m"),
+    )
     log.publish(
         system.step,
         system.time,
         system.elapsed_wall_time,
         total_steps=None if system._external_clock else system._run_final_step,
-        sections=(("energy", energy), ("flow integrals", tuple(rows))),
+        sections=(("energy", energy), ("flow integrals", rows)),
     )
     if system.vlm_solver is not None:
         vlm_forces(system)

@@ -5,7 +5,7 @@ evaluations at arbitrary points and the grid of the viscous diffusion schemes. T
 velocity itself comes from the induction method that the solver binds to it.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -16,7 +16,7 @@ from openonda.core.slip_slab_images import slab_image_particles
 from ..config.constants import MAX_N_PARTICLES
 from ..kernels.base import make_device_vortex_kernels
 from ..kernels.registry import kernel_definition
-from ..numerics.kernels_common import create_kernels
+from ..numerics.pair_sums import create_pair_sums
 from ..runtime.host_transfers import TRANSFER_CHUNK_SIZE, HostTransfers
 from .diffusion.core_spreading import make_core_spreading_kernel
 from .diffusion.lattice import DiffusionLattice
@@ -26,9 +26,6 @@ from .induction.treecode.lbvh import VORTICITY_REACH
 
 if TYPE_CHECKING:
     from ..particles.container import Particles
-
-# A compiled Taichi kernel; its arguments are Taichi fields and scalars.
-TaichiKernel = Callable[..., Any]
 
 # Fewest particles for which the Gaussian vorticity is summed through a source tree.
 _VORTICITY_TREE_MIN_PARTICLES = 2048
@@ -69,20 +66,13 @@ class PhysicsEngine:
         method as the Runge-Kutta stages.
     transfers : HostTransfers
         Copies between NumPy arrays and the fields of this workspace.
+    pair_sums : PairSums
+        Direct sums over all particle pairs.
     lattice : DiffusionLattice
         Grid of the DVH and GBD diffusion schemes.
     last_solid_projection : dict or None
         Record of the wall projection of the current step, written by the coupler.
     """
-
-    # Kernels compiled for the particle kernel.
-    compute_velocities_kernel: TaichiKernel
-    compute_vorticities_kernel: TaichiKernel
-    compute_velocity_gradients_kernel: TaichiKernel
-    compute_velocity_and_stretching_rate_kernel: TaichiKernel
-    compute_target_velocity_kernel: TaichiKernel
-    compute_target_vorticity_kernel: TaichiKernel
-    compute_target_velocity_gradient_kernel: TaichiKernel
 
     induction: InductionMethod
 
@@ -125,8 +115,7 @@ class PhysicsEngine:
         self._image_fields: tuple[TaichiField, TaichiField, TaichiField] | None = None
 
         self.radial_functions = make_device_vortex_kernels(self.particle_kernel, accumulator_dtype)
-        for name, kernel in create_kernels(self.radial_functions).items():
-            setattr(self, name, kernel)
+        self.pair_sums = create_pair_sums(self.radial_functions)
         self.update_radius_csm_kernel = make_core_spreading_kernel(
             self.radial_functions["diffusivity_constant_"], accumulator_dtype
         )
@@ -247,7 +236,7 @@ class PhysicsEngine:
                 vorticity_out=particles.vorticity,
             )
         else:
-            self.compute_vorticities_kernel(
+            self.pair_sums.vorticity(
                 particles.position,
                 particles.vortex_strength,
                 particles.core_radius,
@@ -300,7 +289,7 @@ class PhysicsEngine:
             for first, last in self.target_batches(high - low):
                 for values, field in zip(images, self._image_fields, strict=True):
                     self.transfers.upload(values[low + first : low + last], field)
-                self.compute_target_vorticity_kernel(
+                self.pair_sums.target_vorticity(
                     self.target_position,
                     *self._image_fields,
                     self.target_vorticity,

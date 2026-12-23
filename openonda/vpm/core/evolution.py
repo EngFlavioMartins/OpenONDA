@@ -1,26 +1,15 @@
-"""Time-evolution execution for the VPM solver.
+"""One time step of the vortex particle solver.
 
-:class:`EvolutionStepper` owns the per-step evolution algorithm: velocity and
-gradient preparation, advection, stretching, coupled inviscid integration,
-viscous diffusion, operator splitting, and the stabilization phases that
-happen inside a step.  :class:`~openonda.vpm.core.solver.VPMSolver` is the
-facade that composes subsystems; it delegates its step to the stepper and
-keeps the diagnostics, backups, and I/O bookkeeping around the step.
-
-The stepper holds a back-reference to the solver (``self.solver``) for the
-state the solver changes between and during steps: the accepted clock, the
-step size, the run state and the diffusion counter. The subsystems it drives
-are plain attributes set when the solver builds the stepper. No physics is
-implemented here: every numerical update is performed on the subsystems the
-stepper calls. Diffusing and advecting kernels live in ``physics``; the
-stabilization mechanisms live in ``stabilization`` and run here at their
-scheduled phases.
+:class:`EvolutionStepper` runs the operators of a step in order: relaxation, Runge-Kutta update,
+viscous diffusion, particle control and lifting surfaces. The operators themselves are in
+``physics``, ``numerics`` and ``stabilization``.
 """
 
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import taichi as ti
@@ -47,37 +36,35 @@ if TYPE_CHECKING:
     from ..numerics.runge_kutta import RungeKutta
     from ..particles.container import Particles
     from ..physics.engine import PhysicsEngine
-    from ..physics.stage_rhs import StageRHS
+    from ..physics.stage_rhs import StageRHS, WallGuard
     from ..stabilization import StabilizationManager
     from ..vlm.solver import VLMSolver
     from .solver import VPMSolver
 
 
-class EvolutionStepper:
-    """Advance the VPM particle field by one time step.
+# Halvings of a step whose wall correction is too large before the run stops.
+_MAX_WALL_HALVINGS = 10
 
-    Constructed by the solver after the subsystems it drives are initialized.
+
+class _SavedSources(NamedTuple):
+    """Particle positions in m, strengths in m^3/s and wall record before a trial step."""
+
+    position: np.ndarray
+    vortex_strength: np.ndarray
+    solid_projection: dict[str, Any] | None
+
+
+class EvolutionStepper:
+    """Advance the particles of a solver by one time step.
+
+    Parameters
+    ----------
+    solver : VPMSolver
+        Solver whose particles, operators and clock are advanced. It builds the stepper after
+        its subsystems and keeps the output and backups around the step.
     """
 
     def __init__(self, solver: VPMSolver) -> None:
-        """Attach the accepted-step controller to its solver.
-
-        Parameters
-        ----------
-        solver : VPMSolver
-            Solver whose subsystems are driven. The stepper keeps the solver
-            for its clock, time-step size, run state and diffusion counter,
-            and binds the subsystems the solver builds once and never
-            replaces: particles, physics, Runge--Kutta integrator, stage
-            right-hand side, VLM solver, profiler and
-            stabilization.
-
-        Notes
-        -----
-        The owning solver remains responsible for accepted-step mutation,
-        backups, diagnostics, and rollback. Construct this class through
-        ``VPMSolver`` rather than instantiating it as an independent solver.
-        """
         self.solver = solver
         self.particles: Particles = solver.particles
         self.physics: PhysicsEngine = solver.physics
@@ -89,49 +76,43 @@ class EvolutionStepper:
         self.logger: StepLog = solver.logger
         self.numerics: Numerics = solver.numerics
         self.np_dtype: type[np.floating] = solver.np_dtype
-        self.flow_model: str = solver.flow_model
         self.viscous_scheme: str = solver.viscous_scheme
-        self._viscous_config: ViscousConfig = solver._viscous_config
         self.stabilization_config: StabilizationConfig = solver.stabilization_config
         self._staged_step: int | None = None
         self._staged_time: float | None = None
 
     @property
     def step(self) -> int:
-        """Return the accepted or currently staged integer step index."""
+        """Step index: the one being computed during a step, else that of the solver."""
         return self.solver.step if self._staged_step is None else self._staged_step
 
     @property
     def time(self) -> float:
-        """Return the accepted or currently staged physical time in seconds."""
+        """Time in s: the end of the step during a step, else that of the solver."""
         return self.solver.time if self._staged_time is None else self._staged_time
 
     @property
     def time_step_size(self) -> float:
-        """Return the active physical step size in seconds.
-
-        The solver owns it: a restart with a changed step size sets it again.
-        """
+        """Step size of the solver in s."""
         return self.solver.time_step_size
 
-    def advance(self, *, defer_output: bool = False, time: float | None = None) -> None:
-        """Advance the VPM solution by one time step.
+    def advance(self, *, time: float | None = None) -> None:
+        """Advance the particles by one time step.
 
-        The inviscid update advances particle motion and, when enabled, vortex
-        stretching. Viscous diffusion is then applied by operator splitting. Core
-        spreading uses symmetric Strang splitting in the coupled integrator.
-        ``defer_output`` lets an external coupler synchronize the particle state
-        before scheduled samples and backups are written. ``time`` is the
-        accepted time imposed by a driver that owns the clock.
+        Position and vortex strength advance together in the Runge-Kutta update. The diffusion
+        follows as a split operator; core spreading takes half a step on either side.
+
+        Parameters
+        ----------
+        time : float or None, default=None
+            Time in s at the end of the step, given by a coupler that owns the clock.
         """
-
         target_step = self.solver.step + 1
         target_time = self.solver._clock_time(target_step) if time is None else float(time)
         self.logger.begin_step(target_step, target_time, self.time_step_size)
         self.profiler.begin_step(self.solver.step, self.solver.time, self.time_step_size)
 
-        # Stage the new clock for kernels and scheduled stabilization.  The standard
-        # solver clock is committed only after all physical phases succeeded.
+        # The clock of the solver changes only after every operator has succeeded
         self._staged_step = target_step
         self._staged_time = target_time
         self.stabilization.begin_step(step=target_step, time_step_size=self.time_step_size)
@@ -140,33 +121,26 @@ class EvolutionStepper:
             self.stabilization_config.selective_eddy_viscosity_enabled
             or self.stabilization_config.pedrizzetti_relaxation_enabled
         ):
-            self._update_velocity_and_gradients()
+            self.update_velocity(gradient=True)
         self.stabilization.run_phase("pre_strength")
 
-        # The inviscid particle state always advances through one coupled
-        # position/strength RK call.  Diffusion remains a split operator.
-        self._apply_coupled_update(
-            self.time_step_size,
-        )
+        self._apply_coupled_update(self.time_step_size)
 
         self.stabilization.run_phase("post_evolution")
 
         if self.vlm_solver is not None:
-            # Transport the existing wake with the previous bound solution,
-            # then solve at the new body/wake clock and insert the completed
-            # near-wake row. Newborn elements must not receive a second full
-            # step of advection or stretching during their birth interval.
+            # The wake has moved with the previous bound circulation. The new one is solved at
+            # the new time, and the particles it sheds do not move before the next step.
             self.particles.touch_state()
             with remainder_section(self.profiler, "VLM coupling"):
                 self._advance_vlm()
 
-        # The evolution kernels mutate particle source fields directly on the
-        # device.  Publish one new source revision after the complete physical
-        # state (including any topology-changing stabilization) is committed so
-        # post-step boundary queries cannot reuse the previous tree.
+        # The operators wrote the particle fields on the device, so stored induction is stale
         self.particles.touch_state()
         self.profiler.end_step()
-        self._commit_accepted_step()
+        self.solver.step, self.solver.time = target_step, target_time
+        self._staged_step = None
+        self._staged_time = None
         step_timing(
             self.solver,
             self.profiler.step_seconds,
@@ -199,165 +173,140 @@ class EvolutionStepper:
 
         particles_added = self.particles.n_particles_total - particles_before
         if particles_added > 0 and self.stabilization.reference_vortex_strength is not None:
-            # VLM inserts on the device; read only its shed batch for refinement reference.
+            # The wing writes its particles on the device: only the new ones are read back
             lattice = self.vlm_solver.lattice
             strength = lattice.wake_vortex_strength.to_numpy()[:particles_added]
             volume = lattice.wake_volume.to_numpy()[:particles_added]
             self.stabilization.on_add(np.linalg.norm(strength, axis=1), volume, particles_before)
 
-    def _commit_accepted_step(self) -> None:
-        """Publish a fully accepted numerical step to the standard clock."""
-        if self._staged_step is None or self._staged_time is None:
-            raise RuntimeError("An accepted step was committed without a staged clock")
-        self.solver.step = self._staged_step
-        self.solver.time = self._staged_time
-        self._staged_step = None
-        self._staged_time = None
-
-    def _update_velocity_and_gradients(self) -> None:
-        """Refresh derived particle velocity and gradient through the stage interface."""
-        count = len(self.particles)
+    def update_velocity(self, *, gradient: bool = False) -> None:
+        """Evaluate the velocity at the particles, with its gradient and strain rate if asked."""
+        particles, time = self.particles, self.solver.time
+        count = len(particles)
         if count == 0:
             return
-        self.stage_rhs.evaluate(
-            StageState(
+        state = StageState(
+            position=particles.position,
+            vortex_strength=particles.vortex_strength,
+            core_radius=particles.core_radius,
+            count=count,
+            time=time,
+            accepted_revision=particles.state_revision,
+        )
+        rates = StageRates(
+            velocity=particles.velocity,
+            vortex_strength_rate=self.physics.discarded_strength_rate,
+            velocity_gradient=particles.velocity_gradient if gradient else None,
+            strength_rate_enabled=False,
+        )
+        self.stage_rhs.evaluate(state, time, rates)
+        if gradient:
+            with self.profiler.section("Strain-rate tensor"):
+                particles.update_strain_rate()
+
+    def _advance_particles(self, time_step_size: float) -> None:
+        """Advance position and vortex strength with the Runge-Kutta scheme."""
+        wall = self.stage_rhs.wall
+        if wall is None or len(self.particles) == 0:
+            self._integrate(self.solver.time, time_step_size)
+        else:
+            self._integrate_near_wall(wall, self.solver.time, time_step_size)
+        ti.sync()
+
+    def _integrate(self, start_time: float, time_step_size: float) -> None:
+        """Run the Runge-Kutta scheme over one interval."""
+        try:
+            self.integrator.advance(
                 position=self.particles.position,
                 vortex_strength=self.particles.vortex_strength,
                 core_radius=self.particles.core_radius,
-                count=count,
-                time=self.solver.time,
-                stage_index=None,
+                count=len(self.particles),
+                time=start_time,
+                time_step_size=time_step_size,
+                right_hand_side=self.stage_rhs,
                 accepted_revision=self.particles.state_revision,
-            ),
-            self.solver.time,
-            StageRates(
-                velocity=self.particles.velocity,
-                vortex_strength_rate=self.physics.discarded_strength_rate,
-                velocity_gradient=self.particles.velocity_gradient,
-                strength_rate_enabled=False,
-            ),
-        )
-        # External stage providers may add a non-uniform velocity gradient.
-        # Rebuild the LES/stabilization strain tensor from the final combined
-        # Jacobian rather than trusting a backend-private scratch field.
-        with self.profiler.section("Strain-rate tensor"):
-            self.particles._compute_strain_rate_tensor(
-                self.particles.velocity_gradient,
-                self.particles.strain_rate,
-                count,
             )
-
-    def _advance_particles(self, time_step_size: float) -> None:
-        """Advance position and vortex strength at common Runge--Kutta stages."""
-        accepted_projector = self.stage_rhs.accepted_position_projector
-        guard = getattr(accepted_projector, "__self__", None)
-        can_retry_wall = bool(
-            guard is not None and hasattr(guard, "begin_trial") and hasattr(guard, "end_trial")
-        )
-        count = len(self.particles)
-        accepted_logs = []
-        wall_retries = 0
-        accepted_intervals = 0
-
-        def snapshot() -> tuple[np.ndarray, np.ndarray, object]:
-            with self.profiler.section("Wall retry snapshot"):
-                return (
-                    self.physics.transfers.download(self.particles.position, count),
-                    self.physics.transfers.download(self.particles.vortex_strength, count),
-                    deepcopy(self.physics.last_solid_projection),
-                )
-
-        def project_accepted(position: object, vortex_strength: object, n: int) -> None:
-            with self.profiler.section("Wall projection"):
-                accepted_projector(position, vortex_strength, n)
-
-        def restore(saved: tuple[np.ndarray, np.ndarray, object]) -> None:
-            position, strength, budget = saved
-            self.physics.transfers.upload(position, self.particles.position)
-            self.physics.transfers.upload(strength, self.particles.vortex_strength)
-            self.physics.last_solid_projection = deepcopy(budget)
+        finally:
             self.particles.touch_state()
 
-        macro_snapshot = snapshot() if can_retry_wall and count else None
-
-        def integrate(start_time: float, dt: float, depth: int) -> None:
-            nonlocal wall_retries, accepted_intervals
-            trial_snapshot = (
-                (macro_snapshot if depth == 0 else snapshot())
-                if macro_snapshot is not None
-                else None
-            )
-            if trial_snapshot is not None and guard is not None:
-                guard.begin_trial()
-
-            def reject_trial(_error: BaseException) -> None:
-                if trial_snapshot is not None and guard is not None:
-                    restore(trial_snapshot)
-                    guard.end_trial(accepted=False)
-
-            try:
-                with on_failure(reject_trial):
-                    try:
-                        self.integrator.advance(
-                            position=self.particles.position,
-                            vortex_strength=self.particles.vortex_strength,
-                            core_radius=self.particles.core_radius,
-                            count=count,
-                            time=start_time,
-                            time_step_size=dt,
-                            right_hand_side=self.stage_rhs,
-                            accepted_position_projector=(
-                                None if accepted_projector is None else project_accepted
-                            ),
-                            accepted_revision=self.particles.state_revision,
-                        )
-                    finally:
-                        # The RK combination writes the accepted source fields.
-                        self.particles.touch_state()
-            except WallCorrectionTooLargeError:
-                if can_retry_wall and self.vlm_solver is None and depth < 10:
-                    wall_retries += 1
-                    half = 0.5 * dt
-                    integrate(start_time, half, depth + 1)
-                    integrate(start_time + half, dt - half, depth + 1)
-                    return
-                raise
-            else:
-                if trial_snapshot is not None and guard is not None:
-                    accepted_logs.extend(guard.end_trial(accepted=True))
-                accepted_intervals += 1
-
-        with on_failure(lambda _: None if macro_snapshot is None else restore(macro_snapshot)):
-            integrate(self.solver.time, time_step_size, 0)
-        if guard is not None:
-            for args in accepted_logs:
-                guard.logger.warning(*args)
-        if wall_retries and guard is not None:
-            guard.logger.info(
-                "VPM wall correction accepted after %d retries in %d RK intervals",
-                wall_retries,
-                accepted_intervals,
-            )
-        ti.sync()
-
-    def _apply_coupled_update(
-        self,
-        time_step_size: float,
+    def _integrate_near_wall(
+        self, wall: WallGuard, start_time: float, time_step_size: float
     ) -> None:
-        """Advance position and strength together, with symmetric core spreading."""
-        if self.viscous_scheme == "cs":
-            with remainder_section(self.profiler, "Viscous diffusion"):
-                apply_core_spreading(self.physics, self.particles, 0.5 * time_step_size)
+        """Integrate over one step; halve an interval whose wall correction is too large.
 
+        A failure restores the particles of the start of the step.
+        """
+        before = self._save_sources()
+        # Intervals still to integrate, the next one last: start, length, number of halvings
+        pending = [(start_time, time_step_size, 0)]
+        warnings: list[tuple] = []
+        retries = accepted = 0
+        with on_failure(lambda _: self._restore_sources(before)):
+            while pending:
+                start, interval, halvings = pending.pop()
+                saved = self._save_sources() if halvings else before
+                wall.begin_trial()
+                try:
+                    with on_failure(partial(self._reject_trial, wall, saved)):
+                        self._integrate(start, interval)
+                except WallCorrectionTooLargeError:
+                    # The wake exchange of the lifting surfaces covers whole steps only
+                    if self.vlm_solver is not None or halvings == _MAX_WALL_HALVINGS:
+                        raise
+                    retries += 1
+                    half = 0.5 * interval
+                    pending.append((start + half, interval - half, halvings + 1))
+                    pending.append((start, half, halvings + 1))
+                else:
+                    warnings += wall.end_trial(accepted=True)
+                    accepted += 1
+        for arguments in warnings:
+            wall.logger.warning(*arguments)
+        if retries:
+            wall.logger.info(
+                "VPM wall correction accepted after %d retries in %d RK intervals",
+                retries,
+                accepted,
+            )
+
+    def _save_sources(self) -> _SavedSources:
+        """Copy the particle positions, the strengths and the wall record to the host."""
+        particles, count = self.particles, len(self.particles)
+        with self.profiler.section("Wall retry snapshot"):
+            return _SavedSources(
+                self.physics.transfers.download(particles.position, count),
+                self.physics.transfers.download(particles.vortex_strength, count),
+                deepcopy(self.physics.last_solid_projection),
+            )
+
+    def _restore_sources(self, saved: _SavedSources) -> None:
+        """Put saved positions, strengths and wall record back."""
+        self.physics.transfers.upload(saved.position, self.particles.position)
+        self.physics.transfers.upload(saved.vortex_strength, self.particles.vortex_strength)
+        self.physics.last_solid_projection = deepcopy(saved.solid_projection)
+        self.particles.touch_state()
+
+    def _reject_trial(self, wall: WallGuard, saved: _SavedSources, _error: BaseException) -> None:
+        """Undo a trial interval after a failure."""
+        self._restore_sources(saved)
+        wall.end_trial(accepted=False)
+
+    def _apply_coupled_update(self, time_step_size: float) -> None:
+        """Advance the particles by the Runge-Kutta update and the viscous diffusion."""
+        if self.viscous_scheme == "cs":
+            self._spread_cores(0.5 * time_step_size)
         with remainder_section(self.profiler, "Runge-Kutta update"):
             self._advance_particles(time_step_size)
         if self.viscous_scheme == "cs":
-            with remainder_section(self.profiler, "Viscous diffusion"):
-                apply_core_spreading(self.physics, self.particles, 0.5 * time_step_size)
-
-        if self.viscous_scheme in {"rwm", "dvh", "gbd"}:
+            self._spread_cores(0.5 * time_step_size)
+        elif self.viscous_scheme != "none":
             with remainder_section(self.profiler, "Viscous diffusion"):
                 self._apply_viscous_diffusion(time_step_size)
+
+    def _spread_cores(self, time_step_size: float) -> None:
+        """Grow the particle cores by the diffusion over ``time_step_size`` seconds."""
+        with remainder_section(self.profiler, "Viscous diffusion"):
+            apply_core_spreading(self.physics, self.particles, time_step_size)
 
     def _apply_viscous_diffusion(self, time_step_size: float) -> None:
         """Apply the random-walk or grid diffusion of one accepted step."""
@@ -379,7 +328,7 @@ class EvolutionStepper:
                     self.solver._n_steps_since_dvh_diffusion = pending_steps
                     return
                 interval = time_step_size * pending_steps
-            regenerated = self._apply_grid_diffusion(self._viscous_config, interval)
+            regenerated = self._apply_grid_diffusion(self.numerics.viscous, interval)
             if regenerated is not None:
                 self._replace_by_regenerated(regenerated)
             # Set after the regeneration, so that a failed one keeps the accumulated interval

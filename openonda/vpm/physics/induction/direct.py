@@ -41,7 +41,6 @@ class DirectInduction:
         self.kernel = make_vortex_kernel("gaussian")
         self.physics: PhysicsEngine | None = None
         self.max_n_particles = 1
-        self._strain_rate: TaichiField = None
         # Source tree of the vorticity sum, grown with the particle count
         self._vorticity_tree: TaichiTreecode | None = None
 
@@ -59,13 +58,10 @@ class DirectInduction:
         return type(self)(stretching_scheme=self.stretching_scheme)
 
     def bind(self, physics: PhysicsEngine, *, kernel: RadialVortexKernel | None = None) -> Self:
-        """Bind the backend to ``physics`` and allocate its strain-rate field."""
+        """Bind the backend to ``physics``."""
         self.physics = physics
         self.kernel = make_vortex_kernel(physics.particle_kernel) if kernel is None else kernel
         self.max_n_particles = physics.max_n_particles
-        self._strain_rate = ti.Matrix.field(
-            3, 3, dtype=physics.accumulator_dtype, shape=self.max_n_particles
-        )
         return self
 
     @property
@@ -105,7 +101,7 @@ class DirectInduction:
         # A requested gradient is a separate pass, so velocity and strength
         # rate do not depend on whether it is requested.
         if strength_rate_enabled:
-            physics.compute_velocity_and_stretching_rate_kernel(
+            physics.pair_sums.velocity_and_stretching_rate(
                 position,
                 vortex_strength,
                 core_radius,
@@ -116,7 +112,7 @@ class DirectInduction:
                 count,
             )
         else:
-            physics.compute_velocities_kernel(
+            physics.pair_sums.velocity(
                 position,
                 vortex_strength,
                 core_radius,
@@ -126,12 +122,11 @@ class DirectInduction:
             )
             zero_vectors(vortex_strength_rate_out, count)
         if velocity_gradient_out is not None:
-            physics.compute_velocity_gradients_kernel(
+            physics.pair_sums.velocity_gradient(
                 position,
                 vortex_strength,
                 core_radius,
                 velocity_gradient_out,
-                self._strain_rate,
                 count,
             )
 
@@ -155,7 +150,7 @@ class DirectInduction:
         """
         physics = self._bound_physics
         if target_velocity is not None:
-            physics.compute_target_velocity_kernel(
+            physics.pair_sums.target_velocity(
                 target_position,
                 source_position,
                 source_vortex_strength,
@@ -166,7 +161,7 @@ class DirectInduction:
                 source_count,
             )
         if target_velocity_gradient is not None:
-            physics.compute_target_velocity_gradient_kernel(
+            physics.pair_sums.target_velocity_gradient(
                 target_position,
                 source_position,
                 source_vortex_strength,

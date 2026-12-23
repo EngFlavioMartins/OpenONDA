@@ -54,7 +54,7 @@ def write_particle_frame(solver: VPMSolver, path: str | Path) -> Path:
     time = float(solver.time)
     if not np.isfinite(time):
         raise ValueError("VPM frame time must be finite")
-    position = particles.position_cpu(use_cache=False)
+    position = particles.position_cpu()
     frame_velocity = None
     if solver.output_frame is not None:
         translation, frame_velocity = solver.output_frame

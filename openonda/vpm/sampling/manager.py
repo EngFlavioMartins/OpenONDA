@@ -111,9 +111,7 @@ class SamplerManager:
         return names
 
     def dispatch(self, event: OutputEvent) -> None:
-        """Write the samplers selected by ``event``; ``failed`` writes nothing."""
-        if event is OutputEvent.failed:
-            return
+        """Write the samplers that ``event`` selects."""
         for sampler in self._selected(event):
             self._write_one(sampler, event)
 
@@ -140,7 +138,7 @@ class SamplerManager:
             if not output_has_time(self.directory, sampler_name(sampler), self.solver.time)
         ]
         if missing:
-            self.solver._refresh_diagnostics_for_output()
+            self.solver._update_output_diagnostics()
             for sampler in missing:
                 self._write_one(sampler, event)
 
