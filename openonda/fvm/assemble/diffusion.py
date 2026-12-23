@@ -11,7 +11,7 @@ import numpy as np
 
 from openonda.core._numba import cacheable_njit as njit
 
-from ..fields.mixed_velocity_boundary import boundary_skew_velocity_increment
+from ..fields.mixed_velocity_boundary import tangential_offset_increment
 from ..mesh.data import BoundaryPatchData, GeometryData, MeshData, patch_slices
 from ..schemes.boundaries import BoundaryStrategy, boundary_strategy
 from .face_fluxes import MomentumFaceFluxes
@@ -175,14 +175,7 @@ def _add_mixed_velocity_faces(
         * (normal_velocity - normals * owner_velocity - prescribed_normal_velocity)
         - viscous_area * boundary["tangential_velocity_normal_gradient_field"]
     )
-    offset_velocity = boundary_skew_velocity_increment(
-        velocity,
-        mesh_data,
-        geo_data,
-        np.arange(faces.start, faces.stop),
-        normals,
-        owner_to_face,
-    )
+    offset_velocity = tangential_offset_increment(velocity, mesh_data, geo_data, faces, normals)
     if offset_velocity is not None:
         fluxes.explicit[faces] += (
             coefficient * normals * _normal_component(offset_velocity, normals)[:, np.newaxis]

@@ -47,6 +47,7 @@ from openonda.core._numba import cacheable_njit as njit
 from openonda.core.kinematics import RigidPose
 
 from ..assemble.time_integration import backward_coefficients
+from ..fields.least_squares import least_squares_geometry
 from ..mesh.geometry import compute_geometry
 from ..mesh.topology import build_cell_face_csr, pack_face_nodes
 from .elastic import ElasticMount
@@ -56,17 +57,6 @@ from .rigid import RigidMeshMotion
 if TYPE_CHECKING:
     from ..core.solver import FVMSolver
 
-_LSQ_KEYS = (
-    "least_squares_neighbour_field_index",
-    "least_squares_owner_cell",
-    "least_squares_neighbour_weighted_displacement",
-    "least_squares_normal_matrix_inverse",
-    "least_squares_gradient_operator",
-    "lsq_condition",
-    "lsq_rank",
-    "lsq_solver_method",
-)
-_BOUNDARY_STENCIL_CACHES = ("_boundary_owner_lsq_with_ghosts", "_boundary_owner_lsq_real")
 MINIMUM_VOLUME_RATIO = 0.1
 """Smallest volume a cell may deform to, as a fraction of its initial volume."""
 CELL_VOLUME_OLD = "_cell_volume_old"
@@ -583,7 +573,6 @@ class DeformingMeshMotion(RigidMeshMotion):
             moving = np.flatnonzero(visual_weight > 0.0)
             self._visualization_moving = (moving, visual_weight[moving])
 
-        self._lsq = "least_squares_normal_matrix_inverse" in geo_data
         # Cyclic pairs keep their pairing and translation; the deformation must
         # move the paired faces alike.
         paired = np.asarray(mesh_data["boundary_neighbour_cell"])
@@ -854,19 +843,9 @@ class DeformingMeshMotion(RigidMeshMotion):
             )
         if self._cyclic is not None:
             _cyclic_geometry(geo_data, mesh_data, *self._cyclic, time=self.time)
-        if self._lsq:
-            from ..fields.gradients import compute_lsq_geometry
-
-            lsq = compute_lsq_geometry(mesh_data, geo_data)
-            for key in _LSQ_KEYS:
-                if key in lsq:
-                    current = geo_data.get(key)
-                    if isinstance(current, np.ndarray) and current.shape == np.shape(lsq[key]):
-                        current[...] = lsq[key]
-                    else:
-                        geo_data[key] = lsq[key]
-        for key in _BOUNDARY_STENCIL_CACHES:
-            geo_data.pop(key, None)
+        if geo_data["gradient_scheme"] == "lsq":
+            geo_data.update(least_squares_geometry(mesh_data, geo_data))
+        geo_data.pop("_boundary_stencils", None)
         self._written_rotation = None
         solver = self._solver
         solver._geometry = None

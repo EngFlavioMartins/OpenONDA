@@ -388,33 +388,19 @@ def compute_geometry(
     }
 
 
-def compute_mesh_geometry(
-    mesh_data: MeshData,
-    gradient_scheme: str = "gauss",
-    *,
-    compute_lsq: bool = True,
-) -> GeometryData:
-    """Compute cell and face geometry for a validated native mesh dictionary.
-
-    ``compute_lsq=False`` is an initialization ordering tool.  It lets the
-    caller install cyclic neighbour topology before constructing LSQ stencils,
-    avoiding a discarded pre-periodic LSQ pass.
+def compute_mesh_geometry(mesh_data: MeshData) -> GeometryData:
+    """Compute the cell and face geometry of a validated mesh.
 
     Parameters
     ----------
     mesh_data : dict
-        Native face-based mesh. Required arrays are updated with compact
-        cell-to-face CSR connectivity when absent.
-    gradient_scheme : {'gauss', 'lsq'}
-        Gradient geometry requested for downstream field reconstruction.
-    compute_lsq : bool, default=True
-        Whether to build least-squares stencil geometry when selected.
+        Face-based mesh. The compact list of the faces of each cell is added
+        when absent.
 
     Returns
     -------
-    dict[str, numpy.ndarray]
-        Geometry arrays described by :func:`compute_geometry`, plus LSQ
-        conditioning/stencil data when requested.
+    dict of str to numpy.ndarray
+        Geometry arrays described by :func:`compute_geometry`.
     """
     # Build and retain compact cell-to-face CSR connectivity.  It is shared by
     # the typed topology and VTK exporter, and avoids repeatedly materialising
@@ -433,7 +419,7 @@ def compute_mesh_geometry(
         mesh_data["cell_face_indices"] = cell_face_indices
         mesh_data["cell_face_offset"] = cell_face_offset
 
-    geo_data: GeometryData = compute_geometry(
+    return compute_geometry(
         mesh_data["vertex_position"],
         mesh_data["faces"],
         mesh_data["owners"],
@@ -443,13 +429,3 @@ def compute_mesh_geometry(
         mesh_data["n_interior_faces"],
         (cell_face_indices, cell_face_offset),
     )
-
-    # Pre-compute LSQ gradient geometry if requested
-    if gradient_scheme == "lsq" and compute_lsq:
-        from ..fields.gradients import add_lsq_geometry
-
-        add_lsq_geometry(mesh_data, geo_data)
-    else:
-        geo_data["gradient_scheme"] = "gauss"
-
-    return geo_data

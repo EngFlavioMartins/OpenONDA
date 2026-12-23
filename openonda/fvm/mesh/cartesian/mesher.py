@@ -476,7 +476,7 @@ def _merge_feature_regions(mesh_data: MeshData, region_surfaces: dict[str, str])
 def _quality_snapshot(mesh_data: MeshData) -> tuple[dict[str, Any], GeometryData]:
     """Compute the native geometry and mesh-quality measurements."""
     topology = validate_topology(mesh_data)
-    geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
+    geometry = compute_mesh_geometry(mesh_data)
     quality: dict[str, Any] = dict(validate_geometry(mesh_data, geometry))
     quality.update(validate_cell_area_closure(mesh_data, geometry))
     quality.update(validate_single_fluid_component(mesh_data))
@@ -731,7 +731,7 @@ def _relax_inner_columns(
         mesh_data["vertex_position"] = trial
         try:
             validate_topology(mesh_data)
-            trial_base_geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
+            trial_base_geometry = compute_mesh_geometry(mesh_data)
             trial_base_quality = validate_geometry(mesh_data, trial_base_geometry)
         except MeshValidationError as exc:
             column_validation_error = exc
@@ -858,7 +858,7 @@ def _straighten_columns(
             trial[inner_id] += relaxation * (target - candidate[inner_id])
         mesh_data["vertex_position"] = trial
         try:
-            geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
+            geometry = compute_mesh_geometry(mesh_data)
             trial_quality = validate_geometry(mesh_data, geometry)
             if trial_quality["max_skewness"] > max(1.0, base_quality["max_skewness"]):
                 raise MeshValidationError("Wrapper straightening worsens unacceptable skewness")

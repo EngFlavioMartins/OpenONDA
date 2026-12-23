@@ -81,6 +81,6 @@ def save_mesh(mesh_data: dict[str, Any], path: Path, output: Any) -> None:
         exporter.export(str(view), mesh_cell_fields(mesh_data))
         stage.details(native=path, visualisation=view)
     with mesh_stage("mesh geometry and final visualisation") as stage:
-        geometry = compute_mesh_geometry(mesh_data, compute_lsq=False)
+        geometry = compute_mesh_geometry(mesh_data)
         exporter.export(str(view), mesh_cell_fields(mesh_data, geometry["cell_volume"]))
         stage.details(cells=mesh_data.get("n_cells"), faces=mesh_data.get("n_faces"))

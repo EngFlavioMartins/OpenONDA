@@ -424,7 +424,6 @@ def localize_mesh_and_geometry(
     when VTK output requests a ghost layer. Owned-only output can use the
     numerical local mesh directly and avoids a second mesh copy per rank.
     """
-    gradient_scheme = geo_data.get("gradient_scheme", "gauss")
     partition = CellPartition.from_mesh_data(mesh_data, rank, size)
     n_global_cells = int(mesh_data["n_cells"])
     n_global_faces = int(mesh_data["n_faces"])
@@ -561,7 +560,6 @@ def localize_mesh_and_geometry(
         return deepcopy(values)
 
     local_geo: GeometryData = {
-        "gradient_scheme": gradient_scheme,
         "face_centre": localize(geo_data["face_centre"]),
         "face_area_vector": localize(geo_data["face_area_vector"]),
         "face_area": localize(geo_data["face_area"]),
@@ -571,15 +569,6 @@ def localize_mesh_and_geometry(
         "cell_connection_vector": localize(geo_data["cell_connection_vector"]),
         "wall_distance": localize(geo_data["wall_distance"]),
     }
-    if "_operator_backend" in geo_data:
-        local_geo["_operator_backend"] = geo_data["_operator_backend"]
     if "boundary_translation" in geo_data:
         local_geo["boundary_translation"] = localize(geo_data["boundary_translation"])
-    if gradient_scheme == "lsq":
-        # Recompute stencils in the compact local indexing.  Every owned cell
-        # contains all of its adjacent faces; ghost-cell gradients are filled
-        # by halo exchange after the owned reconstruction.
-        from ..fields.gradients import add_lsq_geometry
-
-        add_lsq_geometry(local_mesh, local_geo)
     return local_mesh, local_geo, partition

@@ -38,7 +38,7 @@ from ..diagnostics import fields as diagnostics
 from ..diagnostics.step import StepDiagnostics, build_step_diagnostics
 from ..fields import gradients
 from ..fields.boundary_values import update_pressure_boundaries, update_velocity_boundaries
-from ..fields.gradients import compute_lsq_geometry
+from ..fields.least_squares import least_squares_geometry
 from ..io import analysis, solver_io
 from ..io import backup as backup_io
 from ..io import logging as step_log
@@ -354,40 +354,26 @@ class FVMSolver(CouplerInterfaceMixin):
 
         self._topology = None
         self._geometry = None
-        gs = configuration.numerics.schemes.gradient_scheme
         if self.parallel.is_partitioned:
             self.mesh_data, self.geo_data, self.mesh_quality, self.parallel = distribute_mesh(
                 self.parallel, mesh_data, configuration
             )
-            # Partitioning is the last consumer of the global mesh. Release it
-            # before LSQ, matrix, and field storage is allocated for rank zero;
-            # otherwise peak RAM includes both the complete mesh and the fully
-            # initialized local solver.
+            # Release the global mesh before rank zero allocates its matrices and fields.
             mesh_data = None
             gc.collect()
         else:
             self.mesh_data = mesh_data
             validate_topology(self.mesh_data)
-            self.geo_data = geometry.compute_mesh_geometry(
-                self.mesh_data,
-                gradient_scheme=gs,
-                compute_lsq=False,
-            )
+            self.geo_data = geometry.compute_mesh_geometry(self.mesh_data)
 
-        # Boundary configuration precedes immutable backend views because coupled
-        # patches augment the operator topology and periodic geometry.
         self.boundaries = self.mesh_data["boundary"]
         self._setup_boundary_conditions()
         validate_boundary_conditions(self.boundaries)
         configure_cyclic_boundaries(self.mesh_data, self.geo_data)
-        if gs == "lsq" and np.any(self.mesh_data["boundary_neighbour_cell"] >= 0):
-            self.geo_data.update(compute_lsq_geometry(self.mesh_data, self.geo_data))
-
-        # LSQ must be built after periodic topology is installed.  Non-cyclic
-        # meshes also reach this point exactly once, rather than during base
-        # geometry and again after boundary setup.
-        if gs == "lsq" and "least_squares_normal_matrix_inverse" not in self.geo_data:
-            self.geo_data.update(compute_lsq_geometry(self.mesh_data, self.geo_data))
+        self.geo_data["gradient_scheme"] = configuration.numerics.schemes.gradient_scheme
+        if self.geo_data["gradient_scheme"] == "lsq":
+            # The stencils reach across periodic patches and leave out the empty ones.
+            self.geo_data.update(least_squares_geometry(self.mesh_data, self.geo_data))
 
         self.mesh_quality = validate_geometry(self.mesh_data, self.geo_data)
         enforce_quality_thresholds(self.mesh_quality, configuration.mesh_quality)

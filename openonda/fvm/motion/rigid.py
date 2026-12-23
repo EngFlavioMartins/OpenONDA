@@ -24,9 +24,7 @@ from scipy import sparse
 
 from openonda.core.kinematics import RigidPose, advance_pose
 
-from ..fields.mixed_velocity_boundary import (
-    update_mixed_velocity_boundary,
-)
+from ..fields.mixed_velocity_boundary import update_mixed_velocity_boundary
 from ..schemes.boundaries import BoundaryStrategy, boundary_strategy
 from .elastic import ElasticMount, MountedBody
 from .mesh_motion import MeshMotion
@@ -36,15 +34,8 @@ if TYPE_CHECKING:
 
 # Geometry entries mapped through the pose (points) or rotated (vectors).
 _GEOMETRY_POINTS = ("face_centre", "cell_centre")
-_GEOMETRY_VECTORS = (
-    "face_area_vector",
-    "cell_connection_vector",
-    "boundary_translation",
-    "least_squares_neighbour_weighted_displacement",
-)
-_LSQ_INVERSE = "least_squares_normal_matrix_inverse"
+_GEOMETRY_VECTORS = ("face_area_vector", "cell_connection_vector", "boundary_translation")
 _LSQ_OPERATOR = "least_squares_gradient_operator"
-_BOUNDARY_STENCIL_CACHES = ("_boundary_owner_lsq_with_ghosts", "_boundary_owner_lsq_real")
 
 
 class RigidMeshMotion:
@@ -108,8 +99,6 @@ class RigidMeshMotion:
             self._reference["visualization_vertex_position"] = np.array(
                 visualization["vertex_position"]
             )
-        if _LSQ_INVERSE in self._geo_data:
-            self._reference[_LSQ_INVERSE] = np.array(self._geo_data[_LSQ_INVERSE])
         if _LSQ_OPERATOR in self._geo_data:
             self._reference[_LSQ_OPERATOR] = self._geo_data[_LSQ_OPERATOR].copy()
         self._place_reference(placement)
@@ -157,10 +146,6 @@ class RigidMeshMotion:
         for key in _GEOMETRY_VECTORS:
             if key in self._reference:
                 self._reference[key] = self._reference[key] @ rotation.T
-        if _LSQ_INVERSE in self._reference:
-            self._reference[_LSQ_INVERSE] = self._rotated_tensors(
-                rotation, self._reference[_LSQ_INVERSE]
-            )
         if _LSQ_OPERATOR in self._reference:
             self._reference[_LSQ_OPERATOR] = self._rotated_gradient_operator(
                 self._reference[_LSQ_OPERATOR], rotation
@@ -173,38 +158,11 @@ class RigidMeshMotion:
         block = sparse.kron(sparse.identity(n_owned, format="csr"), sparse.csr_matrix(rotation))
         return sparse.csr_matrix(block @ operator)
 
-    @staticmethod
-    def _rotated_tensors(rotation: np.ndarray, tensors: np.ndarray) -> np.ndarray:
-        """Return ``rotation @ T @ rotation.T`` for every 3 x 3 tensor ``T``.
-
-        Written out term by term, because a matrix product broadcast over many
-        small tensors is much slower. Each entry is summed in the order of the
-        matrix product.
-        """
-        turned = np.empty_like(tensors)
-        for i in range(3):
-            for k in range(3):
-                turned[:, i, k] = (
-                    rotation[i, 0] * tensors[:, 0, k]
-                    + rotation[i, 1] * tensors[:, 1, k]
-                    + rotation[i, 2] * tensors[:, 2, k]
-                )
-        result = np.empty_like(tensors)
-        for i in range(3):
-            for j in range(3):
-                result[:, i, j] = (
-                    turned[:, i, 0] * rotation[j, 0]
-                    + turned[:, i, 1] * rotation[j, 1]
-                    + turned[:, i, 2] * rotation[j, 2]
-                )
-        return result
-
     def _write_geometry(self, pose: RigidPose) -> None:
         """Write the reference geometry mapped by ``pose`` into the solver arrays.
 
-        Positions follow every pose. Vectors, the least-squares inverse and
-        the gradient operator depend on the rotation alone, so they are
-        rewritten only when it changes; a pure translation keeps them.
+        Positions follow every pose. Vectors and gradient stencils depend on the
+        rotation alone, so they are rewritten only when it changes.
         """
         geo_data = self._geo_data
         rotation = pose.rotation
@@ -221,17 +179,11 @@ class RigidMeshMotion:
         for key in _GEOMETRY_VECTORS:
             if key in self._reference:
                 geo_data[key][...] = self._reference[key] @ rotation.T
-        if _LSQ_INVERSE in self._reference:
-            geo_data[_LSQ_INVERSE][...] = self._rotated_tensors(
-                rotation, self._reference[_LSQ_INVERSE]
-            )
         if _LSQ_OPERATOR in self._reference:
             geo_data[_LSQ_OPERATOR] = self._rotated_gradient_operator(
                 self._reference[_LSQ_OPERATOR], rotation
             )
-        # Boundary least-squares stencils are cached for a fixed orientation.
-        for key in _BOUNDARY_STENCIL_CACHES:
-            geo_data.pop(key, None)
+        geo_data.pop("_boundary_stencils", None)
         self._written_rotation = np.array(rotation)
 
     def pose_at(self, time: float) -> RigidPose:

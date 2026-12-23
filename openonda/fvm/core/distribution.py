@@ -45,11 +45,7 @@ def distribute_mesh(
         if parallel.is_root:
             global_counts = mesh_counts(global_mesh)
             validate_topology(global_mesh)
-            global_geo = geometry.compute_mesh_geometry(
-                global_mesh,
-                gradient_scheme=configuration.numerics.schemes.gradient_scheme,
-                compute_lsq=False,
-            )
+            global_geo = geometry.compute_mesh_geometry(global_mesh)
             quality = validate_geometry(global_mesh, global_geo)
             enforce_quality_thresholds(quality, configuration.mesh_quality)
             global_hash = mesh_digest(global_mesh)

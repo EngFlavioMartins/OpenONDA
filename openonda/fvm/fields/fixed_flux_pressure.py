@@ -12,7 +12,7 @@ import numpy as np
 from ..mesh.data import BoundaryPatchData, GeometryData, MeshData, patch_slices
 from ..schemes.boundaries import BoundaryStrategy, boundary_strategy
 from . import gradients
-from .boundary_reconstruction import boundary_owner_gradient, boundary_resolved_displacement
+from .least_squares import boundary_stencil
 
 
 def _fixed_flux_patches(boundaries: list[BoundaryPatchData]) -> list[BoundaryPatchData]:
@@ -70,30 +70,23 @@ def pressure_free_boundary_flux(
     faces = np.concatenate([all_faces[patch_slices(patch, mesh_data)[0]] for patch in patches])
     owners = mesh_data["owners"]
     displacement = geo_data["cell_connection_vector"][faces]
-    gradient = boundary_owner_gradient(h_over_a, mesh_data, geo_data, faces)
-    face_velocity = h_over_a[owners[faces]] + np.einsum("fji,fj->fi", gradient, displacement)
+    stencil = boundary_stencil(mesh_data, geo_data, faces)
+    face_velocity = h_over_a[owners[faces]] + stencil.increment(h_over_a, displacement)
 
-    unresolved = displacement - boundary_resolved_displacement(
-        mesh_data, geo_data, faces, displacement
-    )
-    missing = (
-        np.linalg.norm(unresolved, axis=1) > 1e-8 * np.linalg.norm(displacement, axis=1) + 1e-13
-    )
+    unresolved = stencil.unresolved(displacement)
+    missing = np.any(unresolved, axis=1)
     if np.any(missing):
         n_cells, n_interior = mesh_data["n_cells"], mesh_data["n_interior_faces"]
         boundary_h_over_a = (
             velocity[n_cells:]
             + pressure_coefficient[owners[n_interior:]] * pressure_gradient[n_cells:]
         )
-        gradient = boundary_owner_gradient(
-            np.concatenate([h_over_a, boundary_h_over_a]),
-            mesh_data,
-            geo_data,
-            faces[missing],
-            include_physical_ghosts=True,
-            displacements=unresolved[missing],
+        stencil = boundary_stencil(mesh_data, geo_data, faces[missing], boundary_values=True)
+        if np.any(stencil.unresolved(unresolved[missing])):
+            raise ValueError("Cells and boundary values do not resolve the velocity at a face")
+        face_velocity[missing] += stencil.increment(
+            np.concatenate([h_over_a, boundary_h_over_a]), unresolved[missing]
         )
-        face_velocity[missing] += np.einsum("fji,fj->fi", gradient, unresolved[missing])
     result = np.zeros(mesh_data["n_faces"])
     result[faces] = np.einsum("ij,ij->i", face_velocity, geo_data["face_area_vector"][faces])
     return result

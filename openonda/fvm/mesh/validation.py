@@ -14,6 +14,7 @@ from scipy.sparse.csgraph import connected_components
 
 from openonda.core._numba import cacheable_njit as njit
 
+from ..fields.least_squares import QR_CONDITION_LIMIT
 from .data import GeometryData, MeshData
 from .topology import build_cell_face_csr, pack_face_nodes
 
@@ -527,15 +528,9 @@ def validate_geometry(mesh_data: MeshData, geo_data: GeometryData) -> MeshQualit
         f"{quality.inverted_neighbour_pyramids} faces",
     )
 
-    # Partitioned meshes store owned cells first and halo cells after them. Halo rows
-    # are communication placeholders, not local control volumes, so the LSQ checks
-    # cover the owned cells only; every cell is checked once across the communicator.
-    parallel = mesh_data.get("_parallel_context")
-    n_owned = parallel.n_owned if parallel is not None and parallel.is_partitioned else None
-    n_quality_cells = n_owned if n_owned is not None else n_cells
-    lsq_condition = np.asarray(geo_data.get("lsq_condition", []), dtype=np.float64)[
-        :n_quality_cells
-    ]
+    # These arrays cover the owned cells, so every cell counts on one rank only.
+    lsq_condition = geo_data.get("lsq_condition", np.empty(0))
+    lsq_rank = geo_data.get("lsq_rank", np.empty(0))
     finite_lsq_condition = lsq_condition[np.isfinite(lsq_condition)]
 
     return {
@@ -562,13 +557,9 @@ def validate_geometry(mesh_data: MeshData, geo_data: GeometryData) -> MeshQualit
         "max_lsq_condition": (
             float(np.max(finite_lsq_condition)) if finite_lsq_condition.size else None
         ),
-        "rank_deficient_lsq_cells": int(
-            np.count_nonzero(np.asarray(geo_data.get("lsq_rank", []))[:n_quality_cells] < 3)
-        ),
+        "rank_deficient_lsq_cells": int(np.count_nonzero(lsq_rank < 3)),
         "svd_lsq_cells": int(
-            np.count_nonzero(
-                np.asarray(geo_data.get("lsq_solver_method", []))[:n_quality_cells] == "svd"
-            )
+            np.count_nonzero((lsq_rank < 3) | (lsq_condition > QR_CONDITION_LIMIT))
         ),
     }
 

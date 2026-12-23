@@ -292,7 +292,7 @@ def extrude_mesh_section(
             np.asarray(mesh["boundary_layer_index"])[source_cells], nz
         )
     validate_topology(result)
-    geometry = compute_mesh_geometry(result, compute_lsq=False)
+    geometry = compute_mesh_geometry(result)
     validate_geometry(result, geometry)
     validate_cell_area_closure(result, geometry)
     validate_single_fluid_component(result)

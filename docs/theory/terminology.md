@@ -185,7 +185,7 @@ Constants: `TRANSFER_INSET_SPACINGS = 8.75`, `BLEND_START_SPACINGS = 2`,
 | `coupler/boundary.py` | `tangential_velocity_normal_gradient`, `boundary_flux_tolerance`, `evaluate_vpm_boundary` |
 | `coupler/solid.py` | `WallProjection` |
 | `coupler/geometry.py` | `segments_cross_wall` (whether a segment crosses the wall) |
-| `fvm/fields/mixed_velocity_boundary.py` | `update_mixed_velocity_boundary`, `reconstruct_mixed_velocity_boundary`; set by `FVMSolver.set_mixed_velocity_boundary_condition`; patch fields `normal_velocity_field`, `tangential_velocity_normal_gradient_field` |
+| `fvm/fields/mixed_velocity_boundary.py` | `update_mixed_velocity_boundary`, `tangential_offset_increment`; set by `FVMSolver.set_mixed_velocity_boundary_condition`; patch fields `normal_velocity_field`, `tangential_velocity_normal_gradient_field` |
 | `coupler/solver.py` | `CoupledSolver.coupling_time(step)`, `boundary_data_correction`, `fvm_domain_bounds` |
 
 Lattice fields: `transfer_region_bounds`, `remeshing_region_bounds`,

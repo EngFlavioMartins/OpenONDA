@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from scipy import sparse
 
     from ..core.parallel import ParallelContext
-    from ..fields.boundary_reconstruction import BoundaryStencilCache
+    from ..fields.least_squares import BoundaryStencil
     from .partition import CellPartition
 
 FloatArray: TypeAlias = npt.NDArray[np.float64]
@@ -144,37 +144,16 @@ class GeometryData(TypedDict):
     cell_connection_vector: FloatArray
     wall_distance: FloatArray
 
-    gradient_scheme: NotRequired[str]
-    _operator_backend: NotRequired[str]
     boundary_translation: NotRequired[FloatArray]
 
-    # Least-squares gradient stencils.
-    least_squares_neighbour_field_index: NotRequired[np.ndarray]
-    least_squares_owner_cell: NotRequired[np.ndarray]
-    least_squares_neighbour_weighted_displacement: NotRequired[FloatArray]
-    least_squares_normal_matrix_inverse: NotRequired[FloatArray]
+    # Gradient scheme and, for ``lsq``, its operator and the quality of its stencils.
+    gradient_scheme: NotRequired[str]
     least_squares_gradient_operator: NotRequired[sparse.csr_matrix]
     lsq_condition: NotRequired[FloatArray]
     lsq_rank: NotRequired[np.ndarray]
-    lsq_solver_method: NotRequired[np.ndarray]
 
-    # Boundary-owner least-squares stencils cached by the boundary reconstruction.
-    _boundary_owner_lsq_with_ghosts: NotRequired[BoundaryStencilCache]
-    _boundary_owner_lsq_real: NotRequired[BoundaryStencilCache]
-
-
-class LeastSquaresGeometry(TypedDict):
-    """Least-squares gradient stencils added to a :class:`GeometryData`."""
-
-    least_squares_neighbour_field_index: np.ndarray
-    least_squares_owner_cell: np.ndarray
-    least_squares_neighbour_weighted_displacement: FloatArray
-    least_squares_normal_matrix_inverse: FloatArray
-    least_squares_gradient_operator: sparse.csr_matrix
-    lsq_condition: FloatArray
-    lsq_rank: np.ndarray
-    lsq_solver_method: np.ndarray
-    gradient_scheme: str
+    # Stencils of the cells next to boundary faces, kept until the mesh moves.
+    _boundary_stencils: NotRequired[dict[tuple[bytes, bool], BoundaryStencil]]
 
 
 def patch_slices(boundary: BoundaryPatchData, mesh_data: MeshData) -> tuple[slice, slice]:
