@@ -105,13 +105,13 @@ The closure follows the energy that reaches the cut-off. At $h=R_0/40$ it remove
 
 ### Where the energy goes
 
-Shares of the energy loss at $h=R_0/40$:
+Shares of the energy loss at $h=R_0/40$, each rounded. The molecular share is the integral of $D_\mathrm{mol}(k)$, the loss that the 7-point stencil of the solver causes; near the cut-off this is less than the exact Laplacian would remove, so the total is below $\nu$ times the enstrophy. The lattice share is the remainder.
 
 | | Molecular viscosity | Closure | Lattice |
 | --- | --- | --- | --- |
 | Collision, no closure, $t\Gamma_0/R_0^2=8$ | 11 % | – | 89 % |
 | Collision, closure, 8 | 11 % | 13 % | 76 % |
-| Collision, closure, 12 | 20 % | 22 % | 58 % |
+| Collision, closure, 12 | 19 % | 22 % | 60 % |
 | Leapfrogging, closure, 10 | 43 % | 0.9 % | 56 % |
 | Leapfrogging, closure, 19.5 | 24 % | 6.9 % | 69 % |
 
