@@ -20,12 +20,11 @@ def _configuration(solver: VPMSolver) -> dict[str, Any]:
     vlm = solver.vlm_solver
     if vlm is not None:
         from ..vlm.geometry import surface_to_dict
-        from ..vlm.restart import restart_configuration_hash
 
         record = configuration["numerics"]["vlm"]
-        record["configuration_hash"] = restart_configuration_hash(vlm)
+        record["configuration_hash"] = vlm.restart_hash
         # The geometry the solver loaded, not its source file, which may change later.
-        for surface, (geometry, _) in zip(record["surfaces"], vlm.surfaces.values(), strict=True):
+        for surface, geometry in zip(record["surfaces"], vlm.surfaces.values(), strict=True):
             surface["geometry"] = surface_to_dict(geometry)
     return configuration
 

@@ -10,6 +10,8 @@ import taichi as ti
 
 from openonda.core import log_style
 
+from ..runtime.backend import active_precision
+
 if TYPE_CHECKING:
     from ..core.solver import VPMSolver
     from ..vlm.solver import VLMSolver
@@ -184,14 +186,12 @@ def _vlm_mesh_rows(vlm: "VLMSolver") -> list[log_style.Row]:
         ("status", "active"),
         ("panels", f"{vlm.lattice.n_panels:,}"),
         ("surfaces", f"{len(vlm.surfaces):,}"),
-        ("precision", str(vlm.dtype)),
+        ("precision", active_precision()),
         ("density", f"{vlm.density:.3f}", "kg/m^3"),
-        ("kinematic viscosity", f"{vlm.kinematic_viscosity:.3e}", "m^2/s"),
+        ("kinematic viscosity", f"{vlm.config.kinematic_viscosity:.3e}", "m^2/s"),
     ]
-    if len(vlm.surfaces) > 0:
-        rows.append(("surfaces:", ""))
-        for uid, (_aircraft, kinematics) in vlm.surfaces.items():
-            rows.append((f"  {uid}", type(kinematics).__name__ if kinematics else "static"))
+    rows.append(("surfaces:", ""))
+    rows += [(f"  {name}", type(motion).__name__) for name, motion in vlm.motions.items()]
     return rows
 
 
@@ -281,9 +281,7 @@ def solver_info(system: "VPMSolver") -> log_style.FormattedText:
         sections.append(
             (
                 "VORTEX-LATTICE METHOD",
-                _vlm_mesh_rows(vlm)
-                if vlm._mesh_generated
-                else [("status", "initialized, mesh not generated")],
+                _vlm_mesh_rows(vlm),
             )
         )
     return log_style.block_report("VPM SOLVER CONFIGURATION", sections)
@@ -292,9 +290,9 @@ def solver_info(system: "VPMSolver") -> log_style.FormattedText:
 def vlm_forces(system: "VPMSolver") -> None:
     """Write the VLM surface forces and coefficients of the last solve."""
     vlm = system.vlm_solver
-    if vlm is None or not vlm._solved or vlm._last_forces is None:
+    if vlm is None or vlm.last_forces is None:
         return
-    forces = vlm._last_forces
+    forces = vlm.last_forces
     force_components = ", ".join(f"{forces[f'force_{axis}']:.4e}" for axis in "xyz")
     system.logger.section(
         "VORTEX-LATTICE LOADS",

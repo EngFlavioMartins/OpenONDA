@@ -136,7 +136,7 @@ Place the particles on $z=0$ with volume $h^3$ and spanwise strength $\Gamma_z=\
 
 ## VLM surfaces and wakes
 
-A lifting surface is a lattice of vortex rings whose circulation cancels the normal velocity on the surface; changes of bound circulation are shed into the particle wake.
+A lifting surface is a lattice of horseshoe vortices whose circulation cancels the normal velocity on the surface; changes of bound circulation are shed into the particle wake.
 
 - **Geometry:** a JSON surface of quadrilateral segments with vertices `a,b` on the leading edge and `d,c` on the trailing edge, and `n_chordwise_panels`, `n_spanwise_panels`. The [flat-plate setup](../../tutorials/vpm/02_flat_plate/setup.py) writes one; `VLMMeshConfig.geometric(ratio, region)` clusters the spanwise panels of each segment toward an edge.
 - **Placement:** `VLMSurface(surface, translation=..., rotation_degrees=..., rotation_centre=..., kinematics=...)`, collected in `Numerics(vlm=VLMConfig(surfaces=(...), density=..., kinematic_viscosity=...))`.

@@ -187,7 +187,7 @@ def compute_velocity_and_tangential_normal_gradient_at_points(
 
 def _lattice_solved(vlm_solver: VLMSolver | None) -> bool:
     """Return whether an attached vortex lattice has a solved circulation."""
-    return vlm_solver is not None and vlm_solver._solved
+    return vlm_solver is not None and vlm_solver.solved
 
 
 def _difference_step(particle_spacing: float) -> float:

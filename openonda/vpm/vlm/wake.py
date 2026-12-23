@@ -1,6 +1,12 @@
-"""VLM wake: the shedding kernel, the near-wake row and its implicit coupling to the solve."""
+"""Near-wake row of the vortex lattice: its particles and their share in the circulation solve.
 
-from typing import TYPE_CHECKING, TypeAlias
+Every step sheds one row behind the trailing edge. Each strip owns the trailing element on its left
+side and a transverse element along the far edge of the row; a tip also has the element on its
+right. The row spans from the trailing edge to its previous position, convected with the fluid.
+"""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import taichi as ti
@@ -8,356 +14,209 @@ import taichi as ti
 if TYPE_CHECKING:
     from ..particles.container import Particles
     from ..physics.engine import PhysicsEngine
+    from .lattice import VLMLattice
     from .solver import VLMSolver
 
-# One near-wake source: (position, core radius, strip-circulation
-# coefficients, constant vortex strength).
-NearWakeSource: TypeAlias = tuple[np.ndarray, float, np.ndarray, np.ndarray]
+# Span [m] and length [m] below which a strip sheds nothing.
+_SMALL_ROW = 1e-12
 
 
 @ti.func
 def _append_wake_particle(
-    position,
-    velocity,
-    strength,
-    radius,
-    volume,
-    group,
-    wake_position: ti.template(),
-    wake_velocity: ti.template(),
-    wake_vortex_strength: ti.template(),
-    wake_core_radius: ti.template(),
-    wake_volume: ti.template(),
-    wake_group_id: ti.template(),
-    n_wake: ti.template(),
+    lattice: ti.template(), position, velocity, strength, radius, volume, group
 ):
-    """Reserve one wake slot atomically; retain the count on capacity overflow.
-
-    The caller checks that count before transferring any truncated wake.
-    Strength is the integrated vorticity vector (m^3/s), not circulation alone.
-    """
-    index = ti.atomic_add(n_wake[None], 1)
-    if index < wake_position.shape[0]:
-        wake_position[index] = position
-        wake_velocity[index] = velocity
-        wake_vortex_strength[index] = strength
-        wake_core_radius[index] = radius
-        wake_volume[index] = volume
-        wake_group_id[index] = group
+    """Store one particle; the count keeps running when the buffer is full, for the caller to check."""
+    index = ti.atomic_add(lattice.n_wake_particles[None], 1)
+    if index < lattice.wake_position.shape[0]:
+        lattice.wake_position[index] = position
+        lattice.wake_velocity[index] = velocity
+        lattice.wake_vortex_strength[index] = strength
+        lattice.wake_core_radius[index] = radius
+        lattice.wake_volume[index] = volume
+        lattice.wake_group_id[index] = group
 
 
 @ti.kernel
-def shed_wake_particles_kernel(
-    n_panels: ti.i32,
-    core_overlap: float,
-    relative_cancellation_tolerance: float,
-    cumulative_circulation: ti.template(),
-    panel_corner_position: ti.template(),
-    neighbor_indices: ti.template(),
-    is_trailing_edge: ti.template(),
-    is_mirrored: ti.template(),
-    group_id: ti.template(),
-    wake_offset: ti.template(),
-    trailing_edge_velocity: ti.template(),
-    wake_position: ti.template(),
-    wake_velocity: ti.template(),
-    wake_vortex_strength: ti.template(),
-    wake_core_radius: ti.template(),
-    wake_volume: ti.template(),
-    wake_group_id: ti.template(),
-    n_wake: ti.template(),
-    transported_bound: ti.template(),
-):
-    """Deposit the completed row as trailing midpoints and a transverse far-edge element.
+def _shed_row(lattice: ti.template(), core_overlap: float, cancellation_tolerance: float):
+    """Turn the near-wake row into particles at the midpoints of its trailing and far edges.
 
-    Offsets run from the new body edge to the old edge convected with local fluid
-    velocity. The same offsets define the implicit circulation system. Each
-    interior trailing filament is shared by adjacent strips and emitted once.
+    Adjacent strips share one trailing element with the difference of their circulations. At the
+    root of a mirrored wing both halves run from root to tip, so there the circulations add up; a
+    sum within ``cancellation_tolerance`` of the parts is round-off and sheds nothing.
     """
-    for i in range(n_panels):
-        if is_trailing_edge[i] == 1:
-            gamma = cumulative_circulation[i]
-            left = panel_corner_position[i, 3]
-            right = panel_corner_position[i, 2]
-            dl, dr = wake_offset[i, 0], wake_offset[i, 1]
-            ul, ur = trailing_edge_velocity[i, 0], trailing_edge_velocity[i, 1]
+    for i in range(lattice.n_panels):
+        if lattice.is_trailing_edge[i] == 1:
+            gamma = lattice.cumulative_circulation[i]
+            left, right = lattice.panel_corner_position[i, 3], lattice.panel_corner_position[i, 2]
+            dl, dr = lattice.wake_offset[i, 0], lattice.wake_offset[i, 1]
+            ul, ur = lattice.trailing_edge_velocity[i, 0], lattice.trailing_edge_velocity[i, 1]
             span = (right - left).norm()
             length = 0.5 * (dl.norm() + dr.norm())
-            if span > 1e-12 and length > 1e-12:
-                left_radius = core_overlap * ti.max(dl.norm(), span)
-                right_radius = core_overlap * ti.max(dr.norm(), span)
-                transverse_radius = core_overlap * ti.max(length, span)
+            if span > _SMALL_ROW and length > _SMALL_ROW:
+                group = lattice.group_id[i]
                 volume = 3.141592653589793 * (span / 2) ** 2 * length
-                left_index = neighbor_indices[i, 0]
-                right_index = neighbor_indices[i, 1]
+                left_index = lattice.neighbor_indices[i, 0]
                 delta_left = gamma
-                left_threshold = 0.0
-                shared_root = 0
+                threshold = 0.0
                 owns_left = 1
                 if left_index != -1:
-                    shared_root = ti.cast(is_mirrored[i] != is_mirrored[left_index], ti.i32)
-                    if shared_root == 1:
-                        # Both mirrored halves point root-to-tip, so their
-                        # signed circulations add on the common root edge.
-                        delta_left += cumulative_circulation[left_index]
-                        left_threshold = ti.max(
-                            left_threshold,
-                            relative_cancellation_tolerance
-                            * (ti.abs(gamma) + ti.abs(cumulative_circulation[left_index])),
-                        )
+                    gamma_left = lattice.cumulative_circulation[left_index]
+                    if lattice.is_mirrored[i] != lattice.is_mirrored[left_index]:
+                        delta_left += gamma_left
+                        threshold = cancellation_tolerance * (ti.abs(gamma) + ti.abs(gamma_left))
                         owns_left = ti.cast(i < left_index, ti.i32)
                     else:
-                        delta_left -= cumulative_circulation[left_index]
-                if owns_left == 1 and ti.abs(delta_left) > left_threshold:
+                        delta_left -= gamma_left
+                if owns_left == 1 and ti.abs(delta_left) > threshold:
+                    radius = core_overlap * ti.max(dl.norm(), span)
                     _append_wake_particle(
-                        left + 0.5 * dl,
-                        ul,
-                        -delta_left * dl,
-                        left_radius,
-                        volume,
-                        group_id[i],
-                        wake_position,
-                        wake_velocity,
-                        wake_vortex_strength,
-                        wake_core_radius,
-                        wake_volume,
-                        wake_group_id,
-                        n_wake,
+                        lattice, left + 0.5 * dl, ul, -delta_left * dl, radius, volume, group
                     )
-                if right_index == -1 and gamma != 0.0:
+                if lattice.neighbor_indices[i, 1] == -1 and gamma != 0.0:
+                    radius = core_overlap * ti.max(dr.norm(), span)
                     _append_wake_particle(
-                        right + 0.5 * dr,
-                        ur,
-                        gamma * dr,
-                        right_radius,
-                        volume,
-                        group_id[i],
-                        wake_position,
-                        wake_velocity,
-                        wake_vortex_strength,
-                        wake_core_radius,
-                        wake_volume,
-                        wake_group_id,
-                        n_wake,
+                        lattice, right + 0.5 * dr, ur, gamma * dr, radius, volume, group
                     )
                 far_left, far_right = left + dl, right + dr
-                far_span = far_right - far_left
-                transverse_strength = transported_bound[i] - gamma * far_span
-                if transverse_strength.norm() > 0.0:
+                strength = lattice.transported_bound[i] - gamma * (far_right - far_left)
+                if strength.norm() > 0.0:
+                    radius = core_overlap * ti.max(length, span)
+                    midpoint = 0.5 * (far_left + far_right)
+                    velocity = 0.5 * (ul + ur)
                     _append_wake_particle(
-                        0.5 * (far_left + far_right),
-                        0.5 * (ul + ur),
-                        transverse_strength,
-                        transverse_radius,
-                        volume,
-                        group_id[i],
-                        wake_position,
-                        wake_velocity,
-                        wake_vortex_strength,
-                        wake_core_radius,
-                        wake_volume,
-                        wake_group_id,
-                        n_wake,
+                        lattice, midpoint, velocity, strength, radius, volume, group
                     )
 
 
-def compute_cumulative_circulation(vlm: "VLMSolver") -> None:
-    """
-    Compute cumulative circulation for all panels using segment information.
-
-    This replaces the Taichi kernel version which relies on neighbor_indices
-    that may be incorrectly set for tapered/swept wings.
-
-    For each spanwise station, the cumulative circulation is the sum of all
-    chordwise panel circulations. This is what gets shed as trailing vortices.
-    """
-    n_panels = vlm.lattice.n_panels
-    circulation = vlm.lattice.circulation.to_numpy()[:n_panels]
-    circulation_cumulative = np.zeros(n_panels, dtype=np.float64)
-
-    for block in vlm.lattice.segment_blocks:
-        n_chordwise_panels, n_spanwise_panels = block["nc"], block["ns"]
-        panels = slice(block["start"], block["start"] + n_chordwise_panels * n_spanwise_panels)
-        circulation_cumulative[panels] = np.cumsum(
-            circulation[panels].reshape((n_spanwise_panels, n_chordwise_panels)),
-            axis=1,
-        ).ravel()
-
-    # Upload to Taichi field for kernel access
-    dtype_np = np.float32 if vlm.lattice.dtype == ti.f32 else np.float64
-    circulation_full = np.zeros(vlm.lattice.max_n_panels, dtype=dtype_np)
-    circulation_full[:n_panels] = circulation_cumulative
-    vlm.lattice.cumulative_circulation.from_numpy(circulation_full)
+def compute_cumulative_circulation(lattice: "VLMLattice") -> None:
+    """Sum the circulation of every strip from its leading edge to each panel."""
+    circulation = lattice.circulation.to_numpy()
+    cumulative = np.empty(lattice.n_panels)
+    for block in lattice.segment_blocks:
+        cumulative[block.panels] = np.cumsum(circulation[block.grid], axis=1).ravel()
+    lattice.upload(lattice.cumulative_circulation, cumulative)
 
 
 def prepare_near_wake(
     vlm: "VLMSolver", time_step_size: float, physics: "PhysicsEngine", particles: "Particles"
 ) -> None:
-    """Construct one row from previous TE positions convected to the new clock."""
-    n = vlm.lattice.n_panels
-    corners = vlm.lattice.panel_corner_position.to_numpy()[:n]
-    old = corners if vlm._previous_panel_corners is None else vlm._previous_panel_corners
-    indices = np.flatnonzero(vlm.lattice.is_trailing_edge.to_numpy()[:n])
-    points = corners[indices][:, [3, 2]].reshape(-1, 3)
-    fluid = physics.compute_target_velocity(particles, points).reshape(-1, 2, 3)
-    offset = vlm.lattice.wake_offset.to_numpy()
-    velocity = vlm.lattice.trailing_edge_velocity.to_numpy()
-    offset[indices] = old[indices][:, [3, 2]] - corners[indices][:, [3, 2]] + fluid * time_step_size
-    velocity[indices] = fluid
-    vlm.lattice.wake_offset.from_numpy(offset)
-    vlm.lattice.trailing_edge_velocity.from_numpy(velocity)
+    """Set the near-wake row from the previous trailing edge convected over ``time_step_size`` (s)."""
+    lattice = vlm.lattice
+    strips = np.flatnonzero(lattice.is_trailing_edge.to_numpy())
+    edge = lattice.panel_corner_position.to_numpy()[strips][:, [3, 2]]
+    old_edge = edge if vlm.previous_corners is None else vlm.previous_corners[strips][:, [3, 2]]
+    fluid = physics.compute_target_velocity(
+        particles, edge.reshape(-1, 3), include_freestream=True
+    ).reshape(-1, 2, 3)
+    offset = lattice.wake_offset.to_numpy()
+    velocity = lattice.trailing_edge_velocity.to_numpy()
+    offset[strips] = old_edge - edge + fluid * time_step_size
+    velocity[strips] = fluid
+    lattice.upload(lattice.wake_offset, offset)
+    lattice.upload(lattice.trailing_edge_velocity, velocity)
 
 
-def shed_wake_particles(vlm: "VLMSolver") -> None:
-    """Discretize the completed near-wake row at edge midpoints and its far edge."""
-    vlm.lattice.reset_wake_buffer()
-    compute_cumulative_circulation(vlm)
-    # Antisymmetric signed root circulations cancel to solver roundoff.
-    # Do not turn frame-dependent last-bit noise into extra wake particles.
-    dtype = np.float32 if vlm.lattice.dtype == ti.f32 else np.float64
-    shed_wake_particles_kernel(
-        vlm.lattice.n_panels,
-        vlm.wake_core_overlap,
-        32.0 * np.finfo(dtype).eps,
-        vlm.lattice.cumulative_circulation,
-        vlm.lattice.panel_corner_position,
-        vlm.lattice.neighbor_indices,
-        vlm.lattice.is_trailing_edge,
-        vlm.lattice.is_mirrored,
-        vlm.lattice.group_id,
-        vlm.lattice.wake_offset,
-        vlm.lattice.trailing_edge_velocity,
-        vlm.lattice.wake_position,
-        vlm.lattice.wake_velocity,
-        vlm.lattice.wake_vortex_strength,
-        vlm.lattice.wake_core_radius,
-        vlm.lattice.wake_volume,
-        vlm.lattice.wake_group_id,
-        vlm.lattice.n_wake_particles,
-        vlm._transported_bound,
-    )
-
-    n_particles_shed = vlm.lattice.n_wake_particles[None]
-    wake_buffer_capacity = vlm.lattice.wake_position.shape[0]
-    if n_particles_shed > wake_buffer_capacity:
-        raise RuntimeError(
-            f"VLM wake buffer overflow: {n_particles_shed} particles exceed "
-            f"capacity {wake_buffer_capacity}"
-        )
+def shed_wake_particles(vlm: "VLMSolver") -> int:
+    """Fill the wake buffer of the lattice with the particles of the row and return their number."""
+    lattice = vlm.lattice
+    lattice.n_wake_particles[None] = 0
+    compute_cumulative_circulation(lattice)
+    _shed_row(lattice, vlm.config.wake_core_overlap, 32.0 * np.finfo(lattice.np_dtype).eps)
+    count = lattice.n_wake_particles[None]
+    capacity = lattice.wake_position.shape[0]
+    if count > capacity:
+        raise RuntimeError(f"VLM wake buffer overflow: {count} particles exceed {capacity}")
+    return count
 
 
-def trailing_edge_strip_map(vlm: "VLMSolver") -> tuple[list[int], np.ndarray]:
-    """Map every panel to its trailing-edge strip."""
-    trailing_edge_indices: list[int] = []
-    strip_index_by_panel = np.zeros(vlm.lattice.n_panels, dtype=np.intp)
-    for block in vlm.lattice.segment_blocks:
-        n_chordwise_panels = block["nc"]
-        for spanwise_index in range(block["ns"]):
-            first_panel = block["start"] + spanwise_index * n_chordwise_panels
-            strip_index_by_panel[first_panel : first_panel + n_chordwise_panels] = len(
-                trailing_edge_indices
-            )
-            trailing_edge_indices.append(first_panel + n_chordwise_panels - 1)
-    return trailing_edge_indices, strip_index_by_panel
+@dataclass(frozen=True)
+class _RowElement:
+    """Particle of the near-wake row whose strength is linear in the strip circulations.
 
-
-def _near_wake_row(
-    vlm: "VLMSolver", corners: np.ndarray, offsets: np.ndarray, old_bound: np.ndarray
-) -> tuple[list[NearWakeSource], np.ndarray, int]:
-    """Return affine native-row sources in cumulative strip circulation.
-
-    Each source is (position, radius, strip-vector coefficients, constant
-    strength). Strength units are m^3/s; circulation coefficients have
-    length units. A strip's old closing vector is kept in the inertial
-    frame, including transported reaction.
+    ``coefficients`` holds one vector in m per strip, and ``constant`` the strength in m^3/s that
+    does not depend on the new circulation.
     """
-    edges, strip_by_panel = trailing_edge_strip_map(vlm)
-    n = vlm.lattice.n_panels
-    neighbors = vlm.lattice.neighbor_indices.to_numpy()[:n]
-    mirrored = vlm.lattice.is_mirrored.to_numpy()[:n]
-    sources: list[NearWakeSource] = []
-    for strip, panel in enumerate(edges):
+
+    position: np.ndarray
+    core_radius: float
+    coefficients: np.ndarray
+    constant: np.ndarray
+
+
+def _strip_index(lattice: "VLMLattice", strips: np.ndarray) -> np.ndarray:
+    """Return for every panel the position of its strip in ``strips``, the trailing-edge panels."""
+    return np.searchsorted(strips, lattice.trailing_edge_index.to_numpy())
+
+
+def _row_elements(
+    vlm: "VLMSolver", strips: np.ndarray, strip_index: np.ndarray
+) -> list[_RowElement]:
+    """Return the particles that :func:`_shed_row` will shed, before the circulation is known."""
+    lattice = vlm.lattice
+    corners = lattice.panel_corner_position.to_numpy()
+    offsets = lattice.wake_offset.to_numpy()
+    old_bound = lattice.transported_bound.to_numpy()
+    neighbors = lattice.neighbor_indices.to_numpy()
+    mirrored = lattice.is_mirrored.to_numpy()
+    overlap = vlm.config.wake_core_overlap
+    elements: list[_RowElement] = []
+    for strip, panel in enumerate(strips):
         left, right = corners[panel, 3], corners[panel, 2]
         dl, dr = offsets[panel]
-        span = np.linalg.norm(right - left)
-        length = 0.5 * (np.linalg.norm(dl) + np.linalg.norm(dr))
-        if span <= 1e-12 or length <= 1e-12:
+        span, left_length, right_length = (np.linalg.norm(v) for v in (right - left, dl, dr))
+        length = 0.5 * (left_length + right_length)
+        if span <= _SMALL_ROW or length <= _SMALL_ROW:
             continue
-        left_radius = float(vlm.wake_core_overlap * max(np.linalg.norm(dl), span))
-        right_radius = float(vlm.wake_core_overlap * max(np.linalg.norm(dr), span))
-        transverse_radius = float(vlm.wake_core_overlap * max(length, span))
         left_index, right_index = neighbors[panel, :2]
         shared_root = left_index != -1 and mirrored[panel] != mirrored[left_index]
         if not shared_root or panel < left_index:
-            coefficients = np.zeros((len(edges), 3))
+            coefficients = np.zeros((len(strips), 3))
             coefficients[strip] -= dl
             if left_index != -1:
-                coefficients[strip_by_panel[left_index]] += -dl if shared_root else dl
-            sources.append((left + 0.5 * dl, left_radius, coefficients, np.zeros(3)))
+                coefficients[strip_index[left_index]] += -dl if shared_root else dl
+            radius = float(overlap * max(left_length, span))
+            elements.append(_RowElement(left + 0.5 * dl, radius, coefficients, np.zeros(3)))
         if right_index == -1:
-            coefficients = np.zeros((len(edges), 3))
+            coefficients = np.zeros((len(strips), 3))
             coefficients[strip] = dr
-            sources.append((right + 0.5 * dr, right_radius, coefficients, np.zeros(3)))
+            radius = float(overlap * max(right_length, span))
+            elements.append(_RowElement(right + 0.5 * dr, radius, coefficients, np.zeros(3)))
         far_left, far_right = left + dl, right + dr
-        coefficients = np.zeros((len(edges), 3))
+        coefficients = np.zeros((len(strips), 3))
         coefficients[strip] = far_left - far_right
-        sources.append(
-            (
-                0.5 * (far_left + far_right),
-                transverse_radius,
-                coefficients,
-                old_bound[panel],
-            )
-        )
-    return sources, strip_by_panel, len(edges)
+        radius = float(overlap * max(length, span))
+        midpoint = 0.5 * (far_left + far_right)
+        elements.append(_RowElement(midpoint, radius, coefficients, old_bound[panel]))
+    return elements
 
 
-def _near_wake_row_influence(
-    vlm: "VLMSolver",
-    sources: list[NearWakeSource],
-    targets: np.ndarray,
-    normals: np.ndarray,
-    n_strips: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Project an affine native row onto all receiving collocation normals."""
-    matrix, old_velocity = np.zeros((len(targets), n_strips)), np.zeros(len(targets))
-    for position, radius, coefficients, constant in sources:
-        displacement = targets - position
-        for strip in np.flatnonzero(np.any(coefficients != 0, axis=1)):
-            velocity = vlm._wake_kernel.velocity_pair(
-                displacement, coefficients[strip], radius, radius
-            )
-            matrix[:, strip] += np.einsum("ij,ij->i", velocity, normals)
-        if np.any(constant):
-            velocity = vlm._wake_kernel.velocity_pair(displacement, constant, radius, radius)
-            old_velocity += np.einsum("ij,ij->i", velocity, normals)
-    return matrix, old_velocity
+def near_wake_influence(vlm: "VLMSolver") -> tuple[np.ndarray, np.ndarray]:
+    """Return the share of the new wake row in the circulation system.
 
+    Returns
+    -------
+    matrix : ndarray, shape (n_panels, n_panels)
+        Normal velocity in 1/m at each collocation point for unit panel circulations.
+    velocity : ndarray, shape (n_panels,)
+        Normal velocity in m/s of the bound strength that the row inherits.
+    """
+    lattice = vlm.lattice
+    strips = np.flatnonzero(lattice.is_trailing_edge.to_numpy())
+    strip_index = _strip_index(lattice, strips)
+    points, normals = lattice.collocation_point.to_numpy(), lattice.normal.to_numpy()
+    matrix = np.zeros((lattice.n_panels, len(strips)))
+    velocity = np.zeros(lattice.n_panels)
 
-def _near_wake_particle_influence(vlm: "VLMSolver") -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the accepted row matrix, old-strength RHS and panel/strip map."""
-    lattice, n = vlm.lattice, vlm.lattice.n_panels
-    corners = lattice.panel_corner_position.to_numpy()[:n]
-    offsets = lattice.wake_offset.to_numpy()[:n]
-    old_bound = vlm._transported_bound.to_numpy()[:n]
-    sources, strip_map, n_strips = _near_wake_row(vlm, corners, offsets, old_bound)
-    matrix, old_velocity = _near_wake_row_influence(
-        vlm,
-        sources,
-        lattice.collocation_point.to_numpy()[:n],
-        lattice.normal.to_numpy()[:n],
-        n_strips,
-    )
-    return matrix, old_velocity, strip_map
+    def normal_velocity(element: _RowElement, strength: np.ndarray) -> np.ndarray:
+        """Return the normal velocity at the collocation points of a particle of ``strength``."""
+        radius = element.core_radius
+        displacement = points - element.position
+        induced = vlm.wake_kernel.velocity_pair(displacement, strength, radius, radius)
+        return np.einsum("ij,ij->i", induced, normals)
 
-
-def augment_near_wake_particles(vlm: "VLMSolver") -> None:
-    """Include the actual newborn particle row in the circulation solve."""
-    matrix, old_velocity, strip_by_panel = _near_wake_particle_influence(vlm)
-    n = vlm.lattice.n_panels
-    influence = vlm.lattice.aerodynamic_influence_coefficient.to_numpy()
-    influence[:n, :n] += matrix[:, strip_by_panel]
-    vlm.lattice.aerodynamic_influence_coefficient.from_numpy(influence)
-    rhs = vlm.lattice.right_hand_side.to_numpy()
-    rhs[:n] -= old_velocity
-    vlm.lattice.right_hand_side.from_numpy(rhs)
+    for element in _row_elements(vlm, strips, strip_index):
+        for strip in np.flatnonzero(np.any(element.coefficients != 0, axis=1)):
+            matrix[:, strip] += normal_velocity(element, element.coefficients[strip])
+        if np.any(element.constant):
+            velocity += normal_velocity(element, element.constant)
+    return matrix[:, strip_index], velocity

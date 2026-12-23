@@ -62,7 +62,7 @@ from ..stabilization.context import (
     StabilizationStepState,
 )
 from ..turbulence.spectral_cusp import SpectralCuspClosure
-from ..vlm.output import VLMDiagnostics, VLMLoadingDistribution
+from ..vlm.output import record_forces, record_loading
 from .evolution import EvolutionStepper
 
 if TYPE_CHECKING:
@@ -461,13 +461,11 @@ class VPMSolver:
 
     def _initialize_vlm_coupling(self) -> None:
         """Configure VLM solver coupling: mesh generation, force config, stability check."""
-        self.vlm_solver._wake_kernel = self.induction.kernel
+        self.vlm_solver.wake_kernel = self.induction.kernel
         self.vlm_solver.generate_mesh()
-        if getattr(self.vlm_solver, "lattice", None) is not None:
-            self.logger.section("vlm", ("panels", f"{self.vlm_solver.lattice.n_panels:,}"))
-            self.vlm_solver.check_coupling_stability(
-                self.time_step_size, self.numerics.freestream_velocity
-            )
+        self.vlm_solver.check_coupling_stability(
+            self.time_step_size, self.numerics.freestream_velocity
+        )
 
     def _initialize_vlm_solver(self, final_setup: Numerics) -> None:
         """Initialize the optional VLM solver with error handling."""
@@ -969,16 +967,10 @@ class VPMSolver:
         state_check_seconds = phase_clock.lap()
         with remainder_section(self.profiler, "Flow and VLM diagnostics"):
             if self.vlm_solver is not None:
-                VLMDiagnostics.record_vlm_diagnostics(
-                    self.vlm_solver,
-                    self.particles,
-                    self.particle_vortex_strength,
-                    self.time,
-                    self.samples_dir,
+                record_forces(
+                    self.vlm_solver, self.particle_vortex_strength, self.time, self.samples_dir
                 )
-                VLMLoadingDistribution.record_loading_distributions(
-                    self.vlm_solver, self.time, self.samples_dir
-                )
+                record_loading(self.vlm_solver, self.time, self.samples_dir)
             if self._sampler_manager.flow_integrals_due():
                 self._update_all_flow_integrals()
         diagnostics_seconds = phase_clock.lap()

@@ -1,4 +1,6 @@
-"""Aircraft geometry primitives for the VLM (WingSegment, Wing, Aircraft) and their JSON files."""
+"""Surface geometry of the vortex-lattice method (WingSegment, Wing, Aircraft) and its JSON files."""
+
+from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
@@ -7,12 +9,14 @@ from typing import Any, TypedDict
 
 import numpy as np
 
-# Small velocity or length below which a VLM direction is undefined
+# Velocities [m/s] and lengths [m] below this value have no direction.
 VLM_SMALL_VELOCITY = 1e-10
+# Coordinate that a symmetry plane (1: XY, 2: XZ, 3: YZ) mirrors.
+MIRRORED_AXIS = {1: 2, 2: 1, 3: 0}
 
 
 class ReferenceValues(TypedDict, total=False):
-    """Reference values for force and moment coefficients."""
+    """Reference values of the force and moment coefficients."""
 
     area: float  # reference area [m^2]
     chord: float  # reference chord [m]
@@ -23,23 +27,19 @@ class ReferenceValues(TypedDict, total=False):
 
 @dataclass
 class WingSegment:
-    """
-    Quadrilateral wing segment with parametric definition.
+    """Quadrilateral wing segment.
 
-    A segment is defined by 4 corner vertex_position (a, b, c, d):
-        a -------- b    (Leading edge: a-b)
-        |          |
-        |          |
-        d -------- c    (Trailing edge: d-c)
+    The corners run a (root leading edge), b (tip leading edge), c (tip trailing edge) and d (root
+    trailing edge), counter-clockwise seen from the side of the normal.
 
-    Vertices are ordered counter-clockwise looking from above (+Z direction).
-    Normal should point upward for typical wing orientation.
-
-    Attributes:
-        uid: Unique identifier for this segment
-        vertex_position: Dict with keys 'a', 'b', 'c', 'd' mapping to [x, y, z] coordinates
-        n_chordwise_panels: Number of chordwise panels
-        n_spanwise_panels: Number of spanwise panels
+    Parameters
+    ----------
+    uid : str
+        Identifier of the segment, unique in its wing.
+    vertex_position : dict[str, array_like]
+        Position in m of the corners ``a``, ``b``, ``c`` and ``d``.
+    n_chordwise_panels, n_spanwise_panels : int
+        Number of panels along the chord and along the span.
     """
 
     uid: str
@@ -48,68 +48,43 @@ class WingSegment:
     n_spanwise_panels: int = 16
 
     def __post_init__(self) -> None:
-        """Validate segment definition."""
-        required_vertices = {"a", "b", "c", "d"}
-        if not required_vertices.issubset(self.vertex_position.keys()):
-            raise ValueError(
-                f"Segment {self.uid} missing vertex_position. Required: {required_vertices}"
-            )
-
-        for key in self.vertex_position:
-            if not isinstance(self.vertex_position[key], np.ndarray):
-                self.vertex_position[key] = np.array(self.vertex_position[key], dtype=float)
-
-        if self.n_chordwise_panels < 1:
-            raise ValueError(f"n_chordwise_panels must be >= 1, got {self.n_chordwise_panels}")
-        if self.n_spanwise_panels < 1:
-            raise ValueError(f"n_spanwise_panels must be >= 1, got {self.n_spanwise_panels}")
+        missing = set("abcd") - set(self.vertex_position)
+        if missing:
+            raise ValueError(f"Segment {self.uid} misses the corners {sorted(missing)}")
+        self.vertex_position = {
+            key: np.array(position, dtype=float) for key, position in self.vertex_position.items()
+        }
+        for name in ("n_chordwise_panels", "n_spanwise_panels"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
 
     @property
     def area(self) -> float:
-        """Approximate segment area (assumes planar quadrilateral)."""
-        # Split into two triangles: (a,b,c) and (a,c,d)
-        v1 = self.vertex_position["b"] - self.vertex_position["a"]
-        v2 = self.vertex_position["c"] - self.vertex_position["a"]
-        v3 = self.vertex_position["d"] - self.vertex_position["a"]
-
-        area1 = 0.5 * np.linalg.norm(np.cross(v1, v2))
-        area2 = 0.5 * np.linalg.norm(np.cross(v2, v3))
-        return float(area1 + area2)
+        """Area in m^2 of the two triangles a-b-c and a-c-d."""
+        a, b, c, d = (self.vertex_position[key] for key in "abcd")
+        first = 0.5 * np.linalg.norm(np.cross(b - a, c - a))
+        second = 0.5 * np.linalg.norm(np.cross(c - a, d - a))
+        return float(first + second)
 
     @property
     def centre(self) -> np.ndarray:
-        """Segment centre point."""
-        return 0.25 * (
-            self.vertex_position["a"]
-            + self.vertex_position["b"]
-            + self.vertex_position["c"]
-            + self.vertex_position["d"]
-        )
-
-    @property
-    def normal(self) -> np.ndarray:
-        """Segment normal vector (normalized)."""
-        # Use diagonals to get normal
-        diag1 = self.vertex_position["c"] - self.vertex_position["a"]
-        diag2 = self.vertex_position["d"] - self.vertex_position["b"]
-        n = np.cross(diag1, diag2)
-        n_mag = np.linalg.norm(n)
-        return n / n_mag if n_mag > 1e-10 else np.array([0.0, 0.0, 1.0])
+        """Mean position in m of the corners."""
+        a, b, c, d = (self.vertex_position[key] for key in "abcd")
+        return 0.25 * (a + b + c + d)
 
 
 @dataclass
 class Wing:
-    """
-    Wing composed of one or more segments.
+    """Wing of one or more segments, joined from root to tip.
 
-    Attributes:
-        uid: Unique identifier
-        segments: Ordered dict of WingSegment objects
-        symmetry: Mirror symmetry plane
-            0: No symmetry
-            1: XY plane (mirror in Z)
-            2: XZ plane (mirror in Y)
-            3: YZ plane (mirror in X)
+    Parameters
+    ----------
+    uid : str
+        Identifier of the wing, unique in its aircraft.
+    segments : dict[str, WingSegment]
+        Segments by identifier, in root-to-tip order.
+    symmetry : {0, 1, 2, 3}
+        Plane that mirrors the wing: 0 none, 1 the XY, 2 the XZ and 3 the YZ plane.
     """
 
     uid: str
@@ -117,18 +92,17 @@ class Wing:
     symmetry: int = 0
 
     def __post_init__(self) -> None:
-        """Validate wing definition."""
         if self.symmetry not in (0, 1, 2, 3):
             raise ValueError(f"symmetry must be 0, 1, 2, or 3, got {self.symmetry}")
 
     @property
     def area(self) -> float:
-        """Total wing area (excluding symmetry)."""
-        return sum(seg.area for seg in self.segments.values())
+        """Wing area in m^2 without the mirrored half."""
+        return sum(segment.area for segment in self.segments.values())
 
     @property
     def span(self) -> float:
-        """Extent of the wing across its mean chord, excluding symmetry, in m.
+        """Extent of the wing across its mean chord in m, without the mirrored half.
 
         The spanwise direction is the mean quarter-chord (bound-leg) direction
         with its component along the mean chord removed, so sweep does not
@@ -149,7 +123,7 @@ class Wing:
         return float(max(extent) - min(extent))
 
     def add_segment(self, segment: WingSegment) -> None:
-        """Add a segment to this wing."""
+        """Add ``segment`` at the tip of the wing."""
         if segment.uid in self.segments:
             raise ValueError(f"Segment {segment.uid} already exists in wing {self.uid}")
         self.segments[segment.uid] = segment
@@ -157,18 +131,16 @@ class Wing:
 
 @dataclass
 class Aircraft:
-    """
-    Complete aircraft model consisting of multiple wings.
+    """Set of wings with the reference values of their coefficients.
 
-    Attributes:
-        uid: Unique identifier
-        wings: Dict of Wing objects
-        refs: Reference values for coefficient calculations
-            - 'area': Reference area (m^2)
-            - 'chord': Reference chord (m)
-            - 'span': Reference span (m)
-            - 'geometry_centre': Geometry centre [x, y, z] (m)
-            - 'reference_point': Moment reference centre [x, y, z] (m)
+    Parameters
+    ----------
+    uid : str
+        Identifier of the aircraft.
+    wings : dict[str, Wing]
+        Wings by identifier.
+    refs : ReferenceValues
+        Reference values; derived from the wings when empty, and again by :meth:`add_wing`.
     """
 
     uid: str
@@ -176,141 +148,131 @@ class Aircraft:
     refs: ReferenceValues = field(default_factory=ReferenceValues)
 
     def __post_init__(self) -> None:
-        """Initialize reference values if not provided."""
         if not self.refs:
             self.compute_default_refs()
 
     def add_wing(self, wing: Wing) -> None:
-        """Add a wing to this aircraft."""
+        """Add ``wing`` and derive the reference values again."""
         if wing.uid in self.wings:
             raise ValueError(f"Wing {wing.uid} already exists in aircraft {self.uid}")
         self.wings[wing.uid] = wing
-        # Recompute reference values when geometry changes
         self.compute_default_refs()
 
     def compute_default_refs(self) -> None:
-        """Compute default reference values from geometry."""
+        """Derive the reference values from the wings, with their mirrored halves.
+
+        The area is the total of the wings, the span that of the longest wing and the chord their
+        ratio. An aircraft without wings gets unit values.
+
+        Raises
+        ------
+        ValueError
+            If the wings have no area or no span.
+        """
         if not self.wings:
-            # Set minimal defaults
             self.refs = {
                 "area": 1.0,
                 "chord": 1.0,
                 "span": 1.0,
-                "geometry_centre": np.array([0.0, 0.0, 0.0]),
-                "reference_point": np.array([0.0, 0.0, 0.0]),
+                "geometry_centre": np.zeros(3),
+                "reference_point": np.zeros(3),
             }
             return
-
-        # Compute total area and span (accounting for symmetry)
-        total_area = 0.0
-        max_span = 0.0
-        for wing in self.wings.values():
-            wing_area = wing.area
-            wing_span = wing.span
-            # Account for symmetry (wings are mirrored)
-            if wing.symmetry > 0:
-                wing_area *= 2  # Mirrored half
-                wing_span *= 2  # Full span
-            total_area += wing_area
-            max_span = max(max_span, wing_span)
-
-        total_vol = 0.0
+        area = 0.0
+        span = 0.0
         weighted_centre = np.zeros(3)
+        weight = 0.0
         for wing in self.wings.values():
-            for seg in wing.segments.values():
-                vol = seg.area
-                weighted_centre += vol * seg.centre
-                total_vol += vol
+            halves = 2 if wing.symmetry > 0 else 1
+            area += halves * wing.area
+            span = max(span, halves * wing.span)
+            for segment in wing.segments.values():
+                centre = segment.centre
+                weighted_centre += segment.area * centre
+                weight += segment.area
                 if wing.symmetry > 0:
-                    mirrored_centre = seg.centre.copy()
-                    mirrored_centre[{1: 2, 2: 1, 3: 0}[wing.symmetry]] *= -1.0
-                    weighted_centre += vol * mirrored_centre
-                    total_vol += vol
-
-        geometry_centre = (
-            weighted_centre / total_vol if total_vol > 1e-10 else np.array([0.0, 0.0, 0.0])
-        )
-
-        if not total_area > 0.0 or not max_span > 0.0:
+                    centre[MIRRORED_AXIS[wing.symmetry]] *= -1.0
+                    weighted_centre += segment.area * centre
+                    weight += segment.area
+        if not area > 0.0 or not span > 0.0:
             raise ValueError(
-                f"Aircraft {self.uid} has reference area {total_area} m^2 and span "
-                f"{max_span} m; both must be positive"
+                f"Aircraft {self.uid} has reference area {area} m^2 and span "
+                f"{span} m; both must be positive"
             )
+        centre = weighted_centre / weight
         self.refs = {
-            "area": total_area,
-            "chord": total_area / max_span,
-            "span": max_span,
-            "geometry_centre": geometry_centre,
-            "reference_point": geometry_centre.copy(),
+            "area": area,
+            "chord": area / span,
+            "span": span,
+            "geometry_centre": centre,
+            "reference_point": centre.copy(),
         }
 
-    @property
-    def total_area(self) -> float:
-        """Total aircraft area."""
-        return sum(wing.area for wing in self.wings.values())
-
     def total_n_panels(self) -> int:
-        """Total number of panels (including symmetry)."""
-        count = 0
-        for wing in self.wings.values():
-            for seg in wing.segments.values():
-                n_panels = seg.n_chordwise_panels * seg.n_spanwise_panels
-                count += n_panels * (2 if wing.symmetry > 0 else 1)
-        return count
+        """Return the number of panels with those of the mirrored halves."""
+        return sum(
+            (2 if wing.symmetry > 0 else 1) * segment.n_chordwise_panels * segment.n_spanwise_panels
+            for wing in self.wings.values()
+            for segment in wing.segments.values()
+        )
 
 
 def surface_to_dict(aircraft: Aircraft) -> dict[str, Any]:
-    """Return the input geometry and reference values as a portable JSON mapping."""
-    wings: list[dict[str, Any]] = []
-    for wing in aircraft.wings.values():
-        segments: list[dict[str, Any]] = []
-        for segment in wing.segments.values():
-            segments.append(
-                {
-                    "uid": segment.uid,
-                    "vertex_position": {k: v.tolist() for k, v in segment.vertex_position.items()},
-                    "n_chordwise_panels": segment.n_chordwise_panels,
-                    "n_spanwise_panels": segment.n_spanwise_panels,
-                }
-            )
-        wings.append({"uid": wing.uid, "symmetry": wing.symmetry, "segments": segments})
-
+    """Return the geometry and the reference values as a JSON mapping."""
     refs = aircraft.refs
     return {
         "uid": aircraft.uid,
-        "wings": wings,
+        "wings": [
+            {
+                "uid": wing.uid,
+                "symmetry": wing.symmetry,
+                "segments": [
+                    {
+                        "uid": segment.uid,
+                        "vertex_position": {
+                            key: position.tolist()
+                            for key, position in segment.vertex_position.items()
+                        },
+                        "n_chordwise_panels": segment.n_chordwise_panels,
+                        "n_spanwise_panels": segment.n_spanwise_panels,
+                    }
+                    for segment in wing.segments.values()
+                ],
+            }
+            for wing in aircraft.wings.values()
+        ],
         "refs": {
-            "area": refs.get("area", 1.0),
-            "chord": refs.get("chord", 1.0),
-            "span": refs.get("span", 1.0),
-            "geometry_centre": np.asarray(refs.get("geometry_centre", np.zeros(3))).tolist(),
-            "reference_point": np.asarray(refs.get("reference_point", np.zeros(3))).tolist(),
+            "area": refs["area"],
+            "chord": refs["chord"],
+            "span": refs["span"],
+            "geometry_centre": np.asarray(refs["geometry_centre"]).tolist(),
+            "reference_point": np.asarray(refs["reference_point"]).tolist(),
         },
     }
 
 
-def save_surface(aircraft: Aircraft, filepath: str) -> None:
+def save_surface(aircraft: Aircraft, filepath: str | Path) -> None:
     """Write the surface geometry and reference values of ``aircraft`` as JSON.
 
     Parameters
     ----------
     aircraft : Aircraft
         Surface to save.
-    filepath : str
+    filepath : str or Path
         Output file; missing parent directories are created.
     """
     output_path = Path(filepath)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w") as f:
-        json.dump(surface_to_dict(aircraft), f, indent=2)
+    with output_path.open("w") as stream:
+        json.dump(surface_to_dict(aircraft), stream, indent=2)
 
 
-def load_surface(filepath: str) -> Aircraft:
+def load_surface(filepath: str | Path) -> Aircraft:
     """Load a surface geometry written by :func:`save_surface`.
 
     Parameters
     ----------
-    filepath : str
+    filepath : str or Path
         Path to the surface JSON file.
 
     Returns
@@ -323,25 +285,22 @@ def load_surface(filepath: str) -> Aircraft:
     KeyError
         If the file lacks a key that :func:`save_surface` writes.
     """
-    with open(filepath) as f:
-        data = json.load(f)
+    with Path(filepath).open() as stream:
+        data = json.load(stream)
 
     aircraft = Aircraft(uid=data["uid"])
     for wing_data in data["wings"]:
         wing = Wing(uid=wing_data["uid"], symmetry=wing_data["symmetry"])
-        for seg_data in wing_data["segments"]:
+        for segment_data in wing_data["segments"]:
             wing.add_segment(
                 WingSegment(
-                    uid=seg_data["uid"],
-                    vertex_position={
-                        k: np.array(v) for k, v in seg_data["vertex_position"].items()
-                    },
-                    n_chordwise_panels=seg_data["n_chordwise_panels"],
-                    n_spanwise_panels=seg_data["n_spanwise_panels"],
+                    uid=segment_data["uid"],
+                    vertex_position=segment_data["vertex_position"],
+                    n_chordwise_panels=segment_data["n_chordwise_panels"],
+                    n_spanwise_panels=segment_data["n_spanwise_panels"],
                 )
             )
         aircraft.add_wing(wing)
-
     refs = data["refs"]
     aircraft.refs = {
         "area": refs["area"],

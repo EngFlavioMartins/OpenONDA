@@ -1,289 +1,163 @@
-"""
-GPU-resident VLM lattice data structure (VLMLattice): panel geometry,
-circulations, and topology.
-"""
+"""Panel lattice of the vortex-lattice method: geometry, circulation, loads and the shed wake row."""
 
-from typing import Any
+from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 import taichi as ti
+
+
+@dataclass(frozen=True)
+class SegmentBlock:
+    """Contiguous panels of one wing segment or of its mirror image.
+
+    The panels are numbered strip after strip along the span, and from the leading to the trailing
+    edge within a strip.
+    """
+
+    wing_id: int
+    segment_id: int
+    is_mirrored: bool
+    start: int
+    n_chordwise: int
+    n_spanwise: int
+
+    @property
+    def panels(self) -> slice:
+        """Panel range of the block."""
+        return slice(self.start, self.start + self.n_chordwise * self.n_spanwise)
+
+    @property
+    def grid(self) -> np.ndarray:
+        """Panel indices, shape ``(n_spanwise, n_chordwise)``."""
+        return np.arange(self.panels.start, self.panels.stop).reshape(
+            self.n_spanwise, self.n_chordwise
+        )
 
 
 @ti.data_oriented
 class VLMLattice:
+    """Taichi fields of a lattice of horseshoe vortices, one entry per panel.
+
+    The corners of a panel are ordered P, Q, R, S: P-Q is its upstream and S-R its downstream edge,
+    with P and S on the left. Its vortex points are the far end of the left trailing leg, the left
+    and the right end of the bound leg at a quarter of the panel chord, and the far end of the right
+    trailing leg. Velocities are in m/s, forces in N and circulations in m^2/s.
+
+    Parameters
+    ----------
+    n_panels : int
+        Number of panels.
+    dtype : taichi dtype, default=ti.f32
+        Precision of the floating-point fields.
+
+    Attributes
+    ----------
+    filament_core_radius : float
+        Regularization length of the bound filaments in m, set by the mesh generator.
+    segment_blocks : list[SegmentBlock]
+        Panels of every segment and mirrored half in lattice order, set by the mesh generator.
+    reference_speed : float
+        Speed in m/s that normalizes the pressure coefficients of the last load evaluation.
+    force_density : float or None
+        Fluid density in kg/m^3 of the last load evaluation; None before the first.
+
+    Raises
+    ------
+    RuntimeError
+        If Taichi is not initialized: its fields take the precision and backend of ``ti.init``.
     """
-    Taichi-native VLM lattice data structure.
 
-    Stores panel geometry, horseshoe vortex points, and solution data.
-    All fields are pre-allocated for efficient GPU computation.
-
-    Attributes:
-        max_n_panels: Maximum number of panels
-        n_panels: Current number of active panels
-        dtype: Taichi data type (ti.f32 or ti.f64)
-    """
-
-    def __init__(self, max_n_panels: int = 5000, dtype: Any = ti.f32):
-        """
-        Initialize VLM lattice.
-
-        Args:
-            max_n_panels: Maximum number of panels to allocate
-            dtype: Data type for floating point (ti.f32 or ti.f64)
-
-        Raises:
-            RuntimeError: If called before ``ti.init()`` (Taichi must be
-                initialised first so that fields use the correct precision
-                and backend).
-        """
-        # Guard: Taichi must already be initialised before creating fields,
-        # otherwise ti.field() triggers an auto-init with wrong precision.
+    def __init__(self, n_panels: int, dtype: ti.DataType = ti.f32) -> None:
         if ti.lang.impl.get_runtime().prog is None:
             raise RuntimeError(
-                "VLMLattice must be created after ti.init(). "
-                "Ensure the VPM Solver (which calls ti.init) is "
-                "constructed before any VLMLattice instance."
+                "The VLM lattice needs an initialized Taichi runtime; construct the VPM solver first"
             )
-        self.max_n_panels = int(max_n_panels)
+        self.n_panels = int(n_panels)
         self.dtype = dtype
         self.np_dtype = np.float32 if dtype == ti.f32 else np.float64
-        self.n_panels = 0
-        # Regularization length of the bound filaments [m], set by generate_vlm_mesh.
         self.filament_core_radius = 0.0
-        # Contiguous panel block of every segment and mirrored half, in lattice
-        # order, set by generate_vlm_mesh: wing_id, segment_order, is_mirrored,
-        # start (first panel), nc and ns (chordwise and spanwise panel counts).
-        self.segment_blocks: list[dict] = []
-
-        # Panel corner points (N x 4 x 3)
-        # Order: [P, Q, R, S] where P-Q is LE, R-S is TE
-        #   P ------- Q
-        #   |         |
-        #   S ------- R
-        self.panel_corner_position = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 4))
-
-        # Horseshoe vortex points (N x 4 x 3)
-        # Order: [V1, V2, V3, V4]
-        #   V1 = left trailing leg far endpoint (downstream infinity)
-        #   V2 = bound leg left endpoint (at 25% chord)
-        #   V3 = bound leg right endpoint (at 25% chord)
-        #   V4 = right trailing leg far endpoint (downstream infinity)
-        self.vortex_point_position = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 4))
-
-        # Collocation points (N x 3) - at 75% chord
-        self.collocation_point = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-
-        # Panel normal (N x 3) - unit vectors
-        self.normal = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-
-        # Panel area (N,)
-        self.area = ti.field(dtype=dtype, shape=(max_n_panels,))
-
-        # Bound leg midpoints (N x 3) - for force calculation
-        self.bound_vortex_midpoint = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-
-        # Trailing edge direction vectors (N x 2 x 3)
-        # [0] = left trailing direction, [1] = right trailing direction
-        self.trailing_direction = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 2))
-
-        # Circulation strength Gamma (N,), with the VPM sign convention.
-        # This is the horseshoe increment, not the cumulative potential jump.
-        self.circulation = ti.field(dtype=dtype, shape=(max_n_panels,))
-
-        # Previous circulation strength Gamma_old (N,) - for wake shedding (dcirculation/dt)
-        self.circulation_old = ti.field(dtype=dtype, shape=(max_n_panels,))
-
-        # Cumulative circulation at each panel (sum of all upstream panels)
-        # For TE panels: Gamma_cumulative = Sigma gamma_i along chordwise direction
-        # This is what should be used for trailing vortex shedding
-        self.cumulative_circulation = ti.field(dtype=dtype, shape=(max_n_panels,))
-
-        # Previous cumulative circulation (for delta-shedding)
-        self.cumulative_circulation_old = ti.field(dtype=dtype, shape=(max_n_panels,))
-
-        # Aerodynamic influence coefficient (aerodynamic_influence_coefficient) matrix (N x N)
-        # aerodynamic_influence_coefficient[i,j] = downwash at panel i due to unit circulation on panel j
-        self.aerodynamic_influence_coefficient = ti.field(
-            dtype=dtype, shape=(max_n_panels, max_n_panels)
-        )
-
-        # Right-hand side (boundary condition) (N,)
-        self.right_hand_side = ti.field(dtype=dtype, shape=(max_n_panels,))
-
-        # Velocity at collocation_point points (N x 3)
-        self.velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-
-        # Velocity at bound vortex midpoints (N x 3) - for correct K-J force
-        self.bound_vortex_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-        self.bound_external_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-        self.bound_relative_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-        self.bound_kinematic_velocity = ti.field(dtype=dtype, shape=(max_n_panels, 3))
+        self.segment_blocks: list[SegmentBlock] = []
         self.reference_speed = 1.0
         self.force_density: float | None = None
 
-        # Kinematic velocity at collocation_point points (N x 3) - 2D scalar field for better stability
-        self.kinematic_velocity = ti.field(dtype=dtype, shape=(max_n_panels, 3))
-        self.relative_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
+        n = self.n_panels
+        # Geometry [m]
+        self.panel_corner_position = ti.Vector.field(3, dtype, shape=(n, 4))
+        self.vortex_point_position = ti.Vector.field(3, dtype, shape=(n, 4))
+        # Three quarters of the panel chord, where the normal velocity vanishes
+        self.collocation_point = ti.Vector.field(3, dtype, shape=n)
+        self.bound_vortex_midpoint = ti.Vector.field(3, dtype, shape=n)
+        self.normal = ti.Vector.field(3, dtype, shape=n)
+        self.area = ti.field(dtype, shape=n)
 
-        # Transport-velocity scratch for trailing-direction updates, allocated
-        # on first use by the mesh module (Taichi field typed Any).
-        self._trailing_temp: Any = None
-        self._trailing_temp_np: np.ndarray | None = None
+        # Topology; the neighbours are left, right, upstream and downstream, -1 at an edge
+        self.wing_id = ti.field(ti.i32, shape=n)
+        self.segment_id = ti.field(ti.i32, shape=n)
+        self.group_id = ti.field(ti.i32, shape=n)
+        self.is_mirrored = ti.field(ti.i32, shape=n)
+        self.is_leading_edge = ti.field(ti.i32, shape=n)
+        self.is_trailing_edge = ti.field(ti.i32, shape=n)
+        self.neighbor_indices = ti.field(ti.i32, shape=(n, 4))
+        # Trailing-edge panel of the chordwise strip that holds the panel
+        self.trailing_edge_index = ti.field(ti.i32, shape=n)
 
-        # Panel forces (N x 3)
-        self.panel_force = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-        self.unsteady_panel_force = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-        self.unsteady_pressure_jump_coefficient = ti.field(dtype=dtype, shape=(max_n_panels,))
-        # Pressure moment about the bound midpoint; KJ acts at that midpoint.
-        self.panel_moment_correction = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
+        # Horseshoe circulation, and its sum from the leading edge to the panel
+        self.circulation = ti.field(dtype, shape=n)
+        self.circulation_old = ti.field(dtype, shape=n)
+        self.cumulative_circulation = ti.field(dtype, shape=n)
+        self.cumulative_circulation_old = ti.field(dtype, shape=n)
+        # Normal velocity [1/m] at panel i of a unit circulation on panel j
+        self.aerodynamic_influence_coefficient = ti.field(dtype, shape=(n, n))
+        self.right_hand_side = ti.field(dtype, shape=n)
 
-        # External velocity field at collocation_point points (N x 3) - matching VPM convention
-        self.external_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels,))
-        # Completed near-wake row: two material edge displacements and fluid
-        # velocities per TE panel, reused by assembly and particle shedding.
-        self.wake_offset = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 2))
-        self.trailing_edge_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_panels, 2))
+        # Fluid, body and incident velocity at the collocation points and at the bound midpoints
+        self.velocity = ti.Vector.field(3, dtype, shape=n)
+        self.kinematic_velocity = ti.Vector.field(3, dtype, shape=n)
+        self.relative_velocity = ti.Vector.field(3, dtype, shape=n)
+        self.external_velocity = ti.Vector.field(3, dtype, shape=n)
+        self.bound_vortex_velocity = ti.Vector.field(3, dtype, shape=n)
+        self.bound_kinematic_velocity = ti.Vector.field(3, dtype, shape=n)
+        self.bound_relative_velocity = ti.Vector.field(3, dtype, shape=n)
+        self.bound_external_velocity = ti.Vector.field(3, dtype, shape=n)
 
-        # Panel center position (N x 3) - for visualization/export
+        # Loads; the moment correction [N m] is that of the unsteady pressure about the bound
+        # midpoint, where the Kutta-Joukowski force acts
+        self.panel_force = ti.Vector.field(3, dtype, shape=n)
+        self.unsteady_panel_force = ti.Vector.field(3, dtype, shape=n)
+        self.unsteady_pressure_jump_coefficient = ti.field(dtype, shape=n)
+        self.panel_moment_correction = ti.Vector.field(3, dtype, shape=n)
 
-        # Wing and segment of each panel.
-        self.wing_id = ti.field(dtype=ti.i32, shape=(max_n_panels,))
-        self.segment_id = ti.field(dtype=ti.i32, shape=(max_n_panels,))
-        self.is_mirrored = ti.field(dtype=ti.i32, shape=(max_n_panels,))
+        # Bound vector strength [m^3/s] of every strip carried through a particle step
+        self.transported_bound = ti.Vector.field(3, dtype, shape=n)
+        self.bound_exchange_rate = ti.Vector.field(3, dtype, shape=n)
 
-        # Topology Connectivity (N x 4)
-        # [0]=Left, [1]=Right, [2]=Upstream, [3]=Downstream
-        # Value -1 indicates no neighbor (e.g., edge or tip)
-        self.neighbor_indices = ti.field(dtype=ti.i32, shape=(max_n_panels, 4))
+        # Near-wake row: from the left and right trailing-edge corner to the old edge convected
+        # with the fluid, and the fluid velocity at those corners
+        self.wake_offset = ti.Vector.field(3, dtype, shape=(n, 2))
+        self.trailing_edge_velocity = ti.Vector.field(3, dtype, shape=(n, 2))
 
-        # Index of the trailing-edge panel in each panel's own chordwise strip.
-        # For every panel this points to the TE panel (i == n_chord-1) that shares
-        # its spanwise station. Used by the coupled-mode influence kernels so each
-        # panel's internal trailing legs run from its bound vortex all the way to
-        # the WING trailing edge (where the VPM wake takes over), rather than only
-        # to the panel's own downstream edge. The latter truncation breaks the
-        # chordwise accumulation of trailing vorticity and collapses the
-        # finite-wing downwash (flat, non-tapering spanwise loading). Stored as an
-        # index (not a position) so it tracks corner motion automatically.
-        self.trailing_edge_index = ti.field(dtype=ti.i32, shape=(max_n_panels,))
+        # Particles shed in one step: two trailing and one transverse element per strip
+        capacity = 3 * n
+        self.n_wake_particles = ti.field(ti.i32, shape=())
+        self.wake_position = ti.Vector.field(3, dtype, shape=capacity)
+        self.wake_velocity = ti.Vector.field(3, dtype, shape=capacity)
+        self.wake_vortex_strength = ti.Vector.field(3, dtype, shape=capacity)
+        self.wake_core_radius = ti.field(dtype, shape=capacity)
+        self.wake_volume = ti.field(dtype, shape=capacity)
+        self.wake_group_id = ti.field(ti.i32, shape=capacity)
 
-        # Flags
-        # 1 if panel is at Trailing Edge (no downstream neighbor), 0 otherwise
-        self.is_trailing_edge = ti.field(dtype=ti.i32, shape=(max_n_panels,))
-
-        # 1 if panel is at Leading Edge (no upstream neighbor), 0 otherwise
-        # Static topology - set once after mesh generation via mark_le_panels()
-        self.is_leading_edge = ti.field(dtype=ti.i32, shape=(max_n_panels,))
-
-        # WAKE PARTICLE BUFFER (for direct Taichi-to-VPM transfer)
-        # Pre-allocated buffer for wake particles shed per time step.
-        # Avoids numpy intermediate for GPU-to-GPU transfer.
-        # Each TE panel has three edges, longitudinal left and right and transverse,
-        # plus headroom for LEV particles when enabled.
-        max_n_wake_particles_per_step = 3 * self.max_n_panels
-        # Particle properties (for wake shedding)
-        self.wake_position = ti.Vector.field(3, dtype=dtype, shape=(max_n_wake_particles_per_step,))
-        self.wake_velocity = ti.Vector.field(3, dtype=dtype, shape=(max_n_wake_particles_per_step,))
-        self.wake_vortex_strength = ti.Vector.field(
-            3, dtype=dtype, shape=(max_n_wake_particles_per_step,)
-        )
-        self.wake_core_radius = ti.field(dtype=dtype, shape=(max_n_wake_particles_per_step,))
-        self.wake_volume = ti.field(dtype=dtype, shape=(max_n_wake_particles_per_step,))
-        self.wake_group_id = ti.field(dtype=ti.i32, shape=(max_n_wake_particles_per_step,))
-
-        # Panel properties
-        self.group_id = ti.field(dtype=ti.i32, shape=(max_n_panels,))
-
-        # Atomic counter for number of wake particles in current buffer
-        self.n_wake_particles = ti.field(dtype=ti.i32, shape=())
-
-    def reset_wake_buffer(self) -> None:
-        """Discard wake particles accumulated for the current time step.
-
-        The preallocated wake arrays are retained; only the device counter is
-        set to zero.  Call this before a new shedding pass.
-        """
-        self.n_wake_particles[None] = 0
-
-    @ti.kernel
-    def mark_le_panels(self):
-        """
-        Mark all panels that have no upstream neighbor as Leading Edge panels.
-
-        Must be called once after mesh generation (when neighbor_indices is
-        populated) and after any topology change.  Result stored in is_leading_edge.
-        """
-        for i in range(self.n_panels):
-            if self.neighbor_indices[i, 2] == -1:
-                self.is_leading_edge[i] = 1
-            else:
-                self.is_leading_edge[i] = 0
+    def upload(self, field: ti.Field, values: ArrayLike) -> None:
+        """Write host ``values``, or one value for all panels, in the precision of the lattice."""
+        components = (3,) if isinstance(field, ti.MatrixField) else ()
+        values = np.broadcast_to(values, field.shape + components)
+        field.from_numpy(np.ascontiguousarray(values, dtype=self.np_dtype))
 
     @ti.kernel
     def save_old_circulation(self):
-        """Save current circulation as previous-step state."""
+        """Keep the circulation of the last solve for the unsteady loads."""
         for i in range(self.n_panels):
             self.circulation_old[i] = self.circulation[i]
             self.cumulative_circulation_old[i] = self.cumulative_circulation[i]
-
-    def get_collocation_points(self) -> np.ndarray:
-        """Return active collocation points, shape ``(N, 3)`` in metres."""
-        return self.collocation_point.to_numpy()[: self.n_panels]
-
-    def get_circulation(self) -> np.ndarray:
-        """Return active per-panel circulation, shape ``(N,)`` in m^2/s."""
-        return self.circulation.to_numpy()[: self.n_panels]
-
-    def get_velocity(self) -> np.ndarray:
-        """Return active collocation velocities, shape ``(N, 3)`` in m/s."""
-        return self.velocity.to_numpy()[: self.n_panels]
-
-    def get_kinematic_velocity(self) -> np.ndarray:
-        """Return active prescribed panel velocities, shape ``(N, 3)`` in m/s."""
-        return self.kinematic_velocity.to_numpy()[: self.n_panels]
-
-    def set_kinematic_velocity(self, kinematic_velocity: np.ndarray) -> None:
-        """Upload prescribed panel velocities, shape ``(n_panels, 3)`` in m/s."""
-        if kinematic_velocity.shape != (self.n_panels, 3):
-            raise ValueError(
-                f"Expected kinematic velocity of shape {(self.n_panels, 3)}, "
-                f"got {kinematic_velocity.shape}"
-            )
-        full = np.zeros((self.max_n_panels, 3), dtype=self.np_dtype)
-        full[: self.n_panels] = kinematic_velocity
-        self.kinematic_velocity.from_numpy(full)
-
-    def set_external_velocity(self, external_velocity: np.ndarray) -> None:
-        """Upload the incident velocity at each active panel.
-
-        Parameters
-        ----------
-        external_velocity : array_like, shape (N, 3) or larger
-            Incident fluid velocity in m/s.  At least one row per active panel
-            is required; extra rows are ignored.
-
-        Raises
-        ------
-        ValueError
-            If fewer than ``n_panels`` rows or a non-three-component second
-            dimension is supplied.
-        """
-        if external_velocity.shape[0] < self.n_panels:
-            raise ValueError(
-                f"Expected at least {self.n_panels} velocity, got {external_velocity.shape[0]}"
-            )
-
-        external_velocity = np.ascontiguousarray(
-            external_velocity[: self.n_panels], dtype=self.np_dtype
-        )
-        if external_velocity.ndim != 2 or external_velocity.shape[1] != 3:
-            raise ValueError(f"Expected (N, 3) array, got {external_velocity.shape}")
-
-        # Efficient batch copy using from_numpy
-        full_external_velocity = np.zeros((self.external_velocity.shape[0], 3), dtype=self.np_dtype)
-        full_external_velocity[: self.n_panels] = external_velocity
-        self.external_velocity.from_numpy(full_external_velocity)
-
-    def get_forces(self) -> np.ndarray:
-        """Return active panel force vectors, shape ``(N, 3)`` in newtons."""
-        return self.panel_force.to_numpy()[: self.n_panels]

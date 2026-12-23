@@ -1,9 +1,9 @@
-"""Exact VLM continuation state inside the owning VPM numerical backup."""
+"""State of the vortex lattice inside a VPM backup: write, validate and restore."""
 
 import hashlib
 import inspect
 import marshal
-from types import CodeType
+from types import CodeType, FunctionType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
     from .solver import VLMSolver
 
+# Layout of the ``vlm`` group of a backup.
+_FORMAT_VERSION = 10
 _FIELDS = (
     "panel_corner_position",
     "vortex_point_position",
@@ -41,7 +43,7 @@ _FIELDS = (
     "unsteady_pressure_jump_coefficient",
     "panel_moment_correction",
 )
-# Operators of the coupled bound-surface field that the restart hash records.
+# Operators of the bound field; a change of the model has to reject an older backup.
 _FIELD_MODEL = {
     "particle_core_rule": "max(particle_core_radius, filament_core_radius)",
     "bound_representation": "finite_segment_global_horseshoe",
@@ -55,84 +57,67 @@ _POSE_SHAPES = {"rotation": (3, 3), "translation": (3,)}
 
 
 def _portable_code(code: CodeType) -> CodeType:
-    """Retain executable callback code while ignoring its source location."""
+    """Return ``code`` without its source location, so that a moved case keeps its hash."""
     constants = tuple(
         _portable_code(value) if isinstance(value, CodeType) else value for value in code.co_consts
     )
     return code.replace(co_filename="<motion>", co_firstlineno=0, co_consts=constants)
 
 
-def _restart_controls(vlm: "VLMSolver") -> dict[str, object]:
-    """Return the deterministic VLM controls used by the restart hash."""
+def _callback_record(function: FunctionType) -> dict[str, object]:
+    """Return the code hash and the captured values of a motion callback, without calling it."""
+    closure = inspect.getclosurevars(function)
+    captured = {
+        key: {"type": type(value).__name__} if inspect.ismodule(value) or callable(value) else value
+        for key, value in {**closure.globals, **closure.nonlocals}.items()
+    }
+    code = marshal.dumps(_portable_code(function.__code__))
+    return {"code_sha256": hashlib.sha256(code).hexdigest(), "captured": metadata_value(captured)}
+
+
+def restart_configuration_hash(vlm: "VLMSolver") -> str:
+    """Hash the configuration, the motion callbacks and the placed geometry of ``vlm``.
+
+    The source file of a surface stays out: its geometry and reference values are hashed instead.
+    """
     controls = metadata_value(vlm.config)
-    # The setup describes user choices; the field model names the geometric
-    # source, trace and transport operators, so a checkpoint cannot silently
-    # continue under a different field model.
     controls["field_model"] = {
         "filament_core_radius": float(vlm.lattice.filament_core_radius),
         **_FIELD_MODEL,
     }
     for surface in controls["surfaces"]:
-        # Geometry and reference values are hashed below; a moved case retains
-        # the same numerical configuration without depending on an absolute filename.
         surface.pop("surface")
-    return controls
-
-
-def restart_configuration_hash(vlm: "VLMSolver") -> str:
-    """Hash the declared controls, motion callbacks and generated initial geometry."""
-    controls = _restart_controls(vlm)
-    controls["geometry_references"] = vlm._restart_geometry_references
-    # Generic motion callbacks can depend on closed-over phase and case globals.
-    # Record their code and captured construction values without executing them.
-    callbacks = []
-    for surface in vlm.config.surfaces:
-        motion = surface.kinematics
-        for name in ("velocity_function", "angular_velocity_function"):
-            function = getattr(motion, name, None)
-            if inspect.isfunction(function):
-                closure = inspect.getclosurevars(function)
-                callbacks.append(
-                    {
-                        "code_sha256": hashlib.sha256(
-                            marshal.dumps(_portable_code(function.__code__))
-                        ).hexdigest(),
-                        "captured": metadata_value(
-                            {
-                                key: {"type": type(value).__name__}
-                                if inspect.ismodule(value) or callable(value)
-                                else value
-                                for key, value in {**closure.globals, **closure.nonlocals}.items()
-                            }
-                        ),
-                    }
-                )
-    controls["motion_callbacks"] = callbacks
+    controls["geometry_references"] = metadata_value(vlm.aircraft.refs)
+    callbacks = (
+        getattr(surface.kinematics, name, None)
+        for surface in vlm.config.surfaces
+        for name in ("velocity_function", "angular_velocity_function")
+    )
+    controls["motion_callbacks"] = [
+        _callback_record(function) for function in callbacks if inspect.isfunction(function)
+    ]
     controls["lattice"] = {
-        name: getattr(vlm.lattice, name).to_numpy()[: vlm.lattice.n_panels]
-        for name in ("panel_corner_position", "normal")
+        name: getattr(vlm.lattice, name).to_numpy() for name in ("panel_corner_position", "normal")
     }
     return configuration_digest(controls)
 
 
 def write_vlm_restart(vlm: "VLMSolver", group: "h5py.Group") -> None:
-    """Store lattice fields and the accumulated surface poses without reducing precision."""
-    group.attrs["version"] = 10
-    group.attrs["configuration_hash"] = vlm._restart_configuration_hash
-    group.attrs["solved"] = vlm._solved
-    group.attrs["coupled_mode"] = vlm._coupled_mode
-    group.attrs["time"] = vlm._current_time if vlm._current_time is not None else 0.0
-    group.attrs["reference_speed"] = vlm.lattice.reference_speed
+    """Store the lattice fields and the surface poses in ``group`` at their full precision."""
+    lattice = vlm.lattice
+    group.attrs["version"] = _FORMAT_VERSION
+    group.attrs["configuration_hash"] = vlm.restart_hash
+    group.attrs["solved"] = vlm.solved
+    group.attrs["coupled_mode"] = vlm.coupled
+    group.attrs["time"] = vlm.current_time
+    group.attrs["reference_speed"] = lattice.reference_speed
     group.attrs["reference_velocity"] = (
-        np.zeros(3) if vlm._last_reference_velocity is None else vlm._last_reference_velocity
+        np.zeros(3) if vlm.reference_velocity is None else vlm.reference_velocity
     )
-    force_density = vlm.lattice.force_density
-    if force_density is not None and np.isfinite(force_density) and force_density > 0.0:
-        group.attrs["force_density"] = float(force_density)
+    if lattice.force_density is not None:
+        group.attrs["force_density"] = lattice.force_density
     for name in _FIELDS:
-        group.create_dataset(
-            name, data=getattr(vlm.lattice, name).to_numpy()[: vlm.lattice.n_panels]
-        )
+        group.create_dataset(name, data=getattr(lattice, name).to_numpy())
     motion = group.create_group("motion")
     for index, pose in enumerate(vlm.surface_poses.values()):
         surface = motion.create_group(str(index))
@@ -140,14 +125,11 @@ def write_vlm_restart(vlm: "VLMSolver", group: "h5py.Group") -> None:
             surface.create_dataset(name, data=getattr(pose, name))
 
 
-def validate_vlm_restart(vlm: "VLMSolver", group: "h5py.Group | None") -> None:
-    """Validate the current VLM backup schema and numerical configuration before mutation."""
-    if group is None:
-        raise ValueError("VPM backup is missing VLM continuation state")
-    version = int(group.attrs.get("version", -1))
-    if version != 10:
+def _validate_attributes(attributes: "h5py.AttributeManager", expected_hash: str) -> None:
+    """Raise a ValueError unless the group attributes are complete, valid and of this case."""
+    if int(attributes.get("version", -1)) != _FORMAT_VERSION:
         raise ValueError("Incompatible VLM restart version; start a new run with this solver")
-    expected_attributes = {
+    expected = {
         "version",
         "configuration_hash",
         "solved",
@@ -156,72 +138,65 @@ def validate_vlm_restart(vlm: "VLMSolver", group: "h5py.Group | None") -> None:
         "reference_speed",
         "reference_velocity",
     }
-    allowed_attributes = (expected_attributes, expected_attributes | {"force_density"})
-    if set(group.attrs) not in allowed_attributes:
+    if set(attributes) - {"force_density"} != expected:
         raise ValueError("VLM restart attributes are incomplete or unknown")
-    for name in ("solved", "coupled_mode"):
-        if group.attrs[name] not in (False, True):
-            raise ValueError(f"Invalid VLM restart flag {name}")
-    if np.shape(group.attrs["reference_velocity"]) != (3,):
-        raise ValueError("Invalid VLM restart reference velocity")
-    if group.attrs.get("configuration_hash") != vlm._restart_configuration_hash:
+    if attributes["configuration_hash"] != expected_hash:
         raise ValueError("VLM restart geometry or configuration does not match this solver")
-    expected_fields = set(_FIELDS)
-    if set(group) != {*expected_fields, "motion"}:
+    for name in ("solved", "coupled_mode"):
+        if attributes[name] not in (False, True):
+            raise ValueError(f"Invalid VLM restart flag {name}")
+    for name, shape in (("time", ()), ("reference_speed", ()), ("reference_velocity", (3,))):
+        if np.shape(attributes[name]) != shape or not np.isfinite(attributes[name]).all():
+            raise ValueError(f"Invalid VLM restart attribute {name}")
+    density = attributes.get("force_density", 1.0)
+    if not np.isfinite(density) or density <= 0.0:
+        raise ValueError("Invalid VLM restart force density")
+
+
+def validate_vlm_restart(vlm: "VLMSolver", group: "h5py.Group | None") -> None:
+    """Raise a ValueError unless ``group`` holds a complete state of the case of ``vlm``."""
+    if group is None:
+        raise ValueError("VPM backup is missing VLM continuation state")
+    _validate_attributes(group.attrs, vlm.restart_hash)
+    if set(group) != {*_FIELDS, "motion"}:
         raise ValueError("VLM restart fields are incomplete or unknown")
-    for name in expected_fields:
-        expected = getattr(vlm.lattice, name).to_numpy()[: vlm.lattice.n_panels]
-        value = np.asarray(group[name])
+    for name in _FIELDS:
+        expected = getattr(vlm.lattice, name).to_numpy()
+        value = group[name][()]
         if (
             value.shape != expected.shape
             or value.dtype != expected.dtype
             or not np.isfinite(value).all()
         ):
             raise ValueError(f"Invalid VLM restart field {name}")
-    expected_motion = {str(i) for i in range(len(vlm.surfaces))}
-    if set(group["motion"]) != expected_motion:
+    if set(group["motion"]) != {str(index) for index in range(len(vlm.surfaces))}:
         raise ValueError("VLM restart motion surface count does not match")
-    for index in range(len(vlm.surfaces)):
-        surface = group["motion"][str(index)]
+    for surface in group["motion"].values():
         if set(surface) != set(_POSE_SHAPES):
             raise ValueError("VLM restart motion fields do not match")
         for name, shape in _POSE_SHAPES.items():
-            value = np.asarray(surface[name])
+            value = surface[name][()]
             if value.shape != shape or not np.isfinite(value).all():
                 raise ValueError(f"Invalid VLM restart motion {name}")
-    for name in ("time", "reference_speed", "reference_velocity"):
-        if name not in group.attrs or not np.isfinite(group.attrs[name]).all():
-            raise ValueError(f"Invalid VLM restart attribute {name}")
-    if "force_density" in group.attrs and (
-        not np.isfinite(group.attrs["force_density"]) or group.attrs["force_density"] <= 0.0
-    ):
-        raise ValueError("Invalid VLM restart force density")
 
 
 def restore_vlm_restart(vlm: "VLMSolver", group: "h5py.Group") -> None:
-    """Restore previously validated continuation data, invalidating derived solver caches."""
+    """Set the lattice, the surface poses and the solve state from a validated ``group``."""
+    lattice, attributes = vlm.lattice, group.attrs
     for name in _FIELDS:
-        field = getattr(vlm.lattice, name)
-        values = field.to_numpy()
-        values[: vlm.lattice.n_panels] = group[name][:]
-        field.from_numpy(values)
+        getattr(lattice, name).from_numpy(group[name][()])
+    lattice.reference_speed = float(attributes["reference_speed"])
+    lattice.force_density = (
+        float(attributes["force_density"]) if "force_density" in attributes else None
+    )
+    poses = {}
     for index, name in enumerate(vlm.surfaces):
         surface = group["motion"][str(index)]
-        vlm.surface_poses[name] = RigidPose(
-            np.asarray(surface["rotation"]), np.asarray(surface["translation"])
-        )
-    vlm._solved = bool(group.attrs["solved"])
-    vlm._coupled_mode = bool(group.attrs["coupled_mode"])
-    vlm._current_time = float(group.attrs["time"])
-    vlm.lattice.reference_speed = float(group.attrs["reference_speed"])
-    if "force_density" in group.attrs:
-        vlm._force_density = float(group.attrs["force_density"])
-        vlm.lattice.force_density = vlm._force_density
-    else:
-        # An unsolved state has no dimensional force evaluation to restore.
-        vlm._force_density = vlm.density
-        vlm.lattice.force_density = None
-    vlm._last_reference_velocity = np.asarray(group.attrs["reference_velocity"])
-    vlm._bound_transport_ready = False
-    if vlm._solved:
-        vlm._last_forces = vlm.compute_forces(vlm.density, vlm._last_reference_velocity)
+        poses[name] = RigidPose(surface["rotation"][()], surface["translation"][()])
+    vlm.restore_state(
+        solved=bool(attributes["solved"]),
+        coupled=bool(attributes["coupled_mode"]),
+        time=float(attributes["time"]),
+        reference_velocity=np.asarray(attributes["reference_velocity"]),
+        poses=poses,
+    )

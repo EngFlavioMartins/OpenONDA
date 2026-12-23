@@ -1,12 +1,9 @@
-"""
-Vortex-lattice-method solver (VLMSolver): assembles and solves the panel
-circulation system and evaluates forces.
-"""
+"""Vortex-lattice solver: lifting surfaces in prescribed motion, coupled to the particle wake."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 import copy
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -21,7 +18,6 @@ from openonda.core.kinematics import (
     advance_pose,
 )
 from openonda.core.log_style import StepLog
-from openonda.core.metadata import metadata_value
 from openonda.core.profiling import Stopwatch
 
 from ..kernels import make_vortex_kernel
@@ -29,15 +25,15 @@ from ..runtime.backend import active_precision
 from .config import VLMConfig, VLMSurface
 from .filament import (
     CirculationSolver,
+    StageGeometry,
     accumulate_bound_transport,
     add_induced_velocity_at_targets,
     add_stage_rates_with_bound_exchange,
-    compute_aerodynamic_influence_coefficient_matrix,
-    compute_coupled_right_hand_side,
+    assemble_influence_matrix,
+    assemble_right_hand_side,
     initialize_bound_transport,
 )
-from .geometry import VLM_SMALL_VELOCITY, Aircraft, Wing
-from .geometry import load_surface as _load_surface
+from .geometry import VLM_SMALL_VELOCITY, Aircraft, Wing, load_surface
 from .lattice import VLMLattice
 from .loads import (
     compute_bound_linear_impulse,
@@ -48,249 +44,201 @@ from .loads import (
     panel_kinematic_velocity,
     resolve_reference_velocity,
 )
-from .mesh import (
-    generate_vlm_mesh,
-    update_trailing_directions_local,
-    update_trailing_edge_directions,
-)
+from .mesh import TRAILING_LEG_LENGTH, align_far_legs, generate_vlm_mesh
 from .restart import restart_configuration_hash
-from .wake import augment_near_wake_particles, prepare_near_wake, shed_wake_particles
+from .wake import near_wake_influence, prepare_near_wake, shed_wake_particles
 
 if TYPE_CHECKING:
     from ..particles.container import Particles
     from ..physics.engine import PhysicsEngine
     from ..physics.induction.base import StageRates, StageState
 
-# Lattice fields that move rigidly with their surface.
-_GEOMETRY_FIELDS = (
+# Lattice fields that move rigidly with their surface; the normals only rotate.
+_POINT_FIELDS = (
     "panel_corner_position",
     "vortex_point_position",
     "collocation_point",
     "bound_vortex_midpoint",
-    "normal",
 )
 
 
 def _map_rigidly(geometry: dict[str, np.ndarray], pose: RigidPose, panels: slice) -> None:
-    """Map one panel slice of float64 lattice geometry through ``pose`` in place."""
-    for name in _GEOMETRY_FIELDS[:-1]:
+    """Map the geometry of ``panels`` through ``pose`` in place."""
+    for name in _POINT_FIELDS:
         values = geometry[name][panels]
         geometry[name][panels] = pose.apply(values.reshape(-1, 3)).reshape(values.shape)
     geometry["normal"][panels] = geometry["normal"][panels] @ pose.rotation.T
 
 
-def _padded(values: np.ndarray, lattice: VLMLattice) -> np.ndarray:
-    """Return active-panel values padded to the lattice capacity in lattice precision."""
-    padded = np.zeros((lattice.max_n_panels, *values.shape[1:]), dtype=lattice.np_dtype)
-    padded[: len(values)] = values
-    return padded
+def _combined_aircraft(surfaces: dict[str, Aircraft]) -> Aircraft:
+    """Return the only aircraft, or one with the wings of all of them."""
+    if len(surfaces) == 1:
+        return next(iter(surfaces.values()))
+    wings = {}
+    for name, aircraft in surfaces.items():
+        for wing_uid, wing in aircraft.wings.items():
+            uid = f"{name}_{wing_uid}"
+            wings[uid] = Wing(uid=uid, segments=wing.segments, symmetry=wing.symmetry)
+    return Aircraft(uid="combined", wings=wings)
 
 
 class VLMSolver:
+    """Circulation and loads of thin lifting surfaces.
+
+    Horseshoe vortices on the panels satisfy zero normal flow at the collocation points. Attached to
+    a VPM solver, the trailing vorticity leaves the surfaces as particles; alone, the horseshoes
+    extend downstream.
+
+    Parameters
+    ----------
+    config : VLMConfig
+        Surfaces, mesh spacing, motions, fluid and load options.
+    logger : StepLog or None
+        Receives the records and warnings of the solver; without it the solver is silent.
+
+    Attributes
+    ----------
+    surfaces : dict[str, Aircraft]
+        Geometry of each surface by name.
+    motions : dict[str, RigidMotion]
+        Prescribed motion of each surface.
+    surface_poses : dict[str, RigidPose]
+        Accumulated motion of each surface from its placed position.
+    surface_panels : dict[str, slice]
+        Lattice panels of each surface.
+    placed_centroid : ndarray, shape (3,)
+        Area-weighted centroid in m of the placed lattice.
+    aircraft : Aircraft
+        All surfaces as one aircraft, with the reference values of the coefficients.
+    solved, coupled : bool
+        Whether the circulation belongs to the current geometry, and whether the last solve left
+        the wake to the particles.
+    current_time : float
+        Physical time in s of the surface poses.
+    last_forces : dict or None
+        Loads of the last coupled step, see :func:`~openonda.vpm.vlm.loads.compute_forces`.
+    reference_velocity : ndarray, shape (3,), or None
+        Reference velocity in m/s of the last coupled step.
+    previous_corners : ndarray, shape (n_panels, 4, 3), or None
+        Panel corners in m before the last motion.
+    wake_kernel : VortexKernel
+        Kernel of the shed particles; the VPM solver sets its own.
+    restart_hash : str
+        Hash of the configuration and the placed geometry, stored with every backup.
     """
-    Vortex Lattice Method solver with VPM coupling support.
 
-    Solves for circulation distribution on thin lifting surfaces using
-    horseshoe vortex elements and the zero-normal-flow boundary condition.
-
-    Geometry, kinematics, transforms, mesh spacing, and fluid data are all
-    declared in :class:`VLMConfig`. The runtime solver does not expose
-    configuration mutation methods.
-    """
-
-    def __init__(self, config: VLMConfig, logger: StepLog | None = None):
-        """Initialize from one complete, immutable VLM definition.
-
-        ``logger`` receives the solver's records and warnings; without it the
-        solver reports nothing.
-        """
-        # Solver configuration
+    def __init__(self, config: VLMConfig, logger: StepLog | None = None) -> None:
         self.config = config
         self.logger = logger or StepLog.disabled()
-
-        # Multi-body storage: Dict[uid -> (Aircraft, kinematics)]
-        self.surfaces: dict[str, tuple[Aircraft, RigidMotion]] = {}
-        # Accumulated rigid pose of each surface relative to its placement;
-        # the motions are immutable, so the moving state lives here.
-        self.surface_poses: dict[str, RigidPose] = {}
-        # Placed lattice geometry in float64, set by generate_mesh; the
-        # current geometry is this reference mapped through surface_poses.
-        self._placed_geometry: dict[str, np.ndarray] = {}
-        # Area-weighted centroid of the placed lattice [m], the moment reference.
-        self._placed_centroid = np.zeros(3)
-
-        # Combined aircraft for mesh generation (set by _register_surface)
-        self.aircraft: Aircraft
-
-        # Lattice will be created when first needed (after Taichi init)
-        self._lattice: VLMLattice | None = None
-        self._lattice_initialized = False
-        # Accepted physical time, set during advance operations from parent solver
-        self._current_time: float | None = None
-
-        # Flight condition / Fluid properties
-        self.freestream_velocity = (
-            None
-            if config.freestream_velocity is None
-            else np.array(config.freestream_velocity, dtype=np.float64)
-        )
         self.density = config.density
-        # Density of the latest force evaluation, restored from backups.
-        self._force_density = config.density
-        self.kinematic_viscosity = config.kinematic_viscosity
-        self.wake_core_overlap = config.wake_core_overlap
-        self._wake_kernel = make_vortex_kernel("gaussian")
+        self.wake_kernel = make_vortex_kernel("gaussian")
 
-        # solution state
-        self._mesh_generated = False
-        self._solved = False
-        self._coupled_mode = False
-        self._circulation_solver = CirculationSolver()
-        # Stage geometry fields; Taichi fields are dynamic DSL objects.
-        self._stage_geometry_fields: tuple[Any, Any, Any, Any, Any] | None = None
-        self._stage_geometry_time: float | None = None
-
-        # Force evaluation configuration
-        self.force = config.force
-        self._last_forces: dict[str, Any] | None = None
-        self._last_reference_velocity: np.ndarray | None = None
-        self._previous_panel_corners: np.ndarray | None = None
-
-        # Explicit initialization of optional attributes to avoid AttributeError
-        self._surface_placements: dict[str, RigidPose] = {}
-        self._surface_group_ids: dict[str, int] = {}
-        # Contiguous lattice panels of each surface, set by generate_mesh.
-        self._surface_panels: dict[str, slice] = {}
-
+        self.surfaces: dict[str, Aircraft] = {}
+        self.motions: dict[str, RigidMotion] = {}
+        self.surface_poses: dict[str, RigidPose] = {}
+        self.surface_panels: dict[str, slice] = {}
+        self._declarations: dict[str, VLMSurface] = {}
         for surface in config.surfaces:
             self._register_surface(surface)
+        self.aircraft = _combined_aircraft(self.surfaces)
 
-        # The lattice holds exactly the panels of the declared surfaces.
-        self.max_n_panels = self.aircraft.total_n_panels()
-        self.dtype: Literal["f32", "f64"]
+        self._lattice: VLMLattice | None = None
+        # Placed geometry in float64; every later position is its image under the surface poses
+        self._placed_geometry: dict[str, np.ndarray] = {}
+        self.placed_centroid = np.zeros(3)
+        self.restart_hash = ""
 
-        self.logger.section("VLM initialized", ("panels", self.max_n_panels))
+        self.solved = False
+        self.coupled = False
+        self.current_time = 0.0
+        self.last_forces: dict[str, float | np.ndarray] | None = None
+        self.reference_velocity: np.ndarray | None = None
+        self.previous_corners: np.ndarray | None = None
+        self._circulation_solver = CirculationSolver()
+        self._stage_geometry: StageGeometry | None = None
+        self._stage_time: float | None = None
+        self._bound_transport_ready = False
+
+    def _register_surface(self, surface: VLMSurface) -> None:
+        """Load one declared surface."""
+        aircraft = (
+            load_surface(surface.surface)
+            if isinstance(surface.surface, str)
+            else copy.deepcopy(surface.surface)
+        )
+        name = surface.name or aircraft.uid
+        if name in self.surfaces:
+            raise ValueError(f"Duplicate VLM surface name: {name}")
+        start = sum(other.total_n_panels() for other in self.surfaces.values())
+        self.surfaces[name] = aircraft
+        self.motions[name] = surface.kinematics or StaticMotion()
+        self.surface_poses[name] = RigidPose()
+        self.surface_panels[name] = slice(start, start + aircraft.total_n_panels())
+        self._declarations[name] = surface
+        self.logger.section(
+            "VLM surface",
+            ("name", name),
+            ("panels", aircraft.total_n_panels()),
+            ("group", surface.group_id),
+        )
 
     @property
     def lattice(self) -> VLMLattice:
-        """Panel lattice fields, allocated after the VPM solver initialises Taichi."""
+        """Panel lattice, allocated by :meth:`generate_mesh`."""
         if self._lattice is None:
-            raise RuntimeError(
-                "VLM lattice is not allocated; generate the mesh after the VPM "
-                "solver has initialised Taichi"
-            )
+            raise RuntimeError("The VLM lattice does not exist before generate_mesh()")
         return self._lattice
 
-    def _ensure_lattice_initialized(self) -> None:
-        """Ensure lattice is created (lazy initialization after Taichi init).
-
-        VPM is required to be the Taichi master: the VPM Solver must call
-        ``start_taichi`` (i.e. ``VPMSolver.__init__``) *before* any
-        VLM lattice fields are allocated.  The lattice takes the precision that
-        Taichi was initialised with.
-        """
-        if not self._lattice_initialized:
-            # Guard: Taichi must already be initialised by the VPM Solver.
-            if ti.lang.impl.get_runtime().prog is None:
-                raise RuntimeError(
-                    "VLMSolver._ensure_lattice_initialized called before Taichi "
-                    "is initialised.  Always construct the VPM Solver first so "
-                    "that start_taichi() runs before any VLM fields "
-                    "are created."
-                )
-
-            self.dtype = active_precision()
-            ti_dtype = ti.f32 if self.dtype == "f32" else ti.f64
-            self._lattice = VLMLattice(self.max_n_panels, ti_dtype)
-            self._transported_bound = ti.Vector.field(3, ti_dtype, shape=self.max_n_panels)
-            self._bound_exchange_rate = ti.Vector.field(3, ti_dtype, shape=self.max_n_panels)
-            self._bound_transport_ready = False
-            self._lattice_initialized = True
-
     def generate_mesh(self) -> None:
-        """Generate the VLM mesh using the distribution declared in ``config``.
+        """Allocate and fill the lattice at the first call; later calls do nothing.
 
-        The mesh is generated once; later calls return at once, so every entry
-        point that needs it calls this method.
+        Taichi has to be initialized: construct the VPM solver first.
         """
-        self._ensure_lattice_initialized()
-
-        if self._mesh_generated:
+        if self._lattice is not None:
             return
+        clock = Stopwatch()
+        dtype = ti.f32 if active_precision() == "f32" else ti.f64
+        lattice = VLMLattice(self.aircraft.total_n_panels(), dtype)
+        generate_vlm_mesh(self.aircraft, lattice, self.config.mesh)
+        self._lattice = lattice
+        area = lattice.area.to_numpy()
 
-        mesh_clock = Stopwatch()
-
-        generate_vlm_mesh(
-            self.aircraft,
-            self.lattice,
-            spanwise_spacing=self.config.mesh.spacing,
-            spanwise_spacing_ratio=self.config.mesh.ratio,
-            spanwise_spacing_region=self.config.mesh.region,
+        geometry = {
+            name: getattr(lattice, name).to_numpy().astype(np.float64)
+            for name in (*_POINT_FIELDS, "normal")
+        }
+        group_id = np.empty(lattice.n_panels, dtype=np.int32)
+        for name, surface in self._declarations.items():
+            panels, placement = self.surface_panels[name], surface.placement()
+            group_id[panels] = surface.group_id
+            if not placement.is_identity():
+                _map_rigidly(geometry, placement, panels)
+        self._placed_geometry = geometry
+        self.placed_centroid = np.average(
+            geometry["panel_corner_position"].mean(axis=1), axis=0, weights=area
         )
-
-        # The mesh generator emits the surfaces in registration order.
-        start = 0
-        for name, (aircraft, _) in self.surfaces.items():
-            stop = start + aircraft.total_n_panels()
-            self._surface_panels[name] = slice(start, stop)
-            start = stop
-        self._place_surfaces()
-
-        # Populate panel group IDs
-        group_id = self.get_panel_group_ids()
-
-        self.lattice.group_id.from_numpy(group_id)
-
-        self._restart_geometry_references = metadata_value(self.aircraft.refs)
-        self._restart_configuration_hash = restart_configuration_hash(self)
-        self._mesh_generated = True
-        self._solved = False
-
-        total_area = float(self.lattice.area.to_numpy()[: self.lattice.n_panels].sum())
+        lattice.group_id.from_numpy(group_id)
+        self._write_geometry(geometry)
+        self.restart_hash = restart_configuration_hash(self)
         self.logger.section(
             "VLM mesh generated",
-            ("panels", self.lattice.n_panels),
+            ("panels", lattice.n_panels),
             ("wings", len(self.aircraft.wings)),
-            ("area", total_area, "m^2"),
-            ("elapsed", mesh_clock.seconds, "s"),
+            ("area", float(area.sum()), "m^2"),
+            ("elapsed", clock.seconds, "s"),
         )
-
-    def _place_surfaces(self) -> None:
-        """Store the placed lattice as the float64 reference of the surface motion.
-
-        Every later geometry is this reference mapped through the surface
-        pose, so the lattice stays a rigid image of the placed surface for
-        any number of steps.
-        """
-        n_panels = self.lattice.n_panels
-        geometry = {
-            name: getattr(self.lattice, name).to_numpy()[:n_panels].astype(np.float64)
-            for name in _GEOMETRY_FIELDS
-        }
-        for surface_name, placement in self._surface_placements.items():
-            if not placement.is_identity():
-                _map_rigidly(geometry, placement, self._surface_panels[surface_name])
-        self._placed_geometry = geometry
-        self._placed_centroid = np.average(
-            geometry["panel_corner_position"].mean(axis=1),
-            axis=0,
-            weights=self.lattice.area.to_numpy()[:n_panels],
-        )
-        self._write_geometry(geometry)
 
     def _surface_geometry(self, poses: dict[str, RigidPose]) -> dict[str, np.ndarray]:
-        """Return the float64 lattice geometry with each surface at ``poses``.
+        """Return the lattice geometry in float64 with each surface at ``poses``.
 
-        The far trailing points are not body geometry: the last solve aligns
-        them with the flow. Each far leg of the accepted lattice is turned
-        with its surface from the accepted pose to the requested one.
+        The far trailing points are not part of the body, because the last solve turned them into
+        the flow: each far leg of the lattice follows the rotation of its surface instead.
         """
-        n_panels = self.lattice.n_panels
         geometry = {name: values.copy() for name, values in self._placed_geometry.items()}
-        vortex = self.lattice.vortex_point_position.to_numpy()[:n_panels].astype(np.float64)
-        far_legs = vortex[:, [0, 3]] - vortex[:, [1, 2]]
+        points = self.lattice.vortex_point_position.to_numpy().astype(np.float64)
+        far_legs = points[:, [0, 3]] - points[:, [1, 2]]
         for name, pose in poses.items():
-            panels = self._surface_panels[name]
+            panels = self.surface_panels[name]
             _map_rigidly(geometry, pose, panels)
             turn = pose.rotation @ self.surface_poses[name].rotation.T
             far_legs[panels] = far_legs[panels] @ turn.T
@@ -299,66 +247,24 @@ class VLMSolver:
         return geometry
 
     def _write_geometry(self, geometry: dict[str, np.ndarray]) -> None:
-        """Upload float64 geometry arrays of the active panels to the lattice fields."""
+        """Write float64 geometry to the fields of the lattice."""
         for name, values in geometry.items():
-            getattr(self.lattice, name).from_numpy(_padded(values, self.lattice))
+            self.lattice.upload(getattr(self.lattice, name), values)
 
-    def _register_surface(self, surface: VLMSurface) -> str:
-        """Load one declared surface before any Taichi fields are allocated."""
-        aircraft = (
-            _load_surface(surface.surface)
-            if isinstance(surface.surface, str)
-            else copy.deepcopy(surface.surface)
-        )
-        surface_name = surface.name or aircraft.uid
-        if surface_name in self.surfaces:
-            raise ValueError(f"Duplicate VLM surface name: {surface_name}")
-        kinematics = surface.kinematics if surface.kinematics is not None else StaticMotion()
+    def _moving_surfaces(self) -> dict[str, RigidMotion]:
+        """Return the motions of the surfaces that are not static."""
+        return {
+            name: motion
+            for name, motion in self.motions.items()
+            if not isinstance(motion, StaticMotion)
+        }
 
-        self.surfaces[surface_name] = (aircraft, kinematics)
-        self.surface_poses[surface_name] = RigidPose()
-        self._surface_group_ids[surface_name] = surface.group_id
-        self._surface_placements[surface_name] = surface.placement()
-
-        self._update_combined_aircraft()
-        self.logger.section(
-            "VLM surface",
-            ("name", surface_name),
-            ("panels", aircraft.total_n_panels()),
-            ("group", surface.group_id),
-        )
-        return surface_name
-
-    def get_panel_group_ids(self) -> np.ndarray:
-        """
-        Get array of group IDs for each panel in the lattice.
-
-        Returns:
-             np.ndarray: Array of shape (n_panels,) with group ID for each panel.
-        """
-        group_id = np.zeros(self.lattice.n_panels, dtype=np.int32)
-        for surface_name, gid in self._surface_group_ids.items():
-            group_id[self._surface_panels[surface_name]] = gid
-        return group_id
-
-    def _update_combined_aircraft(self) -> None:
-        """Update combined aircraft from all loaded surfaces."""
-        if len(self.surfaces) == 1:
-            # Single surface mode
-            name, (aircraft, _) = next(iter(self.surfaces.items()))
-            self.aircraft = aircraft
-        else:
-            # Merge several surfaces into one aircraft.
-            combined = Aircraft(uid="combined")
-            for name, (aircraft, _) in self.surfaces.items():
-                for wing_uid, wing in aircraft.wings.items():
-                    combined_uid = f"{name}_{wing_uid}"
-                    new_wing = Wing(
-                        uid=combined_uid, segments=wing.segments.copy(), symmetry=wing.symmetry
-                    )
-                    combined.wings[combined_uid] = new_wing
-            combined.compute_default_refs()
-            self.aircraft = combined
+    def _advanced_poses(self, duration: float) -> dict[str, RigidPose]:
+        """Return the surface poses ``duration`` seconds after the current time."""
+        poses = dict(self.surface_poses)
+        for name, motion in self._moving_surfaces().items():
+            poses[name] = advance_pose(motion, poses[name], self.current_time, duration)
+        return poses
 
     def surface_rotation_centre(self, surface_name: str) -> np.ndarray:
         """Return the current position in m of a surface's rotation centre.
@@ -366,416 +272,194 @@ class VLMSolver:
         The rotation centre of the surface motion is given in the placed
         coordinates and moves with the accumulated surface pose.
         """
-        _, motion = self.surfaces[surface_name]
-        centre = np.asarray(motion.rotation_centre, dtype=np.float64)
+        centre = np.asarray(self.motions[surface_name].rotation_centre, dtype=np.float64)
         return self.surface_poses[surface_name].apply(centre[np.newaxis])[0]
 
-    def _compute_rotor_tip_speed(
-        self, surface_name: str, kinematics: RigidMotion
-    ) -> tuple[np.ndarray, float]:
-        """Return (velocity_vector, tip_speed) for a RotatingMotion surface, or (zeros, 0)."""
-        if not isinstance(kinematics, RotatingMotion) or not self._mesh_generated:
-            return np.zeros(3), 0.0
-        angular_speed_magnitude = abs(kinematics.angular_speed)
-        if angular_speed_magnitude < 1e-10:
-            return np.zeros(3), 0.0
-        rotation_centre = self.surface_rotation_centre(surface_name)
-        rotation_axis = np.asarray(kinematics.rotation_axis)
-        collocation_point = self.lattice.get_collocation_points()
-        radial_position = collocation_point[self._surface_panels[surface_name]] - rotation_centre
-        radial_position -= np.outer(radial_position @ rotation_axis, rotation_axis)
-        maximum_tip_speed = angular_speed_magnitude * float(
-            np.max(np.linalg.norm(radial_position, axis=1), initial=0.0)
-        )
-        return rotation_axis * maximum_tip_speed, maximum_tip_speed
+    def _rotor_velocity(self, name: str, motion: RotatingMotion) -> np.ndarray:
+        """Return the tip speed in m/s of a rotating surface along its rotation axis."""
+        axis = np.asarray(motion.rotation_axis)
+        points = self.lattice.collocation_point.to_numpy()[self.surface_panels[name]]
+        radius = points - self.surface_rotation_centre(name)
+        radius -= np.outer(radius @ axis, axis)
+        tip_radius = float(np.max(np.linalg.norm(radius, axis=1), initial=0.0))
+        return axis * (abs(motion.angular_speed) * tip_radius)
 
-    def _get_active_kinematic_velocity(self) -> np.ndarray:
-        """Get a representative kinematic velocity from active surfaces.
+    def representative_surface_velocity(self) -> np.ndarray:
+        """Return the velocity in m/s that represents the surface motion in reference values.
 
-        For translating surfaces, returns the translational velocity. For rotating surfaces, returns
-        a velocity vector whose magnitude equals the maximum tip speed (omega x R_max) across all
-        rotors, directed along the rotation axis (for reference scaling only).
+        It is the largest among the translation velocities and the tip speeds of the rotating
+        surfaces, each taken along its rotation axis; zero for static surfaces.
         """
-        current_time = self._current_time if self._current_time is not None else 0.0
-        representative_velocity = np.zeros(3)
-        maximum_speed = 0.0
-        for surface_name, (_, kinematics) in self.surfaces.items():
-            if isinstance(kinematics, StaticMotion):
-                continue
-            translational_velocity = kinematics.get_velocity(current_time)
-            translational_speed = float(np.linalg.norm(translational_velocity))
-            if translational_speed > maximum_speed:
-                representative_velocity = translational_velocity
-                maximum_speed = translational_speed
-            rotor_tip_velocity, tip_speed = self._compute_rotor_tip_speed(surface_name, kinematics)
-            if tip_speed > maximum_speed:
-                representative_velocity = rotor_tip_velocity
-                maximum_speed = tip_speed
-        return representative_velocity
-
-    def update_trailing_directions(self, transport_velocity: np.ndarray) -> None:
-        """
-        Update trailing edge directions based on transport velocity.
-
-        The wake trails in the direction of the local relative velocity.
-
-        Args:
-           transport_velocity: Velocity vector/field for wake transport (N, 3) or (3,)
-                        Ideally this is external_velocity - V_skinematic at trailing edge.
-        """
-        self.generate_mesh()
-
-        # If scalar vector provided, apply uniformly
-        if transport_velocity.ndim == 1:
-            update_trailing_edge_directions(self.lattice, transport_velocity)
-        else:
-            # Use local velocity field
-            update_trailing_directions_local(self.lattice, transport_velocity)
+        candidates = [np.zeros(3)]
+        for name, motion in self._moving_surfaces().items():
+            candidates.append(motion.get_velocity(self.current_time))
+            if isinstance(motion, RotatingMotion):
+                candidates.append(self._rotor_velocity(name, motion))
+        return max(candidates, key=lambda velocity: float(np.linalg.norm(velocity)))
 
     def advance_time(self, time_step_size: float, current_time: float) -> None:
-        """Advance the surface poses to ``current_time`` and map the geometry through them."""
+        """Move the surfaces over ``time_step_size`` (s) to ``current_time`` (s)."""
         self.generate_mesh()
-        self._previous_panel_corners = self.lattice.panel_corner_position.to_numpy()[
-            : self.lattice.n_panels
-        ].copy()
-        self._stage_geometry_time = None
-        self._current_time = float(current_time)
-        time = self._current_time
-        n_panels = self.lattice.n_panels
-        kinematic_velocity = np.zeros((n_panels, 3), dtype=np.float64)
-        moving = {
-            name: motion
-            for name, (_, motion) in self.surfaces.items()
-            if not isinstance(motion, StaticMotion)
-        }
+        lattice = self.lattice
+        self.previous_corners = lattice.panel_corner_position.to_numpy()
+        self._stage_time = None
+        self.current_time = float(current_time) - time_step_size
+        poses = self._advanced_poses(time_step_size)
+        self.current_time = float(current_time)
+        kinematic_velocity = np.zeros((lattice.n_panels, 3))
+        moving = self._moving_surfaces()
         if moving:
-            poses = dict(self.surface_poses)
-            for name, motion in moving.items():
-                poses[name] = advance_pose(
-                    motion, poses[name], time - time_step_size, time_step_size
-                )
             geometry = self._surface_geometry(poses)
-            self.surface_poses.update(poses)
+            self.surface_poses = poses
             self._write_geometry(geometry)
             for name, motion in moving.items():
-                panels = self._surface_panels[name]
+                panels = self.surface_panels[name]
                 kinematic_velocity[panels] = panel_kinematic_velocity(
                     motion,
                     self.surface_rotation_centre(name),
-                    time,
-                    geometry["collocation_point"],
-                    panels.start,
-                    panels.stop,
+                    self.current_time,
+                    geometry["collocation_point"][panels],
                 )
-        self.lattice.set_kinematic_velocity(kinematic_velocity)
-        if moving:
-            self._solved = False
+            self.solved = False
+        lattice.upload(lattice.kinematic_velocity, kinematic_velocity)
 
-    def _minimum_panel_chord(self) -> float:
-        """Return the shortest chordwise panel edge in the geometry [m]."""
-        panel_chords = []
+    def _shortest_panel_chord(self) -> float:
+        """Return the shortest chordwise panel edge at the root or tip of a segment, in m."""
+        chords = []
         for wing in self.aircraft.wings.values():
             for segment in wing.segments.values():
-                root_chord = np.linalg.norm(
-                    segment.vertex_position["d"] - segment.vertex_position["a"]
-                )
-                tip_chord = np.linalg.norm(
-                    segment.vertex_position["c"] - segment.vertex_position["b"]
-                )
-                min_panel_chord = min(root_chord, tip_chord) / segment.n_chordwise_panels
-                if min_panel_chord > VLM_SMALL_VELOCITY:
-                    panel_chords.append(float(min_panel_chord))
-        if not panel_chords:
+                a, b, c, d = (segment.vertex_position[key] for key in "abcd")
+                chord = min(np.linalg.norm(d - a), np.linalg.norm(c - b))
+                chords.append(float(chord / segment.n_chordwise_panels))
+        chords = [chord for chord in chords if chord > VLM_SMALL_VELOCITY]
+        if not chords:
             raise ValueError("VLM geometry has no positive panel chord length")
-        return min(panel_chords)
+        return min(chords)
 
     def check_coupling_stability(
-        self, time_step_size: float, freestream_velocity: ArrayLike | None = None
-    ) -> dict[str, float | bool]:
+        self, time_step_size: float, freestream_velocity: ArrayLike
+    ) -> float:
+        """Return the wake Courant number and warn when it exceeds one.
+
+        The number is ``U dt / c`` with the shortest chordwise panel edge ``c`` and the sum ``U`` of
+        the freestream speed and the largest surface speed. Up to one, the wake moves by no more
+        than a panel in a step.
+
+        Parameters
+        ----------
+        time_step_size : float
+            Time step size in s.
+        freestream_velocity : array_like, shape (3,)
+            Velocity of the background flow in m/s.
         """
-        Check the convective time-step resolution of VLM-VPM coupling.
-
-        The wake-convection Courant number is
-
-        ``C_wake = U_characteristic * dt / min_panel_chord``.
-
-        ``C_wake <= 1`` keeps one explicit wake displacement within the
-        shortest chordwise panel. The characteristic speed is a conservative
-        upper bound: background-flow magnitude plus the maximum surface speed.
-
-        Args:
-            time_step_size: Time step size [s]
-            freestream_velocity: Background flow velocity [vx, vy, vz] [m/s].
-                When omitted, the solver freestream is used.
-
-        Returns:
-            Diagnostic values ``stable``, ``courant``, ``max_dt``,
-            ``characteristic_speed``, and ``min_panel_chord``.
-
-        Warns:
-            RuntimeWarning: If ``C_wake > 1``.
-        """
-        if not np.isfinite(time_step_size) or time_step_size <= 0:
-            raise ValueError(f"time_step_size must be finite and positive, got {time_step_size}")
-
-        if freestream_velocity is None:
-            background = (
-                self.freestream_velocity if self.freestream_velocity is not None else np.zeros(3)
-            )
-        else:
-            background = np.asarray(freestream_velocity, dtype=float)
-        if np.shape(background) != (3,) or not np.all(np.isfinite(background)):
-            raise ValueError("freestream_velocity must contain three finite components")
-
-        min_panel_chord = self._minimum_panel_chord()
-        characteristic_speed = float(np.linalg.norm(background)) + float(
-            np.linalg.norm(self._get_active_kinematic_velocity())
+        chord = self._shortest_panel_chord()
+        speed = float(np.linalg.norm(freestream_velocity)) + float(
+            np.linalg.norm(self.representative_surface_velocity())
         )
-        courant = characteristic_speed * time_step_size / min_panel_chord
-        max_time_step_size = (
-            min_panel_chord / characteristic_speed
-            if characteristic_speed > VLM_SMALL_VELOCITY
-            else float("inf")
-        )
-        stable = courant <= 1.0
-        result: dict[str, float | bool] = {
-            "stable": stable,
-            "courant": courant,
-            "max_dt": max_time_step_size,
-            "characteristic_speed": characteristic_speed,
-            "min_panel_chord": min_panel_chord,
-        }
-        if not stable:
+        courant = speed * time_step_size / chord
+        if courant > 1.0:
             self.logger.warning(
                 "VLM-VPM wake convection is under-resolved: "
                 f"wake_courant_number={courant:.3g} > 1. Reduce time_step_size to "
-                f"<= {max_time_step_size:.3g} s."
+                f"<= {chord / speed:.3g} s."
             )
-        return result
+        return courant
 
     def solve(
-        self,
-        external_velocity: np.ndarray | None = None,
-        coupled: bool = False,
+        self, external_velocity: ArrayLike | None = None, coupled: bool = False
     ) -> np.ndarray:
-        """
-        Solve VLM system for circulation.
+        """Solve the circulation of the current geometry.
 
-        Args:
-            external_velocity: Total external velocity field at collocation_point points (N x 3).
-                       If None, assumes data is already in lattice.external_velocity (GPU-resident).
-            coupled: If True, uses bound-only aerodynamic_influence_coefficient for coupling with VPM particles.
+        Parameters
+        ----------
+        external_velocity : array_like, shape (3,) or (n_panels, 3), or None
+            Incident velocity in m/s at the collocation points; None takes the values already in the
+            lattice.
+        coupled : bool, default=False
+            Leave the wake to the VPM particles and include the row shed after this solve.
 
-        Returns:
-            Computed circulation (circulation) array
+        Returns
+        -------
+        ndarray, shape (n_panels,)
+            Horseshoe circulations in m^2/s.
         """
-        self._stage_geometry_time = None
-        self._coupled_mode = bool(coupled)
-        solve_clock = Stopwatch()
         self.generate_mesh()
-        n_panels = self.lattice.n_panels
+        lattice = self.lattice
+        self._stage_time = None
+        self.coupled = bool(coupled)
         if external_velocity is not None:
-            if external_velocity.ndim == 1 and external_velocity.shape[0] == 3:
-                external_velocity = np.tile(external_velocity, (n_panels, 1))
-            if external_velocity.shape[0] != n_panels:
-                raise ValueError(
-                    f"external_velocity shape {external_velocity.shape} does not match panels {n_panels}"
-                )
-            self.lattice.set_external_velocity(external_velocity)
-            external_velocity_array = external_velocity
-        else:
-            external_velocity_array = self.lattice.external_velocity.to_numpy()[:n_panels]
-        relative_velocity = external_velocity_array - self.lattice.get_kinematic_velocity()
-        velocity_upload_seconds = solve_clock.lap()
-        self.update_trailing_directions(relative_velocity)
-        trailing_direction_seconds = solve_clock.lap()
-        compute_aerodynamic_influence_coefficient_matrix(
-            self.lattice.collocation_point,
-            self.lattice.vortex_point_position,
-            self.lattice.panel_corner_position,
-            self.lattice.normal,
-            self.lattice.is_trailing_edge,
-            self.lattice.trailing_edge_index,
-            self.lattice.aerodynamic_influence_coefficient,
-            self.lattice.n_panels,
-            self.lattice.filament_core_radius,
-            coupled_mode=1 if coupled else 0,
-        )
-        influence_matrix_seconds = solve_clock.lap()
-        compute_coupled_right_hand_side(
-            self.lattice.collocation_point,
-            self.lattice.normal,
-            self.lattice.external_velocity,
-            self.lattice.kinematic_velocity,
-            self.lattice.right_hand_side,
-            self.lattice.n_panels,
-        )
-        right_hand_side_seconds = solve_clock.lap()
-        # The unsteady load differences against the circulation of the previous step.
-        self.lattice.save_old_circulation()
+            lattice.upload(lattice.external_velocity, external_velocity)
+        align_far_legs(lattice, TRAILING_LEG_LENGTH)
+        assemble_influence_matrix(lattice, int(coupled), lattice.filament_core_radius)
+        assemble_right_hand_side(lattice)
+        # The unsteady load is the difference from the circulation of the previous step.
+        lattice.save_old_circulation()
+        influence = lattice.aerodynamic_influence_coefficient.to_numpy()
+        right_hand_side = lattice.right_hand_side.to_numpy()
         if coupled:
-            augment_near_wake_particles(self)
-        self._circulation_solver.solve(
-            self.lattice.aerodynamic_influence_coefficient,
-            self.lattice.right_hand_side,
-            self.lattice.circulation,
-            n_panels,
-        )
-        circulation_np = self.lattice.circulation.to_numpy()[:n_panels]
-        linear_solve_seconds = solve_clock.lap()
-        total_time = (
-            velocity_upload_seconds
-            + trailing_direction_seconds
-            + influence_matrix_seconds
-            + right_hand_side_seconds
-            + linear_solve_seconds
-        )
-        if total_time > 1.0:
-            self.logger.section(
-                "VLM solve timing",
-                ("velocity upload", velocity_upload_seconds, "s"),
-                ("trailing directions", trailing_direction_seconds, "s"),
-                ("influence matrix", influence_matrix_seconds, "s"),
-                ("right-hand side", right_hand_side_seconds, "s"),
-                ("linear solve", linear_solve_seconds, "s"),
-                ("total", total_time, "s"),
-            )
-        self._solved = True
-        return circulation_np
+            row_influence, row_velocity = near_wake_influence(self)
+            influence += row_influence
+            right_hand_side -= row_velocity
+        circulation = self._circulation_solver.solve(influence, right_hand_side)
+        lattice.upload(lattice.circulation, circulation)
+        self.solved = True
+        return circulation
 
-    def _stage_geometry_arrays(self, stage_time: float) -> tuple[np.ndarray, ...]:
-        """Return temporary geometry and surface velocity at ``stage_time``.
-
-        Each moving surface is placed at its pose advanced from the accepted
-        time to the stage time; no accepted lattice coordinate, pose or clock
-        is changed. Stage boundary solves and stage velocities use the same
-        geometry for one stage time.
-        """
-        reference_time = self._current_time if self._current_time is not None else 0.0
-        duration = float(stage_time) - float(reference_time)
-        kinematic = self.lattice.kinematic_velocity.to_numpy().copy()
-        moving = {
-            name: motion
-            for name, (_, motion) in self.surfaces.items()
-            if not isinstance(motion, StaticMotion)
-        }
-        if not moving:
-            return (
-                self.lattice.vortex_point_position.to_numpy().copy(),
-                self.lattice.panel_corner_position.to_numpy().copy(),
-                self.lattice.collocation_point.to_numpy().copy(),
-                self.lattice.normal.to_numpy().copy(),
-                kinematic,
-            )
-        poses = dict(self.surface_poses)
-        if abs(duration) >= 1.0e-14:
-            for name, motion in moving.items():
-                poses[name] = advance_pose(motion, poses[name], reference_time, duration)
-        geometry = self._surface_geometry(poses)
-        for name, motion in moving.items():
-            panels = self._surface_panels[name]
-            centre = poses[name].apply(np.asarray(motion.rotation_centre)[np.newaxis])[0]
-            kinematic[panels] = panel_kinematic_velocity(
-                motion,
-                centre,
-                float(stage_time),
-                geometry["collocation_point"],
-                panels.start,
-                panels.stop,
-            )
-        return (
-            *(
-                _padded(geometry[name], self.lattice)
-                for name in (
-                    "vortex_point_position",
-                    "panel_corner_position",
-                    "collocation_point",
-                    "normal",
-                )
-            ),
-            kinematic,
-        )
-
-    def _ensure_stage_geometry_fields(
-        self, stage_time: float
-    ) -> tuple[ti.Field, ti.Field, ti.Field, ti.Field, ti.Field]:
-        """Upload one pure stage geometry state and return its device fields."""
-        fields = self._stage_geometry_fields
-        if fields is None:
-            fields = (
-                ti.Vector.field(3, self.lattice.dtype, shape=(self.max_n_panels, 4)),
-                ti.Vector.field(3, self.lattice.dtype, shape=(self.max_n_panels, 4)),
-                ti.Vector.field(3, self.lattice.dtype, shape=self.max_n_panels),
-                ti.Vector.field(3, self.lattice.dtype, shape=self.max_n_panels),
-                ti.field(dtype=self.lattice.dtype, shape=(self.max_n_panels, 3)),
-            )
-            self._stage_geometry_fields = fields
-        elif self._stage_geometry_time == stage_time:
-            return fields
-        arrays = self._stage_geometry_arrays(stage_time)
-        np_dtype = self.lattice.np_dtype
-        for field, array in zip(fields, arrays, strict=True):
-            field.from_numpy(np.asarray(array, dtype=np_dtype))
-        self._stage_geometry_time = float(stage_time)
-        return fields
+    def _geometry_at(self, stage_time: float) -> VLMLattice | StageGeometry:
+        """Return the filament positions at ``stage_time`` (s); the lattice itself does not move."""
+        if not self._moving_surfaces():
+            return self.lattice
+        if self._stage_geometry is None:
+            self._stage_geometry = StageGeometry(self.lattice)
+        if self._stage_time != stage_time:
+            duration = stage_time - self.current_time
+            at_current_time = abs(duration) < 1.0e-14
+            poses = self.surface_poses if at_current_time else self._advanced_poses(duration)
+            geometry = self._surface_geometry(poses)
+            for name in ("vortex_point_position", "panel_corner_position"):
+                self.lattice.upload(getattr(self._stage_geometry, name), geometry[name])
+            self._stage_time = stage_time
+        return self._stage_geometry
 
     def add_stage_velocity(
         self, target_position: ti.Field, target_velocity: ti.Field, count: int, stage_time: float
     ) -> None:
-        """Accumulate the latest solved VLM velocity at temporary VPM targets.
+        """Add the velocity of the bound filaments at the first ``count`` targets.
 
-        ``stage_time`` is accepted explicitly at the stage boundary. The
-        current VLM coupling is lagged to the latest accepted-step solve, so
-        solved circulation is held fixed; prescribed source motion and target
-        positions are evaluated at the requested RK stage time.
+        The circulation is that of the last solve; the surfaces are at their position at
+        ``stage_time`` (s).
         """
-        if not self._solved or self._lattice is None or count <= 0:
+        if not self.solved or count <= 0:
             return
-        vortex_points, corners, *_ = self._ensure_stage_geometry_fields(float(stage_time))
         add_induced_velocity_at_targets(
             target_position,
             target_velocity,
-            vortex_points,
-            corners,
-            self.lattice.trailing_edge_index,
-            self.lattice.circulation,
+            self._geometry_at(float(stage_time)),
+            self.lattice,
             int(count),
-            int(self.lattice.n_panels),
-            int(self._coupled_mode),
+            int(self.coupled),
             self.lattice.filament_core_radius,
-        )
-
-    def _initialize_bound_transport(self) -> None:
-        """Seed each trailing strip's integrated bound strength before RK exchange."""
-        initialize_bound_transport(
-            self.lattice.panel_corner_position,
-            self.lattice.cumulative_circulation,
-            self.lattice.is_trailing_edge,
-            self._transported_bound,
-            self.lattice.n_panels,
         )
 
     @contextmanager
     def particle_transport_step(self) -> Iterator[None]:
-        """Publish strip exchange only after all particle RK stages succeed.
+        """Track the bound strength that stretching exchanges with the wake over one particle step.
 
-        This bound-vorticity exchange is consumed by the next accepted wake emission. It is not
-        persistent restart state: checkpoints are written after that emission.
+        The next shed row inherits the result. A failed step restores the previous state. Backups
+        do not hold the exchange, because they are written after the row is shed.
         """
-        transported_before = self._transported_bound.to_numpy().copy()
+        lattice = self.lattice
+        transported_before = lattice.transported_bound.to_numpy()
         self._bound_transport_ready = False
-        self._initialize_bound_transport()
+        initialize_bound_transport(lattice)
         with on_failure(lambda _: self._reject_bound_exchange(transported_before)):
             yield
         self._bound_transport_ready = True
 
     def _reject_bound_exchange(self, transported_before: np.ndarray) -> None:
-        """Restore the accepted bound-vorticity exchange after a rejected trial.
-
-        The next accepted step reinitialises the exchange.
-        """
-        self._transported_bound.from_numpy(transported_before)
-        self._bound_exchange_rate.fill(0.0)
+        """Restore the bound strength of before a failed particle step."""
+        self.lattice.transported_bound.from_numpy(transported_before)
+        self.lattice.bound_exchange_rate.fill(0.0)
         self._bound_transport_ready = False
 
     def add_stage_rates(
@@ -786,13 +470,27 @@ class VLMSolver:
         mode: int,
         weighted_dt: float,
     ) -> None:
-        """Accumulate the bound field and its stage-weighted strip reaction."""
-        if not self._solved or state.count <= 0:
+        """Add the bound velocity and stretching to the particle rates of one stage.
+
+        Parameters
+        ----------
+        state : StageState
+            Particles of the stage.
+        stage_time : float
+            Physical time of the stage in s.
+        rates : StageRates
+            Particle rates to add to.
+        mode : int
+            Stretching formulation, see :func:`~openonda.vpm.numerics.tensors.stretching_rate`.
+        weighted_dt : float
+            Runge-Kutta weight of the stage times the step size in s, with which the opposite
+            strength goes to the strips; zero for a diagnostic evaluation.
+        """
+        if not self.solved or state.count <= 0:
             return
-        vortex_points, corners, *_ = self._ensure_stage_geometry_fields(float(stage_time))
         lattice = self.lattice
         if weighted_dt != 0.0:
-            self._bound_exchange_rate.fill(0.0)
+            lattice.bound_exchange_rate.fill(0.0)
         add_stage_rates_with_bound_exchange(
             state.position,
             state.vortex_strength,
@@ -800,38 +498,26 @@ class VLMSolver:
             rates.velocity,
             rates.vortex_strength_rate,
             rates.velocity_gradient,
-            vortex_points,
-            corners,
-            lattice.trailing_edge_index,
-            lattice.is_trailing_edge,
-            lattice.circulation,
-            self._bound_exchange_rate,
+            self._geometry_at(float(stage_time)),
+            lattice,
             state.count,
-            lattice.n_panels,
-            int(self._coupled_mode),
+            int(self.coupled),
             mode,
             weighted_dt,
             rates.velocity_gradient is not None,
             lattice.filament_core_radius,
         )
         if weighted_dt != 0.0:
-            accumulate_bound_transport(
-                self._transported_bound,
-                self._bound_exchange_rate,
-                weighted_dt,
-                lattice.n_panels,
-            )
-
-    # Implicit starting-vortex aerodynamic_influence_coefficient augmentation
+            accumulate_bound_transport(lattice, weighted_dt)
 
     def compute_postprocess(
         self,
-        external_velocity: np.ndarray,
-        reference_velocity: np.ndarray,
+        external_velocity: ArrayLike,
+        reference_velocity: ArrayLike,
         density: float,
         time_step_size: float | None = None,
         coupled: bool = False,
-        bound_external_velocity: np.ndarray | None = None,
+        bound_external_velocity: ArrayLike | None = None,
     ) -> None:
         """Compute velocities and panel loads; see :func:`loads.compute_postprocess`."""
         compute_postprocess(
@@ -864,11 +550,11 @@ class VLMSolver:
         return compute_per_surface_forces(self, density, reference_velocity)
 
     def compute_total_bound_vortex_strength(self) -> np.ndarray:
-        """Return the integrated bound vector strength [m^3/s]."""
+        """Return the bound vector strength in m^3/s."""
         return compute_total_bound_vortex_strength(self)
 
     def compute_bound_linear_impulse(self) -> np.ndarray:
-        """Return the bound linear impulse per unit density [m^4/s]."""
+        """Return the bound linear impulse per unit density in m^4/s."""
         return compute_bound_linear_impulse(self)
 
     def advance_coupled(
@@ -877,69 +563,95 @@ class VLMSolver:
         physics: "PhysicsEngine",
         freestream_velocity: tuple[float, float, float],
         time_step_size: float,
-        time: float | None = None,
+        time: float,
     ) -> None:
-        """Complete the VLM solve and wake row at the newly accepted particle clock.
+        """Move the surfaces to ``time``, solve them in the transported wake and shed a new row.
 
-        The VPM stepper has already transported the old wake. Move the geometry,
-        construct the local near-wake offsets, solve for circulation, and deposit
-        the completed trailing/starting row once. Refresh force targets against
-        that accepted wake. Newborn particles are transported on the next step.
+        The loads are evaluated with the new particles; those move in the next step.
+
+        Parameters
+        ----------
+        particles : Particles
+            Wake particles, already transported to ``time``; the new row is appended.
+        physics : PhysicsEngine
+            Evaluates the particle velocity at the lattice.
+        freestream_velocity : tuple[float, float, float]
+            Velocity of the background flow in m/s.
+        time_step_size, time : float
+            Step size and new physical time in s.
+
+        Raises
+        ------
+        ValueError
+            If the new row does not fit into the particle container.
         """
-        if time is None:
-            raise ValueError("Coupled VLM advance requires the accepted physical time")
         self.generate_mesh()
-
-        n_panels = self.lattice.n_panels
-
+        lattice = self.lattice
         if not self._bound_transport_ready:
-            # The initial empty wake skips RK; retain the old bound vector
-            # before moving the body even when no particles were transported.
-            self._initialize_bound_transport()
-            self._bound_transport_ready = True
-        self.advance_time(time_step_size, current_time=time)
-
-        reference_velocity = resolve_reference_velocity(
+            # Without particles there was no transport step: keep the bound strength of before the
+            # motion for the first row.
+            initialize_bound_transport(lattice)
+        self.advance_time(time_step_size, time)
+        self.reference_velocity = resolve_reference_velocity(
             self, background=np.array(freestream_velocity)
         )
-        self._last_reference_velocity = reference_velocity
 
-        # The old wake has already moved; new particles are shed after this solve.
-        collocation_points = self.lattice.get_collocation_points()
-        external_velocity = physics.compute_target_velocity(particles, collocation_points)
+        collocation_point = lattice.collocation_point.to_numpy()
+        bound_midpoint = lattice.bound_vortex_midpoint.to_numpy()
+        external_velocity = physics.compute_target_velocity(particles, collocation_point)
         prepare_near_wake(self, time_step_size, physics, particles)
-        self.solve(external_velocity=external_velocity, coupled=True)
-
-        shed_wake_particles(self)
-        n_particles_shed = self.lattice.n_wake_particles[None]
-        if n_particles_shed > 0:
-            added = particles.add_vortex_particles_from_fields_grouped(
-                n_particles_shed,
-                self.lattice.wake_position,
-                self.lattice.wake_velocity,
-                self.lattice.wake_vortex_strength,
-                self.lattice.wake_core_radius,
-                self.lattice.wake_volume,
-                self.lattice.wake_group_id,
-                kinematic_viscosity=self.kinematic_viscosity,
-            )
-            if not added:
-                raise ValueError(
-                    f"VLM wake insertion exceeds particle capacity: {particles.n_particles_total}"
-                    f" + {n_particles_shed} > {particles.capacity}. Increase max_n_particles."
-                )
-
+        self.solve(external_velocity, coupled=True)
+        self._append_wake_row(particles)
         self._bound_transport_ready = False
-        external_velocity = physics.compute_target_velocity(particles, collocation_points)
-        bound_external_velocity = physics.compute_target_velocity(
-            particles, self.lattice.bound_vortex_midpoint.to_numpy()[:n_panels]
-        )
+
         self.compute_postprocess(
-            external_velocity,
-            reference_velocity,
+            physics.compute_target_velocity(particles, collocation_point),
+            self.reference_velocity,
             self.density,
             time_step_size=time_step_size,
             coupled=True,
-            bound_external_velocity=bound_external_velocity,
+            bound_external_velocity=physics.compute_target_velocity(particles, bound_midpoint),
         )
-        self._last_forces = self.compute_forces(self.density, self._last_reference_velocity)
+        self.last_forces = self.compute_forces(self.density, self.reference_velocity)
+
+    def _append_wake_row(self, particles: "Particles") -> None:
+        """Shed the near-wake row and add its particles."""
+        lattice = self.lattice
+        count = shed_wake_particles(self)
+        if count == 0:
+            return
+        added = particles.add_vortex_particles_from_fields_grouped(
+            count,
+            lattice.wake_position,
+            lattice.wake_velocity,
+            lattice.wake_vortex_strength,
+            lattice.wake_core_radius,
+            lattice.wake_volume,
+            lattice.wake_group_id,
+            kinematic_viscosity=self.config.kinematic_viscosity,
+        )
+        if not added:
+            raise ValueError(
+                f"VLM wake insertion exceeds particle capacity: {particles.n_particles_total}"
+                f" + {count} > {particles.capacity}. Increase max_n_particles."
+            )
+
+    def restore_state(
+        self,
+        *,
+        solved: bool,
+        coupled: bool,
+        time: float,
+        reference_velocity: np.ndarray,
+        poses: dict[str, RigidPose],
+    ) -> None:
+        """Continue from the lattice fields and surface poses of a backup."""
+        self.surface_poses = poses
+        self.solved = solved
+        self.coupled = coupled
+        self.current_time = time
+        self.reference_velocity = reference_velocity
+        self._stage_time = None
+        self._bound_transport_ready = False
+        if solved:
+            self.last_forces = self.compute_forces(self.density, reference_velocity)

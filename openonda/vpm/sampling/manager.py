@@ -15,6 +15,8 @@ from openonda.core.restart import output_has_time
 from openonda.core.schedules import FinalOnly
 from openonda.core.vtk_output import add_frame, read_collection, rewind_collection
 
+from ..vlm.output import table_name
+
 if TYPE_CHECKING:
     from ..core.solver import VPMSolver
 
@@ -102,7 +104,7 @@ class SamplerManager:
         if vlm is not None:
             names.update(("vlm_forces", "vlm_surface_forces"))
             names.update(
-                f"vlm_{direction}_{name.replace('/', '_').replace(' ', '_')}"
+                table_name(direction, name)
                 for name in vlm.surfaces
                 for direction in ("spanwise", "chordwise")
             )

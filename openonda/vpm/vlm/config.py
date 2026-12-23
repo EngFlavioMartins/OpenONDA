@@ -54,7 +54,7 @@ class VLMMeshConfig:
     region: Literal["start", "end", "both"] = "both"
 
     def __post_init__(self) -> None:
-        """Validate declared settings and normalize immutable configuration values."""
+        """Check the spacing family, region and ratio."""
         if self.spacing not in {"uniform", "geometric"}:
             raise ValueError("VLM mesh spacing must be uniform or geometric")
         if self.region not in {"start", "end", "both"}:
@@ -107,7 +107,7 @@ class VLMSurface:
     group_id: int = 0
 
     def __post_init__(self) -> None:
-        """Validate declared settings and normalize immutable configuration values."""
+        """Check the values and store the placement as tuples of floats."""
         translation, rotation_degrees, rotation_centre = finite_placement(
             "VLMSurface", self.translation, self.rotation_degrees, self.rotation_centre
         )
@@ -142,14 +142,13 @@ class VLMConfig:
         Non-negative viscosity in m^2/s assigned to shed wake particles.
     density : float, default=1
         Positive fluid density in kg/m^3 used to dimensionalize forces.
-    wake_core_overlap : float, default=2.5
-        Core radius divided by the larger local span spacing and convected
-        row length, for both trailing and transverse wake elements.
-        Positive values above one provide overlapping blobs.
     freestream_velocity : tuple[float, float, float] or None, optional
         Uniform background velocity in m/s; ``None`` inherits the VPM value.
     force : ForceConfig
         Aerodynamic-force model.
+    wake_core_overlap : float, default=2.5
+        Core radius of the shed particles divided by the larger of the local span spacing and the
+        convected row length. Above one, neighbouring cores overlap.
     """
 
     surfaces: tuple[VLMSurface, ...]
@@ -161,7 +160,7 @@ class VLMConfig:
     wake_core_overlap: float = 2.5
 
     def __post_init__(self) -> None:
-        """Validate declared settings and normalize immutable configuration values."""
+        """Check the values and store the surfaces and the velocity as tuples."""
         object.__setattr__(self, "surfaces", tuple(self.surfaces))
         if not self.surfaces:
             raise ValueError("VLMConfig requires at least one surface")

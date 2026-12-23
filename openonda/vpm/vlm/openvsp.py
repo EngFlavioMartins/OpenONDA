@@ -19,6 +19,8 @@ from .geometry import Aircraft, Wing, WingSegment
 
 @dataclass
 class _PointTable:
+    """Point grid of one imported surface, with the U/W labels or the grid size that order it."""
+
     name: str
     surface_type: str
     section: str
@@ -30,12 +32,7 @@ class _PointTable:
 
 # Surface types imported from a DegenGeom file.
 _SURFACE_TYPES = {"wing", "prop", "rotor"}
-_POINT_SECTIONS = {
-    "plate",
-    "surface",
-    "lifting_surface",
-    "vspaero_surface",
-}
+_POINT_SECTIONS = {"plate", "surface", "lifting_surface", "vspaero_surface"}
 _NON_SURFACE_SECTIONS = {
     "surface_node",
     "surface_face",
@@ -44,6 +41,8 @@ _NON_SURFACE_SECTIONS = {
     "point",
     "disk",
 }
+_COMPONENT_MARKERS = {"geom", "component", "lifting_surface"}
+_SMALL = 1e-12  # areas [m^2] and chords [m] below this value are zero
 
 
 def load_degengeom_csv(csv_file: str | Path) -> Aircraft:
@@ -109,10 +108,8 @@ def _read_degengeom_sections(csv_path: Path) -> list[_PointTable]:
             i += 1
             continue
 
-        if first in {"geom", "component", "lifting_surface"}:
-            name, surface_type = _parse_component_metadata(row, current_name, current_type)
-            current_name = name
-            current_type = surface_type
+        if first in _COMPONENT_MARKERS:
+            current_name, current_type = _parse_component_metadata(row, current_name, current_type)
             current_section = first
             i += 1
             continue
@@ -131,7 +128,7 @@ def _read_degengeom_sections(csv_path: Path) -> list[_PointTable]:
                 continue
 
         header = [_norm(cell) for cell in row]
-        if {"x", "y", "z"}.issubset(set(header)):
+        if {"x", "y", "z"} <= set(header):
             table, next_i = _parse_point_table(
                 rows,
                 i,
@@ -174,12 +171,7 @@ def _parse_component_metadata(
         return default_name, default_type
 
     marker = _norm(row[0])
-    name = (
-        (row[1] or default_name)
-        if marker in {"geom", "component", "lifting_surface"} and len(row) >= 2
-        else default_name
-    )
-
+    name = row[1] or default_name
     surface_type = default_type
     for idx, cell in enumerate(row):
         key = _norm(cell)
@@ -261,7 +253,7 @@ def _parse_point_table(
             or first in _POINT_SECTIONS
             or first in _NON_SURFACE_SECTIONS
             or first.startswith("degengeom_type")
-            or first in {"geom", "component", "lifting_surface"}
+            or first in _COMPONENT_MARKERS
             or _is_num_dims_header(row)
         ):
             break
@@ -327,7 +319,7 @@ def _point_table_to_wing(table: _PointTable, index: int) -> Wing:
             n_chordwise_panels=n_chord - 1,
             n_spanwise_panels=1,
         )
-        _validate_segment_orientation(segment, table.name)
+        _check_segment_size(segment, table.name)
         wing.add_segment(segment)
 
     return wing
@@ -365,9 +357,9 @@ def _point_table_to_grid(table: _PointTable) -> np.ndarray:
     )
 
 
-def _validate_segment_orientation(segment: WingSegment, surface_name: str) -> None:
-    """Reject nonfinite/zero segment area and coincident leading/trailing edges."""
-    if not np.isfinite(segment.area) or segment.area <= 1e-12:
+def _check_segment_size(segment: WingSegment, surface_name: str) -> None:
+    """Reject a segment without area, or with a root or tip chord of zero length."""
+    if not np.isfinite(segment.area) or segment.area <= _SMALL:
         raise ValueError(
             f"OpenVSP surface '{surface_name}' produced a degenerate segment "
             f"'{segment.uid}' with area {segment.area:.6e}."
@@ -375,10 +367,10 @@ def _validate_segment_orientation(segment: WingSegment, surface_name: str) -> No
 
     chord_root = segment.vertex_position["d"] - segment.vertex_position["a"]
     chord_tip = segment.vertex_position["c"] - segment.vertex_position["b"]
-    if np.linalg.norm(chord_root) <= 1e-12 or np.linalg.norm(chord_tip) <= 1e-12:
+    if min(np.linalg.norm(chord_root), np.linalg.norm(chord_tip)) <= _SMALL:
         raise ValueError(
             f"OpenVSP surface '{surface_name}' produced segment '{segment.uid}' "
-            "with coincident leading/trailing-edge vertex_position."
+            "whose leading and trailing edges meet at the root or tip."
         )
 
 
@@ -389,13 +381,12 @@ def _infer_surface_type(value: str, name: str) -> str:
         return "rotor" if "prop" not in text else "prop"
     if "wing" in text or "lift" in text:
         return "wing"
-    return value.lower() if value and value.lower() in {"wing", "prop", "rotor"} else "wing"
+    return value.lower() if value and value.lower() in _SURFACE_TYPES else "wing"
 
 
 def _unique_sorted(values: np.ndarray) -> np.ndarray:
     """Return sorted coordinate labels rounded to twelve decimal places."""
-    rounded = np.round(np.asarray(values, dtype=float), decimals=12)
-    return np.unique(rounded)
+    return np.unique(np.round(values, decimals=12))
 
 
 def _first_present_col(columns: dict[str, int], *names: str) -> int | None:

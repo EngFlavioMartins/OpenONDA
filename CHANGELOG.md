@@ -119,6 +119,10 @@ listed at the top.
   The treecode compiles its kernels for one vortex kernel and expansion order, which changes the
   last digits of its results: at most 3e-6 of the largest velocity, against an error of the
   method of 3e-4. Runs with the fast multipole method are unchanged at the particles.
+- `vpm.VLMSolver` names its state in public attributes (`solved`, `coupled`, `last_forces`,
+  `motions`, `surface_poses`, `wake_kernel`), and the fields of `vpm.VLMLattice` hold exactly the
+  panels of the case, so the getters of the lattice are gone: read a field with `to_numpy()`. The
+  loads change by round-off only, and backups resume unchanged.
 - The fast multipole method reads less data back from the GPU in every Runge-Kutta stage. The
   run log names the "estimated induction workspace" for every induction method that has one.
 - The full span of the coupled oscillating cylinder resolves its boundary layer (wall layer of
