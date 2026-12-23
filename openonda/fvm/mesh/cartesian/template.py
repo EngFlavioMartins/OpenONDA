@@ -21,6 +21,7 @@ from openonda.core._numba import cacheable_njit as njit
 from ..data import HEXAHEDRON_CODE, MeshData
 from ..progress import mesh_stage
 from ..surface_classification import SurfaceIndex
+from ..topology import pack_rows, unpack_faces
 from ..triangulated_surface import SurfaceBounds, TriangulatedSurface
 from .automatic_refinement import refine_automatically
 from .config import BoxRefinement, PatchRefinement
@@ -317,12 +318,6 @@ def _number_points(
     return sorted_nodes, number, points
 
 
-def _split_rows(values: np.ndarray, lengths: np.ndarray) -> list[np.ndarray]:
-    """Return packed rows as a list of arrays."""
-    stops = np.cumsum(lengths).tolist()
-    return [values[start:stop] for start, stop in zip([0, *stops[:-1]], stops, strict=True)]
-
-
 def _extract_mesh(tree: LeafTree, root_box: SurfaceBounds) -> MeshData:
     """Return the mesh of the fluid leaves, with one boundary patch."""
     faces = _create_faces(tree)
@@ -335,18 +330,15 @@ def _extract_mesh(tree: LeafTree, root_box: SurfaceBounds) -> MeshData:
     below, above = faces.below[faces.order], faces.above[faces.order]
     position = np.empty_like(faces.order)
     position[faces.order] = np.arange(len(position))
+    fluid = np.flatnonzero(tree.leaves[:, 5] == FLUID)
     # Each cell lists its faces in the order of their creation.
     cells = np.column_stack((faces.below, faces.above)).ravel()
-    order = np.argsort(cells, kind="stable")[np.count_nonzero(cells < 0) :]
-    fluid = np.flatnonzero(tree.leaves[:, 5] == FLUID)
-    cell_faces = _split_rows(position[order // 2], np.bincount(cells[cells >= 0]))
+    sides = np.flatnonzero(cells >= 0)
     face_points = point_numbers(nodes)
     level = tree.leaves[fluid, 4].astype(np.int8)
     return {
         "vertex_position": points,
-        "faces": face_points.reshape(-1, 4)
-        if np.all(n_nodes == 4)
-        else _split_rows(face_points, n_nodes),
+        "faces": unpack_faces(face_points, np.concatenate(([0], np.cumsum(n_nodes)))),
         "owners": np.where(below >= 0, below, above).astype(np.int32),
         "neighbours": above[: faces.n_interior].astype(np.int32),
         "boundary": [
@@ -367,7 +359,7 @@ def _extract_mesh(tree: LeafTree, root_box: SurfaceBounds) -> MeshData:
             _node_numbers(tree, fluid, _HEXAHEDRON_CORNERS[np.newaxis])
         ),
         "cell_type_code": np.full(len(fluid), HEXAHEDRON_CODE, dtype=np.int32),
-        "_cfmesh_cell_face_order": [row.tolist() for row in cell_faces],
+        "_cell_face_order": pack_rows(cells[sides], position[sides // 2], len(fluid)),
         "mesh_generation": {
             "coarse_faces_with_hanging_perimeter_points": int(np.count_nonzero(n_nodes > 4)),
         },

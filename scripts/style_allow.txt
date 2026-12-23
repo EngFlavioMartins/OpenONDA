@@ -1,8 +1,6 @@
 # Lines that match a pattern of check_style.py but are correct.
 # Format: path:substring of the matching line
 openonda/fvm/core/solver.py:# Diagnostics from the previously completed step cache full-mesh
-openonda/fvm/mesh/cartesian/cfmesh_boundary_layer.py:# The cells are no longer all hexahedra, and the vertex table is gone
-openonda/fvm/mesh/cartesian/cfmesh_edge_extraction.py:# The cells are no longer all hexahedra, and the vertex table is gone
 openonda/fvm/mesh/cartesian/mesher.py:# per incident box patch.  A merged patch name no longer retains an
 openonda/fvm/solve/pimple_solver.py:# The predictor is no longer needed as an immutable field: later
 openonda/plotting.py:# equal distances from a close camera, and the frames would no longer match.

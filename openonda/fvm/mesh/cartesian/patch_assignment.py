@@ -15,7 +15,6 @@ from openonda.core._numba import cacheable_njit as njit
 
 from ..data import MeshData
 from ..geometry import Vector, along, cross, dot, minus, plus, row
-from ..topology import renumbered_rows
 from .boundary_faces import (
     BoundaryFaces,
     face_area_vector,
@@ -532,9 +531,8 @@ def _sort_faces_by_patch(mesh_data: MeshData, patch: np.ndarray, names: Sequence
         faces[order] if isinstance(faces, np.ndarray) else [faces[face] for face in order]
     )
     mesh_data["owners"] = mesh_data["owners"][order]
-    mesh_data["_cfmesh_cell_face_order"] = renumbered_rows(
-        mesh_data["_cfmesh_cell_face_order"], np.argsort(order)
-    )
+    cell_faces, starts = mesh_data["_cell_face_order"]
+    mesh_data["_cell_face_order"] = np.argsort(order)[cell_faces], starts
     counts = np.bincount(patch, minlength=len(names))
     starts = n_interior + np.cumsum(counts) - counts
     mesh_data["boundary"] = [

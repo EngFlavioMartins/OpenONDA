@@ -175,13 +175,8 @@ def restore_exact_zone(
     points[:n_template] = axis_weight * template + (1.0 - axis_weight) * current
 
     # Wrapper boundary points follow their column's template point.
-    columns = mesh_data.get("_cfmesh_boundary_column_inner") or {}
     column_points = 0
-    for column_map in columns.values():
-        if not column_map:
-            continue
-        outer = np.fromiter(column_map.keys(), dtype=np.int64)
-        inner = np.fromiter(column_map.values(), dtype=np.int64)
+    for outer, inner in mesh_data.get("_wrapper_columns", {}).values():
         keep = (outer >= n_template) & (inner < n_template)
         outer, inner = outer[keep], inner[keep]
         column_points += len(outer)
@@ -344,8 +339,8 @@ def clip_to_box(
             "n_points",
             "cell_face_indices",
             "cell_face_offset",
-            "_cfmesh_cell_face_order",
-            "_cfmesh_boundary_column_inner",
+            "_cell_face_order",
+            "_wrapper_columns",
         }
     }
     result.update(

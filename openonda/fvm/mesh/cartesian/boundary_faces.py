@@ -56,9 +56,7 @@ class BoundaryFaces(NamedTuple):
         nodes, offsets = pack_face_nodes(mesh_data["faces"][mesh_data["n_interior_faces"] :])
         nodes, offsets = nodes.astype(np.int64), offsets.astype(np.int64)
         face = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
-        following = np.arange(1, len(nodes) + 1)
-        following[offsets[1:] - 1] = offsets[:-1]
-        ends = np.sort(np.column_stack((nodes, nodes[following])), axis=1)
+        ends = np.sort(np.column_stack((nodes, nodes[next_in_row(offsets)])), axis=1)
         keys, edge, n_faces = np.unique(
             ends[:, 0] * n_points + ends[:, 1], return_inverse=True, return_counts=True
         )
@@ -78,6 +76,39 @@ class BoundaryFaces(NamedTuple):
     def points(self) -> np.ndarray:
         """Mesh vertices on the boundary, ascending."""
         return np.flatnonzero(np.diff(self.point_starts))
+
+    @property
+    def following(self) -> np.ndarray:
+        """Entry of the next vertex of the same face, for each entry."""
+        return next_in_row(self.offsets)
+
+    def nodes_of(self, face: int) -> np.ndarray:
+        """Return the vertices of a face."""
+        return self.nodes[self.offsets[face] : self.offsets[face + 1]]
+
+    def faces_beside_edges(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return both faces at each edge.
+
+        The first one runs along the edge from its lower to its higher vertex.
+
+        Raises
+        ------
+        ValueError
+            If the boundary is not closed or two parts of it touch at an edge.
+        """
+        if np.any(np.diff(self.edge_starts) != 2):
+            raise ValueError("The boundary of the mesh has an edge without exactly two faces")
+        is_backward = self.nodes != self.edge_nodes[self.edge, 0]
+        first, second = self.face[np.lexsort((is_backward, self.edge))].reshape(-1, 2).T
+        return first, second
+
+    def edge_between(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+        """Return the edge between each two vertices of the mesh, -1 for none."""
+        n_points = len(self.point_starts) - 1
+        keys = self.edge_nodes[:, 0] * n_points + self.edge_nodes[:, 1]
+        wanted = np.minimum(start, end) * n_points + np.maximum(start, end)
+        edge = np.minimum(np.searchsorted(keys, wanted), len(keys) - 1)
+        return np.where(keys[edge] == wanted, edge, -1)
 
     def with_neighbours(self, selected: np.ndarray, n_layers: int) -> np.ndarray:
         """Return a mask of vertices grown by layers of vertices that share an edge."""
@@ -119,6 +150,13 @@ class BoundaryFaces(NamedTuple):
         return n_edges, points, end[np.argsort(start, kind="stable")][rows]
 
 
+def next_in_row(offsets: np.ndarray) -> np.ndarray:
+    """Return the next entry of each entry of a packed array, on the ring of its row."""
+    following = np.arange(1, offsets[-1] + 1)
+    following[offsets[1:] - 1] = offsets[:-1]
+    return following
+
+
 def _starts(counts: np.ndarray) -> np.ndarray:
     """Return the first entry of each packed row, and the total."""
     return np.concatenate(([0], np.cumsum(counts)))
@@ -137,6 +175,25 @@ def packed_sets(rows: np.ndarray, values: np.ndarray, n_rows: int) -> tuple[np.n
     n_values = int(values.max(initial=0)) + 1
     keys = np.unique(rows.astype(np.int64) * n_values + values)
     return _starts(np.bincount(keys // n_values, minlength=n_rows)), keys % n_values
+
+
+def pair_faces(nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the first and the second of each pair of faces with the same corners.
+
+    The pairs are ordered by their first face.
+
+    Raises
+    ------
+    ValueError
+        If a face has no partner.
+    """
+    corners = np.sort(nodes, axis=1)
+    order = np.lexsort(corners.T)
+    first, second = order[::2], order[1::2]
+    if len(first) != len(second) or np.any(corners[first] != corners[second]):
+        raise ValueError("The new cells have a side without a neighbour")
+    by_first = np.argsort(first)
+    return first[by_first], second[by_first]
 
 
 def patch_of_faces(mesh_data: MeshData) -> np.ndarray:

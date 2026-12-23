@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from itertools import chain
 
 import numpy as np
 
@@ -124,43 +123,24 @@ def packed_entries(offsets: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, n
     return entries, selected_offsets
 
 
-def sorted_vertex_keys(nodes: np.ndarray, offsets: np.ndarray, width: int) -> np.ndarray:
-    """Return a sortable key per packed face: its sorted vertices, padded with -1 to ``width``.
-
-    Two faces have equal keys exactly when they have the same vertices.
-    """
+def unpack_faces(nodes: np.ndarray, offsets: np.ndarray) -> np.ndarray | list[np.ndarray]:
+    """Return packed faces as a table if all have equally many vertices, else as a list."""
     lengths = np.diff(offsets)
-    face_ids = np.repeat(np.arange(len(lengths)), lengths)
-    order = np.lexsort((nodes, face_ids))
-    rows = np.full((len(lengths), width), -1, dtype=np.int64)
-    rows[face_ids[order], np.arange(len(nodes)) - offsets[face_ids[order]]] = nodes[order]
-    key = np.dtype([(f"vertex_{index}", np.int64) for index in range(width)])
-    return np.ascontiguousarray(rows).view(key).reshape(-1)
+    if len(lengths) and np.all(lengths == lengths[0]):
+        return nodes.reshape(-1, lengths[0])
+    stops = offsets.tolist()
+    return [nodes[start:stop] for start, stop in zip(stops[:-1], stops[1:], strict=True)]
 
 
-def face_vertex_keys(faces: list[np.ndarray] | np.ndarray, width: int | None = None) -> np.ndarray:
-    """Return :func:`sorted_vertex_keys` of faces, padded to the widest face by default."""
-    nodes, offsets = pack_face_nodes(faces)
-    if width is None:
-        width = int(np.diff(offsets).max(initial=0))
-    return sorted_vertex_keys(nodes, offsets, width)
+def pack_rows(rows: np.ndarray, values: np.ndarray, n_rows: int) -> tuple[np.ndarray, np.ndarray]:
+    """Collect ``values`` by their row, in the order in which they are given.
 
-
-def last_key_matches(keys: np.ndarray, queries: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return the index of the last key equal to each query and whether there is one."""
-    order = np.argsort(keys, kind="stable")
-    ordered = keys[order]
-    positions = np.searchsorted(ordered, queries, side="right") - 1
-    if not len(ordered):
-        return np.zeros(len(queries), dtype=np.int64), np.zeros(len(queries), dtype=bool)
-    clipped = np.maximum(positions, 0)
-    return order[clipped], (positions >= 0) & (ordered[clipped] == queries)
-
-
-def renumbered_rows(rows: Sequence[Sequence[int]], new_ids: np.ndarray) -> list[list[int]]:
-    """Return rows of ids in which each id is replaced by ``new_ids[id]``."""
-    counts = [len(row) for row in rows]
-    flat = np.fromiter(chain.from_iterable(rows), dtype=np.int64, count=sum(counts))
-    renumbered = new_ids[flat].tolist()
-    offsets = np.concatenate(([0], np.cumsum(counts, dtype=np.int64))).tolist()
-    return [renumbered[start:stop] for start, stop in zip(offsets[:-1], offsets[1:], strict=True)]
+    Returns
+    -------
+    packed : numpy.ndarray
+        Values of row 0, then of row 1, and so on.
+    offsets : numpy.ndarray
+        Position of each row in ``packed``, one more than there are rows.
+    """
+    counts = np.bincount(rows, minlength=n_rows)
+    return values[np.argsort(rows, kind="stable")], np.concatenate(([0], np.cumsum(counts)))

@@ -179,7 +179,9 @@ def test_cells_list_all_their_faces():
     cells = np.concatenate((mesh["owners"], mesh["neighbours"]))
     faces = np.concatenate((np.arange(mesh["n_faces"]), np.arange(n_interior)))
     order = np.lexsort((faces, cells))
-    listed = [face for row in mesh["_cfmesh_cell_face_order"] for face in sorted(row)]
+    listed, starts = mesh["_cell_face_order"]
+    np.testing.assert_array_equal(np.diff(starts), np.bincount(cells))
+    listed = listed[np.lexsort((listed, np.repeat(np.arange(len(starts) - 1), np.diff(starts))))]
     np.testing.assert_array_equal(listed, faces[order])
 
 

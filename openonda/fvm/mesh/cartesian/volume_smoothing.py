@@ -73,7 +73,7 @@ class _Mesh(NamedTuple):
         """Collect the arrays; ``points`` stays the vertex array of ``mesh_data``."""
         points = mesh_data["vertex_position"]
         nodes, node_starts = pack_face_nodes(mesh_data["faces"])
-        cell_faces, cell_starts = pack_face_nodes(mesh_data["_cfmesh_cell_face_order"])
+        cell_faces, cell_starts = mesh_data["_cell_face_order"]
         point_cells, point_starts = _cells_at_points(
             len(points), nodes, node_starts, cell_faces, cell_starts
         )

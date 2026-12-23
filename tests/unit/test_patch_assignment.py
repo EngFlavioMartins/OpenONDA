@@ -22,6 +22,7 @@ from openonda.fvm.mesh.cartesian.surface_smoothing import (
 )
 from openonda.fvm.mesh.rectilinear import box_mesh_3d
 from openonda.fvm.mesh.surface_classification import SurfaceIndex
+from openonda.fvm.mesh.topology import pack_rows
 
 N = 8
 H = 1.0 / N
@@ -40,9 +41,7 @@ def _box_mesh():
     mesh["boundary"] = [{"name": "all", "start_face": first, "n_faces": len(order) - first}]
     cells = np.concatenate((mesh["owners"], mesh["neighbours"]))
     faces = np.concatenate((np.arange(len(order)), np.arange(first)))
-    mesh["_cfmesh_cell_face_order"] = [
-        faces[cells == cell].tolist() for cell in range(mesh["n_cells"])
-    ]
+    mesh["_cell_face_order"] = pack_rows(cells, faces, mesh["n_cells"])
     mesh["mesh_generation"] = {}
     return mesh
 
@@ -83,9 +82,10 @@ def test_faces_are_sorted_by_the_side_they_lie_on(surface):
     # The mapping onto an edge ends when a step is 1e-4 of the size of the faces.
     assert _distance_to_sides(mesh) < 1.0e-3 * H
     # The faces of the cells are the same as before.
-    old = _box_mesh()["_cfmesh_cell_face_order"]
-    for cell, faces in enumerate(mesh["_cfmesh_cell_face_order"]):
-        np.testing.assert_array_equal(mesh["faces"][faces], old_faces[old[cell]])
+    old, old_starts = _box_mesh()["_cell_face_order"]
+    new, starts = mesh["_cell_face_order"]
+    np.testing.assert_array_equal(starts, old_starts)
+    np.testing.assert_array_equal(mesh["faces"][new], old_faces[old])
     first = mesh["n_interior_faces"]
     rows = np.lexsort(np.column_stack((mesh["faces"], mesh["owners"]))[first:].T)
     old_rows = np.lexsort(np.column_stack((old_faces, old_owners))[first:].T)

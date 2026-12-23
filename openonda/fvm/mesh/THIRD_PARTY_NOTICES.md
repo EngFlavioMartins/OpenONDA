@@ -2,10 +2,10 @@
 
 ## cfMesh
 
-The `cfmesh_*` modules of the Cartesian mesher adapt algorithms of cfMesh,
-developed principally by Dr Franjo Juretić; copyright Creative Fields, Ltd.,
-licensed GPL-3.0-or-later. [`CFMESH_ATTRIBUTION.md`](CFMESH_ATTRIBUTION.md)
-lists each adapted module and its cfMesh counterpart. Sources:
+The Cartesian mesher adapts algorithms of cfMesh, developed principally by
+Dr Franjo Juretić; copyright Creative Fields, Ltd., licensed GPL-3.0-or-later.
+[`CFMESH_ATTRIBUTION.md`](CFMESH_ATTRIBUTION.md) lists each module that does so
+and its cfMesh counterpart. Sources:
 
 * [Community/integration-cfmesh](https://develop.openfoam.com/Community/integration-cfmesh)
   at commit `3ff8555514827646c34cacfe5f0f691e49cdbc96`, the source the

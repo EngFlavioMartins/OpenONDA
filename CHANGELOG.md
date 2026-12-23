@@ -199,6 +199,9 @@ listed at the top.
   instead of 24 seconds for a sphere with 30,000 cells. Meshes are the same.
 - The Cartesian mesher smooths and untangles the cells three to twenty times faster. The
   meshes are the same.
+- The Cartesian mesher adds the wall layer and divides the cells at the edges between walls about
+  ten times faster: 4 instead of 38 seconds for 377,000 cells. Meshes are the same. The records of
+  both steps in `mesh_generation` are `wrapper_layer` and `edge_extraction`, with plainer entries.
 
 ### Fixed
 

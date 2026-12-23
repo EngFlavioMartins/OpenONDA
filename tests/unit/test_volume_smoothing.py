@@ -38,7 +38,7 @@ def _box():
         mesh["owners"], mesh["neighbours"], mesh["n_cells"], mesh["n_faces"]
     )
     mesh["faces"] = [np.asarray(face) for face in mesh["faces"]]
-    mesh["_cfmesh_cell_face_order"] = np.split(faces, offsets[1:-1])
+    mesh["_cell_face_order"] = faces, offsets
     mesh["mesh_generation"] = {}
     return mesh
 

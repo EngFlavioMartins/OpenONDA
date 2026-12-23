@@ -54,13 +54,10 @@ class _Columns(NamedTuple):
     @classmethod
     def of_patch(cls, mesh_data: MeshData, name: str) -> _Columns:
         """Return the columns that the wrapper layer stored for a patch."""
-        columns = mesh_data.get("_cfmesh_boundary_column_inner", {}).get(name)
-        if columns is None:
+        columns = mesh_data.get("_wrapper_columns", {})
+        if name not in columns:
             raise ValueError(f"The wrapper layer has no columns for patch {name!r}")
-        outer = np.fromiter(columns.keys(), dtype=np.int64, count=len(columns))
-        inner = np.fromiter(columns.values(), dtype=np.int64, count=len(columns))
-        order = np.argsort(outer)
-        return cls(outer[order], inner[order])
+        return cls(*columns[name])
 
     def inner_of(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return the inner partner of each point and whether it has one."""

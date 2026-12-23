@@ -13,7 +13,7 @@ from ..data import GeometryData, MeshData
 from ..geometry import compute_mesh_geometry
 from ..progress import mesh_stage
 from ..surface_classification import SurfaceIndex
-from ..topology import pack_face_nodes, renumbered_rows, unpaired_boundary_cells
+from ..topology import pack_face_nodes, unpaired_boundary_cells
 from ..validation import (
     validate_cell_area_closure,
     validate_geometry,
@@ -22,8 +22,6 @@ from ..validation import (
     validate_topology,
     validate_wall_vertex_conformance,
 )
-from .cfmesh_boundary_layer import add_cfmesh_wrapper_layer
-from .cfmesh_edge_extraction import extract_cfmesh_edges
 from .config import (
     BoxDomain,
     BoxRefinement,
@@ -40,6 +38,7 @@ from .coupling_box import (
     validate_exact_sides,
     workflow_bounds,
 )
+from .edge_extraction import extract_edges
 from .feature_facets import SHARP_RIM_COSINE
 from .octree import halvings_below, halvings_strictly_below, with_round_off
 from .patch_assignment import PatchMapper, assign_patches, project_to_surface
@@ -53,6 +52,7 @@ from .surface_search import PatchSurface
 from .template import build_template
 from .volume_smoothing import smooth_volume
 from .wall_constraint import constrain_wall_points
+from .wrapper_layer import add_wrapper_layer
 
 
 def _merge_feature_regions(mesh_data: MeshData, region_surfaces: dict[str, str]) -> None:
@@ -83,12 +83,9 @@ def _merge_feature_regions(mesh_data: MeshData, region_surfaces: dict[str, str])
         faces[order] if isinstance(faces, np.ndarray) else [faces[face_id] for face_id in order]
     )
     mesh_data["owners"] = np.ascontiguousarray(np.asarray(mesh_data["owners"])[order])
-    if "_cfmesh_cell_face_order" in mesh_data:
-        new_ids = np.empty_like(order)
-        new_ids[order] = np.arange(len(order))
-        mesh_data["_cfmesh_cell_face_order"] = renumbered_rows(
-            mesh_data["_cfmesh_cell_face_order"], new_ids
-        )
+    if "_cell_face_order" in mesh_data:
+        cell_faces, starts = mesh_data["_cell_face_order"]
+        mesh_data["_cell_face_order"] = np.argsort(order)[cell_faces], starts
     # The cell-face connectivity of the old face order
     mesh_data.pop("cell_face_indices", None)
     mesh_data.pop("cell_face_offset", None)
@@ -807,7 +804,7 @@ class CartesianMesher:
                 assign_patches(stage_mesh, surface, self._region_groups)
         if reached("edgeExtraction"):
             with mesh_stage("edge extraction"):
-                extract_cfmesh_edges(stage_mesh, patch_groups=self._region_groups)
+                extract_edges(stage_mesh, patch_groups=self._region_groups)
             with mesh_stage("patch point remapping"):
                 mapper = PatchMapper(stage_mesh, surface)
                 mapper.map_points()
@@ -815,7 +812,7 @@ class CartesianMesher:
                 mapper.smooth()
             if reached("boundaryLayerGeneration"):
                 with mesh_stage("wrapper layer generation"):
-                    add_cfmesh_wrapper_layer(stage_mesh, patch_groups=self._region_groups)
+                    add_wrapper_layer(stage_mesh, patch_groups=self._region_groups)
             if reached("meshOptimisation"):
                 with mesh_stage("mesh optimisation"):
                     mapper.smooth()
@@ -894,8 +891,8 @@ class CartesianMesher:
         # These are construction-only addressing arrays.  They are not part
         # of the solver-native public mesh and can retain hundreds of
         # megabytes on the reference grid if left attached to the result.
-        mesh_data.pop("_cfmesh_cell_face_order", None)
-        mesh_data.pop("_cfmesh_boundary_column_inner", None)
+        mesh_data.pop("_cell_face_order", None)
+        mesh_data.pop("_wrapper_columns", None)
         mesh_data["mesh_generation"]["method"] = "cartesian_cfmesh"
         quality, geometry = _quality_snapshot(mesh_data)
         if self.exact_sides:

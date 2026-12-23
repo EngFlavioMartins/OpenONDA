@@ -23,8 +23,8 @@ when checked on 2026-10-13. Paths are relative to `meshLibrary/`.
 | `octree.py` | serial `meshOctreeModifier` refinement and regularity | `utilities/octrees/meshOctree/meshOctreeModifier` |
 | `automatic_refinement.py` | `meshOctreeAutomaticRefinement`, `triSurfaceCurvatureEstimator` | `utilities/octrees/meshOctree/meshOctreeAutomaticRefinement`, `utilities/triSurfaceTools/triSurfaceCurvatureEstimator` |
 | `template.py` | Cartesian template extraction from the octree (`cartesianMeshGenerator`) | `cartesianMesh/cartesianMeshGenerator` |
-| `cfmesh_boundary_layer.py` | `boundaryLayers::addLayerForAllPatches` | `utilities/boundaryLayers/boundaryLayers` |
-| `cfmesh_edge_extraction.py` | `meshSurfaceEdgeExtractor` (`edgeExtraction` stage) | `utilities/surfaceTools/meshSurfaceEdgeExtractor` |
+| `wrapper_layer.py` | `boundaryLayers::addLayerForAllPatches` | `utilities/boundaryLayers/boundaryLayers` |
+| `edge_extraction.py` | `meshSurfaceEdgeExtractor` (`edgeExtraction` stage) | `utilities/surfaceTools/meshSurfaceEdgeExtractor` |
 | `patch_assignment.py` | `edgeExtractor` and `meshSurfaceMapper` (`edgeExtraction` stage) | `utilities/surfaceTools/edgeExtraction/edgeExtractor`, `utilities/surfaceTools/meshSurfaceMapper` |
 | `surface_smoothing.py` | `meshSurfaceOptimizer` (`edgeExtraction` stage) | `utilities/smoothers/geometry/meshSurfaceOptimizer` |
 | `surface_search.py` | `meshOctree` searches for the nearest point, patch edge and corner | `utilities/octrees/meshOctree` |

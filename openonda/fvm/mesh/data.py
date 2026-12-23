@@ -118,9 +118,10 @@ class MeshData(TypedDict):
     _visualization_mesh: NotRequired[MeshData]
     _parallel_context: NotRequired[ParallelContext]
 
-    # cfMesh workflow state carried between meshing stages.
-    _cfmesh_cell_face_order: NotRequired[list[list[int]]]
-    _cfmesh_boundary_column_inner: NotRequired[dict[str, Any]]
+    # State of the Cartesian mesher between its stages: the faces of all cells in the order
+    # of cfMesh with the position of each cell, and per patch its points with their inner partners.
+    _cell_face_order: NotRequired[tuple[IndexArray, IndexArray]]
+    _wrapper_columns: NotRequired[dict[str, tuple[IndexArray, IndexArray]]]
 
     # Sparsity pattern of the assembled matrices, kept while the topology is unchanged.
     _fvm_csr_pattern: NotRequired[Any]
