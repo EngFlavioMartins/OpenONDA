@@ -20,9 +20,9 @@ when checked on 2026-10-13. Paths are relative to `meshLibrary/`.
 
 | Module | cfMesh counterpart | Source directory |
 | --- | --- | --- |
-| `cfmesh_octree.py` | serial `meshOctreeModifier` refinement and regularity | `utilities/octrees/meshOctree/meshOctreeModifier` |
-| `cfmesh_automatic_refinement.py` | `meshOctreeAutomaticRefinement`, `triSurfaceCurvatureEstimator` | `utilities/octrees/meshOctree/meshOctreeAutomaticRefinement`, `utilities/triSurfaceTools/triSurfaceCurvatureEstimator` |
-| `cfmesh_template.py` | Cartesian template extraction from the octree (`cartesianMeshGenerator`) | `cartesianMesh/cartesianMeshGenerator` |
+| `octree.py` | serial `meshOctreeModifier` refinement and regularity | `utilities/octrees/meshOctree/meshOctreeModifier` |
+| `automatic_refinement.py` | `meshOctreeAutomaticRefinement`, `triSurfaceCurvatureEstimator` | `utilities/octrees/meshOctree/meshOctreeAutomaticRefinement`, `utilities/triSurfaceTools/triSurfaceCurvatureEstimator` |
+| `template.py` | Cartesian template extraction from the octree (`cartesianMeshGenerator`) | `cartesianMesh/cartesianMeshGenerator` |
 | `cfmesh_boundary_layer.py` | `boundaryLayers::addLayerForAllPatches` | `utilities/boundaryLayers/boundaryLayers` |
 | `cfmesh_edge_extraction.py` | `meshSurfaceEdgeExtractor` (`edgeExtraction` stage) | `utilities/surfaceTools/meshSurfaceEdgeExtractor` |
 | `patch_assignment.py` | `edgeExtractor` and `meshSurfaceMapper` (`edgeExtraction` stage) | `utilities/surfaceTools/edgeExtraction/edgeExtractor`, `utilities/surfaceTools/meshSurfaceMapper` |

@@ -26,6 +26,7 @@ from ..surface_classification import (
 )
 from ..triangulated_surface import SurfaceBounds
 from .boundary_faces import packed_sets
+from .octree import LeafTree, leaf_at
 from .surface import box_triangles, share_edges
 
 # Squared distance in m2 that stands for "nothing found".
@@ -33,52 +34,6 @@ NOT_FOUND = 1.0e300
 _TINY = 1.0e-300
 # Half-width of the first search box, in widths of the leaf that holds the point.
 _FIRST_REACH = 0.75
-
-
-class LeafTree(NamedTuple):
-    """Leaves of an octree, addressed by the integer lattice of its finest cells.
-
-    Attributes
-    ----------
-    origin : numpy.ndarray
-        Lower corner of the root cube in m.
-    size : float
-        Edge length of the finest cell in m.
-    max_level : int
-        Level of the finest cell; the root cube has level 0.
-    corner : numpy.ndarray
-        Lower corner of each leaf in finest cells, shape ``(n, 3)``.
-    width : numpy.ndarray
-        Edge length of each leaf in finest cells.
-    codes : numpy.ndarray
-        Lattice numbers of the leaf corners, ascending in each level.
-    leaves : numpy.ndarray
-        Leaf of each entry of ``codes``.
-    level_starts : numpy.ndarray
-        First entry of each level in ``codes``, and the total.
-    """
-
-    origin: np.ndarray
-    size: float
-    max_level: int
-    corner: np.ndarray
-    width: np.ndarray
-    codes: np.ndarray
-    leaves: np.ndarray
-    level_starts: np.ndarray
-
-    @classmethod
-    def of(cls, leaves: np.ndarray, root_box: SurfaceBounds, size: float) -> LeafTree:
-        """Index leaves given as rows ``(x, y, z, width, level, ...)`` in finest cells."""
-        x, y, z, width, level = leaves[:, :5].astype(np.int64).T
-        limit = round((root_box[1] - root_box[0]) / size)
-        max_level = limit.bit_length() - 1
-        codes = x + limit * (y + limit * z)
-        order = np.lexsort((codes, level))
-        starts = np.searchsorted(level[order], np.arange(max_level + 2))
-        origin = np.array(root_box[::2], dtype=np.float64)
-        corner = np.column_stack((x, y, z))
-        return cls(origin, size, max_level, corner, width.copy(), codes[order], order, starts)
 
 
 class PatchTriangles(NamedTuple):
@@ -116,24 +71,14 @@ class WalkMemory(NamedTuple):
 def walk_memory(surface: PatchTriangles) -> WalkMemory:
     """Return the work arrays for searches on a surface."""
     return WalkMemory(
-        np.empty((8 * (surface.tree.max_level + 1) + 8, 5), dtype=np.int64),
-        np.empty(len(surface.tree.width), dtype=np.int64),
+        np.empty((8 * (surface.tree.max_level + 1) + 8, 4), dtype=np.int64),
+        np.empty(len(surface.tree.leaves), dtype=np.int64),
         np.zeros(len(surface.triangles), dtype=np.int64),
         np.zeros(1, dtype=np.int64),
     )
 
 
 # Leaves
-@njit(cache=True)
-def _leaf_with_corner(tree: LeafTree, level: int, x: int, y: int, z: int) -> int:
-    """Return the leaf of a level whose lower corner is ``(x, y, z)``, else -1."""
-    limit = 1 << tree.max_level
-    code = x + limit * (y + limit * z)
-    start, stop = tree.level_starts[level], tree.level_starts[level + 1]
-    entry = start + np.searchsorted(tree.codes[start:stop], code)
-    return tree.leaves[entry] if entry < stop and tree.codes[entry] == code else -1
-
-
 @njit(cache=True)
 def _lattice_interval(tree: LeafTree, lower: float, upper: float, axis: int) -> tuple[int, int]:
     """Return the first and last finest cell along an axis that an interval meets."""
@@ -149,13 +94,7 @@ def _width_at(tree: LeafTree, point: Vector) -> float:
     x = _lattice_interval(tree, point[0], point[0], 0)[0]
     y = _lattice_interval(tree, point[1], point[1], 1)[0]
     z = _lattice_interval(tree, point[2], point[2], 2)[0]
-    for level in range(tree.max_level, -1, -1):
-        width = 1 << (tree.max_level - level)
-        corner = (x // width) * width, (y // width) * width, (z // width) * width
-        leaf = _leaf_with_corner(tree, level, *corner)
-        if leaf >= 0:
-            return tree.width[leaf] * tree.size
-    return tree.size
+    return tree.leaves[leaf_at(tree, x, y, z), 3] * tree.size
 
 
 @njit(cache=True)
@@ -166,19 +105,17 @@ def _leaves_around(tree: LeafTree, point: Vector, reach: float, memory: WalkMemo
     z0, z1 = _lattice_interval(tree, point[2] - reach, point[2] + reach, 2)
     stack, leaves = memory.stack, memory.leaves
     stack[0, 0], stack[0, 1], stack[0, 2] = 0, 0, 0
-    stack[0, 3], stack[0, 4] = 1 << tree.max_level, 0
+    stack[0, 3] = 1 << tree.max_level
     n_leaves, depth = 0, 1
     while depth > 0:
         depth -= 1
-        x, y, z, width, level = stack[depth]
+        x, y, z, width = stack[depth]
         if x > x1 or y > y1 or z > z1 or x + width <= x0 or y + width <= y0 or z + width <= z0:
             continue
-        leaf = _leaf_with_corner(tree, level, x, y, z)
-        if leaf >= 0:
+        leaf = leaf_at(tree, x, y, z)
+        if tree.leaves[leaf, 3] == width:
             leaves[n_leaves] = leaf
             n_leaves += 1
-            continue
-        if level == tree.max_level:
             continue
         half = width // 2
         for child in range(7, -1, -1):
@@ -186,7 +123,6 @@ def _leaves_around(tree: LeafTree, point: Vector, reach: float, memory: WalkMemo
             stack[depth, 1] = y + ((child >> 1) & 1) * half
             stack[depth, 2] = z + ((child >> 2) & 1) * half
             stack[depth, 3] = half
-            stack[depth, 4] = level + 1
             depth += 1
     return n_leaves
 
@@ -486,8 +422,8 @@ class PatchSurface:
         tree, triangles = self.tree, self.index.triangles
         # The leaves reach a rounding error beyond their sides.
         tolerance = 1.0e-15 * tree.size * 2**tree.max_level
-        lower = tree.origin + tree.size * tree.corner
-        upper = lower + tree.size * tree.width[:, np.newaxis] + tolerance
+        lower = tree.origin + tree.size * tree.leaves[:, :3]
+        upper = lower + tree.size * tree.leaves[:, 3:4] + tolerance
         lower -= tolerance
         triangle_starts, leaf_triangles = _triangles_by_leaf(self.index.grid, lower, upper)
 

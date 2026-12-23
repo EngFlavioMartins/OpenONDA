@@ -120,7 +120,6 @@ class MeshData(TypedDict):
 
     # cfMesh workflow state carried between meshing stages.
     _cfmesh_cell_face_order: NotRequired[list[list[int]]]
-    _cfmesh_octree_leaves: NotRequired[np.ndarray]
     _cfmesh_boundary_column_inner: NotRequired[dict[str, Any]]
 
     # Sparsity pattern of the assembled matrices, kept while the topology is unchanged.

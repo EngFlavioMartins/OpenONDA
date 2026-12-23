@@ -194,6 +194,9 @@ listed at the top.
 - The Cartesian mesher searches the surface, assigns the wall faces to patches and smooths them in
   compiled code: 8 instead of 69 seconds for 377,000 cells. Meshes are the same. The mesh report
   has no `recovery` record any more; its numbers were always equal.
+- The Cartesian mesher builds its octree and first mesh four times faster (217,000 cells in 4
+  instead of 17 seconds), and the automatic refinement by `min_cell_size` takes less than one
+  instead of 24 seconds for a sphere with 30,000 cells. Meshes are the same.
 
 ### Fixed
 

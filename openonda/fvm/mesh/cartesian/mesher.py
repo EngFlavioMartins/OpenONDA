@@ -25,8 +25,6 @@ from ..validation import (
 from .cfmesh_boundary_layer import add_cfmesh_wrapper_layer
 from .cfmesh_edge_extraction import extract_cfmesh_edges
 from .cfmesh_mesh_optimisation import optimise_cfmesh_mesh
-from .cfmesh_octree import object_additional_level
-from .cfmesh_template import _additional_level, build_cfmesh_template
 from .config import (
     BoxDomain,
     BoxRefinement,
@@ -44,6 +42,7 @@ from .coupling_box import (
     workflow_bounds,
 )
 from .feature_facets import SHARP_RIM_COSINE
+from .octree import halvings_below, halvings_strictly_below, with_round_off
 from .patch_assignment import PatchMapper, assign_patches, project_to_surface
 from .report import (
     GenerationReport,
@@ -51,7 +50,8 @@ from .report import (
     SizeReport,
 )
 from .surface import feature_regions
-from .surface_search import LeafTree, PatchSurface
+from .surface_search import PatchSurface
+from .template import build_template
 from .wall_constraint import constrain_wall_points
 
 
@@ -660,9 +660,7 @@ class CartesianMesher:
         inclusive level that preserves a compatible requested size.
         """
         conversion = (
-            object_additional_level
-            if strict and self.cell_size_anchor is None
-            else _additional_level
+            halvings_strictly_below if strict and self.cell_size_anchor is None else halvings_below
         )
         return conversion(self.background_cell_size, requested)
 
@@ -707,9 +705,7 @@ class CartesianMesher:
             level = self._size_level(requested, strict=strict)
             sizes.append(SizeReport(name, requested, self.background_cell_size / (2**level), level))
         if self.min_cell_size is not None:
-            level = _additional_level(
-                self.background_cell_size, self.min_cell_size * (1.0 + 1.0e-15)
-            )
+            level = halvings_below(self.background_cell_size, with_round_off(self.min_cell_size))
             sizes.insert(
                 2,
                 SizeReport(
@@ -741,19 +737,18 @@ class CartesianMesher:
         if stop_after not in self.supported_workflow_stages:
             raise ValueError(f"Unsupported Cartesian-mesher checkpoint: {stop_after!r}")
         with mesh_stage("template generation") as progress:
-            stage_mesh = build_cfmesh_template(
+            stage_mesh, tree = build_template(
                 domain=self._workflow_domain.bounds,
-                surfaces=tuple(surface.surface_data for surface in self.surfaces),
+                side_names=self.domain.patches.as_tuple(),
+                bodies=[surface.surface_data for surface in self.surfaces],
+                body_names=[surface.patch for surface in self.surfaces],
                 max_cell_size=self.background_cell_size,
                 boundary_cell_size=self.boundary_cell_size,
                 min_cell_size=self.min_cell_size,
                 box_refinements=self.refinements,
                 patch_refinements=self.patch_refinements,
-                domain_patch_names=self.domain.patches.as_tuple(),
-                surface_patch_names=tuple(surface.patch for surface in self.surfaces),
                 exact_cell_sizes=self.cell_size_anchor is not None,
-                root_lattice_spacing=self.background_cell_size if self.exact_sides else None,
-                root_lattice_origin=self._lattice_origin,
+                lattice_origin=self._lattice_origin if self.exact_sides else None,
             )
             # Template points keep their indices through the workflow; the exact
             # coupling sides restore them (``restore_exact_zone``).
@@ -802,9 +797,7 @@ class CartesianMesher:
             self._workflow_domain.bounds,
             self.domain.patches.as_tuple(),
             dict(zip(self._region_surfaces, self._region_triangles, strict=True)),
-            LeafTree.of(
-                stage_mesh["_cfmesh_octree_leaves"], root_box, generation["finest_cell_size"]
-            ),
+            tree,
         )
         if reached("surfaceProjection"):
             with mesh_stage("surface projection"):
@@ -901,7 +894,6 @@ class CartesianMesher:
         # These are construction-only addressing arrays.  They are not part
         # of the solver-native public mesh and can retain hundreds of
         # megabytes on the reference grid if left attached to the result.
-        mesh_data.pop("_cfmesh_octree_leaves", None)
         mesh_data.pop("_cfmesh_cell_face_order", None)
         mesh_data.pop("_cfmesh_boundary_column_inner", None)
         mesh_data["mesh_generation"]["method"] = "cartesian_cfmesh"

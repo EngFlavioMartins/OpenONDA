@@ -6,13 +6,15 @@ import numpy as np
 import pytest
 
 from openonda.fvm.mesh.cartesian.boundary_faces import BoundaryFaces, patch_of_faces
+from openonda.fvm.mesh.cartesian.octree import FLUID, Octree
 from openonda.fvm.mesh.cartesian.patch_assignment import (
     PatchMapper,
     assign_patches,
     map_to_patches,
     project_to_surface,
 )
-from openonda.fvm.mesh.cartesian.surface_search import LeafTree, PatchSurface
+from openonda.fvm.mesh.cartesian.surface import box_triangles
+from openonda.fvm.mesh.cartesian.surface_search import PatchSurface
 from openonda.fvm.mesh.cartesian.surface_smoothing import (
     SurfaceSmoother,
     inverted_points,
@@ -47,9 +49,15 @@ def _box_mesh():
 
 @pytest.fixture(scope="module")
 def surface():
-    x, y, z = np.indices((N, N, N)).reshape(3, -1)
-    leaves = np.column_stack((x, y, z, np.ones(N**3), np.full(N**3, 3))).astype(int)
-    return PatchSurface(BOUNDS, SIDES, {}, LeafTree.of(leaves, BOUNDS, H))
+    octree = Octree(
+        np.zeros(3),
+        1.0,
+        3,
+        lambda lower, upper: np.full(len(lower), FLUID),
+        lambda lower, upper, level: np.full(len(lower), 3),
+    )
+    assert len(octree.leaves) == N**3
+    return PatchSurface(BOUNDS, SIDES, {}, octree.tree)
 
 
 def _distance_to_sides(mesh):
@@ -158,7 +166,7 @@ def test_untangling_moves_only_the_neighbourhood():
     vertex = _middle_vertex(points)
     exact = points.copy()
     points[vertex, 1] += 1.5 * H
-    index = SurfaceIndex(PatchSurface(BOUNDS, SIDES, {}, _root_leaf()).index.triangles)
+    index = SurfaceIndex(box_triangles(BOUNDS).reshape(-1, 3, 3))
     counts = untangle_projected_surface(points, boundary, index)
     assert counts[0] > 0
     assert counts[-1] == 0
@@ -166,10 +174,6 @@ def test_untangling_moves_only_the_neighbourhood():
     np.testing.assert_allclose(points[exact[:, 0] == 0.0, 0], 0.0, atol=1.0e-14)
     far = np.linalg.norm(exact - exact[vertex], axis=1) > 6.0 * H
     np.testing.assert_array_equal(points[far], exact[far])
-
-
-def _root_leaf():
-    return LeafTree.of(np.array([[0, 0, 0, 1, 0]]), BOUNDS, 1.0)
 
 
 def test_smoothing_stays_in_the_tangent_plane():

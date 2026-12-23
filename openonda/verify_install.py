@@ -127,10 +127,10 @@ def _write_cube_stl(path: Path, half_width: float) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
 
 
-def _verify_cartesian_mesher() -> dict[str, str | int]:
-    """Exercise the installed, compiled octree on a cube surface."""
-    from openonda.fvm.mesh.cartesian.cfmesh_octree import _balance_selection_kernel
-
+def _verify_cartesian_mesher() -> dict[str, int]:
+    """Build the first mesh around a cube with the compiled functions of the mesher."""
+    if numba.config.DISABLE_JIT:
+        raise RuntimeError("Numba does not compile; unset NUMBA_DISABLE_JIT")
     with tempfile.TemporaryDirectory(prefix="openonda-mesher-") as directory:
         _write_cube_stl(Path(directory) / "cube.stl", 0.5)
         surface = msh.STLSurface(Path(directory) / "cube.stl", patch="body")
@@ -143,14 +143,9 @@ def _verify_cartesian_mesher() -> dict[str, str | int]:
             max_cell_size=0.5,
             patch_refinements=(msh.PatchRefinement("body", 0.125),),
         ).build(stop_after="templateGeneration")
-    if not getattr(_balance_selection_kernel, "nopython_signatures", ()):
-        raise RuntimeError(
-            "Cartesian octree acceleration is inactive; check that NUMBA_DISABLE_JIT is unset"
-        )
     if mesh["n_cells"] <= 0 or not np.all(np.isfinite(mesh["vertex_position"])):
         raise RuntimeError("Cartesian mesher installation check produced an invalid template")
     return {
-        "balancing_backend": "numba",
         "n_cells": int(mesh["n_cells"]),
         "n_faces": int(mesh["n_faces"]),
     }

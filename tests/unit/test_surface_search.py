@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
+from openonda.fvm.mesh.cartesian.octree import FLUID, Octree
 from openonda.fvm.mesh.cartesian.surface import (
     box_triangles,
     connected_parts,
@@ -16,7 +17,6 @@ from openonda.fvm.mesh.cartesian.surface import (
     validate_surface_orientation,
 )
 from openonda.fvm.mesh.cartesian.surface_search import (
-    LeafTree,
     PatchSurface,
     nearest_patch_corner,
     nearest_patch_edge,
@@ -141,17 +141,26 @@ def test_triangles_with_opposite_orientation_are_an_error():
 N_STRIPS = 80
 
 
+def _equal_leaves(size, level):
+    """Return the leaves of a cube at the origin that is split to one level."""
+    octree = Octree(
+        np.zeros(3),
+        size,
+        level,
+        lambda lower, upper: np.full(len(lower), FLUID),
+        lambda lower, upper, levels: np.full(len(lower), level),
+    )
+    return octree.tree
+
+
 @pytest.fixture(scope="module")
 def strips():
     """A box with a row of 80 squares in it, each of which is a patch."""
     bounds = (0.0, 128.0) * 3
-    grid = np.arange(8)
-    x, y, z = (axis.ravel() for axis in np.meshgrid(grid, grid, grid, indexing="ij"))
-    leaves = np.column_stack((x, y, z, np.ones(512), np.full(512, 3))).astype(int)
     square = np.array([[[0, 0, 0], [1, 0, 0], [1, 1, 0]], [[0, 0, 0], [1, 1, 0], [0, 1, 0]]])
     names = [f"strip{i:02d}" for i in range(N_STRIPS)]
     regions = {name: square + [10.0 + i, 20.0, 30.0] for i, name in enumerate(names)}
-    return PatchSurface(bounds, ["side"] * 6, regions, LeafTree.of(leaves, bounds, 16.0))
+    return PatchSurface(bounds, ["side"] * 6, regions, _equal_leaves(128.0, 3))
 
 
 def test_patches_are_numbered_by_name(strips):
@@ -185,10 +194,8 @@ def test_nearest_edge_between_two_patches(strips, strip):
 
 
 def test_nearest_corner_has_all_patches():
-    leaves = np.array([[0, 0, 0, 1, 0]])
     names = ["a", "b", "c", "d", "e", "f"]
-    bounds = (0.0, 1.0) * 3
-    box = PatchSurface(bounds, names, {}, LeafTree.of(leaves, bounds, 1.0)).search
+    box = PatchSurface((0.0, 1.0) * 3, names, {}, _equal_leaves(1.0, 0)).search
     nearest = nearest_patch_corner((0.9, 0.2, 0.3), np.array([1, 2, 4]), 10.0, box)
     np.testing.assert_allclose(nearest[0], (1.0, 0.0, 0.0))
     np.testing.assert_allclose(nearest[1], 0.14)
