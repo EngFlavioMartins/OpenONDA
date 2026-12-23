@@ -2,11 +2,11 @@
 """Compare the amplitude of the downstream cylinder with Carmo et al. (2011), figure 18(a).
 
 Reads samples/<run>/<cylinder>/forces_history.csv and samples/<run>/downstream/motion_history.csv,
-finds the cycles of the displacement from its up-crossings and gives, over the latest cycles after
-the start-up (at most twelve), the mean amplitude A_y against the figure, and for context the
-largest amplitude, f_y/f_n, the rms lift of the downstream cylinder and the mean drag of both,
-which the paper does not report in three dimensions. The lift phase and the energy balance of the
-cycles check the load that drives the structure. Runs while the case is writing.
+finds the cycles of the displacement from its up-crossings and gives, over the whole cycles after
+the start-up, the mean amplitude A_y against the figure, and for context the largest amplitude,
+f_y/f_n, the rms lift of the downstream cylinder and the mean drag of both, which the paper does
+not report in three dimensions. The lift phase and the energy balance of the cycles check the load
+that drives the structure. Runs while the case is writing.
 
 Usage, from the case directory:
     python -m postprocessing.validate [--run span_12D/ur_6] [--start-periods N]
@@ -21,7 +21,6 @@ import numpy as np
 from postprocessing.energy import cycle_energy, lift_phase
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-WINDOW_CYCLES = 12
 MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L)
 DAMPING_RATIO = 0.007
 
@@ -64,11 +63,10 @@ def main():
     after = t >= arguments.start_periods * period
     centred = y - y[after].mean() if after.any() else y
     up = np.flatnonzero((centred[:-1] < 0.0) & (centred[1:] >= 0.0) & after[1:])
-    crossings = t[up] - centred[up] * (t[up + 1] - t[up]) / (centred[up + 1] - centred[up])
-    if len(crossings) < 2:
+    edges = t[up] - centred[up] * (t[up + 1] - t[up]) / (centred[up + 1] - centred[up])
+    if len(edges) < 2:
         print(f"no whole cycle after {arguments.start_periods:g} natural periods yet")
         return
-    edges = crossings[-1 - min(len(crossings) - 1, WINDOW_CYCLES) :]
     print(f"window {edges[0]:.2f}-{edges[-1]:.2f} s, {len(edges) - 1} cycles")
     cycles = [y[(t >= a) & (t <= b)] for a, b in zip(edges[:-1], edges[1:], strict=True)]
     amplitude = float(np.mean([0.5 * (part.max() - part.min()) for part in cycles]))

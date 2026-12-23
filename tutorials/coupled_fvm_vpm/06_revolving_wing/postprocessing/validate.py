@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Compare the lift of the revolving wing with Chen et al. (2020).
 
-Reads forces_history.csv and motion_history.csv of samples/acceleration_<distance>c_rounded/ (with
---abrupt-ramp, of the folder without the suffix), gives the lift
-coefficient C_L = 2 F_z / (rho U^2 b c), U the speed of the radius of gyration, against the travel
-of that radius in chords, and compares the case that accelerates over one chord with the simulation
-on their finest mesh (figure 2) and, after the acceleration, with the band of their experiment
-(figure 7c). The other acceleration distances are printed without a reference. Runs while the case
-is writing.
+Reads forces_history.csv and motion_history.csv of the run in samples/ that setup.py writes with the
+same options, gives the lift coefficient C_L = 2 F_z / (rho U^2 b c), U the speed of the radius of
+gyration, against the travel of that radius in chords, and compares the case that accelerates over
+one chord with the simulation on their finest mesh (figure 2) and, after the acceleration, with the
+band of their experiment (figure 7c). The other acceleration distances are printed without a
+reference. Runs while the case is writing.
 
 Usage, from the case directory:
-    python -m postprocessing.validate [--case-dir DIR] [--acceleration-distance D] [--abrupt-ramp]
+    python -m postprocessing.validate [--case-dir DIR] [options of the run]
 """
 
 import argparse
@@ -21,6 +20,7 @@ import numpy as np
 CASE_DIR = Path(__file__).resolve().parents[1]
 REFERENCE = CASE_DIR / "reference_data"
 GYRATION_RADIUS = 2.5515  # chords
+DEFAULT_SUBSTEPS = 5  # FVM steps in a coupling interval of setup.py
 STEADY_START = 1.2  # chords of travel: after the acceleration and its added-mass peak
 PEAK_RANGE = (0.5, 1.5)  # chords of travel, round the end of the acceleration
 STATIONS = (0.5, 0.9, 1.0, 1.1, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0)  # chords of travel
@@ -40,9 +40,12 @@ def main():
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR)
     parser.add_argument("--acceleration-distance", type=float, default=1.0, help="[c]")
     parser.add_argument("--abrupt-ramp", action="store_true", help="a run of that option")
+    parser.add_argument("--fvm-substeps", type=int, default=DEFAULT_SUBSTEPS, help="of the run")
     arguments = parser.parse_args()
     distance = arguments.acceleration_distance
     folder = f"acceleration_{distance:g}c" + ("" if arguments.abrupt_ramp else "_rounded")
+    if arguments.fvm_substeps != DEFAULT_SUBSTEPS:
+        folder += f"_substeps_{arguments.fvm_substeps}"
     samples = arguments.case_dir / "samples" / folder
     forces, motion = read(samples / "forces_history.csv"), read(samples / "motion_history.csv")
     speed = motion["angular_velocity_z"] * GYRATION_RADIUS

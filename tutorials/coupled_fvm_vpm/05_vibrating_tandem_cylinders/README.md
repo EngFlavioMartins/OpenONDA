@@ -14,11 +14,11 @@ Two circular cylinders of diameter $D$ have their centres $5D$ apart along a uni
 | Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n$ in vacuum | 6, the largest amplitude of the three-dimensional results | `--reduced-velocity` |
 | Span between free-slip planes | 12 m, the span of Carmo et al.; 2.04 m for short tests | `--span` |
 | Wall layer, the distance over which the wall cells are kept | none: the default shell of three cells | `--wall-layer` in $D$ |
-| End time; statistics | 10 natural periods (60 s); the whole cycles after period 8, at most the last 12 | `--end-time` |
+| End time; statistics | 20 natural periods (120 s); the whole cycles after period 8 (48 s) | `--end-time` |
 
 ## Geometry and mesh
 
-Each mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, with cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers, or 200 on the 12 m span. The wall shell is three cells of 0.015 m, then three of 0.03 m, then the interface cells, so the laminar boundary layer, 0.07 $D$ thick at the stagnation point and 0.18 $D$ on the sides, holds 4 cells there and 6 to 7 along the sides. `--wall-layer 0.2` keeps the 0.015 m cells over 0.2 $D$ from the wall: the layer then holds 5, 11, 13 and 17 cells at 0, 45, 90 and 135 degrees from the stagnation point, and the section of the upstream cylinder grows from 6.2 k to 10.2 k cells (+64 %). A run with a wall layer writes to `layer_0.2D/` below the span folder and builds its own mesh.
+Each mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, with cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in layers of 0.06 m: 34 layers, or 200 on the 12 m span with 1,238,400 cells upstream and 1,869,600 downstream. The wall shell is three cells of 0.015 m, then three of 0.03 m, then the interface cells, so the laminar boundary layer, 0.07 $D$ thick at the stagnation point and 0.18 $D$ on the sides, holds 4 cells there and 6 to 7 along the sides. `--wall-layer 0.2` keeps the 0.015 m cells over 0.2 $D$ from the wall: the layer then holds 5, 11, 13 and 17 cells at 0, 45, 90 and 135 degrees from the stagnation point, and the section of the upstream cylinder grows from 6.2 k to 10.2 k cells (+64 %). A run with a wall layer writes to `layer_0.2D/` below the span folder and builds its own mesh.
 
 The upstream box spans $[-1.62,2.58]\times[-2.4,2.4]$ D about its cylinder and the downstream one $[-1.64,3.04]\times[-3.36,3.36]$ D; the downstream box is wider because it sweeps both wakes across its sides. The gap between them is 0.78 D. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m.
 
@@ -30,7 +30,7 @@ The cylinders are no-slip walls. The span faces are free-slip planes in the FVM 
 
 The FVM uses PIMPLE with three outer correctors, the WALE model and a step of 0.006 s. The particles use the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)) and a divergence-free projection before each regeneration.
 
-The downstream box and mesh ride with the cylinder (`fvm.ElasticMount`), which obeys $m\ddot y+b\dot y+ky=F$ with the fluid force $F$ on its wall; `added_mass` moves the ideal added mass to the implicit side, without which the explicit force diverges at $m^*=2$. With [several FVM domains](../../../docs/user_guide/coupling.md#several-fvm-domains) the particles are solved in the inertial frame, so the wall moves past them. The coupling interval of 0.018 s, three FVM steps, keeps that travel below a quarter of the particle spacing at the largest speed of the cylinder, about $0.9U_\infty$.
+The downstream box and mesh ride with the cylinder (`fvm.ElasticMount`), which obeys $m\ddot y+b\dot y+ky=F$ with the fluid force $F$ on its wall; `added_mass` moves the ideal added mass to the implicit side, without which the explicit force diverges at $m^*=2$. With [several FVM domains](../../../docs/user_guide/coupling.md#several-fvm-domains) the particles are solved in the inertial frame, so the wall moves past them. The coupling interval of 0.018 s, three FVM steps, keeps that travel below a quarter of the particle spacing at the largest speed of the cylinder, about $0.9U_\infty$. The coupler iterates each interval until the residual of the boundary data falls below $10^{-5}$, at most 6 times.
 
 ## Run
 
@@ -48,7 +48,7 @@ A run writes to `solution/span_12D/ur_6/` and `samples/span_12D/ur_6/`, on the 2
 
 `python -m postprocessing.validate` compares the mean amplitude of the downstream cylinder with `reference_data/published_values.csv`: $A_y/D=0.87$ at $U_r=6$, read from figure 18(a) to about 0.02, with 0.82 at $U_r=5$ and 0.73 at $U_r=8.5$. It also prints the largest amplitude, $f_y/f_n$, the rms lift and the mean drag, which the paper does not report in three dimensions. It also prints the phase of the lift and the energy balance of each cycle: the work of the lift minus the damper loss and the change of stored energy, which stays near zero when the structure receives the load that the flow reports.
 
-Each cylinder writes `forces_history.csv` every 0.036 s and mid-span slices every 0.468 s; the downstream one adds `motion_history.csv`. The particles write transverse lines 2 and 4 D behind each cylinder, and lines along the span on the 12 m span.
+Each cylinder writes `forces_history.csv` every 0.036 s and mid-span slices every 0.468 s; the downstream one adds `motion_history.csv`. The particles write transverse lines 2 and 4 D behind each cylinder, and lines along the span on the 12 m span. The fields of the 12 m span are written every 0.108 s over the last two periods.
 
 ## Limits
 

@@ -2,12 +2,12 @@
 """Compare the cross-flow response with Zhao et al. (2014).
 
 Reads forces_history.csv and motion_history.csv of samples/<run>/, finds the cycles of the cross-flow
-displacement from its up-crossings, and over the last cycles after the start-up (at most twelve)
-gives the mean amplitude of the cycles A_y, f_y/f_n and the rms lift against their table 1 and
-figure 13, the largest amplitude against Mishra et al. (2024), whose cylinder is slightly heavier,
-and the mean drag for context. The lift phase and the energy balance of the cycles check the load
-that drives the structure. Runs while the case is writing, so the comparison can be followed as
-the run goes; the numbers settle once the response is periodic.
+displacement from its up-crossings, and over the whole cycles after the start-up gives the mean
+amplitude of the cycles A_y, f_y/f_n and the rms lift against their table 1 and figure 13, the
+largest amplitude against Mishra et al. (2024), whose cylinder is slightly heavier, and the mean
+drag for context. The lift phase and the energy balance of the cycles check the load that drives
+the structure. Runs while the case is writing, so the comparison can be followed as the run goes;
+the numbers settle once the response is periodic.
 
 Usage, from the case directory:
     python -m postprocessing.validate [--case-dir DIR] [--run span_9.6D] [--start-periods N]
@@ -26,7 +26,6 @@ NATURAL_PERIOD = 7.0  # s, U_r D / U
 DIAMETER = 1.0  # m
 MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L)
 DAMPING_RATIO = 0.0
-WINDOW_CYCLES = 12
 
 
 def published():
@@ -50,7 +49,7 @@ def main():
     )
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR)
     parser.add_argument(
-        "--start-periods", type=float, default=4.0, help="natural periods left out as start-up"
+        "--start-periods", type=float, default=8.0, help="natural periods left out as start-up"
     )
     parser.add_argument("--run", default="span_9.6D", help="folder of samples/")
     arguments = parser.parse_args()
@@ -66,20 +65,18 @@ def main():
     if len(crossings) < 2:
         print(f"no whole cross-flow cycle after {arguments.start_periods:g} natural periods yet")
         return
-    cycles = min(len(crossings) - 1, WINDOW_CYCLES)
-    start, end = crossings[-1 - cycles], crossings[-1]
-    print(f"window {start:.2f}-{end:.2f} s, {cycles} cross-flow cycles")
+    start, end = crossings[0], crossings[-1]
+    print(f"window {start:.2f}-{end:.2f} s, {len(crossings) - 1} cross-flow cycles")
 
     inside = (t >= start) & (t <= end)
     force_inside = (forces["time"] >= start) & (forces["time"] <= end)
     lift = forces["lift_coefficient"][force_inside]
     drag = forces["drag_coefficient"][force_inside]
-    edges = crossings[-1 - cycles :]
-    spans = [y[(t >= a) & (t <= b)] for a, b in zip(edges[:-1], edges[1:], strict=True)]
+    spans = [y[(t >= a) & (t <= b)] for a, b in zip(crossings[:-1], crossings[1:], strict=True)]
     ours = {
         "A_y": float(np.mean([0.5 * (part.max() - part.min()) for part in spans])),
         "C_L,rms": float(np.sqrt(np.mean(lift**2))),
-        "f_y/f_n": NATURAL_PERIOD / float(np.mean(np.diff(edges))),
+        "f_y/f_n": NATURAL_PERIOD / float(np.mean(np.diff(crossings))),
         "A_max": float(np.abs(y[inside] - y[inside].mean()).max()),
         "C_D mean": float(drag.mean()),
     }
@@ -96,8 +93,9 @@ def main():
 
     # Without damping a periodic response needs a lift in phase or antiphase with the displacement
     lift_at_motion = np.interp(t[inside], forces["time"], forces["lift_coefficient"])
-    phase = lift_phase(t[inside], y[inside], lift_at_motion, 1.0 / float(np.mean(np.diff(edges))))
-    energy = cycle_energy(motion, forces, edges, NATURAL_PERIOD, MASS_RATIO, DAMPING_RATIO)
+    frequency = 1.0 / float(np.mean(np.diff(crossings)))
+    phase = lift_phase(t[inside], y[inside], lift_at_motion, frequency)
+    energy = cycle_energy(motion, forces, crossings, NATURAL_PERIOD, MASS_RATIO, DAMPING_RATIO)
     print(f"lift leads the displacement by {phase:.1f} deg")
     print(
         f"per cycle, in stored energies: work of the lift {energy[:, 0].mean():+.4f}, "

@@ -107,7 +107,7 @@ COUPLING_TOLERANCE = 1.0e-5  # boundary velocity and tangential-gradient toleran
 FIRST_ESTIMATE = "linear"  # boundary data at the end of an interval
 TRANSFER_REMOVAL_THRESHOLD = 0.05  # 1/s, removal threshold of the replacement region
 MOMENT_CORRECTION_FRACTION = 0.08  # largest moment correction, fraction of transferred strength
-END_PERIODS = 10  # natural periods of 6 s; statistics over the last 2
+END_PERIODS = 20  # natural periods of 6 s; statistics after the first 8
 
 # Output, whole multiples of the 0.018 s coupling interval
 FORCE_INTERVAL = 0.036  # s, forces and cylinder motion, 167 per natural period
@@ -115,7 +115,7 @@ PROFILE_INTERVAL = 0.144  # s, transverse lines 2 and 4 D behind each cylinder
 SLICE_INTERVAL = 0.468  # s, mid-span FVM slices for the contour plots
 FIELD_INTERVAL = 0.198  # s, FVM and particle fields, 30 frames per natural period
 FULL_SPAN_FIELD_INTERVAL = 0.108  # s, 56 frames per natural period
-FULL_SPAN_FIELD_START = 47.88  # s, fields of the full span only from period 8
+FULL_SPAN_FIELD_START = 108.0  # s, fields of the full span over the last two periods only
 BACKUP_INTERVAL = 0.54  # s, coupled restart states; a run writes none when it is stopped
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.34  # s
 FULL_SPAN_INTEGRALS_INTERVAL = 0.468  # s, particle integrals
@@ -509,7 +509,7 @@ def build_case(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--end-time", type=float, default=None, help="end time [s]; default 10 natural periods"
+        "--end-time", type=float, default=None, help="end time [s]; default 20 natural periods"
     )
     parser.add_argument(
         "--reduced-velocity",

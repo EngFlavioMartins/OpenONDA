@@ -37,11 +37,14 @@ listed at the top.
   `04_oscillating_cylinder` and `05_vibrating_tandem_cylinders` take it as `--wall-layer`
   (in diameters); a layer writes to its own folder and mesh.
 - Coupled tutorials `04_oscillating_cylinder` and `08_flapping_bat` take the momentum
-  convection scheme as `--convection-scheme`; the default stays `linear_upwind`.
+  convection scheme as `--convection-scheme`; the defaults are `lust` and `linear_upwind`.
 - Coupled tutorial `04_oscillating_cylinder` takes smaller cells where the separated shear layers
   roll up as `--near-wake-cell` (in diameters); they write to their own folder and mesh. It takes
   the number of FVM steps in a coupling interval as `--fvm-substeps`, the residual that ends the
   coupling iterations as `--coupling-tolerance` and a ready mesh as `--mesh-file`.
+  `python -m geometry.extrude_section` builds the mesh of its full span from a stored section.
+- Coupled tutorial `06_revolving_wing` takes the number of FVM steps in a coupling interval as
+  `--fvm-substeps`.
 - The coupled cylinder takes the number of FVM solves per coupling interval as
   `--coupling-iterations`, the residual that ends them as `--coupling-tolerance` and the
   downstream end of the particle domain as `--wake-end`; its reference takes `--domain-scale`.
@@ -112,14 +115,21 @@ listed at the top.
   between CUDA and host FFTs.
 - A resumed coupled run may change the coupling iteration tolerances.
 - A resumed VPM run may raise `max_n_particles`.
-- The vibrating tandem cylinders run to 10 natural periods (60 s) instead of 14. Their full span
-  holds up to 8 million particles and the coupled wing up to 9.5 million.
+- The full span of the coupled oscillating cylinder resolves its boundary layer (wall layer of
+  0.15 D, near-wake cells of 0.03 D) and uses LUST, 10 FVM steps of 0.005 s in a coupling interval
+  and a coupling residual of 3e-5 by default. The folder and the mesh of a run are named after the
+  settings that differ from these.
+- The vibrating tandem cylinders run to 20 natural periods (120 s) instead of 14, and save the
+  fields of the full span over the last two. `validate` of both cylinder cases averages over all
+  whole cycles after the first 8 natural periods. The full span holds up to 8 million particles
+  and the coupled wing up to 9.5 million.
 - The coupled cube, wing and vibrating tandem cylinders write coupled backups every 1.0, 0.8 and
   0.54 s, so a stopped run repeats less.
 - The coupled revolving wing fades its acceleration out over 0.2 s at the end of the ramp
   (`--abrupt-ramp` ends it in one step), couples every 0.0125 s instead of 0.02 s so that no
   particle is put on the opposite face of the plate, and saves fields every 0.025 s
-  (`--field-interval`). Runs with the fade-out write to `acceleration_<distance>c_rounded/`.
+  (`--field-interval`). Runs with the fade-out write to `acceleration_<distance>c_rounded/`. Its
+  coupling residual is 3e-5.
 - The vortex ring tutorial gives its results at two spacings, and its analysis covers every run in
   `solution/`. The renders show the strongest vorticity along each line of sight instead of the
   particle groups, and `azimuthal_modes.csv` holds one row per time over all particles: after the
