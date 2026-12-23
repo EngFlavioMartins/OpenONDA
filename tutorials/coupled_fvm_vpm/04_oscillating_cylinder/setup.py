@@ -7,8 +7,8 @@ free-slip planes, as their spanwise ends. The fluid force on the wall drives the
 The FVM box and its body-fitted mesh translate with the cylinder; the vortex particles of
 the outer wake are solved in the frame translating with the box, where the stream is
 U - V(t). Both solvers are LES: the FVM with the WALE model, the particles with the
-spectral eddy viscosity of the Kraichnan cusp. The default span is 2.04 D; ``--span 9.6``
-runs the 9.6 D span of Zhao et al. and writes to ``span_9.6D/``.
+spectral eddy viscosity of the Kraichnan cusp. The default run has the 9.6 D span of Zhao et
+al. and writes to ``span_9.6D/``; ``--span 2.04`` runs a coarser, shorter span for tests.
 """
 
 import argparse
@@ -42,7 +42,7 @@ DAMPING_RATIO = 0.0  # b / (2 sqrt(k m))
 REDUCED_VELOCITY = 7.0  # U_r, in the middle of the lower branch
 
 # Span between the free-slip planes
-SPAN = 2.04  # m, 34 cells
+SPAN = 2.04  # m, 34 cells, for short tests
 FULL_SPAN = 9.6  # m, 160 cells: the span of Zhao et al. (2014), also between free-slip planes
 
 # Start-up vortex behind the cylinder: it breaks the wake symmetry, and its spanwise modulation
@@ -64,20 +64,22 @@ BOX_UPSTREAM = 1.6  # D
 BOX_SIDE = 3.0  # D, to each side
 BOX_DOWNSTREAM = 4.64  # D; the mesher puts the faces at -1.65 and 4.71 m
 SLAB_HALF_CELLS = 6  # half depth of the meshing slab [cells]
-# Optional smaller cells where the separated shear layers roll up, x and y bounds about the axis:
-# they lean by up to 33 degrees on the moving cylinder and form vortices within 2.4 D.
+# Where the separated shear layers roll up, x and y bounds about the axis: they lean by up to 33
+# degrees on the moving cylinder and form vortices within 2.4 D.
 NEAR_WAKE = (-0.75, 2.4, -1.2, 1.2)  # D
-CONVECTION_SCHEME = "linear_upwind"  # momentum convection scheme
-FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5
+# Damps the waves of the shear layers a quarter as much as linear_upwind
+CONVECTION_SCHEME = "lust"
+FVM_TIME_STEP = 0.005  # s, wall Courant number about 0.5, or 1.6 on the full span
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the accelerating mesh
 FVM_CORES = 8
 FULL_SPAN_FVM_CORES = 24
 # The full span keeps the cell and particle spacing of the short span and halves its wall cells.
 FULL_SPAN_CELL_SIZE = 0.06  # m
-# Three levels finer; the wall shell holds about seven cells across the separating layer.
-FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m
-FULL_SPAN_FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.8 on the moving cylinder
-FULL_SPAN_FVM_SUBSTEPS = 20  # coupling interval 0.05 s, as the short span
+FULL_SPAN_WALL_CELL_SIZE = 0.0075  # m, three octree levels finer
+# The wall cells reach over the laminar boundary layer: 5, 13 and 19 cells across it at 0, 90 and
+# 135 degrees from the stagnation point.
+FULL_SPAN_WALL_LAYER = 0.15  # D
+FULL_SPAN_NEAR_WAKE_CELL = 0.03  # D, over NEAR_WAKE: about 4 cells across the shear layers
 
 # VPM outer wake, relative to the moving box
 VPM_DOMAIN = (-4.0, 22.0, -6.0, 6.0)  # m, x and y bounds
@@ -99,6 +101,7 @@ FULL_SPAN_PARTICLE_LIMIT = 5_000_000  # the GPU memory of the particles is reser
 # FVM-VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
 FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
+COUPLING_TOLERANCE = 3.0e-5  # residual of the boundary data that ends the coupling iterations
 END_PERIODS = 16  # natural periods; the response grows over the first eight
 
 # Output, whole multiples of the 0.05 s coupling interval
@@ -191,16 +194,22 @@ def initial_velocity(position, span=SPAN):
     return velocity
 
 
-def mesh_name(span, wall_layer, near_wake_cell=None):
-    """Stored mesh of the cylinder; None selects the default one."""
-    parts = []
-    if span != SPAN:
-        parts.append(f"span{span / DIAMETER:g}D")
-    if wall_layer:
-        parts.append(f"layer{wall_layer:g}D")
-    if near_wake_cell:
-        parts.append(f"near{near_wake_cell:g}D")
-    return "_".join(["coupled_elastic_cylinder", *parts]) if parts else None
+def wall_resolution(span):
+    """Default wall layer and near-wake cell size of ``span`` [D]."""
+    if span == SPAN:
+        return 0.0, CELL_SIZE / DIAMETER
+    return FULL_SPAN_WALL_LAYER, FULL_SPAN_NEAR_WAKE_CELL
+
+
+def mesh_parts(span, wall_layer, near_wake_cell):
+    """What sets the mesh apart from that of the test span, for the names of folders and meshes."""
+    default_layer, default_cell = wall_resolution(span)
+    parts = [f"span_{span / DIAMETER:g}D"] if span != SPAN else []
+    if wall_layer != default_layer:
+        parts.append(f"layer_{wall_layer:g}D")
+    if near_wake_cell != default_cell:
+        parts.append(f"near_{near_wake_cell:g}D")
+    return parts
 
 
 def build_case(
@@ -209,39 +218,37 @@ def build_case(
     reduced_velocity=REDUCED_VELOCITY,
     span=SPAN,
     damping_schedule=(),
-    wall_layer=0.0,
+    wall_layer=None,
     convection_scheme=CONVECTION_SCHEME,
     near_wake_cell=None,
-    fvm_substeps=None,
+    fvm_substeps=FVM_SUBSTEPS,
     mesh_file=None,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
-    A span other than SPAN writes to ``span_<span>D/``, a wall layer to ``layer_<wall_layer>D/``
-    and a reduced velocity other than REDUCED_VELOCITY to ``ur_<U_r>/`` (nested in that order).
-    ``damping_schedule`` holds ``(start, end, damping ratio)`` windows in s of extra damping
-    on the mount; it may change when a run is continued. ``wall_layer`` [D] keeps the wall cell
-    size over that distance from the wall; 0 leaves the default shell of about three cells.
-    ``near_wake_cell`` [D] is the cell size over NEAR_WAKE and writes to ``near_<size>D/``; None
-    keeps the interface cells there. A convection scheme other than CONVECTION_SCHEME writes to
-    ``scheme_<name>/``. ``fvm_substeps`` divides the coupling interval into that many FVM steps
-    and writes to ``substeps_<number>/``; None keeps the steps of the span. ``mesh_file``, a native
-    mesh of the same domain and patches, replaces the mesher.
+    A span other than SPAN writes to ``span_<span>D/``. Below it, each setting other than the
+    default of the span adds a folder: ``layer_<wall_layer>D/``, ``near_<near_wake_cell>D/``,
+    ``scheme_<convection_scheme>/``, ``substeps_<fvm_substeps>/`` and ``ur_<reduced_velocity>/``.
+
+    ``wall_layer`` [D] keeps the wall cell size over that distance from the wall; 0 leaves a shell
+    of about three cells. ``near_wake_cell`` [D] is the cell size over NEAR_WAKE; the interface
+    cell size leaves it unrefined. ``fvm_substeps`` divides the coupling interval into that many
+    FVM steps. ``damping_schedule`` holds ``(start, end, damping ratio)`` windows in s of extra
+    damping on the mount; it may change when a run is continued. ``mesh_file``, a native mesh of
+    the same domain and patches, replaces the mesher.
     """
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
     natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
     if end_time is None:
         end_time = END_PERIODS * natural_period
-    parts = []
-    if span != SPAN:
-        parts.append(f"span_{span / DIAMETER:g}D")
-    if wall_layer:
-        parts.append(f"layer_{wall_layer:g}D")
-    if near_wake_cell:
-        parts.append(f"near_{near_wake_cell:g}D")
+    default_layer, default_cell = wall_resolution(span)
+    wall_layer = default_layer if wall_layer is None else wall_layer
+    near_wake_cell = default_cell if near_wake_cell is None else near_wake_cell
+    parts = mesh_parts(span, wall_layer, near_wake_cell)
+    mesh_name = "_".join(["coupled_elastic_cylinder", *parts]) if parts else None
     if convection_scheme != CONVECTION_SCHEME:
         parts.append(f"scheme_{convection_scheme}")
-    if fvm_substeps:
+    if fvm_substeps != FVM_SUBSTEPS:
         parts.append(f"substeps_{fvm_substeps}")
     if reduced_velocity != REDUCED_VELOCITY:
         parts.append(f"ur_{reduced_velocity:g}")
@@ -253,13 +260,8 @@ def build_case(
     field_start = FULL_SPAN_FIELD_START if full else 0.0
     cell_size = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
     wall_cell_size = FULL_SPAN_WALL_CELL_SIZE if full else WALL_CELL_SIZE
-    fvm_time_step = FULL_SPAN_FVM_TIME_STEP if full else FVM_TIME_STEP
-    span_substeps = FULL_SPAN_FVM_SUBSTEPS if full else FVM_SUBSTEPS
-    coupling_time_step_size = span_substeps * fvm_time_step
-    if fvm_substeps:
-        fvm_time_step = coupling_time_step_size / fvm_substeps
-    else:
-        fvm_substeps = span_substeps
+    coupling_time_step_size = FVM_SUBSTEPS * FVM_TIME_STEP
+    fvm_time_step = coupling_time_step_size / fvm_substeps
     n_layers = layer_count(span, cell_size)
     mass, stiffness, damping = structure(span, reduced_velocity)
 
@@ -311,7 +313,7 @@ def build_case(
                     near_wake_cell * DIAMETER,
                 ),
             )
-            if near_wake_cell
+            if near_wake_cell * DIAMETER < cell_size
             else ()
         ),
         patch_refinements=(
@@ -331,12 +333,7 @@ def build_case(
         name="coupled_elastic_cylinder",
         directory=CASE_DIR,
         variant=variant,
-        # A longer span, a wall layer or a finer near wake meshes differently: its own stored mesh
-        mesh_name=(
-            Path(mesh_file).stem.removesuffix("_mesh")
-            if mesh_file
-            else mesh_name(span, wall_layer, near_wake_cell)
-        ),
+        mesh_name=Path(mesh_file).stem.removesuffix("_mesh") if mesh_file else mesh_name,
         numerics=fvm.Numerics(
             time_step_size=fvm_time_step,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
@@ -493,6 +490,8 @@ def build_case(
         # second and leaves; the default limits (1 U and 0.1 U rms) would stop the run there
         boundary_mismatch_limit=2.5,
         boundary_mismatch_rms_limit=0.2,
+        normal_velocity_tolerance=COUPLING_TOLERANCE,
+        normal_gradient_tolerance=COUPLING_TOLERANCE,
         transfer_diagnostic_interval_steps=round(
             TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
         ),
@@ -534,22 +533,23 @@ if __name__ == "__main__":
     parser.add_argument(
         "--wall-layer",
         type=float,
-        default=0.0,
-        help="thickness [D] over which the wall cell size is kept; 0 keeps the default shell of"
-        " about three cells, so the stored mesh and a restart stay as they are",
+        default=None,
+        help="thickness [D] over which the wall cell size is kept, 0 for a shell of about three"
+        f" cells; default {FULL_SPAN_WALL_LAYER:g} on the 9.6 D span, 0 on the test span",
     )
     parser.add_argument(
         "--near-wake-cell",
         type=float,
         default=None,
-        help="cell size [D] where the shear layers roll up, the interface cell size divided by a"
-        " power of two; default the interface cells",
+        help=f"cell size [D] where the shear layers roll up, {CELL_SIZE / DIAMETER:g} divided by a"
+        f" power of two; default {FULL_SPAN_NEAR_WAKE_CELL:g} on the 9.6 D span,"
+        f" {CELL_SIZE / DIAMETER:g} on the test span",
     )
     parser.add_argument(
         "--fvm-substeps",
         type=int,
-        default=None,
-        help="FVM steps in one coupling interval of 0.05 s; default 10, or 20 on the 9.6 D span",
+        default=FVM_SUBSTEPS,
+        help="FVM steps in one coupling interval of 0.05 s",
     )
     parser.add_argument(
         "--mesh-file",
@@ -560,9 +560,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--coupling-tolerance",
         type=float,
-        default=None,
+        default=COUPLING_TOLERANCE,
         help="residual of the interface data, relative to the stream speed, at which the coupling"
-        " iterations stop; default 1e-5; may change when a run is continued",
+        " iterations stop; may change when a run is continued",
     )
     parser.add_argument(
         "--convection-scheme",
@@ -598,12 +598,11 @@ if __name__ == "__main__":
     )
     if arguments.cores is not None:
         flow = replace(flow, cores=arguments.cores)
-    if arguments.coupling_tolerance is not None:
-        coupling = replace(
-            coupling,
-            normal_velocity_tolerance=arguments.coupling_tolerance,
-            normal_gradient_tolerance=arguments.coupling_tolerance,
-        )
+    coupling = replace(
+        coupling,
+        normal_velocity_tolerance=arguments.coupling_tolerance,
+        normal_gradient_tolerance=arguments.coupling_tolerance,
+    )
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup
         fvm_solver = solver.fvm_solver

@@ -65,6 +65,7 @@ FVM_TIME_STEP = 0.0025  # s, wall Courant number about 0.5 at the tip speed of 1
 # Per particle step: coupling interval 0.0125 s. The tip then moves 0.0135 m normal to the plate,
 # less than half its thickness, so a particle that it overtakes stays on its side of the plate.
 FVM_SUBSTEPS = 5
+COUPLING_TOLERANCE = 3.0e-5  # residual of the boundary data that ends the coupling iterations
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the turning mesh
 FVM_CORES = 24
 
@@ -74,9 +75,8 @@ VORTICITY_FLOOR = 0.03  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
 PARTICLE_LIMIT = 2_400_000  # a wake that fills the particle domain; GPU memory grows with it
 
-# Output, whole multiples of the 0.0125 s coupling interval
-FORCE_INTERVAL = 0.0125  # s
-FIELD_INTERVAL = 0.025  # s, FVM and particle fields, 280 frames in 7 s
+# Output; the forces and the motion are written every coupling interval
+FIELD_SUBSTEPS = 2  # coupling intervals between FVM and particle fields, 280 frames in 7 s
 BACKUP_INTERVAL = 0.5  # s
 INTEGRALS_INTERVAL = 0.1  # s, particle integrals
 
@@ -116,9 +116,13 @@ def acceleration_time(acceleration_distance):
     return 2.0 * acceleration_distance * CHORD / REFERENCE_SPEED
 
 
-def variant_name(acceleration_distance=ACCELERATION_DISTANCE, abrupt_ramp=False):
+def variant_name(
+    acceleration_distance=ACCELERATION_DISTANCE, abrupt_ramp=False, fvm_substeps=FVM_SUBSTEPS
+):
     """Folder of a run in solution/ and samples/."""
-    return f"acceleration_{acceleration_distance:g}c" + ("" if abrupt_ramp else "_rounded")
+    ramp = "" if abrupt_ramp else "_rounded"
+    steps = "" if fvm_substeps == FVM_SUBSTEPS else f"_substeps_{fvm_substeps}"
+    return f"acceleration_{acceleration_distance:g}c{ramp}{steps}"
 
 
 def default_end_time(acceleration_distance=ACCELERATION_DISTANCE):
@@ -151,17 +155,20 @@ def build_case(
     compute_device="auto",
     acceleration_distance=ACCELERATION_DISTANCE,
     abrupt_ramp=False,
-    field_interval=FIELD_INTERVAL,
+    field_interval=None,
+    fvm_substeps=FVM_SUBSTEPS,
 ):
     """Return the FVM case, the particle case and the coupling settings.
 
     The output goes to ``acceleration_<distance>c_rounded/``, without the suffix for a ramp that
-    ends abruptly.
+    ends abruptly; another number of FVM steps in a coupling interval adds ``_substeps_<number>``.
     """
     if end_time is None:
         end_time = default_end_time(acceleration_distance)
-    variant = variant_name(acceleration_distance, abrupt_ramp)
-    interval = FVM_SUBSTEPS * FVM_TIME_STEP
+    variant = variant_name(acceleration_distance, abrupt_ramp, fvm_substeps)
+    interval = fvm_substeps * FVM_TIME_STEP
+    if field_interval is None:
+        field_interval = FIELD_SUBSTEPS * interval
     wing = msh.STLSurface(
         write_wing_stl(
             CASE_DIR / "geometry/wing.stl", CHORD, SPAN, ROOT_RADIUS, THICKNESS, ANGLE_OF_ATTACK
@@ -218,9 +225,9 @@ def build_case(
                     reference_area=CHORD * SPAN,
                     reference_length=CHORD,
                     moment_centre=(0.0, 0.0, 0.0),
-                    schedule=fvm.EveryTime(FORCE_INTERVAL),
+                    schedule=fvm.EveryTime(interval),
                 ),
-                fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVAL)),
+                fvm.MotionSampler(schedule=fvm.EveryTime(interval)),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
@@ -281,6 +288,8 @@ def build_case(
     )
     coupling = coupler.CouplerConfig(
         freestream_velocity=STILL_FLUID,
+        normal_velocity_tolerance=COUPLING_TOLERANCE,
+        normal_gradient_tolerance=COUPLING_TOLERANCE,
         backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
     )
     return flow, particles, coupling
@@ -305,8 +314,15 @@ if __name__ == "__main__":
     parser.add_argument(
         "--field-interval",
         type=float,
-        default=FIELD_INTERVAL,
-        help="time between FVM and particle fields [s], a multiple of 0.0125 s",
+        default=None,
+        help="time between FVM and particle fields [s], a multiple of the coupling interval;"
+        " default two of them",
+    )
+    parser.add_argument(
+        "--fvm-substeps",
+        type=int,
+        default=FVM_SUBSTEPS,
+        help=f"FVM steps of {FVM_TIME_STEP:g} s in one coupling interval",
     )
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
@@ -322,6 +338,7 @@ if __name__ == "__main__":
         arguments.acceleration_distance,
         arguments.abrupt_ramp,
         arguments.field_interval,
+        arguments.fvm_substeps,
     )
     flow = replace(flow, cores=arguments.cores)
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
