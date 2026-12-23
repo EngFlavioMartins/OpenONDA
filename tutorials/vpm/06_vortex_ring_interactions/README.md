@@ -91,7 +91,7 @@ Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 | Leapfrogging, 15 | – | 0.91 | 0.80 | 0.81 |
 | Leapfrogging, 20 | – | 0.86 | 0.62 | 0.69 |
 
-The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes, so numerical errors add energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
+The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes ($\nu$ times the enstrophy), so numerical errors add energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
 
 In the coarse leapfrogging pair both energies fall, and the run with the closure keeps more of its energy: the closure damps the smallest scales, and the lattice then removes less.
 
