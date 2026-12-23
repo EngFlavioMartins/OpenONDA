@@ -76,7 +76,7 @@ listed at the top.
 - The coupled cube runs to 140 s, with statistics from 60 s, a fixed FVM step of 0.0025 s and a
   coupling interval of 0.04 s, and the coupled cube and wing use the solenoidal projection. The
   cube reference takes `--end-time`.
-- The coupled wing ends its coupling iterations at a residual of 5e-5 instead of 1e-5.
+- The coupled cube and wing end their coupling iterations at a residual of 5e-5 instead of 1e-5.
 - The study of the coupled cylinder runs other setups under new names, with the downstream face
   behind the recirculation region in every run, and adds the first estimate of the boundary data
   and the length of the particle wake. Its series with a ramped start runs to 120 s.

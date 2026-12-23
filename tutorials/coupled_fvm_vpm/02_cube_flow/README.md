@@ -30,7 +30,7 @@ The flow starts from the freestream plus a small compact vortex half a side behi
 
 ## Models and numerics
 
-The FVM uses PIMPLE with the WALE LES model and a fixed step of 0.0025 s, which keeps the Courant number near 0.9 in the wall cells. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.04 s (16 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the residual of the boundary data falls below $10^{-5}$, at most 6 times; one or two iterations are usual.
+The FVM uses PIMPLE with the WALE LES model and a fixed step of 0.0025 s, which keeps the Courant number near 0.9 in the wall cells. The particles use Gaussian cores, RK2 transport, FMM induction and grid-based diffusion with the spectral eddy viscosity of the Kraichnan cusp ([LES](../../../docs/theory/vpm.md)). The coupling interval is 0.04 s (16 FVM steps), shorter only where the particle CFL number would pass 0.9. The coupler iterates each interval until the residual of the boundary data falls below $5\times10^{-5}$, at most 6 times; one or two iterations are usual. The published run used $10^{-5}$ up to $t=82$ s and this value from there on.
 
 ## Run
 

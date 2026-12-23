@@ -51,6 +51,7 @@ PARTICLE_LIMIT = 2_500_000
 
 # FVM-VPM transfer and run duration
 FVM_SUBSTEPS = 16  # FVM steps per particle step at the maximum interval
+COUPLING_TOLERANCE = 5.0e-5  # residual of the boundary data that ends the coupling iterations
 END_TIME = 140.0  # s; the comparison takes its statistics from 60 s
 
 # Output
@@ -228,6 +229,8 @@ VPM_CASE = vpm.VPMCase(
 COUPLER_CONFIG = coupler.CouplerConfig(
     band_blending_weight=0.3,  # particles of the outer band follow the FVM wake with weight 0.3
     freestream_velocity=FREESTREAM_VELOCITY,
+    normal_velocity_tolerance=COUPLING_TOLERANCE,
+    normal_gradient_tolerance=COUPLING_TOLERANCE,
     transfer_diagnostic_interval_steps=round(
         TRANSFER_DIAGNOSTIC_INTERVAL / VPM_MAX_COUPLING_INTERVAL
     ),
