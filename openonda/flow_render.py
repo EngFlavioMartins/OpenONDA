@@ -380,12 +380,22 @@ def keep_clear_of_wall(cloud: DiscCloud, body, clearance: float, fade: float = 0
 
 
 def new_plotter(size):
-    """Return an off-screen plotter with a black background and FXAA."""
+    """Return an off-screen plotter with a black background and supersampling.
+
+    Raises RuntimeError on a machine without an OpenGL context, where VTK would crash the
+    interpreter at the first frame.
+    """
     import pyvista as pv
 
     plotter = pv.Plotter(off_screen=True, window_size=list(size), lighting="light kit")
     plotter.set_background("black")
     plotter.enable_anti_aliasing("ssaa")
+    window = plotter.render_window
+    window.Initialize()
+    window.MakeCurrent()
+    if not window.IsCurrent():
+        plotter.close()
+        raise RuntimeError("no OpenGL context for rendering; install EGL (libegl1) or use xvfb-run")
     return plotter
 
 

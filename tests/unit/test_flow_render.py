@@ -201,7 +201,7 @@ def test_one_frame_has_the_body_the_discs_and_the_text(tmp_path):
     scene = _scene(wall_clearance=0.0)
     try:
         plotter = render.new_plotter(scene.size)
-    except Exception as error:  # no OpenGL context on this machine
+    except RuntimeError as error:  # no OpenGL context on this machine
         pytest.skip(f"no off-screen rendering: {error}")
     cloud = render.disc_cloud(_fvm_grid(), _particles(), scene)
     image = render.render_scene(

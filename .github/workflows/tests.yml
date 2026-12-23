@@ -19,5 +19,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri
       - run: pip install -e ".[dev]"
-      - run: pytest tests/unit tests/verification
+      # The virtual display gives the frame renderer an OpenGL context.
+      - run: xvfb-run -a pytest tests/unit tests/verification
