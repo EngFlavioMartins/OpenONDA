@@ -1,4 +1,4 @@
-"""Command-line interface for an installed OpenONDA distribution."""
+"""The ``openonda`` command."""
 
 from __future__ import annotations
 
@@ -9,11 +9,16 @@ import json
 from pathlib import Path
 import pydoc
 import sys
+from typing import TYPE_CHECKING
 
 import openonda
 
+if TYPE_CHECKING:
+    from openonda.fvm import FVMCase
+
 
 def _show_api(name: str) -> int:
+    """Print the docstrings of a public object, named relative to ``openonda``."""
     target = "openonda" if not name else f"openonda.{name.removeprefix('openonda.')}"
     value = pydoc.locate(target)
     if value is None:
@@ -23,7 +28,7 @@ def _show_api(name: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the public OpenONDA command-line parser."""
+    """Return the parser of the ``openonda`` command."""
     parser = argparse.ArgumentParser(
         prog="openonda",
         description="Inspect the installed OpenONDA package and its public API.",
@@ -64,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_flow_case(path: str, builder: str, settings: list[str]):
+def _load_flow_case(path: str, builder: str, settings: list[str]) -> FVMCase:
     """Return the FVM case that ``builder`` of a case's setup.py builds."""
     from openonda.fvm import FVMCase
 
@@ -92,6 +97,7 @@ def _load_flow_case(path: str, builder: str, settings: list[str]):
 
 
 def _check_motion(arguments: argparse.Namespace) -> int:
+    """Check the mesh motion of a case; the exit status is 1 when it fails."""
     from openonda.fvm import check_mesh_motion
 
     case = _load_flow_case(arguments.case, arguments.builder, arguments.set)
@@ -108,13 +114,14 @@ def _check_motion(arguments: argparse.Namespace) -> int:
 
 
 def _print_info() -> int:
+    """Print the version and the folder of the package."""
     print(f"OpenONDA {openonda.__version__}")
     print(Path(openonda.__file__).resolve())
     return 0
 
 
 def main(arguments: list[str] | None = None) -> int:
-    """Run the OpenONDA command line and return its process status."""
+    """Run the ``openonda`` command and return its exit status."""
     parser = build_parser()
     try:
         parsed = parser.parse_args(arguments)

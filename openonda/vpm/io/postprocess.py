@@ -1,94 +1,138 @@
-"""Read accepted native VPM histories and coupled visualization state."""
+"""Read saved particle solutions and check them before they are averaged or plotted.
+
+The readers reject missing frames, non-finite values, changing sample points and times
+that do not increase, instead of averaging or plotting an incomplete run.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Iterable, Sequence
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 import warnings
 
-from defusedxml import ElementTree
 import h5py
 import numpy as np
 
 from openonda.core.solution_layout import vpm_backup_files
+from openonda.core.vtk_output import read_collection
 from openonda.saved_times import match_saved_times
 from openonda.validation import time_mean
 
 if TYPE_CHECKING:
     import pandas as pd
 
+# Round-off allowance in s between times written by two samplers of one run.
+_TIME_TOLERANCE = 1.0e-10
 
-def accepted_history(data: pd.DataFrame, metadata: dict[str, object]) -> pd.DataFrame:
-    """Return rows through the solver's recorded accepted state."""
-    state = metadata["state"]
-    horizon = float(state["time"])
+
+def accepted_history(data: pd.DataFrame, metadata: dict[str, Any]) -> pd.DataFrame:
+    """Return the rows of a sampler history up to the last completed step.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        History with a ``time`` column in s.
+    metadata : dict
+        Contents of ``vpm_metadata.json``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Copy of the rows. A warning says when later rows are left out.
+    """
+    end = float(metadata["state"]["time"])
     dt = float(metadata["configuration"]["numerics"]["time_step_size"])
-    tolerance = max(1e-10, dt * 1e-6)
-    if not np.isfinite(horizon) or dt <= 0 or not np.isfinite(dt):
-        raise ValueError("invalid recorded accepted horizon")
+    if not np.isfinite(end) or dt <= 0 or not np.isfinite(dt):
+        raise ValueError("metadata has an invalid time or time step")
     times = data.time.to_numpy()
     if not np.isfinite(times).all():
-        raise ValueError("native history has non-finite timestamps")
-    accepted = times <= horizon + tolerance
+        raise ValueError("history has non-finite times")
+    accepted = times <= end + max(_TIME_TOLERANCE, 1e-6 * dt)
     if not np.any(accepted):
-        raise ValueError("native history has no rows within the accepted horizon")
+        raise ValueError("history has no rows up to the last completed step")
     if not np.all(accepted):
         warnings.warn(
-            f"Plotting accepted history through t={horizon:.9g} s; newer sampler rows are retained on disk and excluded from this plot.",
+            f"History cut at the last completed step, t={end:.9g} s; later rows are ignored.",
             stacklevel=2,
         )
     return data.loc[accepted].copy()
 
 
 def backup_clock(path: Path) -> tuple[int, float]:
-    """Read the accepted clock from one native numerical checkpoint."""
+    """Return the step index and time in s of one particle backup."""
     with h5py.File(path, "r") as archive:
         solver = archive["solver"]
         step, time = int(solver.attrs["step"]), float(solver.attrs["time"])
     if step < 0 or not np.isfinite(time):
-        raise ValueError(f"Invalid native checkpoint clock: {path}")
+        raise ValueError(f"Invalid step or time in backup: {path}")
     return step, time
 
 
 def backup_frames(solution_dir: Path) -> list[tuple[float, Path]]:
-    """Return ordered native checkpoints as ``(time, path)`` pairs."""
+    """Return ``(time, path)`` of every particle backup of a run, in time order."""
     paths = vpm_backup_files(Path(solution_dir))
     clocks = [backup_clock(path) for path in paths]
-    records = [(time, path) for (_, time), path in zip(clocks, paths, strict=True)]
-    times = np.asarray([time for _, time in clocks])
-    steps = np.asarray([step for step, _ in clocks])
-    if not records or np.any(np.diff(steps) <= 0) or np.any(np.diff(times) <= 0):
-        raise ValueError(f"Native checkpoint clocks are missing or unordered: {solution_dir}")
-    return records
+    if not clocks or np.any(np.diff(np.asarray(clocks), axis=0) <= 0):
+        raise ValueError(f"Backups are missing or out of order: {solution_dir}")
+    return [(time, path) for (_, time), path in zip(clocks, paths, strict=True)]
 
 
 def vlm_surface(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Read coupled panel corners and bound circulation from native state."""
+    """Return the panel corners and circulations of the lifting surfaces in a backup.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Particle backup of a run with lifting surfaces.
+
+    Returns
+    -------
+    corners : numpy.ndarray
+        Panel corners in m, of shape ``(N, 4, 3)``.
+    circulation : numpy.ndarray
+        Bound circulation in m^2/s, of shape ``(N,)``.
+    """
     with h5py.File(path, "r") as archive:
         vlm = archive["solver/vlm"]
         corners = np.asarray(vlm["panel_corner_position"], dtype=float)
         circulation = np.asarray(vlm["circulation"], dtype=float)
     if corners.ndim != 3 or corners.shape[1:] != (4, 3):
-        raise ValueError(f"Invalid native VLM panel corners: {path}")
+        raise ValueError(f"Invalid panel corners in backup: {path}")
     if circulation.shape != (len(corners),):
-        raise ValueError(f"Inconsistent native VLM panel arrays: {path}")
+        raise ValueError(f"Panel arrays of different length in backup: {path}")
     if not np.isfinite(corners).all() or not np.isfinite(circulation).all():
-        raise ValueError(f"Non-finite native VLM state: {path}")
+        raise ValueError(f"Non-finite panel values in backup: {path}")
     return corners, circulation
 
 
 def loading_clock(data: pd.DataFrame, label: str) -> np.ndarray:
-    """Return the strictly increasing accepted times of one VLM history."""
+    """Return the times in s of a panel load history, which must increase."""
     if "time" not in data.columns:
-        raise ValueError(f"{label} history lacks the time column")
+        raise ValueError(f"{label} history has no time column")
     times = data["time"].drop_duplicates().to_numpy(dtype=float)
     if len(times) < 2 or not np.isfinite(times).all():
-        raise ValueError(f"{label} history has an incomplete or non-finite clock")
+        raise ValueError(f"{label} history needs at least two finite times")
     if np.any(np.diff(times) <= 0):
-        raise ValueError(f"{label} history clock is not strictly increasing")
+        raise ValueError(f"{label} history has times that do not increase")
     return times
+
+
+def _check_chord_panels(
+    keys: pd.DataFrame, label: str, panel_column: str, expected: Sequence[int] | None
+) -> None:
+    """Raise unless every station and time has each chordwise panel once."""
+    if keys[panel_column].isna().any():
+        raise ValueError(f"{label} history has rows without a chordwise panel")
+    if keys.duplicated().any():
+        raise ValueError(f"{label} history has duplicate chordwise panels")
+    panels = frozenset(keys[panel_column].unique() if expected is None else expected)
+    if not panels:
+        raise ValueError(f"{label} history has no chordwise panels")
+    stations = keys.groupby(["time", "station_id"], sort=False)[panel_column].agg(frozenset)
+    if any(found != panels for found in stations):
+        raise ValueError(f"{label} history has stations with missing chordwise panels")
 
 
 def loading_station_keys(
@@ -97,58 +141,78 @@ def loading_station_keys(
     *,
     panel_column: str | None = None,
     expected_panel_indices: Sequence[int] | None = None,
-) -> set[tuple]:
-    """Validate native station keys, retaining chordwise panel identity.
+) -> set[tuple[Hashable, ...]]:
+    """Return the ``(time, station)`` pairs of a panel load history, without gaps.
 
-    Spanwise histories have one row per ``(time, station_id)``.  Chordwise
-    histories have several rows for that same station, so their
-    unique row key is ``(time, station_id, chord_index)``.  The grouped
-    station keys returned for the span/chord merge are only produced after
-    every station has the complete panel set.
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        History with ``time`` and ``station_id`` columns. A spanwise history has one row
+        per pair; a chordwise history has one row per pair and chordwise panel.
+    label : str
+        Name of the history in error messages.
+    panel_column : str, optional
+        Column with the chordwise panel index of a chordwise history.
+    expected_panel_indices : sequence of int, optional
+        Panels that every station must have; by default all that occur in the history.
     """
-    required = {"time", "station_id"}
-    missing = required - set(data.columns)
+    stations = ["time", "station_id"]
+    missing = set(stations) - set(data.columns)
     if missing:
-        raise ValueError(f"{label} history lacks station keys: {sorted(missing)}")
-    station_columns = ["time", "station_id"]
+        raise ValueError(f"{label} history lacks columns: {sorted(missing)}")
     if panel_column is None:
-        keys = data[station_columns]
+        keys = data[stations]
         if keys.duplicated().any():
-            raise ValueError(f"{label} history has duplicate time/station keys")
+            raise ValueError(f"{label} history has duplicate stations")
     else:
         if panel_column not in data.columns:
-            raise ValueError(f"{label} history lacks panel key: {panel_column!r}")
-        panel_columns = station_columns + [panel_column]
-        panel_keys = data[panel_columns]
-        if panel_keys[panel_column].isna().any():
-            raise ValueError(f"{label} history has non-finite chord-panel keys")
-        if panel_keys.duplicated().any():
-            raise ValueError(f"{label} history has duplicate time/station/chord-panel keys")
-        observed_panels = frozenset(panel_keys[panel_column].unique())
-        expected_panels = (
-            observed_panels if expected_panel_indices is None else frozenset(expected_panel_indices)
+            raise ValueError(f"{label} history lacks the panel column {panel_column!r}")
+        _check_chord_panels(
+            data[[*stations, panel_column]], label, panel_column, expected_panel_indices
         )
-        if not expected_panels:
-            raise ValueError(f"{label} history has no chord-panel keys")
-        panel_sets = panel_keys.groupby(station_columns, sort=False)[panel_column].agg(
-            lambda values: frozenset(values)
-        )
-        if any(panels != expected_panels for panels in panel_sets):
-            raise ValueError(f"{label} history has incomplete chord panels")
-        keys = panel_keys[station_columns].drop_duplicates()
+        keys = data[stations].drop_duplicates()
     return set(keys.itertuples(index=False, name=None))
 
 
-def chord_panel_indices(surface: dict[str, object]) -> tuple[int, ...] | None:
-    """Read the uniform chord-panel layout from the native VLM surface mesh."""
-    segments = [segment for wing in surface["geometry"]["wings"] for segment in wing["segments"]]
-    counts = {int(segment["n_chordwise_panels"]) for segment in segments}
+def chord_panel_indices(surface: dict[str, Any]) -> tuple[int, ...] | None:
+    """Return the chordwise panel indices of a surface record, None if segments differ."""
+    counts = {
+        int(segment["n_chordwise_panels"])
+        for wing in surface["geometry"]["wings"]
+        for segment in wing["segments"]
+    }
     if len(counts) != 1:
         return None
     count = counts.pop()
     if count < 1:
-        raise ValueError("native VLM surface has no chordwise panels")
+        raise ValueError("lifting surface has no chordwise panels")
     return tuple(range(count))
+
+
+def _check_matching_clocks(span: pd.DataFrame, chord: pd.DataFrame, suffix: str) -> np.ndarray:
+    """Return the times in s that the spanwise and chordwise histories share."""
+    span_times = loading_clock(span, f"spanwise{suffix}")
+    chord_times = loading_clock(chord, f"chordwise{suffix}")
+    if len(span_times) != len(chord_times) or not np.allclose(
+        span_times, chord_times, rtol=0.0, atol=_TIME_TOLERANCE
+    ):
+        raise ValueError(f"spanwise and chordwise{suffix} times do not match")
+    return span_times
+
+
+def _check_cadence(
+    times: np.ndarray, cadence: float, step_size: float, start_time: float | None
+) -> None:
+    """Raise if two samples after ``start_time`` are further apart than the sampling interval."""
+    if cadence <= 0.0:
+        raise ValueError("expected_cadence must be positive")
+    if step_size < 0.0:
+        raise ValueError("accepted_step_size must not be negative")
+    gaps = np.diff(times)
+    if start_time is not None:
+        gaps = gaps[times[:-1] >= start_time - _TIME_TOLERANCE]
+    if np.any(gaps > cadence + step_size + _TIME_TOLERANCE):
+        raise ValueError("panel load history has a gap longer than its sampling interval")
 
 
 def loading_window(
@@ -162,71 +226,81 @@ def loading_window(
     expected_chord_panels: Sequence[int] | None = None,
     cadence_start_time: float | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, float, float]:
-    """Select one shared final window after matching span/chord clocks."""
+    """Select the last ``duration`` seconds of the spanwise and chordwise load histories.
+
+    Parameters
+    ----------
+    span, chord : pandas.DataFrame
+        Histories of one run, with the same times and stations.
+    duration : float
+        Length of the window in s.
+    end_time : float, optional
+        End of the window in s, which must be the last recorded time (the default).
+    expected_cadence : float, optional
+        Sampling interval in s; a longer gap is an error.
+    accepted_step_size : float, optional
+        Time step in s, added to the allowed gap.
+    expected_chord_panels : sequence of int, optional
+        Chordwise panels that every station must have.
+    cadence_start_time : float, optional
+        Time in s from which the sampling interval holds, for a run continued with
+        another time step.
+
+    Returns
+    -------
+    span, chord : pandas.DataFrame
+        Rows of the window, with the last sample before it, so that the ends can be
+        interpolated.
+    start, end : float
+        Window in s.
+    """
     if duration <= 0:
         raise ValueError("window duration must be positive")
-    span_times = loading_clock(span, "spanwise")
-    chord_times = loading_clock(chord, "chordwise")
-    if len(span_times) != len(chord_times) or not np.allclose(
-        span_times, chord_times, rtol=0.0, atol=1.0e-10
-    ):
-        raise ValueError("spanwise and chordwise VLM clocks do not match")
-    span_keys = loading_station_keys(span, "spanwise")
+    times = _check_matching_clocks(span, chord, "")
     chord_keys = loading_station_keys(
         chord,
         "chordwise",
         panel_column="chord_index",
         expected_panel_indices=expected_chord_panels,
     )
-    if span_keys != chord_keys:
-        raise ValueError("spanwise and chordwise time/station keys do not match")
+    if loading_station_keys(span, "spanwise") != chord_keys:
+        raise ValueError("spanwise and chordwise stations do not match")
     if expected_cadence is not None:
-        if expected_cadence <= 0.0:
-            raise ValueError("expected_cadence must be positive")
-        accepted_step_size = 0.0 if accepted_step_size is None else accepted_step_size
-        if accepted_step_size < 0.0:
-            raise ValueError("accepted_step_size must be non-negative")
-        maximum_gap = expected_cadence + accepted_step_size + 1.0e-10
-        gaps = np.diff(span_times)
-        if cadence_start_time is not None:
-            # A continuation can change dt: its recorded schedule constrains
-            # this segment, while older native clocks remain paired and ordered.
-            gaps = gaps[span_times[:-1] >= cadence_start_time - 1.0e-10]
-        if np.any(gaps > maximum_gap):
-            raise ValueError("native VLM clock has a gap beyond its declared cadence")
-    recorded_end = float(span_times[-1])
-    if end_time is None:
-        end_time = recorded_end
-    else:
-        end_time = float(end_time)
-        if not np.isfinite(end_time) or recorded_end < end_time - 1.0e-10:
-            raise ValueError("native VLM histories do not cover the recorded native horizon")
-        if recorded_end > end_time + 1.0e-10:
-            raise ValueError("native VLM histories extend beyond the recorded native horizon")
-    cutoff = end_time - duration
-    if span_times[0] > cutoff:
-        raise ValueError("native VLM histories do not cover the requested final window")
-    # Retain the lower bracketing snapshot for an exact physical-time mean.
-    first = span_times[np.searchsorted(span_times, cutoff, side="right") - 1]
+        _check_cadence(times, expected_cadence, accepted_step_size or 0.0, cadence_start_time)
+    recorded_end = float(times[-1])
+    end_time = recorded_end if end_time is None else float(end_time)
+    if not abs(recorded_end - end_time) <= _TIME_TOLERANCE:
+        raise ValueError(f"panel load histories end at {recorded_end:g} s, not {end_time:g} s")
+    start_time = end_time - duration
+    if times[0] > start_time:
+        raise ValueError("panel load histories do not cover the window")
+    first = times[np.searchsorted(times, start_time, side="right") - 1]
     span_window = span[span.time >= first].copy()
     chord_window = chord[chord.time >= first].copy()
-    window_span_times = loading_clock(span_window, "spanwise window")
-    window_chord_times = loading_clock(chord_window, "chordwise window")
-    if len(window_span_times) != len(window_chord_times) or not np.allclose(
-        window_span_times, window_chord_times, rtol=0.0, atol=1.0e-10
-    ):
-        raise ValueError("spanwise and chordwise averaging windows do not match")
-    if window_span_times[-1] < end_time - 1.0e-10:
-        raise ValueError("native VLM averaging window does not reach the recorded horizon")
-    return span_window, chord_window, cutoff, end_time
+    _check_matching_clocks(span_window, chord_window, " window")
+    return span_window, chord_window, start_time, end_time
 
 
-def particle_state(path: Path) -> dict[str, np.ndarray] | None:
-    """Read active native particle fields, solver clock and attached VLM arrays."""
+def particle_state(path: Path) -> dict[str, Any]:
+    """Read the particles of a backup.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Particle backup.
+
+    Returns
+    -------
+    dict
+        One array per particle field, ``step``, ``time`` in s and, for a run with
+        lifting surfaces, a dictionary ``vlm`` with their arrays.
+    """
     with h5py.File(path, "r") as archive:
         solver = archive["solver"]
         count = int(solver.attrs["n_particles_total"])
-        data = {name: np.asarray(array[:count]) for name, array in archive["particles"].items()}
+        data: dict[str, Any] = {
+            name: np.asarray(array[:count]) for name, array in archive["particles"].items()
+        }
         data["step"] = int(solver.attrs["step"])
         data["time"] = float(solver.attrs["time"])
         if "vlm" in solver:
@@ -236,22 +310,19 @@ def particle_state(path: Path) -> dict[str, np.ndarray] | None:
                 if isinstance(array, h5py.Dataset)
             }
     if count < 0 or data["step"] < 0 or not np.isfinite(data["time"]):
-        raise ValueError(f"Invalid native particle clock or count: {path}")
-    for name, shape in (
-        ("position", (count, 3)),
-        ("vortex_strength", (count, 3)),
-        ("core_radius", (count,)),
-    ):
+        raise ValueError(f"Invalid step, time or particle count in backup: {path}")
+    shapes = {"position": (count, 3), "vortex_strength": (count, 3), "core_radius": (count,)}
+    for name, shape in shapes.items():
         values = data[name]
         if values.shape != shape or values.dtype.kind != "f" or not np.isfinite(values).all():
-            raise ValueError(f"Invalid native particle {name}: {path}")
+            raise ValueError(f"Invalid particle field {name} in backup: {path}")
     if np.any(data["core_radius"] <= 0):
-        raise ValueError(f"Invalid native particle core_radius: {path}")
+        raise ValueError(f"Core radii that are not positive in backup: {path}")
     return data
 
 
 def coupled_frames(solution_dir: Path) -> list[tuple[float, Path]]:
-    """Read accepted native backups with attached surface geometry."""
+    """Return ``(time, path)`` of the backups with lifting surfaces up to the last step."""
     records = backup_frames(solution_dir)
     metadata_path = Path(solution_dir) / "vpm_metadata.json"
     if metadata_path.is_file():
@@ -259,36 +330,79 @@ def coupled_frames(solution_dir: Path) -> list[tuple[float, Path]]:
         records = [
             (time, path)
             for time, path in records
-            if time <= state["time"] + 1e-10 and backup_clock(path)[0] <= state["step"]
+            if time <= state["time"] + _TIME_TOLERANCE and backup_clock(path)[0] <= state["step"]
         ]
     if not records:
-        raise ValueError("no coupled backups within the recorded accepted horizon")
+        raise ValueError(f"no backups up to the last completed step: {solution_dir}")
     for _, path in records:
         vlm_surface(path)
     return records
 
 
+def _common_points(grids: Sequence[Any], source: object) -> np.ndarray:
+    """Return the points that all frames of a sampled surface share, in m."""
+    points = np.asarray(grids[0].points)
+    if not np.isfinite(points).all() or any(
+        not np.array_equal(grid.points, points) for grid in grids[1:]
+    ):
+        raise ValueError(f"{source}: sample points are not finite or change with time")
+    return points
+
+
 def surface_series(path: str | Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Read a native surface history with one finite, ordered clock and grid."""
+    """Read the velocity of every frame of a sampled surface.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        ParaView collection (``.pvd``) of the sampler.
+
+    Returns
+    -------
+    times : numpy.ndarray
+        Times in s, of shape ``(T,)``.
+    points : numpy.ndarray
+        Sample points in m, of shape ``(N, 3)``.
+    velocity : numpy.ndarray
+        Velocity in m/s, of shape ``(T, N, 3)``.
+    """
     import pyvista as pv
 
     path = Path(path)
-    frames = ElementTree.parse(path).findall(".//DataSet")
-    times = np.asarray([float(frame.attrib["timestep"]) for frame in frames])
-    if not len(times) or not np.isfinite(times).all():
-        raise ValueError(f"{path}: empty or non-finite native surface clock")
+    frames = read_collection(path)
+    if not frames:
+        raise ValueError(f"{path}: no frames")
+    times = np.asarray([time for time, _ in frames])
     if np.any(np.diff(times) <= 0):
-        raise ValueError(f"{path}: unordered native surface clock")
-    grids = [pv.read(path.parent / frame.attrib["file"]) for frame in frames]
-    points = np.asarray(grids[0].points)
-    if not np.isfinite(points).all() or any(
-        not np.array_equal(grid.points, points) for grid in grids
-    ):
-        raise ValueError(f"{path}: native sampling grid is non-finite or changes")
+        raise ValueError(f"{path}: frame times do not increase")
+    grids = [pv.read(path.parent / name) for _, name in frames]
+    points = _common_points(grids, path)
     velocity = np.asarray([grid["velocity"] for grid in grids])
     if velocity.shape != (len(times), len(points), 3) or not np.isfinite(velocity).all():
-        raise ValueError(f"{path}: non-finite or inconsistent native velocity fields")
+        raise ValueError(f"{path}: invalid velocity")
     return times, points, velocity
+
+
+def _check_history(data: pd.DataFrame, columns: Iterable[str], label: str) -> None:
+    """Raise unless a history has finite columns and increasing times."""
+    columns = ["time", *columns]
+    missing = set(columns) - set(data.columns)
+    if missing:
+        raise ValueError(f"{label} history lacks columns: {sorted(missing)}")
+    if len(data) < 2 or not np.isfinite(data[columns].to_numpy()).all():
+        raise ValueError(f"{label} history is too short or not finite")
+    if np.any(np.diff(data.time) <= 0):
+        raise ValueError(f"{label} history has times that do not increase")
+
+
+def _nearest_rows(clock: np.ndarray, times: np.ndarray, tolerance: float) -> np.ndarray:
+    """Return the index in ``clock`` of each time, equal within ``tolerance`` (s)."""
+    after = np.searchsorted(clock, times).clip(0, len(clock) - 1)
+    before = np.maximum(after - 1, 0)
+    rows = np.where(abs(clock[before] - times) < abs(clock[after] - times), before, after)
+    if not np.allclose(clock[rows], times, rtol=0, atol=tolerance):
+        raise ValueError("Flow samples do not coincide with force samples")
+    return rows
 
 
 def impulse_history(
@@ -302,70 +416,82 @@ def impulse_history(
     start_time: float,
     end_time: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Compare native surface loads and coupled impulse on identical accepted clocks.
+    """Compare the time integral of the wing loads with the impulse of the flow.
 
-    Forces are fluid-on-body. Fluid impulse and the recorded relaxation transfer
-    are per density. Keep the raw balance and numerical transfer separate: removing
-    a stabilization source from an accounting residual does not validate that source.
+    The impulse that the strength relaxation removes is returned on its own, not
+    subtracted: it is a numerical source, and closing the balance does not justify it.
+
+    Parameters
+    ----------
+    force : pandas.DataFrame
+        Force of the fluid on the wing in N at every step, with ``force_x`` ... and the
+        unsteady part ``unsteady_force_x`` ....
+    integrals : pandas.DataFrame
+        Flow integrals per density, with ``coupled_linear_impulse_x`` ... and
+        ``pedrizzetti_cumulative_linear_impulse_transfer_x`` ... in m^4/s.
+    density : float
+        Fluid density in kg/m^3.
+    time_step_size : float
+        Time step in s.
+    flow_interval_steps, flow_interval_time : int or float, optional
+        Sampling interval of the flow integrals, in steps or in s; exactly one is given.
+    start_time, end_time : float
+        Window in s.
+
+    Returns
+    -------
+    times : numpy.ndarray
+        Times in s of the flow samples in the window, of shape ``(T,)``.
+    loads, fluid, relaxation : numpy.ndarray
+        Changes since the first sample in N s, of shape ``(T, 3)``: time integral of the
+        force, impulse given up by the flow, and impulse removed by the relaxation.
     """
-    force_fields = [f"{prefix}_{axis}" for prefix in ("force", "unsteady_force") for axis in "xyz"]
-    flow_fields = [
-        f"{prefix}_{axis}"
-        for prefix in ("coupled_linear_impulse", "pedrizzetti_cumulative_linear_impulse_transfer")
-        for axis in "xyz"
-    ]
-    for name, data, columns in (("force", force, force_fields), ("flow", integrals, flow_fields)):
-        missing = {"time", *columns} - set(data.columns)
-        if missing:
-            raise ValueError(f"Native {name} history lacks required columns: {sorted(missing)}")
-        if len(data) < 2 or not np.isfinite(data[["time", *columns]].to_numpy()).all():
-            raise ValueError(f"Native {name} history is incomplete or non-finite")
-        if np.any(np.diff(data.time) <= 0):
-            raise ValueError(f"Native {name} clocks must increase strictly")
-    clock = force.time.to_numpy()
-    if not np.allclose(np.diff(clock), time_step_size, rtol=1e-7, atol=1e-10):
-        raise ValueError("Impulse validation requires surface loads at every accepted time step")
-    if (flow_interval_steps is None) == (flow_interval_time is None):
-        raise ValueError("Specify exactly one native flow cadence: steps or physical time")
-    flow_cadence = (
-        flow_interval_steps * time_step_size
-        if flow_interval_steps is not None
-        else float(flow_interval_time)
+
+    def vector(data: pd.DataFrame, name: str) -> np.ndarray:
+        return data[[f"{name}_{axis}" for axis in "xyz"]].to_numpy()
+
+    impulse_name = "coupled_linear_impulse"
+    relaxation_name = "pedrizzetti_cumulative_linear_impulse_transfer"
+    _check_history(force, [f"{n}_{a}" for n in ("force", "unsteady_force") for a in "xyz"], "Force")
+    _check_history(
+        integrals, [f"{n}_{a}" for n in (impulse_name, relaxation_name) for a in "xyz"], "Flow"
     )
-    if not np.isfinite(flow_cadence) or flow_cadence <= 0.0:
-        raise ValueError("Native flow cadence must be finite and positive")
-    if not np.allclose(np.diff(integrals.time), flow_cadence, rtol=1e-7, atol=1e-10):
-        raise ValueError("Native flow samples have gaps in their configured cadence")
+    clock = force.time.to_numpy()
+    if not np.allclose(np.diff(clock), time_step_size, rtol=1e-7, atol=_TIME_TOLERANCE):
+        raise ValueError("The impulse balance needs the wing loads at every time step")
+    if (flow_interval_steps is None) == (flow_interval_time is None):
+        raise ValueError("Give either flow_interval_steps or flow_interval_time")
+    interval = float(
+        flow_interval_time if flow_interval_steps is None else flow_interval_steps * time_step_size
+    )
+    if not np.isfinite(interval) or interval <= 0.0:
+        raise ValueError("The sampling interval of the flow integrals must be positive")
+    flow_times = integrals.time.to_numpy()
+    if not np.allclose(np.diff(flow_times), interval, rtol=1e-7, atol=_TIME_TOLERANCE):
+        raise ValueError("The flow integrals have gaps")
     if (
-        integrals.time.iloc[0] > start_time + flow_cadence
-        or integrals.time.iloc[-1] < end_time - flow_cadence - 1e-10
+        flow_times[0] > start_time + interval
+        or flow_times[-1] < end_time - interval - _TIME_TOLERANCE
     ):
-        raise ValueError("Native flow samples do not cover the requested impulse window")
+        raise ValueError("The flow integrals do not cover the window")
     selected = integrals[(integrals.time >= start_time) & (integrals.time <= end_time)]
     times = selected.time.to_numpy()
     if len(times) < 2 or times[0] < clock[0] or times[-1] > clock[-1]:
-        raise ValueError("Force and flow histories do not cover the requested impulse window")
-    # Search both neighbours to tolerate CSV roundoff without interpolating an
-    # unsteady pressure difference onto a different physical interval.
-    indices = np.searchsorted(clock, times).clip(0, len(clock) - 1)
-    left = np.maximum(indices - 1, 0)
-    indices = np.where(abs(clock[left] - times) < abs(clock[indices] - times), left, indices)
-    if not np.allclose(clock[indices], times, rtol=0, atol=1e-8 * time_step_size):
-        raise ValueError("Flow samples do not coincide with accepted force clocks")
-    total = force[[f"force_{a}" for a in "xyz"]].to_numpy()
-    pressure = force[[f"unsteady_force_{a}" for a in "xyz"]].to_numpy()
-    kj = total - pressure
-    intervals = np.diff(clock)[:, None] * (0.5 * (kj[:-1] + kj[1:]) + pressure[1:])
-    cumulative = np.vstack((np.zeros(3), np.cumsum(intervals, axis=0)))
-    loads = cumulative[indices] - cumulative[indices[0]]
-    fluid = -density * selected[[f"coupled_linear_impulse_{a}" for a in "xyz"]].to_numpy()
-    relaxation = (
-        -density
-        * selected[
-            [f"pedrizzetti_cumulative_linear_impulse_transfer_{a}" for a in "xyz"]
-        ].to_numpy()
+        raise ValueError("The force and flow histories do not cover the window")
+    rows = _nearest_rows(clock, times, 1e-8 * time_step_size)
+    # The unsteady part is a backward difference over the step, the rest a point value.
+    unsteady = vector(force, "unsteady_force")
+    quasi_steady = vector(force, "force") - unsteady
+    steps = np.diff(clock)[:, None] * (0.5 * (quasi_steady[:-1] + quasi_steady[1:]) + unsteady[1:])
+    cumulative = np.vstack((np.zeros(3), np.cumsum(steps, axis=0)))
+    fluid = -density * vector(selected, impulse_name)
+    relaxation = -density * vector(selected, relaxation_name)
+    return (
+        times,
+        cumulative[rows] - cumulative[rows[0]],
+        fluid - fluid[0],
+        relaxation - relaxation[0],
     )
-    return times, loads, fluid - fluid[0], relaxation - relaxation[0]
 
 
 def profile_mean(
@@ -376,58 +502,76 @@ def profile_mean(
     coordinates: Sequence[str],
     fields: Sequence[str],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Mean one fixed native point table over a fully bracketed time window."""
-    required = {"time", *coordinates, *fields}
-    missing = required - set(data.columns)
+    """Return the time mean of a sampled profile.
+
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        One row per time and sample point.
+    start, end : float
+        Window in s, covered by the history.
+    coordinates, fields : sequence of str
+        Columns with the point coordinates and with the values to average.
+
+    Returns
+    -------
+    positions, means : numpy.ndarray
+        Points sorted by coordinate and mean values, one row per point.
+    """
+    coordinates, fields = list(coordinates), list(fields)
+    missing = {"time", *coordinates, *fields} - set(data.columns)
     if missing:
-        raise ValueError(f"Native profile lacks fields: {sorted(missing)}")
+        raise ValueError(f"Profile lacks columns: {sorted(missing)}")
     times = np.sort(data.time.unique())
-    frames = [data[data.time == time].sort_values(list(coordinates)) for time in times]
-    if not frames or any(frame.duplicated(list(coordinates)).any() for frame in frames):
-        raise ValueError("native profile has missing or duplicate point positions")
-    positions = frames[0][list(coordinates)].to_numpy(float)
+    frames = [data[data.time == time].sort_values(coordinates) for time in times]
+    if not frames or any(frame.duplicated(coordinates).any() for frame in frames):
+        raise ValueError("Profile is empty or has duplicate points")
+    positions = frames[0][coordinates].to_numpy(float)
     if not np.isfinite(positions).all() or any(
-        not np.array_equal(frame[list(coordinates)].to_numpy(float), positions)
-        for frame in frames[1:]
+        not np.array_equal(frame[coordinates].to_numpy(float), positions) for frame in frames[1:]
     ):
-        raise ValueError("native profile has changing or non-finite positions")
-    values = np.stack([frame[list(fields)].to_numpy(float) for frame in frames])
+        raise ValueError("Profile points are not finite or change with time")
+    values = np.stack([frame[fields].to_numpy(float) for frame in frames])
     return positions, time_mean(times, values, start, end)
 
 
 def surface_mean(
     frames: list[tuple[float, Path]], start: float, end: float, *, field: str
-) -> tuple[np.ndarray, np.ndarray] | None:
-    """Mean native surface frames on their unchanged grid and bracketed clock."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the points in m of a sampled surface and the time mean of one of its fields.
+
+    Parameters
+    ----------
+    frames : list of (float, pathlib.Path)
+        Time in s and file of every frame.
+    start, end : float
+        Window in s, covered by the frames.
+    field : str
+        Name of the point field to average.
+    """
     import pyvista as pv
 
-    times = np.asarray([time for time, _ in frames], dtype=float)
+    if not frames:
+        raise ValueError("Sampled surface has no frames")
     grids = [pv.read(path) for _, path in frames]
-    if not grids:
-        raise ValueError("native surface has no frames")
-    points = np.asarray(grids[0].points)
-    if not np.isfinite(points).all() or any(
-        not np.array_equal(grid.points, points) for grid in grids[1:]
-    ):
-        raise ValueError("native surface has changing or non-finite grid points")
-    fields = np.asarray([grid[field] for grid in grids])
-    return points, time_mean(times, fields, start, end)
+    points = _common_points(grids, "Sampled surface")
+    values = np.asarray([grid[field] for grid in grids])
+    return points, time_mean([time for time, _ in frames], values, start, end)
 
 
-def common_frame_time(*series) -> float | None:
-    """Select the latest physical clock represented by every native series."""
+def common_frame_time(*series: Iterable[float]) -> float:
+    """Return the last time in s that every series contains."""
     matched = match_saved_times(*series)
     if not matched.times:
-        raise ValueError("Native series have no common saved physical state")
+        raise ValueError("The series have no common time")
     return matched.times[-1]
 
 
-def saved_frame(frames: list[tuple[float, str]], time: float = None) -> tuple[float, str] | None:
-    """Select an existing native state at the supplied physical clock."""
+def saved_frame(frames: list[tuple[float, str]], time: float | None = None) -> tuple[float, str]:
+    """Return the ``(time, file)`` pair at ``time`` in s, by default the last one."""
     frames = sorted(frames, key=lambda frame: frame[0])
-    clocks = [time for time, _ in frames]
-    requested = [time] if time is not None else clocks[-1:]
-    match = match_saved_times(requested, clocks)
+    times = [frame_time for frame_time, _ in frames]
+    match = match_saved_times(times[-1:] if time is None else [time], times)
     if not match.times:
-        raise ValueError("Requested physical state is absent from native frames")
+        raise ValueError("No frame at the requested time" if frames else "No frames")
     return frames[match.indices[1][0]]
