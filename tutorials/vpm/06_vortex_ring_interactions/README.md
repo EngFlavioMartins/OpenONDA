@@ -67,7 +67,7 @@ The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`,
 `./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. It runs the four cases `<flow>_<closure>`, with flows `collision` and `leapfrog`. For one run, use `python setup.py collision_les_cusp`. The results below also use a higher particle limit in the collision, which continues a run that has stopped at the default limit, and the four runs at twice the spacing:
 
 ```bash
-python setup.py collision_les_cusp --max-particles 4000000
+python setup.py collision_les_cusp --max-particles 5000000
 python setup.py collision_les_cusp --spacing 0.05 --tag _r20
 ```
 
@@ -75,21 +75,23 @@ python setup.py collision_les_cusp --spacing 0.05 --tag _r20
 
 ## Results
 
-No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ without the closure and 9.8 with it, where a default run ends; the results below use a limit of 4 million. The leapfrogging pair needs at most 0.84 million.
+No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ without the closure and 9.8 with it, where a default run ends. At 15 it needs 4.9 million particles without the closure and 3.6 million with it. The leapfrogging pair needs at most 0.84 million.
+
+The solver writes `nan` for the energy and the enstrophy when their grid needs more than a quarter of the free memory of the host, as in the last part of the collisions without the closure. The energies of that part come from the backups.
 
 Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 
 | | No closure, $R_0/40$ | Closure, $R_0/40$ | No closure, $R_0/20$ | Closure, $R_0/20$ |
 | --- | --- | --- | --- | --- |
 | Collision, $t\Gamma_0/R_0^2=8$ | 0.74 | 0.73 | 0.66 | 0.63 |
-| Collision, 10 | 0.41 | 0.42 | 0.47 | 0.43 |
-| Collision, 12 | 0.23 | 0.23 | 0.56 | 0.29 |
-| Collision, 15 | – | 0.13 | – | 0.18 |
+| Collision, 10 | 0.42 | 0.42 | 0.48 | 0.43 |
+| Collision, 12 | 0.23 | 0.23 | 0.57 | 0.29 |
+| Collision, 15 | 0.17 | 0.13 | 2.9 | 0.18 |
 | Leapfrogging, $t\Gamma_0/R_0^2=10$ | – | 0.94 | 0.89 | 0.88 |
 | Leapfrogging, 15 | – | 0.91 | 0.80 | 0.81 |
 | Leapfrogging, 20 | – | 0.86 | 0.61 | 0.69 |
 
-The coarse collision needs the closure. Without it, the energy rises from $t\Gamma_0/R_0^2=11$, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and they differ by at most 0.015$E_0$.
+The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes, so numerical errors add energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
 
 In the coarse leapfrogging pair both energies fall, and the run with the closure keeps more of its energy: the closure damps the smallest scales, and the lattice then removes less.
 
@@ -121,7 +123,11 @@ The joint PDFs of the velocity-gradient invariants show the breakdown. In the co
 
 The renders show the strongest vorticity along each line of sight. The colliding rings meet and stretch into one thin ring, which has broken into small vortices by $t\Gamma_0/R_0^2=8$ at $h=R_0/40$ and by 10 at $R_0/20$. At 12, straight spikes stand out of the ring in both runs without the closure. They follow the $y$ and $z$ axes of the lattice, so they are numerical. With the closure, one short spike is left at $h=R_0/40$ and one group at $R_0/20$, both at the top of the ring.
 
+After 12.5, bright spots of strong vorticity grow along the ring without the closure, and the spikes lengthen. The ring with the closure fades.
+
 ![Collision](media/collision_scenes.png)
+
+![Collision, animation from 0 to 15](media/collision.gif)
 
 At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, touch at 15 and by 20 break down where they touched. At $h=R_0/20$ they shed a wake of weak vorticity by 10, and at 20 no ring is left without the closure.
 
@@ -131,7 +137,7 @@ At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, tou
 
 - No resolved reference exists for these rings at this Reynolds number: the runs show stability, dissipation and the effect of the spacing, not the accuracy of the closure.
 - At $h=R_0/40$ the lattice removes most of the energy after the breakdown, so the late decay depends on the spacing.
-- Keep the spectral cusp for these rings: it does not change the energy where the spacing resolves the flow, and at twice the spacing it keeps the collision from gaining energy.
+- Keep the spectral cusp for these rings: it does not change the energy where the spacing resolves the flow, and after the breakdown it keeps the collision from gaining energy through numerical errors.
 
 ## References
 
