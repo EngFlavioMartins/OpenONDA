@@ -16,6 +16,7 @@ __all__ = ["Backup", "Output", "Samplers"]
 
 
 def _check_schedule(owner: str, schedule: object) -> None:
+    """Raise unless ``schedule`` is a schedule or None."""
     if schedule is not None and not isinstance(schedule, EverySteps | EveryTime | FinalOnly):
         raise TypeError(f"{owner}.schedule must be EverySteps, EveryTime, FinalOnly or None")
 
@@ -85,8 +86,8 @@ class Samplers:
     Parameters
     ----------
     samples : tuple of samplers
-        Objects implementing ``write(context)``, ``sample(solver)``,
-        ``write_csv(...)`` or ``write_vtk(...)``.
+        Objects with a method ``write(context)``, ``sample(solver)``, ``write_csv(...)`` or
+        ``write_vtk(...)``.
     """
 
     samples: tuple[object, ...] = ()

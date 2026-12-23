@@ -18,11 +18,11 @@ import shutil
 
 import numpy as np
 
+from openonda.core.configuration_changes import check_configuration_changes
 from openonda.core.digest import configuration_digest
 from openonda.core.file_output import rewind_jsonl, write_json_atomic
 from openonda.core.parallel import collective_phase
 from openonda.fvm.io.backup import decode_state, encode_state
-from openonda.vpm.config.restart_changes import validate_exact_configuration_changes
 
 from .reporting import format_coupler_log
 
@@ -361,7 +361,7 @@ def load_coupled_backup(
                     f"The coupled backup {path} holds the FVM domains {sorted(info['domains'])}, "
                     f"the run {names}"
                 )
-            changes = validate_exact_configuration_changes(
+            changes = check_configuration_changes(
                 _without_coupling_tolerances(restart_configuration(coupler)),
                 _without_coupling_tolerances(info["configuration"]),
                 allowed_config_differences=tuple(p for p in allowed if not p.startswith("vpm.")),

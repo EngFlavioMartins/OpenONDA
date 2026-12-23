@@ -15,7 +15,7 @@ __all__ = ["write_vpm_metadata"]
 
 
 def _configuration(solver: VPMSolver) -> dict[str, Any]:
-    """Return the case configuration with the loaded vortex-lattice geometry."""
+    """Return the settings of the case, with the geometry of the vortex lattice that is in use."""
     configuration = metadata_value(solver.case)
     vlm = solver.vlm_solver
     if vlm is not None:
@@ -23,19 +23,18 @@ def _configuration(solver: VPMSolver) -> dict[str, Any]:
 
         record = configuration["numerics"]["vlm"]
         record["configuration_hash"] = vlm.restart_hash
-        # The geometry the solver loaded, not its source file, which may change later.
+        # Its source file may change during the run
         for surface, geometry in zip(record["surfaces"], vlm.surfaces.values(), strict=True):
             surface["geometry"] = surface_to_dict(geometry)
     return configuration
 
 
 def write_vpm_metadata(solver: VPMSolver, *, status: RunStatus) -> Path:
-    """Write ``vpm_metadata.json``: the configuration, run status and accepted state of a VPM run.
+    """Write ``vpm_metadata.json``: settings, status and present state of a VPM run.
 
-    Sections after the shared keys: ``state`` (initial and current step and
-    time, target time, nominal target step when fixed-stepped, particle counts),
-    ``runtime`` (requested and used
-    compute device) and, after a restart with changed settings, ``restart``.
+    Besides the entries that every solver writes there are ``state`` (first, present and last step
+    and time, particle counts), ``runtime`` (requested and used compute device) and, after a
+    restart with changed settings, ``restart``.
     """
     particle_count = solver._restart_particle_count
     if particle_count is None:
@@ -46,7 +45,7 @@ def write_vpm_metadata(solver: VPMSolver, *, status: RunStatus) -> Path:
             "initial_time": float(solver._run_initial_time),
             "step": int(solver.step),
             "time": float(solver.time),
-            "target_step": (None if solver._external_clock else int(solver.case.n_steps)),
+            "target_step": None if solver._external_clock else int(solver.case.n_steps),
             "target_time": float(solver.case.run.end_time),
             "n_initial_particles": int(solver._n_initial_particles),
             "n_particles": int(particle_count),

@@ -1,4 +1,4 @@
-"""Filament-refinement configuration for the VPM solver."""
+"""Configuration of the filament refinement."""
 
 from dataclasses import dataclass
 
@@ -7,42 +7,30 @@ import numpy as np
 
 @dataclass(frozen=True, slots=True)
 class FilamentRefinementConfig:
-    """Configure conservative splitting of stretched vortex-line particles.
+    """Bisection of the particles that the flow has stretched.
+
+    A particle is split along its strength into two of half the strength and half the volume, at
+    ``x +/- offset_fraction * l`` with the length ``l`` of its piece of vortex line. The core
+    radius, the group and the zone stay the same. The strength and the impulses are kept, the field
+    changes: splitting does not replace the redistribution of the cores by diffusion.
 
     Parameters
     ----------
     interval_steps : int, default=0
-        Accepted-step cadence; zero disables refinement.
+        Steps between two refinements; zero switches them off.
     max_vortex_strength_factor : float, default=2.0
-        Split when ``|Gamma|`` reaches this factor times its stored refinement reference
-        reference; must exceed one.
+        Split a particle when its ``|Gamma|`` reaches this factor, above one, times the value that
+        it had when it was created or split.
     offset_fraction : float, default=0.25
-        Symmetric child offset divided by estimated material-line length, in
-        ``[0, 0.5]``.
-    max_absolute_vortex_strength : float or None, optional
-        Additional positive ``|Gamma|`` trigger in m^3/s.
-
-    Notes
-    -----
-    Winckelmans (1989), thesis p. 89: bisect along the strength direction at
-    x +/- h(t)/4, halve strength and volume, and reset the child references.
-    This implements the fixed-core branch (threshold 2); children retain the
-    parent's Gaussian radius, group and zone. Array indices are not persistent
-    particle identifiers. Splitting preserves moments but changes the resolved
-    field; it does not replace viscous core redistribution.
+        Distance of the two new particles from the old one over its length ``l``, in [0, 0.5].
+    max_absolute_vortex_strength : float or None, default=None
+        Split also every particle above this ``|Gamma|`` in m^3/s.
     """
 
     interval_steps: int = 0
-    """Steps between refinement events; zero disables refinement."""
-
     max_vortex_strength_factor: float = 2.0
-    """Refine once ``|Gamma_p|`` exceeds this multiple of its refinement reference."""
-
     offset_fraction: float = 0.25
-    """Child offset as a fraction of the estimated material-line length."""
-
     max_absolute_vortex_strength: float | None = None
-    """Optional absolute strength threshold for refinement."""
 
     def __post_init__(self) -> None:
         if self.interval_steps < 0:
@@ -64,7 +52,7 @@ class FilamentRefinementConfig:
 
     @staticmethod
     def disabled() -> "FilamentRefinementConfig":
-        """Return disabled filament refinement."""
+        """Return a configuration without filament refinement."""
         return FilamentRefinementConfig()
 
     @staticmethod
@@ -75,7 +63,7 @@ class FilamentRefinementConfig:
         offset_fraction: float = 0.25,
         max_absolute_vortex_strength: float | None = None,
     ) -> "FilamentRefinementConfig":
-        """Refine over-stretched particles at the requested step interval."""
+        """Return a configuration that splits stretched particles every ``interval_steps``."""
         return FilamentRefinementConfig(
             interval_steps=interval_steps,
             max_vortex_strength_factor=max_vortex_strength_factor,

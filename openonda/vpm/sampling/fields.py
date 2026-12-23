@@ -1,14 +1,13 @@
 """Velocity and vorticity of the VPM flow sampled on lines and planes.
 
-Both samplers evaluate the complete velocity (particles, freestream, sources
-and an attached vortex lattice) and its gradient at fixed points. Vorticity
-is the curl of the sampled velocity gradient. The CSV columns start with the
-shared :data:`~openonda.core.sampling.FIELD_SAMPLE_COLUMNS`, so a VPM sample
-compares row by row with an FVM sample.
+The samplers evaluate the whole velocity (particles, freestream, sources and vortex lattice) and
+its gradient at fixed points; the vorticity is the curl of that gradient. The CSV columns start
+with :data:`~openonda.core.sampling.FIELD_SAMPLE_COLUMNS`, which the samplers of the FVM write too.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import hashlib
 import json
 from pathlib import Path
@@ -30,25 +29,18 @@ if TYPE_CHECKING:
 
 __all__ = ["DERIVATIVE_SAMPLE_COLUMNS", "LineSampler", "SurfaceSampler", "field_sample_columns"]
 
+_TENSOR_COMPONENTS = ("xx", "xy", "xz", "yx", "yy", "yz", "zx", "zy", "zz")
+
+#: Columns after those that every solver writes: strain rate and velocity gradient
+#: ``du_i / dx_j``, both in 1/s.
 DERIVATIVE_SAMPLE_COLUMNS = (
-    "strain_rate_xx",
-    "strain_rate_xy",
-    "strain_rate_xz",
-    "strain_rate_yy",
-    "strain_rate_yz",
-    "strain_rate_zz",
-    "velocity_gradient_xx",
-    "velocity_gradient_xy",
-    "velocity_gradient_xz",
-    "velocity_gradient_yx",
-    "velocity_gradient_yy",
-    "velocity_gradient_yz",
-    "velocity_gradient_zx",
-    "velocity_gradient_zy",
-    "velocity_gradient_zz",
+    *(f"strain_rate_{component}" for component in ("xx", "xy", "xz", "yy", "yz", "zz")),
+    *(f"velocity_gradient_{component}" for component in _TENSOR_COMPONENTS),
 )
-"""VPM columns after the shared field-sample columns: strain rate and
-velocity gradient ``J[i, j] = du_i/dx_j``, both in 1/s."""
+
+
+# Field data of a frame that holds the record of its grid.
+_GRID_RECORD = "openonda_sampling_grid"
 
 
 def field_sample_columns(include_derivatives: bool) -> tuple[str, ...]:
@@ -61,61 +53,38 @@ def field_sample_columns(include_derivatives: bool) -> tuple[str, ...]:
 def _sample_fields(
     solver: VPMSolver, points: np.ndarray, spacing: float, include_derivatives: bool
 ) -> dict[str, np.ndarray]:
-    """Evaluate velocity, vorticity and velocity gradient at ``points``.
+    """Return the columns of a sample at ``points`` in m.
 
-    With ``solver.output_frame`` the points are fixed inertial points and the velocity is the
-    inertial velocity: the points are moved into the particle frame for the evaluation and the
-    frame velocity is added.
+    With ``solver.output_frame`` the points and the velocity are those of the inertial frame, in
+    which the particle frame moves.
     """
-    evaluated = points
-    if solver.output_frame is not None:
-        evaluated = (
-            np.asarray(points, dtype=np.float64) - np.asarray(solver.output_frame[0])[None, :]
-        )
+    points = np.asarray(points, dtype=np.float64)
+    origin, frame_velocity = solver.output_frame or (np.zeros(3), np.zeros(3))
     velocity, gradient = compute_velocity_and_gradient_at_points(
         solver.physics,
         solver.particles,
         solver.vlm_solver,
         solver.time,
-        evaluated,
+        points - np.asarray(origin),
         particle_spacing=spacing,
     )
     velocity = np.asarray(velocity).reshape(-1, 3)
     if solver.output_frame is not None:
-        velocity = velocity + np.asarray(solver.output_frame[1])[None, :]
+        velocity = velocity + np.asarray(frame_velocity)
     gradient = np.asarray(gradient).reshape(-1, 3, 3)
     vorticity = np.column_stack(
-        (
-            gradient[:, 2, 1] - gradient[:, 1, 2],
-            gradient[:, 0, 2] - gradient[:, 2, 0],
-            gradient[:, 1, 0] - gradient[:, 0, 1],
-        )
+        [gradient[:, k, j] - gradient[:, j, k] for j, k in ((1, 2), (2, 0), (0, 1))]
     )
     data = {
-        "position_x": points[:, 0],
-        "position_y": points[:, 1],
-        "position_z": points[:, 2],
-        "velocity_x": velocity[:, 0],
-        "velocity_y": velocity[:, 1],
-        "velocity_z": velocity[:, 2],
-        "vorticity_x": vorticity[:, 0],
-        "vorticity_y": vorticity[:, 1],
-        "vorticity_z": vorticity[:, 2],
+        f"{name}_{axis}": values[:, column]
+        for name, values in (("position", points), ("velocity", velocity), ("vorticity", vorticity))
+        for column, axis in enumerate("xyz")
     }
     if include_derivatives:
-        flat = gradient.reshape(-1, 9)
-        data.update(
-            {
-                "strain_rate_xx": flat[:, 0],
-                "strain_rate_xy": 0.5 * (flat[:, 1] + flat[:, 3]),
-                "strain_rate_xz": 0.5 * (flat[:, 2] + flat[:, 6]),
-                "strain_rate_yy": flat[:, 4],
-                "strain_rate_yz": 0.5 * (flat[:, 5] + flat[:, 7]),
-                "strain_rate_zz": flat[:, 8],
-            }
-        )
-        for index, component in enumerate(("xx", "xy", "xz", "yx", "yy", "yz", "zx", "zy", "zz")):
-            data[f"velocity_gradient_{component}"] = flat[:, index]
+        strain_rate = 0.5 * (gradient + gradient.swapaxes(1, 2))
+        for name in DERIVATIVE_SAMPLE_COLUMNS:
+            tensor = strain_rate if name.startswith("strain") else gradient
+            data[name] = tensor[:, "xyz".index(name[-2]), "xyz".index(name[-1])]
     return data
 
 
@@ -125,10 +94,41 @@ def _csv_rows(data: dict[str, np.ndarray], columns: tuple[str, ...], time: float
     return [[time, *row] for row in np.column_stack(values).tolist()]
 
 
-class SurfaceSampler(Sampler):
+class _FieldSampler(Sampler):
+    """Sampler of velocity and vorticity, and on request of their derivatives, at fixed points."""
+
+    include_derivatives: bool
+
+    def sample(self, solver: VPMSolver) -> dict[str, np.ndarray]:
+        """Return the columns of one sample, in SI units."""
+        raise NotImplementedError
+
+    def _append_rows(self, solver: VPMSolver, path: Path, time: float) -> Path:
+        """Append one row per point to a CSV file."""
+        columns = field_sample_columns(self.include_derivatives)
+        return append_csv_rows(path, columns, _csv_rows(self.sample(solver), columns, time))
+
+    def write_csv(self, solver: VPMSolver, path: str | Path, time: float) -> Path:
+        """Write the present state to a CSV file, which is replaced.
+
+        Parameters
+        ----------
+        solver : VPMSolver
+            Solver at the state to sample.
+        path : str or pathlib.Path
+            File to write.
+        time : float
+            Time in s of the column ``time``.
+        """
+        path = Path(path)
+        path.unlink(missing_ok=True)
+        return self._append_rows(solver, path, time)
+
+
+class SurfaceSampler(_FieldSampler):
     """Sample the flow on a uniform grid on an axis-aligned plane.
 
-    Each accepted state is written as a VTK structured grid
+    Every sampled state is written as a VTK structured grid
     ``<name>_{step:06d}.vts`` listed in ``<name>.pvd``.
 
     Parameters
@@ -177,31 +177,30 @@ class SurfaceSampler(Sampler):
     def config_dict(self) -> dict[str, Any]:
         """Return the JSON-compatible constructor arguments."""
         return {
-            "point": self.point.tolist(),
-            "normal": self.normal.tolist(),
-            "bounds": self.bounds.tolist(),
-            "spacing": self.spacing,
+            **self._plane(),
             "include_derivatives": self.include_derivatives,
             **super().config_dict(),
         }
 
-    def _vtk_points(self) -> np.ndarray:
-        shape = self._grid_shape
-        return np.column_stack(
-            [self.grid_points[:, i].reshape(shape).ravel(order="F") for i in range(3)]
-        )
+    def _plane(self) -> dict[str, Any]:
+        """Return the arguments that define the grid, as JSON values."""
+        return {
+            "point": self.point.tolist(),
+            "normal": self.normal.tolist(),
+            "bounds": self.bounds.tolist(),
+            "spacing": self.spacing,
+        }
 
     def _grid_metadata(self) -> dict[str, object]:
-        points = np.ascontiguousarray(self._vtk_points(), dtype="<f8")
+        """Return the record of the grid that a frame carries."""
+        points = [
+            self.grid_points[:, i].reshape(self._grid_shape).ravel(order="F") for i in range(3)
+        ]
+        coordinates = np.ascontiguousarray(np.column_stack(points), dtype="<f8")
         return {
-            "configuration": {
-                "point": self.point.tolist(),
-                "normal": self.normal.tolist(),
-                "bounds": self.bounds.tolist(),
-                "spacing": self.spacing,
-            },
+            "configuration": self._plane(),
             "dimensions": [*self._grid_shape, 1],
-            "coordinates_sha256": hashlib.sha256(points.tobytes()).hexdigest(),
+            "coordinates_sha256": hashlib.sha256(coordinates.tobytes()).hexdigest(),
         }
 
     def validate_existing_vtk(self, path: Path) -> None:
@@ -209,36 +208,16 @@ class SurfaceSampler(Sampler):
         import pyvista as pv
 
         previous = pv.read(path)
-        key = "openonda_sampling_grid"
-        if (
-            key not in previous.field_data
-            or json.loads(str(np.asarray(previous.field_data[key])[0])) != self._grid_metadata()
-        ):
+        record = previous.field_data.get(_GRID_RECORD)
+        if record is None or json.loads(str(np.asarray(record)[0])) != self._grid_metadata():
             raise ValueError(
                 f"sampling grid differs from existing frame {path}; "
                 "use a new case variant or the original sampling geometry"
             )
 
     def sample(self, solver: VPMSolver) -> dict[str, np.ndarray]:
-        """Return the sampled columns at every grid point (SI units)."""
+        """Return the columns at every grid point, in SI units."""
         return _sample_fields(solver, self.grid_points, self.spacing, self.include_derivatives)
-
-    def write_csv(self, solver: VPMSolver, path: str | Path, time: float) -> Path:
-        """Write one sample of the current state to a CSV file.
-
-        Parameters
-        ----------
-        solver : VPMSolver
-            Solver at the sampled state.
-        path : str or pathlib.Path
-            Destination file; it is replaced.
-        time : float
-            Solution time in s, written to the ``time`` column.
-        """
-        path = Path(path)
-        path.unlink(missing_ok=True)
-        columns = field_sample_columns(self.include_derivatives)
-        return append_csv_rows(path, columns, _csv_rows(self.sample(solver), columns, time))
 
     def write_vtk(self, solver: VPMSolver, path: str | Path, time: float) -> Path:
         """Write one sample of the current state as a VTK structured grid.
@@ -254,23 +233,18 @@ class SurfaceSampler(Sampler):
             field data.
         """
         data = self.sample(solver)
-        precision = solver.write_precision
 
-        def points_order(name: str) -> np.ndarray:
-            return np.asarray(data[name]).reshape(-1)
+        def table(name: str, components: Sequence[str]) -> np.ndarray:
+            return np.column_stack([data[f"{name}_{component}"] for component in components])
 
-        point_data = {}
-        for name in ("velocity", "vorticity"):
-            vector = np.column_stack([points_order(f"{name}_{axis}") for axis in "xyz"])
-            point_data[name] = cast_for_write(vector, precision)
+        fields = {name: table(name, "xyz") for name in ("velocity", "vorticity")}
         if self.include_derivatives:
-            components = ("xx", "xy", "xz", "yx", "yy", "yz", "zx", "zy", "zz")
-            tensor = np.column_stack(
-                [points_order(f"velocity_gradient_{component}") for component in components]
-            )
-            point_data["velocity_gradient"] = cast_for_write(tensor, precision)
+            fields["velocity_gradient"] = table("velocity_gradient", _TENSOR_COMPONENTS)
+        point_data = {
+            name: cast_for_write(values, solver.write_precision) for name, values in fields.items()
+        }
         field_data = {
-            "openonda_sampling_grid": np.array(
+            _GRID_RECORD: np.array(
                 [json.dumps(self._grid_metadata(), sort_keys=True, separators=(",", ":"))]
             ),
             "time": np.array([float(time)], dtype=np.float64),
@@ -278,7 +252,7 @@ class SurfaceSampler(Sampler):
         }
         return write_surface_frame(
             path,
-            [np.asarray(data[f"position_{axis}"]) for axis in "xyz"],
+            [data[f"position_{axis}"] for axis in "xyz"],
             self._grid_shape,
             point_data,
             field_data,
@@ -286,10 +260,10 @@ class SurfaceSampler(Sampler):
         )
 
 
-class LineSampler(Sampler):
+class LineSampler(_FieldSampler):
     """Sample the flow at equally spaced points on a line.
 
-    Every accepted state appends one row per point to ``<name>.csv``.
+    Every sampled state appends one row per point to ``<name>.csv``.
 
     Parameters
     ----------
@@ -338,23 +312,13 @@ class LineSampler(Sampler):
         }
 
     def sample(self, solver: VPMSolver) -> dict[str, np.ndarray]:
-        """Return the sampled columns at every line point (SI units)."""
+        """Return the columns at every point of the line, in SI units."""
         point_spacing = float(np.linalg.norm(self.end - self.start)) / (self.n_points - 1)
         return _sample_fields(solver, self.line_points, point_spacing, self.include_derivatives)
 
-    def write_csv(self, solver: VPMSolver, path: str | Path, time: float) -> Path:
-        """Write one sample of the current state to a CSV file that is replaced."""
-        path = Path(path)
-        path.unlink(missing_ok=True)
-        columns = field_sample_columns(self.include_derivatives)
-        return append_csv_rows(path, columns, _csv_rows(self.sample(solver), columns, time))
-
     def write(self, context: SamplingContext) -> None:
-        """Append the current state to the time series ``<name>.csv``."""
+        """Append the present state to the time series ``<name>.csv``."""
         path = context.output_directory / f"{self.name}.csv"
         if not context.continuing_output:
             path.unlink(missing_ok=True)
-        columns = field_sample_columns(self.include_derivatives)
-        append_csv_rows(
-            path, columns, _csv_rows(self.sample(context.solver), columns, context.time)
-        )
+        self._append_rows(context.solver, path, context.time)

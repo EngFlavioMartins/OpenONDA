@@ -167,6 +167,8 @@ listed at the top.
   all missing and unknown entries in one message.
 - The flow integrals of more than 10,000 particles are found about seven times sooner: 8 instead of
   61 seconds for 500,000 particles of different core radii on four cores.
+- The errors of a backup that does not fit the case, and of wrong settings, name the setting and the
+  accepted values in one form.
 
 ### Fixed
 

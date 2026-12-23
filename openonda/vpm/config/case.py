@@ -1,4 +1,4 @@
-"""Immutable VPM case: numerics, run plan and the complete case object."""
+"""Settings of a VPM case: numerics, run plan and the case itself."""
 
 from __future__ import annotations
 
@@ -29,42 +29,40 @@ _COMPUTE_DEVICES = {"auto", "cpu", "vulkan", "cuda", "metal"}
 
 @dataclass(frozen=True, slots=True)
 class Numerics:
-    """Immutable numerical and physical controls for a VPM case.
-
-    Runtime clock values and output destinations are absent.
-    ``time_step_size`` is the accepted-step duration in seconds and must be
-    positive.  ``precision`` selects the particle compute dtype (``"f32"`` or
-    ``"f64"``).  ``integrator`` advances position and vortex strength together,
-    while ``induction`` supplies the stage-rate evaluator.
+    """Numerical and physical settings of a VPM case.
 
     Attributes
     ----------
     time_step_size : float
-        Accepted VPM macro-step in seconds.
+        Time step in s.
     integrator : RKTableau
-        Explicit tableau shared by position and vortex-strength updates.
+        Runge-Kutta scheme of the positions and the strengths.
     induction : InductionMethod
-        Backend/formulation construction object, cloned/bound for runtime use.
-    viscous, turbulence, stabilization : object
-        Diffusion, LES, and accepted-step stabilization settings.
+        Method that evaluates the velocity and the stretching.
+    viscous : ViscousConfig
+        Viscosity and diffusion scheme.
+    turbulence : TurbulenceConfig
+        Subgrid model.
+    stabilization : StabilizationConfig
+        Mechanisms that act on the particles between time steps.
     vlm : VLMConfig or None
-        Optional attached vortex-lattice configuration.
+        Vortex lattice of a lifting surface.
     particle_kernel : str
-        Radial regularization kernel name.
+        Vorticity distribution of a particle.
     max_n_particles : int
-        Fixed particle capacity.
-    compute_device, precision : str
-        Compute device and compute precision.
+        Particle capacity, for which the device memory is allocated.
+    compute_device : str
+        ``auto``, ``cpu``, ``vulkan``, ``cuda`` or ``metal``.
+    precision : str
+        Precision ``f32`` or ``f64`` of the particle fields.
     random_seed : int
-        Deterministic seed for stochastic diffusion/initializers.
+        Seed of the random walk and of random initial conditions.
     state_limits : ParticleStateLimits
-        Accepted-state validation settings.
+        Limits on the state after every time step.
     freestream_velocity : tuple[float, float, float]
         Uniform background velocity in m/s.
-    domain_bounds : tuple or None
-        Optional diffusion-domain bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)``
-        in metres.
-
+    domain_bounds : tuple[float, ...] or None
+        Bounds ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m of the diffusion lattice.
     """
 
     time_step_size: float
@@ -86,32 +84,49 @@ class Numerics:
     domain_bounds: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
-        if isinstance(self.stabilization, StabilizationConfig) and isinstance(
-            self.turbulence, TurbulenceConfig
+        self._check_types()
+        object.__setattr__(self, "stabilization", self.stabilization.resolved())
+        if len(self.freestream_velocity) != 3:
+            raise ValueError("freestream_velocity must contain three components")
+        velocity = tuple(float(value) for value in self.freestream_velocity)
+        object.__setattr__(self, "freestream_velocity", velocity)
+        if self.domain_bounds is not None:
+            if len(self.domain_bounds) != 6:
+                raise ValueError("domain_bounds must contain (xmin, xmax, ymin, ymax, zmin, zmax)")
+            bounds = tuple(float(value) for value in self.domain_bounds)
+            object.__setattr__(self, "domain_bounds", bounds)
+        self._check_kernel()
+        self._check_device_and_precision()
+        if self.turbulence.model == "spectral_cusp" and self.viscous.scheme != "gbd":
+            raise ValueError(
+                "TurbulenceConfig.spectral_cusp() acts on the lattice of the grid-based diffusion; "
+                f"use ViscousConfig.gbd(), not scheme={self.viscous.scheme!r}."
+            )
+        if self.induction.method == "slip_slab":
+            self._check_slip_slab()
+
+    def _check_types(self) -> None:
+        """Check the types of the parts, the time step and the capacity."""
+        for name, kind in (
+            ("integrator", RKTableau),
+            ("viscous", ViscousConfig),
+            ("turbulence", TurbulenceConfig),
+            ("stabilization", StabilizationConfig),
         ):
-            # An unset selective eddy viscosity is off.
-            object.__setattr__(self, "stabilization", self.stabilization.resolved())
-        if not isinstance(self.integrator, RKTableau):
-            raise TypeError("integrator must be an RKTableau instance")
-        if not callable(getattr(self.induction, "evaluate_stage", None)):
-            raise TypeError("induction must implement evaluate_stage")
-        if not callable(getattr(self.induction, "build", None)):
-            raise TypeError("induction must implement build() for solver-local runtime state")
-        if not callable(getattr(self.induction, "configuration", None)):
-            raise TypeError("induction must implement configuration() for the restart record")
+            if not isinstance(getattr(self, name), kind):
+                raise TypeError(f"{name} must be a {kind.__name__}")
+        for method in ("evaluate_stage", "build", "configuration"):
+            if not callable(getattr(self.induction, method, None)):
+                raise TypeError(f"induction must implement {method}()")
         if isinstance(self.time_step_size, bool) or not isinstance(self.time_step_size, Real):
             raise TypeError("time_step_size must be a real number")
-        if not math.isfinite(float(self.time_step_size)) or self.time_step_size <= 0.0:
+        if not math.isfinite(self.time_step_size) or self.time_step_size <= 0.0:
             raise ValueError(f"time_step_size must be positive (got {self.time_step_size})")
         if self.max_n_particles < 1:
             raise ValueError(f"max_n_particles must be at least one (got {self.max_n_particles})")
-        if self.compute_device not in _COMPUTE_DEVICES:
-            raise ValueError(
-                f"compute_device must be one of {sorted(_COMPUTE_DEVICES)} "
-                f"(got {self.compute_device!r})"
-            )
-        if self.precision not in {"f32", "f64"}:
-            raise ValueError(f"precision must be 'f32' or 'f64' (got {self.precision!r})")
+
+    def _check_kernel(self) -> None:
+        """Check that the methods in use hold for the particle kernel."""
         kernel = self.particle_kernel
         if kernel not in kernel_names():
             raise ValueError(
@@ -126,143 +141,120 @@ class Numerics:
                 "particle_kernel='gaussian'; their reconstruction and invariants "
                 f"do not hold for {kernel!r}."
             )
-        supported_kernels = getattr(self.induction, "supported_kernels", None)
-        if supported_kernels is not None and kernel not in supported_kernels:
+        supported = self.induction.supported_kernels
+        if supported is not None and kernel not in supported:
             raise ValueError(
                 f"{type(self.induction).__name__} does not support particle_kernel={kernel}; "
-                f"supported kernels: {sorted(supported_kernels)}"
+                f"supported kernels: {sorted(supported)}"
             )
         if self.viscous.scheme == "cs" and not kernel_definition(kernel).supports_core_spreading:
             spreading = sorted(
-                n for n in kernel_names() if kernel_definition(n).supports_core_spreading
+                name for name in kernel_names() if kernel_definition(name).supports_core_spreading
             )
             raise ValueError(
                 "Core Spreading requires a kernel with a positive normalized second moment; "
                 f"{kernel} cancels that moment, so use {'/'.join(spreading)} or DVH/GBD."
             )
-        if self.turbulence.model == "spectral_cusp" and self.viscous.scheme != "gbd":
+
+    def _check_device_and_precision(self) -> None:
+        """Check that the methods in use run on the device and in the precision."""
+        device, method = self.compute_device, type(self.induction).__name__
+        if device not in _COMPUTE_DEVICES:
             raise ValueError(
-                "TurbulenceConfig.spectral_cusp() acts on the grid-based-diffusion lattice; "
-                f"use ViscousConfig.gbd(), not scheme={self.viscous.scheme!r}."
+                f"compute_device must be one of {sorted(_COMPUTE_DEVICES)} (got {device!r})"
             )
-        device = self.compute_device
-        supported_devices = self.induction.supported_devices
-        if device not in supported_devices:
+        if self.precision not in {"f32", "f64"}:
+            raise ValueError(f"precision must be 'f32' or 'f64' (got {self.precision!r})")
+        if device not in self.induction.supported_devices:
             raise ValueError(
-                f"{type(self.induction).__name__} does not support compute_device={device}; "
-                f"supported devices: {sorted(supported_devices)}"
+                f"{method} does not support compute_device={device}; "
+                f"supported devices: {sorted(self.induction.supported_devices)}"
             )
         if self.precision == "f64" and not self.induction.supports_f64:
-            raise ValueError(f"{type(self.induction).__name__} does not support precision='f64'")
+            raise ValueError(f"{method} does not support precision='f64'")
         if self.precision == "f64" and self.viscous.scheme in {"dvh", "gbd"}:
             raise ValueError(
                 f"viscous scheme {self.viscous.scheme} uses an f32 diffusion grid; "
-                "select precision='f32' or use CS/RWM for a nominal f64 case"
+                "select precision='f32', or the scheme cs or rwm"
             )
-        if len(self.freestream_velocity) != 3:
-            raise ValueError("freestream_velocity must contain three components")
-        object.__setattr__(
-            self,
-            "freestream_velocity",
-            tuple(float(value) for value in self.freestream_velocity),
-        )
-        if self.domain_bounds is not None:
-            if len(self.domain_bounds) != 6:
-                raise ValueError("domain_bounds must contain (xmin, xmax, ymin, ymax, zmin, zmax)")
-            object.__setattr__(self, "domain_bounds", tuple(float(v) for v in self.domain_bounds))
-        if self.induction.method == "slip_slab":
-            self._validate_slip_slab()
 
-    def _validate_slip_slab(self) -> None:
-        """Reject slab settings that disagree on the span or omit the slab images."""
-        planes = (float(self.induction.z_min), float(self.induction.z_max))
-        tolerance = 1.0e-9 * max(1.0, abs(planes[0]), abs(planes[1]))
-        viscous = self.viscous
+    def _check_slip_slab(self) -> None:
+        """Check that the diffusion, the lattices and the domain fit the slip planes."""
+        z_min, z_max = float(self.induction.z_min), float(self.induction.z_max)
+        viscous, stabilization = self.viscous, self.stabilization
         if (
             viscous.scheme == "dvh"
             and viscous.dvh_domain_padding < viscous.dvh_support_radius_ratio
         ):
             raise ValueError(
-                "Slip-slab DVH needs the complete heat-kernel support beyond both "
-                "slip planes: set dvh_domain_padding >= dvh_support_radius_ratio "
+                "DVH between slip planes needs the whole support of the heat kernel beyond them: "
+                "set dvh_domain_padding >= dvh_support_radius_ratio "
                 f"({viscous.dvh_support_radius_ratio})"
             )
         if viscous.scheme == "gbd" and viscous.gbd_remeshing_kernel != "m4_prime":
             raise ValueError(
-                "Slip-slab GBD requires gbd_remeshing_kernel='m4_prime' "
+                "GBD between slip planes requires gbd_remeshing_kernel='m4_prime' "
                 f"(got {viscous.gbd_remeshing_kernel!r})"
             )
-        # Every lattice that carries slab images must map nodes onto nodes, so
-        # the slip planes fall on its nodes or half nodes.
-        stabilization = self.stabilization
-        lattices = (
-            ("GBD grid", viscous.scheme == "gbd", viscous.gbd_grid_spacing),
-            ("DVH grid", viscous.scheme == "dvh", viscous.dvh_grid_spacing),
-            (
-                "regularization grid",
-                stabilization.regularization_interval_steps > 0,
-                stabilization.regularization_grid_spacing,
-            ),
-            (
-                "divergence-relaxation grid",
-                stabilization.divergence_relaxation.enabled,
-                stabilization.divergence_relaxation.grid_spacing,
-            ),
-        )
-        for name, active, spacing in lattices:
-            if not active:
-                continue
-            layers = 2.0 * (planes[1] - planes[0]) / spacing
+        # The reflection maps nodes onto nodes when the planes lie on nodes or half way between
+        relaxation = stabilization.divergence_relaxation
+        lattices = {}
+        if viscous.scheme == "gbd":
+            lattices["GBD"] = viscous.gbd_grid_spacing
+        if viscous.scheme == "dvh":
+            lattices["DVH"] = viscous.dvh_grid_spacing
+        if stabilization.regularization_interval_steps > 0:
+            lattices["regularization"] = stabilization.regularization_grid_spacing
+        if relaxation.enabled:
+            lattices["divergence-relaxation"] = relaxation.grid_spacing
+        for name, spacing in lattices.items():
+            layers = 2.0 * (z_max - z_min) / spacing
             if abs(layers - round(layers)) > 1.0e-6 * max(1.0, layers):
                 raise ValueError(
-                    f"Slip-slab width {planes[1] - planes[0]:.6g} m must be a multiple of half "
-                    f"the {name} spacing {spacing:.6g} m"
+                    f"Slip-slab width {z_max - z_min:.6g} m must be a multiple of half "
+                    f"the {name} grid spacing {spacing:.6g} m"
                 )
-        if self.domain_bounds is not None and (
-            abs(self.domain_bounds[4] - planes[0]) > tolerance
-            or abs(self.domain_bounds[5] - planes[1]) > tolerance
-        ):
-            raise ValueError(
-                f"domain_bounds z {self.domain_bounds[4:6]} must equal the slip planes {planes}"
-            )
+        self._check_slab_bounds(z_min, z_max)
 
-        keep = stabilization.remove_particles_by_bounds
-        if keep is not None and (
-            keep[4] > planes[0] + tolerance or keep[5] < planes[1] - tolerance
+    def _check_slab_bounds(self, z_min: float, z_max: float) -> None:
+        """Check the z faces of the domain, of the kept box and of the fringe."""
+        tolerance = 1.0e-9 * max(1.0, abs(z_min), abs(z_max))
+        domain = self.domain_bounds
+        if domain is not None and (
+            abs(domain[4] - z_min) > tolerance or abs(domain[5] - z_max) > tolerance
         ):
             raise ValueError(
-                f"remove_particles_by_bounds z ({keep[4]:.6g}, {keep[5]:.6g}) would remove "
-                f"particles between the slip planes {planes}"
+                f"domain_bounds z {domain[4:6]} must equal the slip planes {(z_min, z_max)}"
             )
-        fringe = stabilization.outflow_fringe_depth
+        kept = self.stabilization.remove_particles_by_bounds
+        if kept is not None and (kept[4] > z_min + tolerance or kept[5] < z_max - tolerance):
+            raise ValueError(
+                f"remove_particles_by_bounds z ({kept[4]:.6g}, {kept[5]:.6g}) would remove "
+                f"particles between the slip planes {(z_min, z_max)}"
+            )
+        fringe = self.stabilization.outflow_fringe_depth
         if fringe is not None and (fringe[4] > 0.0 or fringe[5] > 0.0):
             raise ValueError("outflow_fringe_depth must be zero on the slip-plane z faces")
 
 
 @dataclass(frozen=True, slots=True)
 class RunPlan:
-    """Finite solver run.
-
-    The run advances to ``end_time``, which must be a whole number of
-    ``Numerics.time_step_size`` steps. The initial output event writes the
-    initial particle frame and the samplers with ``initial=True``; the final
-    output event writes the final frame and the ``FinalOnly`` samplers.
+    """End of the run, output at its ends and reaction to a state limit.
 
     Attributes
     ----------
     end_time : float
-        Physical end time in s; finite and non-negative.
+        End time in s, a whole number of time steps.
     initial_output, final_output : bool
-        Write the initial and the final output event.
+        Write the initial and the final frame, with the samplers of ``initial=True`` and
+        ``FinalOnly``.
     state_limit_action : {'raise', 'stop'}
-        Action when an accepted state crosses a particle state limit.
-        ``raise`` propagates the error. ``stop`` writes the final output and
-        a backup and returns with status ``resolution_lost``; a nonfinite
-        state returns with status ``unstable`` without final output.
+        Reaction to a state beyond a limit. ``raise`` passes the error on. ``stop`` writes the
+        final output and a backup and returns with the status ``resolution_lost``; a state with
+        values that are not finite returns with ``unstable`` and writes neither.
     runtime_compute_device : {'auto', 'cpu', 'vulkan', 'cuda', 'metal'} or None
-        Compute device for this process only. It overrides
-        ``Numerics.compute_device`` without entering the restart
-        configuration, and the run metadata records it.
+        Device of this process in place of ``Numerics.compute_device``. It does not enter the
+        settings that tie a backup to its case.
     """
 
     end_time: float
@@ -308,10 +300,7 @@ class RunPlan:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class VPMCase:
-    """Complete immutable construction object for one VPM run.
-
-    Construction performs no Taichi allocation or particle insertion; those
-    are solver-owned side effects.
+    """Complete description of a VPM run.
 
     Attributes
     ----------

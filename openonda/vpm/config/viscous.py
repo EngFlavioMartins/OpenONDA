@@ -1,4 +1,4 @@
-"""Viscous-diffusion configuration for the VPM solver."""
+"""Configuration of the viscous diffusion."""
 
 from __future__ import annotations
 
@@ -8,73 +8,54 @@ from typing import Literal
 
 from .constants import DVH_BETA
 
-_THRESHOLD_MODES = {
-    "budget",
-    "relative_max",
-    "absolute",
-}
+_SCHEMES = ("cs", "rwm", "none", "dvh", "gbd")
+_THRESHOLD_MODES = ("budget", "relative_max", "absolute")
+_REMESHING_KERNELS = ("m4_prime", "lagrange6")
 
 
 @dataclass(frozen=True, slots=True)
 class ViscousConfig:
-    """Configure molecular viscous diffusion and particle regeneration.
+    """Viscosity and diffusion scheme of the particles.
+
+    ``cs`` lets the cores grow (core spreading) and ``rwm`` moves the particles at random (random
+    walk method). ``dvh`` (diffused vortex hydrodynamics) and ``gbd`` (grid-based diffusion)
+    diffuse the strengths on a lattice and replace the particles by its nodes. ``rwm`` and ``dvh``
+    need the same viscosity everywhere; with a subgrid model use ``gbd``.
 
     Parameters
     ----------
     scheme : {'cs', 'rwm', 'none', 'dvh', 'gbd'}, default='cs'
-        Core spreading, random walk, no diffusion, Diffused Vortex
-        Hydrodynamics, or Grid-Based Diffusion.
+        Diffusion scheme.
     core_radius_ratio : float, default=2.5
-        Positive dimensionless regenerated-particle ratio ``sigma/h``.
-    dvh_grid_spacing : float or None
-        Positive DVH regeneration-grid spacing ``h`` in m. The factory defaults
-        it to ``particle_spacing``.
+        Core radius over spacing of the particles that leave the lattice.
+    dvh_grid_spacing, gbd_grid_spacing : float or None, default=None
+        Spacing ``h`` of the lattice in m. :meth:`dvh` and :meth:`gbd` take the particle spacing.
     dvh_domain_padding, gbd_domain_padding : float, default=20.0
-        Number of grid cells padded beyond the active particle bounds.
+        Lattice cells around the particles.
     dvh_threshold, gbd_threshold : float, default=1e-5
-        Weak-strength removal thresholds interpreted by the corresponding threshold mode.
-        ``budget`` is the allowed discarded L1 fraction, ``relative_max`` is a
-        fraction of peak node strength, and ``absolute`` is a threshold in m^3/s.
-        The :meth:`dvh` and :meth:`gbd` factories default to 1e-5.
+        Strength below which a node gives no particle, in the unit of the mode.
     dvh_threshold_mode, gbd_threshold_mode : {'budget', 'relative_max', 'absolute'}
-        Interpretation of the associated threshold.
+        ``budget``: share of the summed strength magnitude that may be dropped in one step.
+        ``relative_max``: fraction of the strongest node. ``absolute``: strength in m^3/s.
     gbd_remeshing_kernel : {'m4_prime', 'lagrange6'}, default='m4_prime'
-        Particle-to-grid scatter. The six-point Lagrange option is experimental,
-        non-positivity-preserving, and requires at least four padding cells.
+        Interpolation of the particles onto the lattice. The six-point Lagrange kernel is
+        experimental, gives negative weights and needs at least four cells of padding.
     gbd_solenoidal_projection : bool or None, default=None
-        Project the diffused lattice vorticity onto its divergence-free part before the
-        regeneration (an FFT Helmholtz projection on the support of the field). It removes the
-        longitudinal part that remeshing an advected particle set leaves, and keeps the induced
-        velocity, the kinetic energy and the total vorticity. Between slip planes it
-        transforms one image period; next to walls the solid nodes stay empty. ``None`` turns
-        it on for grid-based diffusion and off for the other schemes. On by default:
-        without it the divergence of the remeshed field grows under stretching until a
-        three-dimensional wake blows up (the oscillating cylinder and the rotor).
+        Remove the divergence of the diffused vorticity with a Fourier transform of the lattice.
+        This keeps the velocity, the energy and the total strength. Without it the divergence
+        that the interpolation leaves grows where the flow stretches the vorticity, until a
+        three-dimensional wake diverges. Between slip planes one image period is transformed, and
+        the nodes inside a wall stay empty. None switches it on for ``gbd``.
+    gbd_wall_fallback_limit : float, default=0.0
+        Largest share, in [0, 1), of the summed strength that one step may deposit at a wall
+        without keeping its first moments. This happens where the wall is thinner than the
+        lattice spacing. With zero the run stops at the first such particle.
     dvh_support_radius_ratio : {3, 4, 5}, default=4
-        Compact DVH heat-kernel support radius divided by grid spacing.
-    kinematic_viscosity : float or None
-        Non-negative molecular viscosity ``nu`` in m^2/s. A positive value is
-        required by active diffusion schemes.
-    particle_spacing : float or None
-        Positive representative particle spacing in m, used for accuracy and
-        regeneration defaults.
-    gbd_grid_spacing : float or None
-        Independent GBD regeneration-grid spacing in m. The factory defaults
-        this to ``particle_spacing``; set it explicitly when a fixed GPU grid
-        over the full VPM domain would exceed the device diffusion budget.
-
-    Raises
-    ------
-    ValueError
-        If a choice, physical scale, support, or padding is invalid.
-
-    Notes
-    -----
-    ``CS`` grows particle cores deterministically; ``RWM`` applies stochastic
-    Brownian displacement; ``DVH`` and ``GBD`` replace the accepted particle
-    cloud on a regular grid. RWM and DVH require spatially uniform effective
-    viscosity; use GBD for LES variable-viscosity diffusion. Configuration is
-    immutable and does not itself mutate particles.
+        Radius of the heat kernel of DVH over the lattice spacing.
+    kinematic_viscosity : float or None, default=None
+        Molecular viscosity in m^2/s; required by every scheme but ``none``.
+    particle_spacing : float or None, default=None
+        Spacing of the particles in m.
 
     Examples
     --------
@@ -85,107 +66,56 @@ class ViscousConfig:
     """
 
     scheme: Literal["cs", "rwm", "none", "dvh", "gbd"] = "cs"
-
     core_radius_ratio: float = 2.5
-    """Regenerated-particle core radius divided by regeneration-grid spacing."""
-
     dvh_grid_spacing: float | None = None
-    """DVH regeneration-grid spacing [m]."""
-
     dvh_domain_padding: float = 20.0
-    """DVH domain padding in grid cells."""
-
     dvh_threshold: float = 1e-5
-    """DVH weak-strength removal threshold interpreted by ``dvh_threshold_mode``."""
-
     dvh_threshold_mode: str = "budget"
-    """DVH weak-strength removal mode."""
-
     gbd_grid_spacing: float | None = None
-    """GBD regeneration-grid spacing [m]."""
-
     gbd_domain_padding: float = 20.0
-    """GBD domain padding in grid cells."""
-
     gbd_threshold: float = 1e-5
-    """GBD weak-strength removal threshold interpreted by ``gbd_threshold_mode``."""
-
     gbd_threshold_mode: str = "budget"
-    """GBD weak-strength removal mode."""
-
     gbd_remeshing_kernel: str = "m4_prime"
-    """Scatter kernel: ``'m4_prime'`` or the experimental six-point ``'lagrange6'``."""
-
     gbd_solenoidal_projection: bool | None = None
-    """Project the diffused GBD lattice onto its divergence-free part before the regeneration."""
-
     gbd_wall_fallback_limit: float = 0.0
-    """Largest fraction of the total vortex strength per GBD step that may be deposited at a wall
-    without first-moment conservation, where the wall is thinner than the lattice spacing. Zero
-    stops the run at the first such particle."""
-
     dvh_support_radius_ratio: int = 4
-    """DVH compact-support radius ``R_d / h``; allowed values are 3, 4, and 5."""
-
     kinematic_viscosity: float | None = None
-    """Molecular kinematic viscosity ``kinematic_viscosity`` [m^2/s]."""
-
     particle_spacing: float | None = None
-    """Representative inter-particle spacing ``h`` [m]."""
 
     def __post_init__(self) -> None:
-        if self.scheme not in {"cs", "rwm", "none", "dvh", "gbd"}:
-            raise ValueError(
-                f"scheme must be 'cs', 'rwm', 'none', 'dvh' or 'gbd' (got {self.scheme!r})"
-            )
-
-        if self.core_radius_ratio <= 0.0 or not math.isfinite(self.core_radius_ratio):
-            raise ValueError(
-                f"core_radius_ratio must be finite and positive (got {self.core_radius_ratio})"
-            )
-
-        for name in ("particle_spacing", "dvh_grid_spacing", "gbd_grid_spacing"):
+        for name, choices in (
+            ("scheme", _SCHEMES),
+            ("dvh_support_radius_ratio", (3, 4, 5)),
+            ("dvh_threshold_mode", _THRESHOLD_MODES),
+            ("gbd_threshold_mode", _THRESHOLD_MODES),
+            ("gbd_remeshing_kernel", _REMESHING_KERNELS),
+        ):
+            if getattr(self, name) not in choices:
+                expected = ", ".join(repr(choice) for choice in choices)
+                raise ValueError(f"{name} must be one of {expected} (got {getattr(self, name)!r})")
+        for name in (
+            "core_radius_ratio",
+            "particle_spacing",
+            "dvh_grid_spacing",
+            "gbd_grid_spacing",
+        ):
             value = getattr(self, name)
             if value is not None and (not math.isfinite(value) or value <= 0.0):
-                raise ValueError(f"{name} must be finite and positive when set (got {value})")
-
-        if self.kinematic_viscosity is not None and (
-            not math.isfinite(self.kinematic_viscosity) or self.kinematic_viscosity < 0.0
-        ):
+                raise ValueError(f"{name} must be finite and positive (got {value})")
+        viscosity = self.kinematic_viscosity
+        if viscosity is not None and (not math.isfinite(viscosity) or viscosity < 0.0):
             raise ValueError(
-                "kinematic_viscosity must be finite and non-negative when set "
-                f"(got {self.kinematic_viscosity})"
-            )
-
-        if self.dvh_support_radius_ratio not in {3, 4, 5}:
-            raise ValueError(
-                f"dvh_support_radius_ratio must be 3, 4, or 5 (got {self.dvh_support_radius_ratio})"
-            )
-
-        if self.dvh_threshold_mode not in _THRESHOLD_MODES:
-            raise ValueError(
-                f"dvh_threshold_mode must be one of {sorted(_THRESHOLD_MODES)} "
-                f"(got {self.dvh_threshold_mode!r})"
-            )
-        if self.gbd_threshold_mode not in _THRESHOLD_MODES:
-            raise ValueError(
-                f"gbd_threshold_mode must be one of {sorted(_THRESHOLD_MODES)} "
-                f"(got {self.gbd_threshold_mode!r})"
+                f"kinematic_viscosity must be finite and non-negative (got {viscosity})"
             )
         if not 0.0 <= self.gbd_wall_fallback_limit < 1.0:
             raise ValueError("gbd_wall_fallback_limit must be in [0, 1)")
-        if self.gbd_remeshing_kernel not in {"m4_prime", "lagrange6"}:
-            raise ValueError(
-                "gbd_remeshing_kernel must be 'm4_prime' or 'lagrange6' "
-                f"(got {self.gbd_remeshing_kernel!r})"
-            )
         if self.gbd_solenoidal_projection is None:
             object.__setattr__(self, "gbd_solenoidal_projection", self.scheme == "gbd")
         if not isinstance(self.gbd_solenoidal_projection, bool):
             raise TypeError("gbd_solenoidal_projection must be a bool")
         if self.gbd_solenoidal_projection and self.scheme != "gbd":
             raise ValueError(
-                "gbd_solenoidal_projection acts on the grid-based-diffusion lattice; "
+                "gbd_solenoidal_projection acts on the lattice of the grid-based diffusion; "
                 f"use ViscousConfig.gbd(), not scheme={self.scheme!r}"
             )
         if self.gbd_remeshing_kernel == "lagrange6" and self.gbd_domain_padding < 4:
@@ -194,45 +124,30 @@ class ViscousConfig:
                 f"grid cells (got {self.gbd_domain_padding})"
             )
 
-    def rwm_accuracy_time_step_size(self) -> float:
-        """Return the RWM accuracy bound ``h^2/(4*nu)`` in s.
+    def _positive_viscosity(self) -> float:
+        """Return the viscosity in m^2/s, or raise when the scheme has none."""
+        if self.kinematic_viscosity is None or self.kinematic_viscosity <= 0.0:
+            raise ValueError(f"kinematic_viscosity must be positive for scheme={self.scheme!r}")
+        return self.kinematic_viscosity
 
-        Raises
-        ------
-        ValueError
-            If particle spacing is unset or viscosity is unset/non-positive.
-        """
+    def rwm_accuracy_time_step_size(self) -> float:
+        """Return the time step ``h^2 / (4 nu)`` in s above which the random walk is inaccurate."""
         if self.particle_spacing is None:
             raise ValueError("particle_spacing must be set for the RWM accuracy check")
-        if self.kinematic_viscosity is None or self.kinematic_viscosity <= 0.0:
-            raise ValueError("kinematic_viscosity must be positive for the RWM accuracy check")
-        return self.particle_spacing**2 / (4.0 * self.kinematic_viscosity)
+        return self.particle_spacing**2 / (4.0 * self._positive_viscosity())
 
     def dvh_required_time_step_size(self) -> float:
-        """Return required DVH increment ``beta*R_d^2/(4*nu)`` in s.
-
-        ``R_d = dvh_support_radius_ratio * dvh_grid_spacing``. Raises
-        :class:`ValueError` when spacing or positive viscosity is unavailable.
-        """
+        """Return the time ``beta R^2 / (4 nu)`` in s of one DVH step with the support radius R."""
         if self.dvh_grid_spacing is None:
             raise ValueError("dvh_grid_spacing must be set to a positive value")
-        if self.kinematic_viscosity is None or self.kinematic_viscosity <= 0.0:
-            raise ValueError("kinematic_viscosity must be positive for DVH")
-
         support_radius = self.dvh_support_radius_ratio * self.dvh_grid_spacing
-        return DVH_BETA * support_radius * support_radius / (4.0 * self.kinematic_viscosity)
+        return DVH_BETA * support_radius * support_radius / (4.0 * self._positive_viscosity())
 
     def gbd_max_time_step_size(self) -> float:
-        """Return the explicit GBD stability bound ``h^2/(6*nu)`` in s.
-
-        Raises :class:`ValueError` when GBD spacing or positive viscosity is
-        unavailable.
-        """
+        """Return the largest stable time step ``h^2 / (6 nu)`` in s of the explicit diffusion."""
         if self.gbd_grid_spacing is None:
             raise ValueError("gbd_grid_spacing must be set to a positive value")
-        if self.kinematic_viscosity is None or self.kinematic_viscosity <= 0.0:
-            raise ValueError("kinematic_viscosity must be positive for GBD")
-        return self.gbd_grid_spacing**2 / (6.0 * self.kinematic_viscosity)
+        return self.gbd_grid_spacing**2 / (6.0 * self._positive_viscosity())
 
     @staticmethod
     def cs(
@@ -240,11 +155,7 @@ class ViscousConfig:
         particle_spacing: float | None = None,
         core_radius_ratio: float = 2.5,
     ) -> ViscousConfig:
-        """Configure deterministic Gaussian core spreading.
-
-        ``kinematic_viscosity`` is in m^2/s, ``particle_spacing`` in m, and
-        ``core_radius_ratio`` is the dimensionless regenerated ``sigma/h``.
-        """
+        """Return core spreading: the cores grow, the particles and strengths stay."""
         return ViscousConfig(
             scheme="cs",
             kinematic_viscosity=kinematic_viscosity,
@@ -258,12 +169,7 @@ class ViscousConfig:
         particle_spacing: float | None = None,
         core_radius_ratio: float = 2.5,
     ) -> ViscousConfig:
-        """Configure stochastic random-walk molecular diffusion.
-
-        ``kinematic_viscosity`` is in m^2/s, ``particle_spacing`` in m, and
-        ``core_radius_ratio`` is dimensionless. RWM is incompatible with LES
-        variable effective viscosity.
-        """
+        """Return the random walk method, for the same viscosity everywhere."""
         return ViscousConfig(
             scheme="rwm",
             kinematic_viscosity=kinematic_viscosity,
@@ -276,7 +182,7 @@ class ViscousConfig:
         particle_spacing: float | None = None,
         core_radius_ratio: float = 2.5,
     ) -> ViscousConfig:
-        """Configure inviscid particle evolution without molecular diffusion."""
+        """Return a configuration without molecular diffusion."""
         return ViscousConfig(
             scheme="none",
             particle_spacing=particle_spacing,
@@ -293,12 +199,11 @@ class ViscousConfig:
         kinematic_viscosity: float | None = None,
         core_radius_ratio: float = 2.5,
     ) -> ViscousConfig:
-        """Configure heat-kernel DVH regeneration.
+        """Return the diffused vortex hydrodynamics on a lattice of the particle spacing.
 
-        ``particle_spacing`` sets both nominal particle and DVH grid spacing in
-        m; ``kinematic_viscosity`` is m^2/s; ``padding`` and ``threshold`` follow
-        the constructor conventions. DVH may accumulate macro-steps until its
-        required diffusion interval is reached.
+        The scheme diffuses over a fixed time, :meth:`dvh_required_time_step_size`, and so acts
+        only once in several time steps of the flow. The arguments are the settings of the class
+        without the prefix ``dvh_``.
         """
         return ViscousConfig(
             scheme="dvh",
@@ -325,24 +230,10 @@ class ViscousConfig:
         wall_fallback_limit: float = 0.0,
         solenoidal_projection: bool = True,
     ) -> ViscousConfig:
-        """Return Grid-Based Diffusion configuration.
+        """Return the grid-based diffusion.
 
-        ``remeshing_kernel='lagrange6'`` selects an experimental six-point,
-        degree-five Lagrange scatter. On the vortex-interaction core-transport
-        controls it damps less in remapping than the default ``'m4_prime'``;
-        it does not preserve positivity and needs at least four padding cells.
-        The molecular Laplacian and viscosity coefficient are the same for both.
-
-        ``gbd_grid_spacing`` defaults to ``particle_spacing``. It sets the
-        diffusion and regeneration lattice resolution independently of the
-        representative particle spacing used by VPM accuracy checks.
-
-        ``wall_fallback_limit`` lets wall deposits that have no bounded moment-conserving
-        support (a wall thinner than the lattice spacing) keep their strength without their
-        first moments, up to this fraction of the total vortex strength per step.
-
-        ``solenoidal_projection`` removes the divergent part of the diffused lattice before
-        the regeneration (see ``gbd_solenoidal_projection``).
+        The arguments are the settings of the class without the prefix ``gbd_``. The spacing of
+        the lattice is ``particle_spacing`` unless ``gbd_grid_spacing`` gives another one.
         """
         if gbd_grid_spacing is None:
             gbd_grid_spacing = particle_spacing

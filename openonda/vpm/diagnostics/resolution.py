@@ -1,36 +1,25 @@
-"""
-Particle resolution and consistency diagnostics for the VPM particle field.
-=============================================================
+"""How well a particle cloud represents a divergence-free vorticity field.
 
-Conservation and stability are different properties.  A structure-preserving
-scheme conserves vortex strength, impulse and energy *by construction*, whether or
-not the particle field still resolves the flow - so invariant drift alone
-cannot tell you that a run is trustworthy.  These metrics measure the other
-half: whether the particle cloud is still a faithful discretization of a
-divergence-free vorticity field.
+The invariants of a run can stay constant while its particles no longer resolve the flow. The
+numbers of :func:`particle_resolution_metrics` measure the resolution itself; all grow as it is
+lost.
 
-Three quantities, all cheap and all with an unambiguous "good" direction:
-
-``mean_overlap_ratio``
-    Mean nearest-neighbour spacing over the core radius, h/sigma.  Particle
-    quadrature converges only while blobs overlap; the error term of the
-    vortex-method estimate is (h/sigma)^m, so h/sigma > 1 means the velocity
-    field is no longer a consistent approximation.  Lagrangian distortion grows
-    this ratio in the stretching directions of the flow map.
+``mean_overlap_ratio``, ``max_overlap_ratio``
+    Distance ``h`` to the nearest neighbours over the core radius ``sigma``. The sum over the
+    particles converges to the vorticity only while the cores overlap, ``h < sigma``. Stretching
+    pulls them apart.
 
 ``vorticity_divergence_error``
-    ||div w|| / ||grad w||, the |w|-weighted mean over particles.  The exact
-    vorticity field is solenoidal; the discrete one, w_h = sum Gamma_j zeta_s,
-    is not, and vortex stretching amplifies precisely its divergent part.  This
-    is the standard signature of the classical 3-D vortex-method instability
-    (Cottet & Koumoutsakos 2000, Sec. 5.3; Pedrizzetti 1992).
+    ``|div omega| / |grad omega|``, averaged with the weight ``|omega|``. The vorticity of a flow
+    has no divergence; that of the particles has some, which stretching amplifies until the
+    calculation diverges (Cottet & Koumoutsakos 2000).
 
 ``vortex_strength_misalignment_degrees``
-    Angle between Gamma_p and w(x_p). In the continuum they are parallel; the
-    DIRECT and TRANSPOSED stretching forms differ by exactly Gamma x w, so this
-    angle simultaneously measures how far the particle field is from being a
-    vorticity field and how much the choice of stretching form can matter.
+    Angle between the strength of a particle and the vorticity at its center, averaged with the
+    weight ``|Gamma|``. The two are parallel in a resolved field.
 """
+
+from __future__ import annotations
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -39,58 +28,101 @@ from openonda.core.slip_slab_images import slab_image_particles
 
 __all__ = ["particle_resolution_metrics"]
 
-# Gaussian zeta has decayed to ~1e-7 by 4 sigma; beyond that a neighbour adds
-# nothing to div(w) at f32 precision.  Keeps the divergence sum O(N k) rather
-# than O(N^2).
+# Core radii after which a Gaussian blob is below the round-off of single precision.
 _SUPPORT_SIGMAS = 4.0
-
-# Neighbours averaged into the nominal local spacing h_nn.  Six is the
-# coordination number of the hexagonal close packing the distributor emits, so
-# for an undistorted lattice h_nn is exactly the lattice spacing.
+# Nearest neighbours of a node of a cubic lattice, whose mean distance is its spacing.
 _NEIGHBOURS = 6
+# Particles at which the metrics are evaluated.
 _MAX_PROBES = 512
 
+_METRICS = (
+    "mean_core_radius",
+    "mean_overlap_ratio",
+    "max_overlap_ratio",
+    "vorticity_divergence_error",
+    "vortex_strength_misalignment_degrees",
+)
 
-def _vorticity_gradient_metrics(
+
+def _neighbour_tree(position: np.ndarray) -> cKDTree:
+    """Return a tree of the positions.
+
+    A compacted tree of a regular lattice can write beyond its memory in SciPy; the queries give
+    the same result without compaction.
+    """
+    return cKDTree(position, compact_nodes=False)
+
+
+def _merge_coincident(
+    position: np.ndarray,
+    vortex_strength: np.ndarray,
+    core_radius: np.ndarray,
+    vorticity: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray]:
+    """Add up the strengths of particles of the same center and core radius.
+
+    Particle groups can place several particles at one node, which does not improve the
+    resolution. The last array sorts the particles by position.
+    """
+    blobs, first, inverse = np.unique(
+        np.column_stack((position, core_radius)), axis=0, return_index=True, return_inverse=True
+    )
+    if len(blobs) == len(position):
+        return position, vortex_strength, core_radius, vorticity, first
+    combined = np.zeros((len(blobs), 3))
+    np.add.at(combined, inverse, vortex_strength)
+    if vorticity is not None:
+        vorticity = np.asarray(vorticity)[first]
+    order = np.arange(len(blobs), dtype=np.intp)
+    return blobs[:, :3], combined, blobs[:, 3], vorticity, order
+
+
+def _vorticity_and_divergence(
     position: np.ndarray,
     vortex_strength: np.ndarray,
     core_radius: np.ndarray,
     tree: cKDTree,
     probes: np.ndarray,
-) -> tuple[float, np.ndarray]:
-    """|w|-weighted mean of |div w| / ||grad w||_F over particles.
+) -> tuple[np.ndarray, float]:
+    """Return the vorticity in 1/s at the probes and the mean relative divergence.
 
-    For w_h(x) = sum_j Gamma_j zeta(|x-x_j|/s_j)/s_j^3 with a Gaussian zeta,
-
-        d(w_b)/d(x_a) = sum_j Gamma_jb * (-2 (x-x_j)_a / s_j^2) * zeta_j / s_j^3
-
-    so the divergence is the trace and the Frobenius norm bounds it.  The ratio
-    is scale-free: 0 for a perfectly solenoidal discrete field, O(1) once the
-    field has lost its vortex-line structure.
+    The gradient of ``sum_j Gamma_j zeta_j`` is ``d omega_b / d x_a = sum_j Gamma_jb (-2 (x -
+    x_j)_a / sigma_j^2) zeta_j``. The divergence is its trace.
     """
-    inv_pi15 = np.pi**-1.5
     support_radius = _SUPPORT_SIGMAS * float(core_radius.max())
-    divergence = np.zeros(len(probes))
-    frobenius = np.zeros(len(probes))
+    divergence, gradient_norm = np.zeros(len(probes)), np.zeros(len(probes))
     vorticity = np.zeros((len(probes), 3))
-    for sample_index, i in enumerate(probes):
-        idx = tree.query_ball_point(position[i], support_radius)
-        j = np.asarray(idx, dtype=np.intp)
-        d = position[i] - position[j]
-        s = core_radius[j]
-        z = inv_pi15 * np.exp(-np.einsum("ka,ka->k", d, d) / s**2) / s**3
-        vorticity[sample_index] = z @ vortex_strength[j]
-        # jac[a, b] = d(w_b)/d(x_a)
-        jac = np.einsum("k,ka,kb->ab", -2.0 * z / s**2, d, vortex_strength[j])
-        divergence[sample_index] = np.trace(jac)
-        frobenius[sample_index] = np.sqrt(np.einsum("ab,ab->", jac, jac))
+    for row, probe in enumerate(probes):
+        near = np.asarray(tree.query_ball_point(position[probe], support_radius), dtype=np.intp)
+        separation = position[probe] - position[near]
+        sigma = core_radius[near]
+        distance_sq = np.einsum("ka,ka->k", separation, separation)
+        zeta = np.pi**-1.5 * np.exp(-distance_sq / sigma**2) / sigma**3
+        vorticity[row] = zeta @ vortex_strength[near]
+        gradient = np.einsum(
+            "k,ka,kb->ab", -2.0 * zeta / sigma**2, separation, vortex_strength[near]
+        )
+        divergence[row] = np.trace(gradient)
+        gradient_norm[row] = np.sqrt(np.einsum("ab,ab->", gradient, gradient))
 
-    ratio = np.abs(divergence) / np.maximum(frobenius, np.finfo(float).tiny)
+    ratio = np.abs(divergence) / np.maximum(gradient_norm, np.finfo(float).tiny)
     magnitude = np.linalg.norm(vorticity, axis=1)
     total = magnitude.sum()
     if not np.isfinite(total) or total <= 0.0:
-        return float("nan"), vorticity
-    return float(ratio @ (magnitude / total)), vorticity
+        return vorticity, float("nan")
+    return vorticity, float(ratio @ (magnitude / total))
+
+
+def _mean_angle(vortex_strength: np.ndarray, vorticity: np.ndarray) -> float:
+    """Return the mean angle in degrees between strength and vorticity, weighted by strength."""
+    weight = np.linalg.norm(vortex_strength, axis=1)
+    norm = weight * np.linalg.norm(vorticity, axis=1)
+    usable = norm > np.finfo(float).tiny
+    if not usable.any() or not weight[usable].sum() > 0.0:
+        return float("nan")
+    cosine = np.einsum("ka,ka->k", vortex_strength[usable], vorticity[usable]) / norm[usable]
+    angle = np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))
+    return float(angle @ (weight[usable] / weight[usable].sum()))
 
 
 def particle_resolution_metrics(
@@ -102,140 +134,77 @@ def particle_resolution_metrics(
     sample_all: bool = False,
     slip_slab: tuple[float, float] | None = None,
 ) -> dict[str, float]:
-    """Return the resolution/consistency metrics for one particle field.
+    """Return the resolution metrics of a particle cloud.
 
     Parameters
     ----------
-    position
-        (N, 3) particle position.
-    vortex_strength
-        (N, 3) particle vortex strength [m^3/s].
-    core_radius
-        (N,) particle core radius [m].
-    vorticity
-        optional (N, 3) w(x_p) already evaluated by the solver. When omitted, the same compact
-        Gaussian-neighbour sum used for the divergence diagnostic supplies vorticity at the probe
-        particles.
-    sample_all
-        evaluate every distinct blob location instead of a bounded spatial sample. Use this to
-        confirm a sampled particle-state limit crossing; moving particles can change the sampled
-        subset between steps.
-    slip_slab
-        free-slip planes ``(z_min, z_max)``; the particle images within the Gaussian support then
-        join the neighbours and the reconstructed field.
+    position, vortex_strength : ndarray, shape (N, 3)
+        Particle centers in m and strengths in m^3/s.
+    core_radius : ndarray, shape (N,)
+        Core radii in m.
+    vorticity : ndarray, shape (N, 3), or None
+        Vorticity in 1/s at the centers. By default the sum over the Gaussian blobs nearby.
+    sample_all : bool, default=False
+        Evaluate the metrics at every particle instead of at 512 of them.
+    slip_slab : tuple[float, float] or None
+        Free-slip planes ``(z_min, z_max)`` in m, whose images count as neighbours.
 
     Returns
     -------
     dict[str, float]
-        dict of scalar metrics; every value is NaN when it cannot be formed.
-
-    Coincident equal-core contributions are summed for diagnostics only. Group
-    labels may split one blob into several contributions without improving its
-    spatial resolution or changing the physical field.
+        ``mean_core_radius`` in m and the metrics that the module describes. A metric that the
+        cloud does not allow, such as those of fewer than seven particles, is NaN.
     """
-    nan = float("nan")
-    empty = {
-        "mean_core_radius": nan,
-        "mean_overlap_ratio": nan,
-        "max_overlap_ratio": nan,
-        "vorticity_divergence_error": nan,
-        "vortex_strength_misalignment_degrees": nan,
-    }
+    metrics = dict.fromkeys(_METRICS, float("nan"))
     position = np.ascontiguousarray(position, dtype=np.float64)
-    n = len(position)
-    if n < _NEIGHBOURS + 1:
-        return empty
-
     vortex_strength = np.ascontiguousarray(vortex_strength, dtype=np.float64)
     core_radius = np.ascontiguousarray(core_radius, dtype=np.float64)
     if (
-        not np.isfinite(position).all()
+        len(position) <= _NEIGHBOURS
+        or not np.isfinite(position).all()
         or not np.isfinite(core_radius).all()
         or core_radius.max() <= 0.0
     ):
-        return empty
-
-    unique, first, inverse = np.unique(
-        np.column_stack((position, core_radius)),
-        axis=0,
-        return_index=True,
-        return_inverse=True,
+        return metrics
+    position, vortex_strength, core_radius, vorticity, order = _merge_coincident(
+        position, vortex_strength, core_radius, vorticity
     )
-    spatial_order = first
-    if len(unique) != n:
-        combined = np.zeros((len(unique), 3))
-        np.add.at(combined, inverse, vortex_strength)
-        position, core_radius = unique[:, :3], unique[:, 3]
-        vortex_strength = combined
-        if vorticity is not None:
-            # Supplied values are the total field at each point, not each
-            # label's contribution; coincident samples must not be added.
-            vorticity = np.asarray(vorticity)[first]
-        n = len(position)
-        spatial_order = np.arange(n, dtype=np.intp)
-        if n < _NEIGHBOURS + 1:
-            return empty
-
-    physical_core_radius = core_radius
+    count = len(position)
+    if count <= _NEIGHBOURS:
+        return metrics
+    mean_core_radius = float(core_radius.mean())
     if slip_slab is not None:
+        # The images follow the particles, so the indices of the particles stay the same
         image_position, image_strength, owner = slab_image_particles(
             position, vortex_strength, slip_slab, _SUPPORT_SIGMAS * float(core_radius.max())
         )
-        # Physical particles stay first, so probe indices are unchanged.
         position = np.concatenate((position, image_position))
         vortex_strength = np.concatenate((vortex_strength, image_strength))
         core_radius = np.concatenate((core_radius, core_radius[owner]))
 
-    # compact_nodes=False: the default (balanced + compact) build recurses and
-    # writes out of bounds for regular-lattice clouds, corrupting the heap
-    # (observed only after Taichi shifts the heap layout).  Queries are exact
-    # regardless of the compaction flag; only the tree structure differs.
-    tree = cKDTree(position, compact_nodes=False)
-    if sample_all or n <= _MAX_PROBES:
-        probes = np.arange(n, dtype=np.intp)
+    tree = _neighbour_tree(position)
+    if sample_all or count <= _MAX_PROBES:
+        probes = np.arange(count, dtype=np.intp)
     else:
-        probes = spatial_order[np.linspace(0, n - 1, _MAX_PROBES, dtype=np.intp)]
-    distinct_position = np.unique(position, axis=0)
-    if len(distinct_position) < _NEIGHBOURS + 1:
-        return empty
-    spacing_tree = (
-        tree
-        if len(distinct_position) == len(position)
-        else cKDTree(distinct_position, compact_nodes=False)
-    )
+        probes = order[np.linspace(0, count - 1, _MAX_PROBES, dtype=np.intp)]
+    # Blobs of different radii at one point are no neighbours of each other
+    distinct = np.unique(position, axis=0)
+    if len(distinct) <= _NEIGHBOURS:
+        return metrics
+    spacing_tree = tree if len(distinct) == len(position) else _neighbour_tree(distinct)
     distances, _ = spacing_tree.query(position[probes], k=_NEIGHBOURS + 1, workers=-1)
-    spacing = distances[:, 1:].mean(axis=1)
-    overlap = spacing / np.maximum(core_radius[probes], np.finfo(float).tiny)
+    overlap = distances[:, 1:].mean(axis=1) / np.maximum(core_radius[probes], np.finfo(float).tiny)
 
-    metrics = dict(empty)
-    metrics["mean_core_radius"] = float(physical_core_radius.mean())
-    metrics["mean_overlap_ratio"] = float(overlap.mean())
-    metrics["max_overlap_ratio"] = float(overlap.max())
-    divergence_error, reconstructed_vorticity = _vorticity_gradient_metrics(
+    probe_vorticity, divergence = _vorticity_and_divergence(
         position, vortex_strength, core_radius, tree, probes
     )
-    metrics["vorticity_divergence_error"] = divergence_error
-
-    if vorticity is None:
-        sampled_vorticity = reconstructed_vorticity
-    else:
-        vorticity = np.ascontiguousarray(vorticity, dtype=np.float64)
-        sampled_vorticity = vorticity[probes]
-    sampled_vortex_strength = vortex_strength[probes]
-    weight = np.linalg.norm(sampled_vortex_strength, axis=1)
-    norm = weight * np.linalg.norm(sampled_vorticity, axis=1)
-    usable = norm > np.finfo(float).tiny
-    if usable.any() and weight[usable].sum() > 0.0:
-        cosine = (
-            np.einsum(
-                "ka,ka->k",
-                sampled_vortex_strength[usable],
-                sampled_vorticity[usable],
-            )
-            / norm[usable]
-        )
-        angle = np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))
-        share = weight[usable] / weight[usable].sum()
-        metrics["vortex_strength_misalignment_degrees"] = float(angle @ share)
-
+    if vorticity is not None:
+        probe_vorticity = np.asarray(vorticity, dtype=np.float64)[probes]
+    metrics["mean_core_radius"] = mean_core_radius
+    metrics["mean_overlap_ratio"] = float(overlap.mean())
+    metrics["max_overlap_ratio"] = float(overlap.max())
+    metrics["vorticity_divergence_error"] = divergence
+    metrics["vortex_strength_misalignment_degrees"] = _mean_angle(
+        vortex_strength[probes], probe_vorticity
+    )
     return metrics
