@@ -142,7 +142,7 @@ def build_step_diagnostics(
         Relative residual of each equation.
     """
     parallel = solver.parallel
-    n_owned = parallel.n_owned if parallel.is_partitioned else solver.mesh_data["n_cells"]
+    n_owned = solver.n_owned_cells
     velocity = solver.velocity[:n_owned]
     pressure = solver.kinematic_pressure[:n_owned]
     volume = solver.geo_data["cell_volume"][:n_owned]

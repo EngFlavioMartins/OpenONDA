@@ -216,7 +216,7 @@ class ForceSampler(FVMSampler):
             rows.append(
                 [
                     solver.time,
-                    solver._accepted_time_step_size,
+                    solver.solved_time_step_size,
                     name,
                     *load.pressure_force,
                     *load.viscous_force,

@@ -71,7 +71,7 @@ class MotionSampler(FVMSampler):
         motion = self.sample(solver)
         if not solver.parallel.is_root:
             return
-        row = [solver.time, solver._accepted_time_step_size]
+        row = [solver.time, solver.solved_time_step_size]
         for name in _VECTORS:
             row.extend(float(value) for value in motion[name])
         append_csv_rows(directory / f"{self.name}.csv", MOTION_SAMPLE_COLUMNS, [row])

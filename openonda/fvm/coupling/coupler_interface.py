@@ -1,539 +1,247 @@
-"""Methods the FVM-VPM coupler calls on its native Eulerian solver.
-
-Implements the compact coupling API on the FVM ``FVMSolver``:
-
-Getters
-    ``gather_cell_centre_coordinates``, ``gather_cell_volume``, ``gather_velocity_field``,
-    ``gather_velocity_field_into``, ``gather_velocity_gradient_field``,
-    ``gather_velocity_gradient_field_into``,
-    ``gather_boundary_face_centre_coordinates``,
-    ``gather_boundary_face_normal``, ``gather_boundary_face_area``,
-    ``gather_boundary_face_velocity``, ``n_ranks``.
-Setters
-    ``set_dirichlet_velocity_boundary_condition``,
-    ``set_mixed_velocity_boundary_condition``,
-    ``set_flux_consistent_pressure_boundary_condition``.
-Driver
-    ``solve_step``, ``accept_step``, ``advance`` and ``move_mesh`` live on the
-    ``FVMSolver`` itself.
-
-Coupler-facing getters are collective under MPI and expose one global,
-global-ID-ordered field on rank zero (with typed empty arrays elsewhere).
-Setters perform the inverse operation.  Replicated solves broadcast the
-rank-zero value; partitioned solves scatter only the cells or faces owned by
-each rank.
-"""
+"""Fields and boundary conditions that a driver of the FVM solver exchanges with it."""
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 
+from ..config.configuration import FVMConfiguration
+from ..core.global_rows import GlobalRows
+from ..core.parallel import ParallelContext
 from ..fields.mixed_velocity_boundary import update_mixed_velocity_boundary
+from ..mesh.data import BoundaryPatchData, GeometryData, MeshData
+from ..mesh.topology import pack_face_nodes, packed_entries
 
 
-def _face_rows(faces, ranges: list[tuple[int, int]]) -> np.ndarray:
-    """Return the vertex ids of the faces in ``ranges`` as rows padded with ``-1``.
+def _fan_triangles(points: np.ndarray, nodes: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Return the triangles between the edges and the mean vertex of each polygon.
 
-    ``faces`` is a two-dimensional array or a sequence of arrays of different lengths;
-    each range is ``(first face, end face)``.
+    ``nodes[offsets[i] : offsets[i + 1]]`` are the vertices of polygon ``i``. The
+    result has shape ``(n, 3, 3)``, without triangles of zero area.
     """
-    blocks = []
-    for start, stop in ranges:
-        rows = faces[start:stop]
-        if isinstance(rows, np.ndarray) and rows.ndim == 2:
-            blocks.append(np.asarray(rows, dtype=np.int64))
-            continue
-        lengths = np.fromiter((len(row) for row in rows), dtype=np.int64, count=len(rows))
-        block = np.full((len(rows), int(lengths.max(initial=0))), -1, dtype=np.int64)
-        if len(rows):
-            block[np.arange(block.shape[1])[None, :] < lengths[:, None]] = np.concatenate(rows)
-        blocks.append(block)
-    width = max((block.shape[1] for block in blocks), default=0)
-    return np.concatenate(
-        [
-            np.pad(block, ((0, 0), (0, width - block.shape[1])), constant_values=-1)
-            for block in blocks
-        ]
-        or [np.empty((0, 0), dtype=np.int64)]
-    )
-
-
-def _fan_triangles(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
-    """Return the centroid-fan triangles of polygons, shape ``(N, 3, 3)``.
-
-    ``faces`` holds one polygon per row as vertex ids padded with ``-1``. Triangles
-    come in order of the polygons and of their edges, and those of zero area
-    are dropped.
-    """
-    valid = faces >= 0
-    faces = np.take_along_axis(faces, np.argsort(~valid, axis=1, kind="stable"), axis=1)
-    count = valid.sum(axis=1)
-    triangles, rows, edges = [], [], []
-    for size in np.unique(count[count >= 3]):
-        polygon_rows = np.flatnonzero(count == size)
-        polygon = vertices[faces[polygon_rows, :size]]
-        following = np.roll(polygon, -1, axis=1)
-        centre = polygon.mean(axis=1, keepdims=True)
-        area = np.cross(polygon - centre, following - centre)
-        row, edge = np.nonzero(np.linalg.norm(area, axis=2) > 0.0)
-        fan = np.stack((np.broadcast_to(centre, polygon.shape), polygon, following), axis=2)
-        triangles.append(fan[row, edge])
-        rows.append(polygon_rows[row])
-        edges.append(edge)
-    if not triangles:
-        return np.empty((0, 3, 3), dtype=np.float64)
-    order = np.lexsort((np.concatenate(edges), np.concatenate(rows)))
-    return np.concatenate(triangles)[order]
+    if not len(nodes):
+        return np.empty((0, 3, 3))
+    n_vertices = np.diff(offsets)
+    following = np.arange(1, len(nodes) + 1)
+    following[offsets[1:] - 1] = offsets[:-1]
+    first = points[nodes]
+    second = first[following]
+    centres = np.add.reduceat(first, offsets[:-1]) / n_vertices[:, np.newaxis]
+    centre = np.repeat(centres, n_vertices, axis=0)
+    has_area = np.linalg.norm(np.cross(first - centre, second - centre), axis=1) > 0.0
+    return np.stack((centre, first, second), axis=1)[has_area]
 
 
 class CouplerInterfaceMixin:
-    """Field gathers and boundary setters of :class:`~openonda.fvm.FVMSolver`."""
+    """Fields of the whole mesh and boundary conditions of :class:`~openonda.fvm.FVMSolver`.
 
-    parallel: Any
-    mesh_data: dict[str, Any]
-    geo_data: dict[str, Any]
-    boundaries: list[dict[str, Any]]
+    All methods are collective. The ``gather_...`` methods return ``float64``
+    fields in the order of the cells or faces of the whole mesh on rank 0, and
+    arrays without rows on the other ranks. In a serial run they can be views
+    of the fields of the solver. The setters take such fields from rank 0.
+    """
+
+    parallel: ParallelContext
+    mesh_data: MeshData
+    geo_data: GeometryData
+    boundaries: list[BoundaryPatchData]
     velocity: np.ndarray
     kinematic_pressure: np.ndarray
-    _configuration: Any
-    time_step_size: float
-    _accepted_time_step_size: float
-    _outer_boundary_patch_ids_by_rank: dict[str, Any]
-    _coupling_cell_ids_by_rank: dict[str, Any]
+    _configuration: FVMConfiguration
+    _global_rows: dict[str | None, GlobalRows]
 
     def _velocity_gradient(self) -> np.ndarray:
         raise NotImplementedError
 
-    def _root_view(
-        self, values: np.ndarray, *, trailing_shape: tuple[int, int] | tuple[int] = ()
-    ) -> np.ndarray:
-        return self.parallel.root_view(values, trailing_shape=trailing_shape)
-
-    def _broadcast_root_value(self, values: np.ndarray | None) -> np.ndarray:
-        parallel = self.parallel
-        if not parallel.is_parallel:
-            return values
-        rank_field_data = values if parallel.is_root else None
-        return parallel.bcast(rank_field_data, root=0)
-
-    def _cached_partition_ids(
-        self, cache_name: str, local_ids: np.ndarray
-    ) -> list[np.ndarray] | tuple[()]:
-        """Gather immutable partition IDs once and reuse the rank layout."""
-        cached = self._coupling_cell_ids_by_rank.get(cache_name)
-        if cached is None:
-            gathered = self.parallel.comm.gather(np.asarray(local_ids, dtype=np.int64), root=0)
-            cached = gathered if self.parallel.is_root else ()
-            self._coupling_cell_ids_by_rank[cache_name] = cached
-        return cached
-
-    def _cached_patch_ids(
-        self, patch_name: str, local_ids: np.ndarray
-    ) -> list[np.ndarray] | tuple[()]:
-        """Gather an immutable face layout once per coupling patch."""
-        cache = self._outer_boundary_patch_ids_by_rank
-        if patch_name not in cache:
-            gathered = self.parallel.comm.gather(np.asarray(local_ids, dtype=np.int64), root=0)
-            cache[patch_name] = gathered if self.parallel.is_root else ()
-        return cache[patch_name]
-
-    def _gather_owned_cells(
-        self, values: np.ndarray, *, trailing_shape: tuple[int, int] | tuple[int] = ()
-    ) -> np.ndarray:
-        """Gather an owned-cell field into global cell-ID order on rank zero."""
-        parallel = self.parallel
-        if not parallel.is_partitioned:
-            return self._root_view(values, trailing_shape=trailing_shape)
-
-        partition = parallel.partition
-        if partition is None:
-            raise RuntimeError("Partitioned FVM context has no cell partition")
-        local = np.asarray(values, dtype=np.float64)
-        n_owned = len(partition.owned_global_ids)
-        error = None
-        if local.ndim == 0 or local.shape[0] < n_owned:
-            error = (
-                f"Rank {parallel.rank} cell field has shape {local.shape}; "
-                f"expected at least {n_owned} leading entries"
-            )
-        elif local.shape[1:] != tuple(trailing_shape):
-            error = (
-                f"Rank {parallel.rank} cell field has trailing shape {local.shape[1:]}; "
-                f"expected {tuple(trailing_shape)}"
-            )
-        ids_by_rank = self._cached_partition_ids(
-            "_coupling_owned_cell_ids_by_rank", partition.owned_global_ids
-        )
-        rank_field_data = (None if error else np.ascontiguousarray(local[:n_owned]), error)
-        gathered = parallel.comm.gather(rank_field_data, root=0)
-
-        result = None
-        collective_error = None
-        if parallel.is_root:
-            errors = [item[1] for item in gathered if item[1] is not None]
-            if errors:
-                collective_error = "; ".join(errors)
-            else:
-                result = np.empty((partition.n_global_cells, *trailing_shape), dtype=np.float64)
-                seen = np.zeros(partition.n_global_cells, dtype=bool)
-                for global_ids, (owned_values, _) in zip(ids_by_rank, gathered, strict=True):
-                    if np.any(global_ids < 0) or np.any(global_ids >= partition.n_global_cells):
-                        collective_error = "Partition contains an out-of-range global cell ID"
-                        break
-                    if np.any(seen[global_ids]):
-                        collective_error = (
-                            "Partition contains duplicate global cell rank assignment"
-                        )
-                        break
-                    result[global_ids] = owned_values
-                    seen[global_ids] = True
-                if collective_error is None and not np.all(seen):
-                    collective_error = "Partitioned cell gather did not cover every global cell"
-        collective_error = parallel.comm.bcast(collective_error, root=0)
-        if collective_error is not None:
-            raise RuntimeError(collective_error)
-        if parallel.is_root:
-            return np.ascontiguousarray(result)
-        return np.empty((0, *trailing_shape), dtype=np.float64)
-
-    def _optional_patch(self, patch_name: str) -> dict[str, object] | None:
-        """Return the local patch, or ``None`` when this rank owns no faces."""
-        for boundary in self.boundaries:
-            if boundary["name"] == patch_name:
-                return boundary
-        return None
-
-    def _local_patch_face_ids(self, patch_name: str) -> tuple[dict | None, np.ndarray, slice]:
-        boundary = self._optional_patch(patch_name)
-        if boundary is None:
-            return boundary, np.empty(0, dtype=np.int64), slice(0, 0)
-        start, n_faces = int(boundary["start_face"]), int(boundary["n_faces"])
-        face_slice = slice(start, start + n_faces)
-        global_ids = np.asarray(self.mesh_data["global_face_id"][face_slice], dtype=np.int64)
-        return boundary, global_ids, face_slice
-
-    def _gather_patch_faces(
-        self, patch_name: str, values: np.ndarray, *, trailing_shape: tuple[int] = ()
-    ) -> np.ndarray:
-        """Gather a physical patch field into global face-ID order on rank zero."""
-        parallel = self.parallel
-        if not parallel.is_partitioned:
-            return self._root_view(values, trailing_shape=trailing_shape)
-
-        _, global_ids, _ = self._local_patch_face_ids(patch_name)
-        local = np.asarray(values, dtype=np.float64)
-        expected = (len(global_ids), *trailing_shape)
-        error = None
-        if local.shape != expected:
-            error = (
-                f"Rank {parallel.rank} patch {patch_name!r} field has shape "
-                f"{local.shape}; expected {expected}"
-            )
-        ids_by_rank = self._cached_patch_ids(patch_name, global_ids)
-        rank_field_data = (None if error else np.ascontiguousarray(local), error)
-        gathered = parallel.comm.gather(rank_field_data, root=0)
-
-        result = None
-        collective_error = None
-        if parallel.is_root:
-            errors = [item[1] for item in gathered if item[1] is not None]
-            if errors:
-                collective_error = "; ".join(errors)
-            else:
-                all_ids = np.concatenate(ids_by_rank)
-                all_values = np.concatenate([item[0] for item in gathered], axis=0)
-                if len(np.unique(all_ids)) != len(all_ids):
-                    collective_error = (
-                        f"Patch {patch_name!r} contains duplicate global face rank assignment"
-                    )
-                else:
-                    order = np.argsort(all_ids, kind="stable")
-                    result = np.ascontiguousarray(all_values[order])
-        collective_error = parallel.comm.bcast(collective_error, root=0)
-        if collective_error is not None:
-            raise RuntimeError(collective_error)
-        if parallel.is_root:
-            return result
-        return np.empty((0, *trailing_shape), dtype=np.float64)
-
-    def _scatter_patch_values(
-        self, patch_name: str, values: np.ndarray | None, *, trailing_shape: tuple[int, ...] = ()
-    ) -> np.ndarray:
-        """Scatter a rank-zero, global-ID-ordered patch field to local faces."""
-        parallel = self.parallel
-        if not parallel.is_partitioned:
-            values = self._broadcast_root_value(values)
-            return np.ascontiguousarray(
-                np.asarray(values, dtype=np.float64).reshape(-1, *trailing_shape)
-            )
-
-        _, local_ids, _ = self._local_patch_face_ids(patch_name)
-        ids_by_rank = self._cached_patch_ids(patch_name, local_ids)
-        rank_fields = None
-        error = None
-        if parallel.is_root:
-            all_ids = np.concatenate(ids_by_rank)
-            sorted_ids = np.sort(all_ids, kind="stable")
-            field = np.asarray(values, dtype=np.float64)
-            expected = (len(sorted_ids), *trailing_shape)
-            if len(np.unique(sorted_ids)) != len(sorted_ids):
-                error = f"Patch {patch_name!r} contains duplicate global face rank assignment"
-            elif field.shape != expected:
-                error = (
-                    f"Global patch {patch_name!r} field must have shape {expected}; "
-                    f"got {field.shape}"
-                )
-            elif not np.all(np.isfinite(field)):
-                error = f"Global patch {patch_name!r} field must contain only finite values"
-            else:
-                rank_fields = [
-                    np.ascontiguousarray(field[np.searchsorted(sorted_ids, rank_ids)])
-                    for rank_ids in ids_by_rank
-                ]
-        error = parallel.comm.bcast(error, root=0)
-        if error is not None:
-            raise ValueError(error)
-        return np.ascontiguousarray(parallel.comm.scatter(rank_fields, root=0))
-
-    # Patch lookup.
-    def _patch(self, patch_name: str) -> dict[str, object]:
-        """Look up a boundary patch dict by name.
-
-        Searches ``self.boundaries`` for a patch whose ``"name"`` key matches *patch_name*.
-        """
-        boundary = self._optional_patch(patch_name)
-        if boundary is not None:
-            return boundary
-        raise KeyError(f"Boundary patch '{patch_name}' not found")
-
-    def _patch_face_slice(self, patch_name: str) -> tuple[dict[str, object], slice]:
-        """Return (boundary_dict, slice) covering the patch faces.
-
-        The slice indexes into face-centred arrays such as ``geo_data["face_centre"]``.
-        """
-        b = self._patch(patch_name)
-        start, nf = b["start_face"], b["n_faces"]
-        return b, slice(start, start + nf)
-
-    # Cell-field getters.
-    def gather_wall_surface_triangles(self) -> np.ndarray:
-        """Collect body-fitted wall triangles on root, empty on other ranks.
-
-        Triangles have shape ``(N, 3, 3)`` and normals out of the fluid.
-        Each physical face is owned once in a partitioned mesh. A centroid
-        fan follows the native polygon geometry, including hanging nodes.
-        This getter is collective, including ranks without wall faces.
-        """
-        wall_names = {bc.name for bc in self._configuration.boundaries if bc.mesh_type == "wall"}
-        vertices = np.asarray(self.mesh_data["vertex_position"], dtype=np.float64)
-        ranges = [
-            (int(b["start_face"]), int(b["start_face"]) + int(b["n_faces"]))
-            for b in self.boundaries
-            if b["name"] in wall_names
-        ]
-        local = _fan_triangles(vertices, _face_rows(self.mesh_data["faces"], ranges))
-        parallel = self.parallel
-        if not parallel.is_partitioned:
-            return self._root_view(local, trailing_shape=(3, 3))
-        gathered = parallel.comm.gather(local, root=0)
-        if parallel.is_root:
-            return np.concatenate(gathered, axis=0)
-        return np.empty((0, 3, 3), dtype=np.float64)
-
-    def gather_cell_centre_coordinates(self) -> np.ndarray:
-        """Return cell-centre coordinates ``(nCells, 3)``, C-contiguous.
-
-        Returns:
-            Array of interior-cell centres in physical space.
-        """
-        n = self.mesh_data["n_cells"]
-        return self._gather_owned_cells(self.geo_data["cell_centre"][:n], trailing_shape=(3,))
-
-    def gather_cell_volume(self) -> np.ndarray:
-        """Return cell volumes ``(nCells,)``, C-contiguous.
-
-        Returns:
-            Array of interior-cell volumes.
-        """
-        return self._gather_owned_cells(self.geo_data["cell_volume"])
-
-    def gather_velocity_field(self) -> np.ndarray:
-        """Return the current velocity field ``(nCells, 3)``, C-contiguous.
-
-        Returns:
-            Velocity vector at each interior cell centre.
-        """
-        n = self.mesh_data["n_cells"]
-        return self._gather_owned_cells(self.velocity[:n], trailing_shape=(3,))
-
-    def gather_velocity_field_into(self, out: np.ndarray) -> np.ndarray:
-        """Copy the velocity field into a pre-allocated buffer.
-
-        Avoids an extra allocation when the caller already owns the
-        output array (e.g. a NumPy array from the coupler's MPI buffer).
-
-        Args:
-            out: Pre-allocated ``(nCells, 3)`` float64 C-contiguous array.
-
-        Returns:
-            *out*, now filled with the velocity data.
-
-        Raises:
-            ValueError: If *out* has the wrong dtype, shape, or memory layout.
-        """
-        values = self.gather_velocity_field()
-        n = values.shape[0]
-        arr = np.asarray(out)
-        if arr.dtype != np.float64 or arr.shape != (n, 3) or not arr.flags.c_contiguous:
-            raise ValueError("out must be a C-contiguous float64 array with shape (nCells, 3)")
-        if n:
-            np.copyto(arr, values)
-        return arr
-
-    def gather_pressure_field(self) -> np.ndarray:
-        """Return kinematic pressure at cell centres ``(nCells,)``."""
-        n = self.mesh_data["n_cells"]
-        return self._gather_owned_cells(np.asarray(self.kinematic_pressure, dtype=np.float64)[:n])
-
-    def gather_velocity_gradient_field(self) -> np.ndarray:
-        """Return the velocity gradient at cell centres with shape ``(nCells, 3, 3)``."""
-        if not self.parallel.is_partitioned and not self.parallel.is_root:
-            return np.empty((0, 3, 3), dtype=np.float64)
-        n = self.mesh_data["n_cells"]
-        velocity_gradient = self._velocity_gradient()
-        return self._gather_owned_cells(
-            np.asarray(velocity_gradient, dtype=np.float64)[:n],
-            trailing_shape=(3, 3),
-        )
-
-    def gather_velocity_gradient_field_into(self, out: np.ndarray) -> np.ndarray:
-        """Copy the velocity gradient into a C-contiguous ``(nCells, 3, 3)`` buffer."""
-        values = self.gather_velocity_gradient_field()
-        n = values.shape[0]
-        arr = np.asarray(out)
-        if arr.dtype != np.float64 or arr.shape != (n, 3, 3) or not arr.flags.c_contiguous:
-            raise ValueError("out must be a C-contiguous float64 array with shape (nCells, 3, 3)")
-        if n:
-            np.copyto(arr, values)
-        return arr
-
-    # Boundary-face geometry getters, per patch.
-    def gather_boundary_face_centre_coordinates(self, patch_name: str) -> np.ndarray:
-        """Return face-centre coordinates ``(nFaces, 3)`` for a patch.
-
-        Args:
-            patch_name: Name of the boundary patch.
-
-        Returns:
-            Face-centre coordinates on the patch.
-        """
-        if self.parallel.is_partitioned:
-            _, _, face_slice = self._local_patch_face_ids(patch_name)
-        else:
-            _, face_slice = self._patch_face_slice(patch_name)
-        return self._gather_patch_faces(
-            patch_name,
-            self.geo_data["face_centre"][face_slice],
-            trailing_shape=(3,),
-        )
-
-    def gather_boundary_face_area(self, patch_name: str) -> np.ndarray:
-        """Return face area magnitudes ``(nFaces,)`` for a patch.
-
-        Args:
-            patch_name: Name of the boundary patch.
-
-        Returns:
-            Scalar face areas (||S_f||).
-        """
-        if self.parallel.is_partitioned:
-            _, _, face_slice = self._local_patch_face_ids(patch_name)
-        else:
-            _, face_slice = self._patch_face_slice(patch_name)
-        return self._gather_patch_faces(
-            patch_name,
-            np.linalg.norm(self.geo_data["face_area_vector"][face_slice], axis=1),
-        )
-
-    def gather_boundary_face_normal(self, patch_name: str) -> np.ndarray:
-        """Return unit face normals ``(nFaces, 3)`` for a patch.
-
-        Normals point outward from the domain.
-
-        Args:
-            patch_name: Name of the boundary patch.
-
-        Returns:
-            Unit-normal vectors (||n_hat|| = 1).
-        """
-        if self.parallel.is_partitioned:
-            _, _, face_slice = self._local_patch_face_ids(patch_name)
-        else:
-            _, face_slice = self._patch_face_slice(patch_name)
-        sf = self.geo_data["face_area_vector"][face_slice]
-        mag = np.linalg.norm(sf, axis=1, keepdims=True)
-        return self._gather_patch_faces(patch_name, sf / (mag + 1e-30), trailing_shape=(3,))
-
-    def gather_boundary_face_owner_offset(self, patch_name: str) -> np.ndarray:
-        """Return the owner-centre-to-face-centre vectors ``(nFaces, 3)`` of a patch, in m.
-
-        Their tangential part, relative to the normal distance, measures how far
-        a boundary condition must extrapolate across its owner cell.
-        """
-        if self.parallel.is_partitioned:
-            _, _, face_slice = self._local_patch_face_ids(patch_name)
-        else:
-            _, face_slice = self._patch_face_slice(patch_name)
-        offset = np.asarray(self.geo_data["cell_connection_vector"], dtype=np.float64)[face_slice]
-        return self._gather_patch_faces(patch_name, offset, trailing_shape=(3,))
-
-    def gather_boundary_face_velocity(self, patch_name: str) -> np.ndarray:
-        """Return the actual face-centred velocity stored for a boundary patch."""
-        if self.parallel.is_partitioned:
-            boundary, _, face_slice = self._local_patch_face_ids(patch_name)
-            if boundary is None:
-                local = np.empty((0, 3), dtype=np.float64)
-            else:
-                first = self.mesh_data["n_cells"] + (
-                    face_slice.start - self.mesh_data["n_interior_faces"]
-                )
-                local = self.velocity[first : first + boundary["n_faces"]]
-        else:
-            boundary, face_slice = self._patch_face_slice(patch_name)
-            first = self.mesh_data["n_cells"] + (
-                face_slice.start - self.mesh_data["n_interior_faces"]
-            )
-            local = self.velocity[first : first + boundary["n_faces"]]
-        return self._gather_patch_faces(patch_name, local, trailing_shape=(3,))
+    def _fields_changed(self) -> None:
+        raise NotImplementedError
 
     @property
     def n_ranks(self) -> int:
-        """Number of MPI ranks of the FVM solve."""
-        return int(self.parallel.size)
+        """Number of MPI ranks of the FVM solver."""
+        return self.parallel.size
 
-    # Setters of the registered volume fields (fvOptions source inputs).
-    # Scalar-parameter setters.
-    # Velocity boundary-condition setters.
+    # Patches
+    def _local_patch(self, patch_name: str) -> BoundaryPatchData | None:
+        """Return the faces of a patch on this rank, or ``None`` when it has none.
+
+        Raises
+        ------
+        KeyError
+            If the mesh has no such patch.
+        """
+        for patch in self.boundaries:
+            if patch["name"] == patch_name:
+                return patch
+        if patch_name not in self.mesh_data.get("global_boundary_names", ()):
+            raise KeyError(f"The mesh has no boundary patch {patch_name!r}")
+        return None
+
+    def _patch_faces(self, patch_name: str) -> slice:
+        """Return the faces of a patch on this rank."""
+        patch = self._local_patch(patch_name)
+        if patch is None:
+            return slice(0, 0)
+        return slice(patch["start_face"], patch["start_face"] + patch["n_faces"])
+
+    def _patch_ghosts(self, patch_name: str) -> slice:
+        """Return the rows of the cell fields that hold the values on a patch on this rank."""
+        faces = self._patch_faces(patch_name)
+        if faces.start == faces.stop:
+            return faces
+        shift = self.mesh_data["n_cells"] - self.mesh_data["n_interior_faces"]
+        return slice(faces.start + shift, faces.stop + shift)
+
+    # Exchange with rank 0
+    def _rows(self, patch_name: str | None) -> GlobalRows:
+        """Return the faces of a patch of a partitioned run, or its cells for ``None``."""
+        rows = self._global_rows.get(patch_name)
+        if rows is None:
+            if patch_name is None:
+                ids = self.parallel.partition.owned_global_ids
+            else:
+                ids = self.mesh_data["global_face_id"][self._patch_faces(patch_name)]
+            rows = self._global_rows[patch_name] = GlobalRows(self.parallel.comm, ids)
+        return rows
+
+    def _gather(self, values: np.ndarray, patch_name: str | None = None) -> np.ndarray:
+        """Return a field of the faces of a patch, or by default of the cells, on rank 0."""
+        if self.parallel.is_partitioned:
+            if patch_name is None:
+                values = values[: self.parallel.n_owned]
+            return self._rows(patch_name).gather(values)
+        return self.parallel.root_view(values, trailing_shape=values.shape[1:])
+
+    def _scatter(
+        self, patch_name: str, values: np.ndarray | None, *, row_shape: tuple[int, ...] = ()
+    ) -> np.ndarray:
+        """Return the rows of this rank of a field that rank 0 holds for the faces of a patch.
+
+        Raises
+        ------
+        ValueError
+            On all ranks, if the field has another shape or values that are not finite.
+        """
+        parallel = self.parallel
+        faces = self._patch_faces(patch_name)
+        rows = self._rows(patch_name) if parallel.is_partitioned else None
+        error = None
+        if parallel.is_root:
+            values = np.ascontiguousarray(values, dtype=np.float64)
+            shape = (faces.stop - faces.start if rows is None else rows.count, *row_shape)
+            if values.shape != shape or not np.all(np.isfinite(values)):
+                error = (
+                    f"Values on patch {patch_name!r} must be finite with shape {shape}; "
+                    f"got shape {values.shape}"
+                )
+        error = parallel.bcast(error)
+        if error is not None:
+            raise ValueError(error)
+        return parallel.bcast(values) if rows is None else rows.scatter(values)
+
+    # Fields of the cells
+    def _cells(self, values: np.ndarray) -> np.ndarray:
+        """Return the rows of a field that belong to cells."""
+        return values[: self.mesh_data["n_cells"]]
+
+    def gather_cell_centre_coordinates(self) -> np.ndarray:
+        """Return the cell centres in m, shape ``(n_cells, 3)``."""
+        return self._gather(self._cells(self.geo_data["cell_centre"]))
+
+    def gather_cell_volume(self) -> np.ndarray:
+        """Return the cell volumes in m^3, shape ``(n_cells,)``."""
+        return self._gather(self._cells(self.geo_data["cell_volume"]))
+
+    def gather_velocity_field(self) -> np.ndarray:
+        """Return the velocity of the cells in m/s, shape ``(n_cells, 3)``."""
+        return self._gather(self._cells(self.velocity))
+
+    def gather_pressure_field(self) -> np.ndarray:
+        """Return the pressure over density of the cells in m^2/s^2, shape ``(n_cells,)``."""
+        return self._gather(self._cells(self.kinematic_pressure))
+
+    def gather_velocity_gradient_field(self) -> np.ndarray:
+        """Return the velocity gradient of the cells in 1/s, shape ``(n_cells, 3, 3)``."""
+        if not self.parallel.is_partitioned and not self.parallel.is_root:
+            return np.empty((0, 3, 3))
+        return self._gather(self._cells(self._velocity_gradient()))
+
+    # Geometry of the boundary
+    def gather_wall_surface_triangles(self) -> np.ndarray:
+        """Return the wall faces as triangles in m, shape ``(n, 3, 3)``.
+
+        The triangles of a face join its edges to the mean of its vertices.
+        Their normals point out of the fluid.
+        """
+        walls = {
+            condition.name
+            for condition in self._configuration.boundaries
+            if condition.mesh_type == "wall"
+        }
+        ranges = [
+            np.arange(patch["start_face"], patch["start_face"] + patch["n_faces"])
+            for patch in self.boundaries
+            if patch["name"] in walls
+        ]
+        nodes, offsets = pack_face_nodes(self.mesh_data["faces"])
+        entries, offsets = packed_entries(offsets, np.concatenate((np.empty(0, int), *ranges)))
+        triangles = _fan_triangles(self.mesh_data["vertex_position"], nodes[entries], offsets)
+        if not self.parallel.is_partitioned:
+            return self.parallel.root_view(triangles, trailing_shape=(3, 3))
+        triangles_of_ranks = self.parallel.comm.gather(triangles, root=0)
+        return np.concatenate(triangles_of_ranks or [np.empty((0, 3, 3))])
+
+    def gather_boundary_face_centre_coordinates(self, patch_name: str) -> np.ndarray:
+        """Return the face centres of a patch in m, shape ``(n_faces, 3)``."""
+        faces = self._patch_faces(patch_name)
+        return self._gather(self.geo_data["face_centre"][faces], patch_name)
+
+    def gather_boundary_face_area(self, patch_name: str) -> np.ndarray:
+        """Return the face areas of a patch in m^2, shape ``(n_faces,)``."""
+        vectors = self.geo_data["face_area_vector"][self._patch_faces(patch_name)]
+        return self._gather(np.linalg.norm(vectors, axis=1), patch_name)
+
+    def gather_boundary_face_normal(self, patch_name: str) -> np.ndarray:
+        """Return the unit normals of the faces of a patch out of the fluid, ``(n_faces, 3)``."""
+        vectors = self.geo_data["face_area_vector"][self._patch_faces(patch_name)]
+        return self._gather(vectors / np.linalg.norm(vectors, axis=1, keepdims=True), patch_name)
+
+    def gather_boundary_face_owner_offset(self, patch_name: str) -> np.ndarray:
+        """Return the vectors in m from the owner centres to the face centres of a patch.
+
+        A boundary condition extrapolates across its owner cell over the
+        tangential part of this vector. The shape is ``(n_faces, 3)``.
+        """
+        faces = self._patch_faces(patch_name)
+        return self._gather(self.geo_data["cell_connection_vector"][faces], patch_name)
+
+    def gather_boundary_face_velocity(self, patch_name: str) -> np.ndarray:
+        """Return the velocity on the faces of a patch in m/s, shape ``(n_faces, 3)``."""
+        return self._gather(self.velocity[self._patch_ghosts(patch_name)], patch_name)
+
+    # Boundary conditions
     def set_dirichlet_velocity_boundary_condition(
         self, prescribed_velocity: np.ndarray, patch_name: str
     ) -> None:
-        """Impose a Dirichlet velocity from an ``(N, 3)`` boundary array."""
-        field = self._scatter_patch_values(patch_name, prescribed_velocity, trailing_shape=(3,))
-        b = self._optional_patch(patch_name)
-        if b is None:
-            return
-        if field.shape != (b["n_faces"], 3) or not np.all(np.isfinite(field)):
-            raise ValueError(
-                f"Dirichlet data for patch {patch_name!r} must be finite with shape "
-                f"({b['n_faces']}, 3)"
-            )
-        b["velocity_type"] = "fixed_value"
-        b["velocity_value_field"] = field
-        b.pop("_freestream_pressure_outflow", None)
-        b.pop("_freestream_outflow", None)
-        self._write_patch_ghosts(b, field)
+        """Prescribe the velocity on a patch.
+
+        Parameters
+        ----------
+        prescribed_velocity : numpy.ndarray
+            Velocity on each face in m/s, shape ``(n_faces, 3)``.
+        patch_name : str
+            Patch of the mesh.
+        """
+        velocity = self._scatter(patch_name, prescribed_velocity, row_shape=(3,))
+        patch = self._local_patch(patch_name)
+        if patch is not None:
+            patch["velocity_type"] = "fixed_value"
+            patch["velocity_value_field"] = velocity
+            patch.pop("_freestream_pressure_outflow", None)
+            patch.pop("_freestream_outflow", None)
+            self.velocity[self._patch_ghosts(patch_name)] = velocity
+        # The other ranks have to forget their derived fields too: all ranks
+        # compute these together.
+        self._fields_changed()
 
     def set_mixed_velocity_boundary_condition(
         self,
@@ -541,78 +249,49 @@ class CouplerInterfaceMixin:
         tangential_velocity_normal_gradient: np.ndarray,
         patch_name: str,
     ) -> None:
-        """Prescribe the normal velocity and the normal gradient of the tangential velocity per face.
+        """Prescribe the normal velocity and the normal gradient of the tangential velocity.
 
-        The same condition holds on every face whatever the flow direction; the
-        tangential velocity follows the owner cells (see
+        The condition holds on inflow and outflow faces alike. The tangential
+        velocity follows from the owner cells (see
         :mod:`~openonda.fvm.fields.mixed_velocity_boundary`).
+
+        Parameters
+        ----------
+        normal_velocity : numpy.ndarray
+            Velocity out of the domain on each face in m/s, shape ``(n_faces,)``.
+        tangential_velocity_normal_gradient : numpy.ndarray
+            Gradient in 1/s, shape ``(n_faces, 3)``. A normal component is removed.
+        patch_name : str
+            Patch of the mesh.
         """
-        normal_field = self._scatter_patch_values(patch_name, normal_velocity)
-        gradient_field = self._scatter_patch_values(
-            patch_name, tangential_velocity_normal_gradient, trailing_shape=(3,)
-        )
-        b = self._optional_patch(patch_name)
-        if b is None:
-            return
-        n_faces = b["n_faces"]
-        if normal_field.shape != (n_faces,) or not np.all(np.isfinite(normal_field)):
-            raise ValueError(
-                f"Normal velocity for patch {patch_name!r} must be finite with shape ({n_faces},)"
+        normal_velocity = self._scatter(patch_name, normal_velocity)
+        gradient = self._scatter(patch_name, tangential_velocity_normal_gradient, row_shape=(3,))
+        patch = self._local_patch(patch_name)
+        if patch is not None:
+            vectors = self.geo_data["face_area_vector"][self._patch_faces(patch_name)]
+            normals = vectors / np.linalg.norm(vectors, axis=1)[:, np.newaxis]
+            normal_part = np.einsum("ij,ij->i", gradient, normals)
+            patch["velocity_type"] = "mixed_velocity"
+            patch["normal_velocity_field"] = normal_velocity
+            patch["tangential_velocity_normal_gradient_field"] = (
+                gradient - normal_part[:, np.newaxis] * normals
             )
-        if gradient_field.shape != (n_faces, 3) or not np.all(np.isfinite(gradient_field)):
-            raise ValueError(
-                f"Normal gradient of the tangential velocity for patch {patch_name!r} must be finite "
-                f"with shape ({n_faces}, 3)"
-            )
-
-        start = b["start_face"]
-        surface_vectors = np.asarray(
-            self.geo_data["face_area_vector"][start : start + n_faces], dtype=np.float64
-        )
-        areas = np.linalg.norm(surface_vectors, axis=1)
-        if np.any(areas <= 1.0e-14):
-            raise ValueError(f"Patch {patch_name!r} contains a degenerate face")
-        normals = surface_vectors / areas[:, np.newaxis]
-        removed_normal_component = np.einsum("ij,ij->i", gradient_field, normals)
-        gradient_field = gradient_field - removed_normal_component[:, np.newaxis] * normals
-
-        b["velocity_type"] = "mixed_velocity"
-        b["normal_velocity_field"] = normal_field
-        b["tangential_velocity_normal_gradient_field"] = gradient_field
-        b["max_removed_normal_gradient_normal_component"] = (
-            float(np.max(np.abs(removed_normal_component))) if n_faces else 0.0
-        )
-        b.pop("velocity_value_field", None)
-        b.pop("_freestream_pressure_outflow", None)
-        b.pop("_freestream_outflow", None)
-        update_mixed_velocity_boundary(self.velocity, b, self.mesh_data, self.geo_data)
+            patch.pop("velocity_value_field", None)
+            patch.pop("_freestream_pressure_outflow", None)
+            patch.pop("_freestream_outflow", None)
+            update_mixed_velocity_boundary(self.velocity, patch, self.mesh_data, self.geo_data)
         self._fields_changed()
 
     def set_flux_consistent_pressure_boundary_condition(self, patch_name: str) -> None:
-        """Pair the prescribed velocity flux of a patch with ``fixed_flux_pressure``.
+        """Give a patch the pressure gradient that belongs to its prescribed flux.
 
-        A patch that already has this condition keeps its pressure difference
-        for the next momentum predictor; the pressure correction then recomputes
-        it from the new flux.
+        A patch that has this condition already keeps its pressure difference for
+        the next momentum predictor; the pressure correction then renews it.
         """
-        b = self._optional_patch(patch_name)
-        if b is None:
-            return
-        if b["pressure_type"] != "fixed_flux_pressure":
-            b["pressure_type"] = "fixed_flux_pressure"
-            b.pop("fixed_flux_pressure_delta", None)
+        patch = self._local_patch(patch_name)
+        if patch is not None and patch["pressure_type"] != "fixed_flux_pressure":
+            patch["pressure_type"] = "fixed_flux_pressure"
+            patch.pop("fixed_flux_pressure_delta", None)
 
-    # Helper.
-    def _write_patch_ghosts(self, boundary: dict[str, object], field: np.ndarray) -> None:
-        """Write a boundary-face-centred field into the velocity ghost layer.
 
-        The FVM solver stores boundary values in a contiguous slab ``velocity[n_cells : n_cells +
-        n_boundary_faces]``, indexed by ``(startFace - n_interior_faces)``.  This helper writes the
-        per-face *field* into the correct slice.
-        """
-        n_elem = self.mesh_data["n_cells"]
-        n_int = self.mesh_data["n_interior_faces"]
-        start, nf = boundary["start_face"], boundary["n_faces"]
-        idx = n_elem + (start - n_int)
-        self.velocity[idx : idx + nf] = field
-        self._fields_changed()
+__all__ = ["CouplerInterfaceMixin"]

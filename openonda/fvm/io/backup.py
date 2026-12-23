@@ -45,7 +45,7 @@ STATE_FIELDS = (
 _STEP_COUNTERS = {"step": "step", "n_committed_time_steps": "n_committed_time_steps"}
 _TIME_STEP_SIZES = {
     "time_step_size": "time_step_size",
-    "accepted_time_step_size": "_accepted_time_step_size",
+    "accepted_time_step_size": "solved_time_step_size",
     "previous_time_step_size": "previous_time_step_size",
     "courant_time_step_size": "_courant_time_step_size",
 }
@@ -87,7 +87,7 @@ class FieldRestartState:
 
 def state_arrays(solver: FVMSolver) -> dict[str, np.ndarray]:
     """Return every array of a backup under its stored name."""
-    counters = solver._n_consecutive_accepted_steps
+    counters = solver._acceptance.n_exceeding_steps
     arrays = {
         **{name: getattr(solver, name) for name in STATE_FIELDS},
         "eddy_viscosity": (
@@ -117,7 +117,7 @@ def capture_restart_state(solver: FVMSolver) -> FieldRestartState:
             np.empty(0) if solver.eddy_viscosity is None else solver.eddy_viscosity.copy()
         ),
         clock={name: getattr(solver, attribute) for name, attribute in _CLOCK.items()},
-        n_consecutive_accepted_steps=solver._n_consecutive_accepted_steps.copy(),
+        n_consecutive_accepted_steps=solver._acceptance.n_exceeding_steps.copy(),
         mesh_pose=(
             None
             if motion is None
@@ -146,15 +146,8 @@ def restore_restart_state(solver: FVMSolver, restart_state: FieldRestartState) -
     )
     for name, attribute in _CLOCK.items():
         setattr(solver, attribute, restart_state.clock[name])
-    solver._n_consecutive_accepted_steps.update(restart_state.n_consecutive_accepted_steps)
-    solver._selected_courant_time_step_size = None
-    solver._selected_landing_time = None
-    solver.last_diagnostics = None
-    solver._pending_step_size = None
-    solver._pending_acceptance_counters = None
-    solver._step_phase = "accepted"
-    solver._evolution_failure = None
-    solver._fields_changed()
+    solver._acceptance.restore(restart_state.n_consecutive_accepted_steps)
+    solver._accept_restored_state()
 
 
 def _restore_fixed_flux_pressure(solver: FVMSolver) -> None:
@@ -239,7 +232,7 @@ def _validated_eddy_viscosity(
 def _validated_counters(solver: FVMSolver, state: Mapping[str, np.ndarray]) -> dict[str, int]:
     """Return the counters of the acceptance limits, which are stored in name order."""
     values = np.asarray(state["n_consecutive_accepted_steps"])
-    names = sorted(solver._n_consecutive_accepted_steps)
+    names = sorted(solver._acceptance.n_exceeding_steps)
     if values.shape != (len(names),) or not np.issubdtype(values.dtype, np.integer):
         raise ValueError("Backup acceptance counters do not match the acceptance limits")
     if np.any(values < 0):

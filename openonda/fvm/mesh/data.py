@@ -54,7 +54,6 @@ class BoundaryPatchData(TypedDict, total=False):
     velocity_value_field: FloatArray
     normal_velocity_field: FloatArray
     tangential_velocity_normal_gradient_field: FloatArray
-    max_removed_normal_gradient_normal_component: float
 
     # Pressure boundary condition.
     pressure_type: str

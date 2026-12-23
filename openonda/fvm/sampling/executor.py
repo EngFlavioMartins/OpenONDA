@@ -19,7 +19,7 @@ def _is_due(sampler: FVMSampler, solver: FVMSolver, event: OutputEvent) -> bool:
         return sampler.initial
     if event is OutputEvent.final:
         return isinstance(sampler.schedule, FinalOnly)
-    return sampler.is_due(solver.step, solver.time, solver._accepted_time_step_size)
+    return sampler.is_due(solver.step, solver.time, solver.solved_time_step_size)
 
 
 def execute_samplers(solver: FVMSolver, event: OutputEvent) -> None:

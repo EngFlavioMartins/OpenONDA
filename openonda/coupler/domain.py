@@ -119,8 +119,6 @@ class CoupledDomain:
         self._normal_velocity_boundary_condition: np.ndarray | None = None
         self._normal_gradient_boundary_condition_old: np.ndarray | None = None
         self._normal_gradient_boundary_condition: np.ndarray | None = None
-        self._gathered_velocity: np.ndarray | None = None
-        self._gathered_velocity_gradient: np.ndarray | None = None
         self._last_vpm_boundary_condition_flux_diagnostics = {
             "raw_mismatch": 0.0,
             "raw_relative": 0.0,
@@ -375,8 +373,8 @@ class CoupledDomain:
         if self.deforming and self._transfer_geometry_time != self.fvm_solver.time:
             # The walls and cells moved since the transfer geometry was built.
             self.refresh_deforming_geometry()
-        velocity = self._gather_velocity_field()
-        gradient = self._gather_velocity_gradient_field()
+        velocity = self.fvm_solver.gather_velocity_field()
+        gradient = self.fvm_solver.gather_velocity_gradient_field()
         frame = self.frame
         if frame.moving:
             # The transfer reads the flow relative to the rotation centre of the mesh, in
@@ -411,24 +409,6 @@ class CoupledDomain:
         self._interval_seconds["transfer"] += seconds
         return transfer_result, seconds
 
-    def _gather_velocity_field(self) -> np.ndarray:
-        if self._gathered_velocity is None:
-            self._gathered_velocity = np.ascontiguousarray(
-                self.fvm_solver.gather_velocity_field(), dtype=np.float64
-            ).reshape(-1, 3)
-        else:
-            self.fvm_solver.gather_velocity_field_into(self._gathered_velocity)
-        return self._gathered_velocity
-
-    def _gather_velocity_gradient_field(self) -> np.ndarray:
-        if self._gathered_velocity_gradient is None:
-            self._gathered_velocity_gradient = np.ascontiguousarray(
-                self.fvm_solver.gather_velocity_gradient_field(), dtype=np.float64
-            ).reshape(-1, 3, 3)
-        else:
-            self.fvm_solver.gather_velocity_gradient_field_into(self._gathered_velocity_gradient)
-        return self._gathered_velocity_gradient
-
     def advance_fvm(self, velocity: np.ndarray) -> float:
         """Advance the FVM substeps of the interval with the end-time face velocity; return seconds."""
         seconds = advance_fvm(self, *self._face_geometry, velocity)
@@ -460,7 +440,7 @@ class CoupledDomain:
         return (
             self.step > 0
             and schedule is not None
-            and schedule.is_due(fvm.step, fvm.time, fvm._accepted_time_step_size)
+            and schedule.is_due(fvm.step, fvm.time, fvm.solved_time_step_size)
         )
 
 

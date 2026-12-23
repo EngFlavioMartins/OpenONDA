@@ -167,7 +167,7 @@ def save_coupled_backup(coupler, path: Path) -> Path:
                     vpm.time_step_size, coupler.vpm_time_step_size, rtol=0.0, atol=1.0e-14
                 )
                 or not np.isclose(
-                    fvm._accepted_time_step_size,
+                    fvm.solved_time_step_size,
                     domain.fvm_time_step_size,
                     rtol=0.0,
                     atol=1.0e-14,
@@ -177,7 +177,7 @@ def save_coupled_backup(coupler, path: Path) -> Path:
                     f"The FVM and VPM backup clocks of {domain.name!r} differ: "
                     f"steps={fvm.step}/{vpm.step}/{step}, "
                     f"times={fvm.time!r}/{vpm.time!r}, "
-                    f"time steps={fvm._accepted_time_step_size!r}/{vpm.time_step_size!r} "
+                    f"time steps={fvm.solved_time_step_size!r}/{vpm.time_step_size!r} "
                     f"(expected {domain.fvm_time_step_size!r}/{coupler.vpm_time_step_size!r})"
                 )
             if vpm is None and not np.isclose(coupler.time, fvm.time, rtol=0.0, atol=1.0e-12):
@@ -205,7 +205,7 @@ def save_coupled_backup(coupler, path: Path) -> Path:
                 files[f"fvm.{domain.name}"] = fvm_files[domain.name]
                 files[f"boundary_condition.{domain.name}"] = boundary_file
                 domains[domain.name] = {
-                    "fvm_time_step_size": float(fvm._accepted_time_step_size),
+                    "fvm_time_step_size": float(fvm.solved_time_step_size),
                     "fvm_step": int(fvm.step),
                     "fvm": f"fvm.{domain.name}",
                     "boundary_condition": f"boundary_condition.{domain.name}",

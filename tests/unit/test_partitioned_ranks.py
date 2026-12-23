@@ -25,6 +25,7 @@ from scipy.sparse.linalg import spsolve
 
 from openonda import fvm
 from openonda.core.errors import NonFiniteSolutionError
+from openonda.fvm.core.global_rows import GlobalRows
 from openonda.fvm.mesh.partition import CellPartition
 from openonda.fvm.mesher import box_mesh_3d
 from openonda.fvm.solve import petsc_partitioned
@@ -84,6 +85,9 @@ class _Communicator:
 
     def bcast(self, value, root=0):
         return self.allgather(value)[root]
+
+    def scatter(self, values, root=0):
+        return self.bcast(values, root)[self.rank]
 
     def allreduce(self, value, op):
         return reduce(op, self.allgather(value))
@@ -329,6 +333,67 @@ def test_field_error_on_one_rank_stops_every_rank(tmp_path, run_on_ranks):
             return solver.step
 
     assert run_on_ranks(2, advance) == [0, 0]
+
+
+def _exchange(case: fvm.FVMCase) -> tuple:
+    """Set the outlet of a duct and return what rank 0 gathers, with the field revision."""
+    with fvm.FVMSolver(case) as solver:
+        n_faces = len(solver.gather_boundary_face_area("zmax"))
+        velocity = np.arange(3.0 * n_faces).reshape(-1, 3) if solver.parallel.is_root else None
+        solver.set_dirichlet_velocity_boundary_condition(velocity, "zmax")
+        gathered = (
+            solver.gather_boundary_face_velocity("zmax"),
+            solver.gather_boundary_face_centre_coordinates("ymin"),
+            solver.gather_cell_centre_coordinates(),
+            solver.gather_velocity_gradient_field(),
+            # The wall triangles have no particular order.
+            np.unique(solver.gather_wall_surface_triangles().round(12), axis=0),
+        )
+        return gathered, solver._state_revision
+
+
+def test_boundary_exchange_with_rank_0_equals_the_serial_one(tmp_path, run_on_ranks):
+    case = _case(tmp_path, fvm.BoundaryConfig.wall)
+    expected, _ = _exchange(case)
+    parts = run_on_ranks(3, lambda: _exchange(replace(case, cores=3)))
+    for field, serial in zip(parts[0][0], expected, strict=True):
+        np.testing.assert_allclose(field, serial, atol=1e-13)
+    assert all(len(field) == 0 for gathered, _ in parts[1:] for field in gathered)
+    # Ranks without faces of the outlet renew their derived fields as well.
+    assert len({revision for _, revision in parts}) == 1
+
+
+def test_wrong_boundary_values_and_patches_stop_every_rank(tmp_path, run_on_ranks):
+    case = replace(_case(tmp_path, fvm.BoundaryConfig.slip), cores=2)
+
+    def errors():
+        messages = []
+        with fvm.FVMSolver(case) as solver:
+            for patch, rows in (("zmax", 1), ("hull", 9)):
+                try:
+                    solver.set_dirichlet_velocity_boundary_condition(np.zeros((rows, 3)), patch)
+                except (ValueError, KeyError) as error:
+                    messages.append(str(error))
+        return messages
+
+    for shape, patch in run_on_ranks(2, errors):
+        assert "finite with shape (9, 3)" in shape
+        assert "no boundary patch 'hull'" in patch
+
+
+def test_rows_of_ranks_are_collected_in_global_order(run_on_ranks):
+    def exchange():
+        comm = sys.modules["mpi4py"].MPI.COMM_WORLD
+        # The last rank has no row.
+        ids = [np.array([7, 2]), np.array([3, 9, 1]), np.empty(0, dtype=np.int64)]
+        rows = GlobalRows(comm, ids[comm.Get_rank()])
+        gathered = rows.gather(10.0 * ids[comm.Get_rank()])
+        return rows.count, gathered, rows.scatter(gathered if comm.Get_rank() == 0 else None)
+
+    parts = run_on_ranks(3, exchange)
+    assert [count for count, _, _ in parts] == [5, 0, 0]
+    np.testing.assert_array_equal(parts[0][1], [10.0, 20.0, 30.0, 70.0, 90.0])
+    assert [list(scattered) for _, _, scattered in parts] == [[70.0, 20.0], [30.0, 90.0, 10.0], []]
 
 
 def _moving_box(directory, direction) -> fvm.FVMCase:

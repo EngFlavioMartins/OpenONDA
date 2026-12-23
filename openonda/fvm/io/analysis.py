@@ -83,7 +83,7 @@ def _owned_fields(solver: FVMSolver) -> tuple[_NumberedFields, dict[str, _Number
     """Return copies of the cell and patch fields of this rank and its largest divergence."""
     mesh, geometry, parallel = solver.mesh_data, solver.geo_data, solver.parallel
     n_cells = mesh["n_cells"]
-    n_owned = parallel.n_owned if parallel.is_partitioned else n_cells
+    n_owned = solver.n_owned_cells
     boundaries = {}
     for patch in solver.boundaries:
         faces = np.arange(patch["n_faces"]) + patch["start_face"]

@@ -194,7 +194,7 @@ class SolverIO:
         fields = {
             "velocity": solver.velocity,
             "kinematic_pressure": solver.kinematic_pressure,
-            "courant_number": solver._courant_field(solver._accepted_time_step_size),
+            "courant_number": solver._courant_field(solver.solved_time_step_size),
             "vorticity": solver._vorticity_field(),
             **mesh_cell_fields(solver.mesh_data, solver.geo_data["cell_volume"]),
         }

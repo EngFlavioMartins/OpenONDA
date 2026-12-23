@@ -1174,7 +1174,7 @@ class CoupledSolver:
         return schedule is not None and schedule.is_due(
             step,
             self.time,
-            min(domain.fvm_solver._accepted_time_step_size for domain in self.domains),
+            min(domain.fvm_solver.solved_time_step_size for domain in self.domains),
         )
 
     def save_backup(self, path: str | Path | None = None) -> Path:
@@ -1367,9 +1367,7 @@ class CoupledSolver:
         short FVM substep.
         """
         schedules = [
-            schedule
-            for domain in self.domains
-            for schedule in domain.fvm_solver._run_event_schedules()
+            schedule for domain in self.domains for schedule in domain.fvm_solver.event_schedules
         ]
         schedules.append(self.vpm_case.logging.schedule)
         if self.vpm_case.output.schedule is not None:

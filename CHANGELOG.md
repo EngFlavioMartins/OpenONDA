@@ -55,6 +55,7 @@ listed at the top.
   smallest cell volume, non-orthogonality, skewness, inverted faces, the space conservation
   residual and the point travel per step, each with its worst time and place and a pass, warn
   or fail verdict.
+- `fvm.RunAcceptanceLimits` and `fvm.MeshQualityConfig` can be imported from `openonda.fvm`.
 
 ### Removed
 
@@ -65,6 +66,8 @@ listed at the top.
 - `FVMSolver.state`, `FVMSolver.topology`, `FVMSolver.geometry` and `FVMSolver.state_revision`.
   Read the fields as `velocity`, `kinematic_pressure` and `volumetric_face_flux`, the connectivity
   as `mesh_data` and the geometry as `geo_data`.
+- `FVMSolver.gather_velocity_field_into` and `gather_velocity_gradient_field_into`; use
+  `gather_velocity_field` and `gather_velocity_gradient_field`.
 
 ### Changed
 
@@ -205,6 +208,10 @@ listed at the top.
 - The Cartesian mesher extrudes a section in compiled code. `mesh_generation` holds each setting
   and check of a mesh once: the sizes in `requested_sizes`, the quality and the surface checks in
   `cartesian_report`, and the slab of an extruded mesh in `source_workflow`.
+- Settings of the linear solvers that do not fit the execution backend are refused before the mesh
+  is made.
+- An unknown patch name in a `gather_...` method or a boundary setter of `FVMSolver` raises a
+  `KeyError` in partitioned runs too, instead of an empty field.
 
 ### Fixed
 
@@ -263,3 +270,8 @@ listed at the top.
   and a surface may stay exactly eight background cells away from a coupling side.
 - `ExtrudedCartesianMesher` accepts a source with a `cell_size_anchor` whose background cells are
   smaller than `max_cell_size`.
+- In a partitioned run, a new boundary condition from the coupler left the ranks without faces of
+  the patch with their old state number and derived fields, so that ranks could disagree about a
+  gradient or a backup that all have to make together, and wait for each other for ever.
+- A mesh quality limit or a boundary condition that fails on one rank stops all ranks with its
+  message.

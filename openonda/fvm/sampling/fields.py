@@ -35,7 +35,7 @@ def _global_cell_fields(solver: FVMSolver) -> tuple[np.ndarray, ...] | None:
     A partitioned run gathers the owned cells on rank 0; the other ranks return ``None``.
     """
     parallel = solver.parallel
-    n_cells = parallel.n_owned if parallel.is_partitioned else solver.mesh_data["n_cells"]
+    n_cells = solver.n_owned_cells
     fields = (
         solver.geo_data["cell_centre"][:n_cells],
         solver.velocity[:n_cells],

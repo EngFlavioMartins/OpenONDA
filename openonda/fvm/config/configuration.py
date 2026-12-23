@@ -43,7 +43,13 @@ class FVMConfiguration:
 
     @classmethod
     def from_case(cls, case: FVMCase) -> FVMConfiguration:
-        """Return the resolved settings of ``case``."""
+        """Return the resolved settings of ``case``.
+
+        Raises
+        ------
+        ValueError
+            If a linear-solver setting does not work with the execution backend.
+        """
         numerics = case.numerics
         output = case.output
         if case.cores > 1:
@@ -61,6 +67,7 @@ class FVMConfiguration:
                 linear=_without_direct_solves(numerics.linear),
             )
             output = replace(output, asynchronous=False)
+        _check_linear_solvers(numerics)
         return cls(
             case_name=case.name,
             cores=case.cores,
@@ -128,6 +135,35 @@ def _without_direct_solves(linear: LinearSolverConfig) -> LinearSolverConfig:
             pressure_relative_tolerance=0.0,
         )
     return linear
+
+
+def _check_linear_solvers(numerics: Numerics) -> None:
+    """Refuse linear-solver settings that do not work with the execution backend."""
+    linear, execution = numerics.linear, numerics.execution
+    uses_petsc = execution.linear_backend == "petsc"
+    if uses_petsc:
+        methods = {
+            "momentum": linear.linear_solver,
+            "pressure": linear.pressure_solver or linear.linear_solver,
+        }
+        invalid = {name: method for name, method in methods.items() if method == "spsolve"}
+        if invalid:
+            raise ValueError(
+                "PETSc needs iterative solvers for momentum and pressure (bicgstab, or amg "
+                f"for the pressure); got {invalid!r}"
+            )
+    elif linear.pressure_nullspace_method == "petsc":
+        raise ValueError(
+            "pressure_nullspace_method='petsc' requires execution.linear_backend='petsc'"
+        )
+    if (
+        execution.parallel_mode == "petsc_partitioned"
+        and linear.pressure_nullspace_method == "reference"
+    ):
+        raise ValueError(
+            "petsc_partitioned requires pressure_nullspace_method='auto' or 'petsc': a "
+            "reference row belongs to one rank and does not fix the pressure of the others"
+        )
 
 
 def _turbulence_digest(turbulence: TurbulenceConfig) -> dict[str, Any]:

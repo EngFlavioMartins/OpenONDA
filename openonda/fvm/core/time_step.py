@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import math
+
+from openonda.core.clock import time_tolerance
+from openonda.core.schedules import Schedule
 
 from ..config.numerics import MaximumCourantTimeStep
 
@@ -83,3 +87,35 @@ def event_aligned_time_step_size(maximum_time_step_size: float, time_until_event
     if not math.isfinite(quotient):
         return maximum_time_step_size
     return time_until_event / max(1, math.ceil(quotient * (1.0 - _ALIGNMENT_TOLERANCE)))
+
+
+def next_event_time(schedules: Iterable[Schedule], time: float, end_time: float) -> float | None:
+    """Return the time in s of the first event after ``time``, ``None`` without one.
+
+    The end of the run or of the interval of a driver, ``end_time``, is an event
+    unless it has been reached.
+    """
+    times = [end_time] if end_time - time > time_tolerance(end_time) else []
+    times += [
+        float(event) for item in schedules if (event := item.next_time_after(time)) is not None
+    ]
+    return min(times, key=lambda event: event - time, default=None)
+
+
+def step_to_event(
+    maximum_time_step_size: float, time: float, event_time: float | None, *, is_adaptive: bool
+) -> tuple[float, float | None]:
+    """Return the size in s of the next step, and the event if the step reaches it.
+
+    An adaptive step is one of the equal steps to the event; a fixed one is
+    shortened only when it would pass the event. The step that reaches an event
+    ends at its time itself, so that output times keep their decimal values.
+    """
+    if event_time is None:
+        return maximum_time_step_size, None
+    distance = event_time - time
+    if is_adaptive:
+        size = event_aligned_time_step_size(maximum_time_step_size, distance)
+    else:
+        size = min(maximum_time_step_size, distance)
+    return size, event_time if size >= distance - time_tolerance(event_time) else None

@@ -34,11 +34,7 @@ if TYPE_CHECKING:
 
 _VECTORS = ("face_area_vector", "cell_connection_vector", "boundary_translation")
 _OPERATOR = "least_squares_gradient_operator"
-_MOVING_PLANE_KEYS = (
-    "normal_velocity_field",
-    "tangential_velocity_normal_gradient_field",
-    "max_removed_normal_gradient_normal_component",
-)
+_MOVING_PLANE_KEYS = ("normal_velocity_field", "tangential_velocity_normal_gradient_field")
 
 
 def _rotated_operator(operator: sparse.csr_matrix, rotation: np.ndarray) -> sparse.csr_matrix:
@@ -331,7 +327,6 @@ class RigidMeshMotion:
         boundary["velocity_type"] = "mixed_velocity"
         boundary["normal_velocity_field"] = self.mesh_face_flux[faces] / area
         boundary["tangential_velocity_normal_gradient_field"] = np.zeros((len(area), 3))
-        boundary["max_removed_normal_gradient_normal_component"] = 0.0
         update_mixed_velocity_boundary(
             self._solver.velocity, boundary, self._mesh_data, self._geo_data
         )
