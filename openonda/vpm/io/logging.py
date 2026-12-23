@@ -205,10 +205,9 @@ def _stabilization_rows(system: "VPMSolver") -> list[log_style.Row]:
     else:
         rows.append(("solution stability check", "enabled"))
         rows.append(("  maximum strain increment, infinity norm", f"{stability_limit:.3f}"))
-    coefficient = cfg.selective_eddy_viscosity_coefficient or 0.0
-    if coefficient > 0.0:
+    if cfg.selective_eddy_viscosity_enabled:
         rows.append(("selective eddy viscosity", "enabled"))
-        rows.append(("  c_stab", f"{coefficient:.3f}"))
+        rows.append(("  c_stab", f"{cfg.selective_eddy_viscosity_coefficient:.3f}"))
     else:
         rows.append(("selective eddy viscosity", "disabled"))
     if cfg.regularization_interval_steps > 0:

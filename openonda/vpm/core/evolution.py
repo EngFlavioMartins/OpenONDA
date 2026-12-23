@@ -13,8 +13,8 @@ step size, the run state and the diffusion counter. The subsystems it drives
 are plain attributes set when the solver builds the stepper. No physics is
 implemented here: every numerical update is performed on the subsystems the
 stepper calls. Diffusing and advecting kernels live in ``physics``; the
-stabilization workers live in ``stabilization`` and are dispatched here only
-at their scheduled phases.
+stabilization mechanisms live in ``stabilization`` and run here at their
+scheduled phases.
 """
 
 from __future__ import annotations
@@ -130,30 +130,18 @@ class EvolutionStepper:
         self.logger.begin_step(target_step, target_time, self.time_step_size)
         self.profiler.begin_step(self.solver.step, self.solver.time, self.time_step_size)
 
-        self.stabilization.begin_step(
-            step=self.solver.step,
-            time=self.solver.time,
-            time_step_size=self.time_step_size,
-        )
-        self.stabilization.run_phase("pre_evolution")
-
-        # Stage the new clock for kernels and scheduled workers.  The standard
+        # Stage the new clock for kernels and scheduled stabilization.  The standard
         # solver clock is committed only after all physical phases succeeded.
         self._staged_step = target_step
         self._staged_time = target_time
-        self.stabilization.stage_clock(step=self._staged_step, time=self._staged_time)
+        self.stabilization.begin_step(step=target_step, time_step_size=self.time_step_size)
 
-        _gradients_required = (
-            self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0
-        ) > 0.0 or self.stabilization_config.pedrizzetti_relaxation_enabled
-        if _gradients_required:
+        if (
+            self.stabilization_config.selective_eddy_viscosity_enabled
+            or self.stabilization_config.pedrizzetti_relaxation_enabled
+        ):
             self._update_velocity_and_gradients()
-
-        with remainder_section(self.profiler, "Selective eddy viscosity"):
-            self.stabilization.update_selective_eddy_viscosity()
-
-        # Relax against the same t_n gradient used by the strength update.
-        self.stabilization.run_phase("pre_strength", profiler=self.profiler)
+        self.stabilization.run_phase("pre_strength")
 
         # The inviscid particle state always advances through one coupled
         # position/strength RK call.  Diffusion remains a split operator.
@@ -161,9 +149,7 @@ class EvolutionStepper:
             self.time_step_size,
         )
 
-        self.stabilization.run_phase("post_evolution", profiler=self.profiler)
-
-        self.stabilization.run_phase("post_step", profiler=self.profiler)
+        self.stabilization.run_phase("post_evolution")
 
         if self.vlm_solver is not None:
             # Transport the existing wake with the previous bound solution,
@@ -419,9 +405,9 @@ class EvolutionStepper:
                     f"y=[{low[1]:.6g}, {high[1]:.6g}], z=[{low[2]:.6g}, {high[2]:.6g}]."
                 )
             # Spares the removal by bounds at the end of the step where nothing is outside
-            self.stabilization.ctx.state.domain_bounds_enforced = bool(np.all(inside))
+            self.stabilization.domain_bounds_enforced = bool(np.all(inside))
         with self.profiler.section("Particle replacement"):
-            self.solver.replace_vortex_particles(**regenerated, report_removal=False)
+            self.solver.replace_vortex_particles(**regenerated)
 
     def _apply_grid_diffusion(
         self, vc: ViscousConfig, time_step_size: float
@@ -460,7 +446,7 @@ class EvolutionStepper:
             # The selective eddy viscosity enters the grid Laplacian as a per-particle
             # effective viscosity; the spectral closure acts on the lattice after it.
             effective_viscosity = None
-            if (self.stabilization_config.selective_eddy_viscosity_coefficient or 0.0) > 0.0:
+            if self.stabilization_config.selective_eddy_viscosity_enabled:
                 N = self.particles.n_particles_total
                 if N > 0:
                     effective_viscosity = self.particles.effective_viscosity_cpu()

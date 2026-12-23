@@ -310,9 +310,6 @@ class Particles:
         self.velocity_gradient = ti.Matrix.field(3, 3, dtype=dtype, shape=self._max_particles)
         self.strain_rate = ti.Matrix.field(3, 3, dtype=dtype, shape=self._max_particles)
 
-        # Device-side sum of the vortex strength, read back as one vector.
-        self._net_vortex_strength = ti.Vector.field(3, dtype=dtype, shape=())
-
         # Global background velocity (single 3D vector shared by all particles)
         self.velocity_background = ti.Vector.field(3, dtype=dtype, shape=())
         self.velocity_background[None] = [0.0, 0.0, 0.0]
@@ -363,21 +360,6 @@ class Particles:
             dst[i, 0] = gradient[2, 1] - gradient[1, 2]
             dst[i, 1] = gradient[0, 2] - gradient[2, 0]
             dst[i, 2] = gradient[1, 0] - gradient[0, 1]
-
-    @ti.kernel
-    def _sum_vortex_strength(self, n: ti.i32):
-        """Sum the vortex strength of the first ``n`` particles on the device."""
-        self._net_vortex_strength[None] = ti.Vector.zero(self._taichi_dtype, 3)
-        for i in range(n):
-            self._net_vortex_strength[None] += self.vortex_strength[i]
-
-    def net_vortex_strength(self) -> np.ndarray:
-        """Return the sum of active vortex strengths, shape ``(3,)`` in m^3/s."""
-        n = self.n_particles_total
-        if n == 0:
-            return np.zeros(3, dtype=self._np_float_dtype)
-        self._sum_vortex_strength(n)
-        return self._net_vortex_strength[None].to_numpy()
 
     def remove_particles_by_bounds(
         self, bounds: Sequence[float], invert_selection: bool = False

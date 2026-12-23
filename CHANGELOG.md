@@ -145,6 +145,10 @@ listed at the top.
   particle groups, and `azimuthal_modes.csv` holds one row per time over all particles: after the
   rings touch, a group is no longer one ring. The animation compares the runs without and
   with the closure at one spacing and ends both sides at the same time.
+- `vpm.VPMSolver.replace_vortex_particles` no longer takes `report_removal`, and
+  `Particles.net_vortex_strength` is gone; sum `vortex_strength_cpu()` instead.
+- A particle regularization checks its result before it changes the particles, so a rejected
+  one leaves them untouched and no copy of the old state is kept in memory.
 
 ### Fixed
 

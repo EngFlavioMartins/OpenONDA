@@ -1,56 +1,40 @@
-"""Master controller for the VPM stabilization mechanisms.
+"""Schedule of the stabilization mechanisms, and the checks that all of them have to pass.
 
-Every stabilization scheme in this package is a *worker*: it proposes a new
-particle field and enforces its own internal admissibility rules, which are
-part of the algorithm and stay with it.  :class:`StabilizationManager` is the
-master.  It owns the schedule, dispatches the workers in a fixed order, and
-judges the outcome of each event against one small set of criteria that is the
-same for every mechanism.
+Every mechanism enforces the limits of its own algorithm. The manager decides when it runs and
+compares the particles before and after it. A mechanism may take strength or vorticity from the
+field and must not add any, so these numbers are limited:
 
-The master's criteria are global, cheap, and physical.  They are
-formed from :class:`ParticleStrengthMetrics`, an O(N) snapshot of the particle
-cloud taken from arrays the solver already holds:
-
-``vortex_strength error``   ``|sum vortex_strength_after - sum vortex_strength_before| / sum |vortex_strength|``
-    Total vector strength is invariant under any admissible reassignment of
-    a vortex field.  Only mechanisms that claim to preserve it are held to it;
-    Pedrizzetti relaxation rotates vortex_strength and reports its transfer instead.
-
-``strength growth``     ``(sum |vortex_strength|_after - sum |vortex_strength|_before) / sum |vortex_strength|_before``
-``vorticity growth``    ``(max |omega|_after - max |omega|_before) / max |omega|_before``
-    Both are one-sided.  A stabilization event may remove strength or peak
-    vorticity - that is what most of these schemes are for, and each worker
-    bounds its own dissipation - but no event may amplify the field.  Growth of
-    the peak vorticity is the signature of the instability these mechanisms
-    exist to suppress, so a scheme that produces it has failed.
-
-    Both are also *discretization-dependent*: ``sum |vortex_strength|`` is a total
-    variation over the particle set and ``max |omega|`` a per-particle maximum,
-    so neither is comparable across an event that rebuilds the cloud on a new
-    grid.  They are therefore measured and reported for every mechanism, but
-    only enforced on the ones that keep the discretization they were given.
-    A rebuilding worker is held to vortex_strength alone, and to the energy and
-    enstrophy limits it enforces on itself.
-
-Anything finer than this belongs inside the worker that can act on it, not in
-a solver-level diagnostics table.
+- the change of the total strength, unless the mechanism turns strengths by design;
+- the growth of the summed strength magnitudes and of the largest particle vorticity. Both depend
+  on the discretization, so they say nothing about a mechanism that replaces the particles by a
+  lattice; that one limits energy and enstrophy itself.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from ..runtime.timing import remainder_section
-from .context import StabilizationContext
-from .operators import StabilizationOperators
+from .divergence_relaxation import DivergenceRelaxationError, constrained_divergence_relaxation
+from .filament_refinement import FilamentRefinementError, split_stretched_filaments
+from .moments import particle_moments, restore_moments
+from .operators import add_selective_eddy_viscosity, align_with_vorticity
+from .regularization import regularize
 
 if TYPE_CHECKING:
-    from openonda.core.profiling import Profiler
-
     from ..config.stabilization import StabilizationConfig
+    from ..core.solver import VPMSolver
+
+_TINY = np.finfo(float).tiny
+_MOMENTS = ("vortex_strength", "linear_impulse", "angular_impulse")
+
+
+class StabilizationError(RuntimeError):
+    """A stabilization event that changed the total strength or amplified the field."""
 
 
 def outflow_fringe_damping_rate(
@@ -61,12 +45,12 @@ def outflow_fringe_damping_rate(
     speed: float,
     attenuation: float,
 ) -> np.ndarray:
-    """Return the outflow-fringe strength damping rate in 1/s at each position.
+    """Return the rate in 1/s at which the outflow fringes damp the strength at each position.
 
-    Depth ``s`` into a face fringe of width ``L`` is normalized to ``[0, 1]``.
-    The rate ``2*A*U/L * s**3*(10 - 15*s + 6*s**2)`` has continuous first and
-    second derivatives at the fringe start, and integrates to ``A`` e-folds for
-    transport at speed ``U`` across the fringe. Overlapping fringes add.
+    With the depth s into a fringe of width L normalized to [0, 1], the rate is
+    ``2 A U / L * s^3 (10 - 15 s + 6 s^2)``. Its first two derivatives vanish where the fringe
+    starts, and it integrates to A e-folds for transport at the speed U across the fringe.
+    Overlapping fringes add.
     """
     point = np.asarray(position, dtype=np.float64).reshape(-1, 3)
     rate = np.zeros(len(point), dtype=np.float64)
@@ -80,552 +64,436 @@ def outflow_fringe_damping_rate(
     return rate
 
 
-class StabilizationError(RuntimeError):
-    """A stabilization event failed the master's global acceptance criteria."""
-
-
 @dataclass(frozen=True)
 class ParticleStrengthMetrics:
-    """Global physical state of the particle cloud, measured in O(N)."""
+    """Sums and maximum of the particle strengths.
 
-    n_particles_total: int
+    Attributes
+    ----------
+    n_particles : int
+        Number of particles.
+    vortex_strength : ndarray, shape (3,)
+        Total strength in m^3/s. Between slip planes only the spanwise one is conserved, and the
+        others are given as zero.
+    magnitude_sum : float
+        Sum of the strength magnitudes in m^3/s.
+    peak_vorticity : float
+        Largest strength magnitude per particle volume, in 1/s.
+    """
+
+    n_particles: int
     vortex_strength: np.ndarray
-    vortex_strength_magnitude_sum: float
-    max_vortex_strength_magnitude: float
-    max_vorticity_magnitude: float
+    magnitude_sum: float
+    peak_vorticity: float
 
     @classmethod
-    def measure(cls, particles: object, *, slip_slab: bool = False) -> ParticleStrengthMetrics:
-        """Snapshot the cloud from the vortex_strength and particle_volume already on hand.
-
-        Between slip planes only the spanwise total strength is conserved, so
-        the in-plane totals are reported as zero.
-        """
-        count = particles.n_particles_total
-        if count == 0:
-            return cls(0, np.zeros(3), 0.0, 0.0, 0.0)
-        vortex_strength = np.asarray(particles.vortex_strength_cpu(), dtype=np.float64)
-        particle_volume = np.asarray(particles.particle_volume_cpu(), dtype=np.float64)
+    def measure(
+        cls, vortex_strength: np.ndarray, particle_volume: np.ndarray, *, slip_slab: bool = False
+    ) -> ParticleStrengthMetrics:
+        """Return the metrics of strengths in m^3/s on volumes in m^3."""
+        vortex_strength = np.asarray(vortex_strength, dtype=np.float64)
         magnitude = np.linalg.norm(vortex_strength, axis=1)
-        vorticity = magnitude / np.maximum(particle_volume, np.finfo(float).tiny)
+        vorticity = magnitude / np.maximum(np.asarray(particle_volume, dtype=np.float64), _TINY)
         total = vortex_strength.sum(axis=0)
         if slip_slab:
             total[:2] = 0.0
         return cls(
-            n_particles_total=count,
+            n_particles=len(magnitude),
             vortex_strength=total,
-            vortex_strength_magnitude_sum=float(magnitude.sum(dtype=np.float64)),
-            max_vortex_strength_magnitude=float(magnitude.max(initial=0.0)),
-            max_vorticity_magnitude=float(vorticity.max(initial=0.0)),
+            magnitude_sum=float(magnitude.sum(dtype=np.float64)),
+            peak_vorticity=float(vorticity.max(initial=0.0)),
         )
 
 
-# Phases of one VPM time step, in execution order, with the worker
-# methods that are allowed to act in each.  The schedule is owned here: a new
-# stabilization worker registers in one of these tuples (and opens the manager
-# call in ``run_phase``); the solver's step loop never grows another apply_*()
-# call.  Phase names describe *where in the step* a worker may act:
-#
-# - ``pre_evolution``   at step entry, before the particle field changes.
-# - ``pre_strength``    after velocity/gradients (and LES residual viscosity)
-#                       are brought to the ``t_n`` state, before the strength
-#                       update the relaxation must inform.
-# - ``post_evolution``  after advection/stretching/diffusion have modified the
-#                       field, while the updated gradients still describe it.
-# - ``post_step``       end of the step, after diagnostics/IO.
-PHASES: dict[str, tuple[str, ...]] = {
-    "pre_evolution": ("capture_reference_state",),
-    "pre_strength": ("apply_relaxation",),
-    "post_evolution": (
-        "apply_filament_refinement",
-        "apply_divergence_relaxation",
-        "apply_regularization",
-    ),
-    "post_step": ("apply_outflow_fringe", "apply_retention"),
-}
-
-# Profiler phase names of the phased workers.
-_PHASE_SECTION_LABELS: dict[str, str] = {
-    "apply_relaxation": "Pedrizzetti relaxation",
-    "apply_filament_refinement": "Filament refinement",
-    "apply_divergence_relaxation": "Divergence relaxation",
-    "apply_regularization": "Conservative regularization",
-    "apply_outflow_fringe": "Outflow fringe",
-    "apply_retention": "Particle retention",
-}
+def _above_round_off(magnitude: np.ndarray, fraction: float = 1e-12) -> np.ndarray:
+    """Return magnitudes raised to at least ``fraction`` of the largest one."""
+    return np.maximum(magnitude, max(float(magnitude.max(initial=0.0)) * fraction, _TINY))
 
 
 class StabilizationManager:
-    """Run each stabilization mechanism in its step phase and record what it changed.
+    """Run the configured stabilization mechanisms in their phase of the time step.
 
-       The solver owns one instance and the step loop calls :meth:`run_phase` at
-       each run phase declared in :data:`PHASES`; no stabilization state or
-       bookkeeping lives on the solver itself.  The schedule - which worker runs
-    in which phase - is owned here, so adding a stabilization mechanism means
-       registering its worker in ``PHASES`` rather than growing the step loop.
+    Parameters
+    ----------
+    solver : VPMSolver
+        Solver whose particles the mechanisms change.
+
+    Attributes
+    ----------
+    reference_vortex_strength, reference_lengths : ndarray or None
+        Strength magnitude in m^3/s and line length in m of every particle when it was created or
+        last bisected; None without filament refinement. The backup holds them.
+    outflow_fringe_vortex_strength_removed : ndarray, shape (3,)
+        Strength in m^3/s that the outflow fringes have removed so far.
+    lagrangian_cfl : float
+        Largest strain increment of the last accepted step, which the solver sets.
+    domain_bounds_enforced : bool
+        Whether no particle of this step can be outside the domain of the particles.
     """
 
-    def __init__(self, context: StabilizationContext) -> None:
-        """Create the solver-owned stabilization coordinator.
-
-        Parameters
-        ----------
-        context : StabilizationContext
-            Shared view of the particle arrays, evaluated induction fields,
-            accepted-step metadata, and immutable stabilization configuration.
-            The manager retains this solver-facing context and constructs its
-            own operator workspace; particle arrays are not copied.
-
-        Notes
-        -----
-        The manager initializes counters and restartable reference moments but
-        performs no stabilization until :meth:`run_phase` is called. Workers
-        may mutate the solver-owned particle fields only during their declared
-        scheduled phase.
-        """
-        self.ctx = context
-        self.config: StabilizationConfig = context.config
-        # The stabilization subsystem owns its own kernels and fields; the
-        # physics engine has no dependency on it.
-        self.operators = StabilizationOperators(
-            context.compute_dtype, int(context.particles._max_particles)
-        )
-        self.events = 0
-        self.regularization_events = 0
-        # Accepted Pedrizzetti transfers: vector strength, linear and angular
-        # impulse, all per density. These are numerical sources, not blade loads.
-        self.pedrizzetti_moment_transfer = np.zeros((3, 3), dtype=np.float64)
-        self.regularization_energy_transfer = 0.0
-        self.regularization_enstrophy_transfer = 0.0
-        # Net and magnitude vortex strength removed by outflow fringes, m^3/s.
-        self.outflow_fringe_vortex_strength_removed = np.zeros(3, dtype=np.float64)
-        # A readable placeholder rather than "": the record goes to CSV, and an
-        # empty field reads back as a missing value.
-        self.last_mechanism = "none"
-        self.last_vortex_strength_error = 0.0
-        self.last_strength_growth = 0.0
-        self.last_vorticity_growth = 0.0
-        self.max_vorticity_growth = 0.0
-        self.lagrangian_cfl = 0.0
-        # Refinement reference the workers need across events.  It is part of the
-        # restart state, so the backup reads and writes it.
+    def __init__(self, solver: VPMSolver) -> None:
+        self.solver = solver
+        self.particles = solver.particles
+        self.config: StabilizationConfig = solver.numerics.stabilization
+        self.slip_slab = solver.physics.lattice.slip_slab_bounds
+        self._phases: dict[str, tuple[tuple[str, Callable[[], None]], ...]] = {
+            # With the velocity gradient at the start of the step, before the strengths change
+            "pre_strength": (
+                ("Selective eddy viscosity", self.update_selective_eddy_viscosity),
+                ("Pedrizzetti relaxation", self.apply_relaxation),
+            ),
+            # After advection, stretching and diffusion
+            "post_evolution": (
+                ("Filament refinement", self.apply_filament_refinement),
+                ("Divergence relaxation", self.apply_divergence_relaxation),
+                ("Conservative regularization", self.apply_regularization),
+                ("Outflow fringe", self.apply_outflow_fringe),
+                ("Particle retention", self.apply_retention),
+            ),
+        }
+        self.step = solver.step
+        self.time_step_size = solver.time_step_size
+        self.domain_bounds_enforced = False
         self.reference_vortex_strength: np.ndarray | None = None
         self.reference_lengths: np.ndarray | None = None
 
-    # -- master criteria -------------------------------------------------------
+        self.lagrangian_cfl = 0.0
+        self.outflow_fringe_vortex_strength_removed = np.zeros(3, dtype=np.float64)
+        self._events = 0
+        self._last_mechanism = "none"
+        self._last_vortex_strength_error = 0.0
+        self._last_strength_growth = 0.0
+        self._last_vorticity_growth = 0.0
+        self._max_vorticity_growth = 0.0
+        self._regularization_events = 0
+        self._regularization_energy_transfer = 0.0
+        self._regularization_enstrophy_transfer = 0.0
+        # Total strength, linear and angular impulse added by the Pedrizzetti relaxation
+        self._pedrizzetti_moment_transfer = np.zeros((3, 3), dtype=np.float64)
 
-    def measure(self) -> ParticleStrengthMetrics:
-        """Return the current particle strength metrics."""
-        return ParticleStrengthMetrics.measure(
-            self.ctx.particles, slip_slab=self.ctx.slip_slab is not None
+    def active_mechanisms(self) -> tuple[str, ...]:
+        """Return the names of the mechanisms that the configuration switches on."""
+        config = self.config
+        depth = config.outflow_fringe_depth
+        switches = {
+            "selective eddy viscosity": config.selective_eddy_viscosity_enabled,
+            "Pedrizzetti relaxation": config.pedrizzetti_relaxation_enabled,
+            "filament refinement": config.filament_refinement.enabled,
+            "divergence relaxation": config.divergence_relaxation.enabled,
+            "conservative regularization": config.regularization_interval_steps > 0,
+            "bounded-domain retention": config.remove_particles_by_bounds is not None,
+            "outflow fringe": depth is not None and max(depth) > 0.0,
+        }
+        return tuple(name for name, active in switches.items() if active)
+
+    def begin_step(self, *, step: int, time_step_size: float) -> None:
+        """Set the number and size in s of the step that starts now."""
+        self.step = step
+        self.time_step_size = time_step_size
+        self.domain_bounds_enforced = False
+        if self.config.filament_refinement.enabled and self.reference_vortex_strength is None:
+            self.reference_vortex_strength = _above_round_off(
+                np.linalg.norm(self.particles.vortex_strength_cpu(), axis=1)
+            )
+            self.reference_lengths = np.cbrt(self.particles.particle_volume_cpu())
+
+    def run_phase(self, phase: str) -> None:
+        """Run the mechanisms of ``"pre_strength"`` or ``"post_evolution"``, each timed."""
+        for name, mechanism in self._phases[phase]:
+            with remainder_section(self.solver.profiler, name):
+                mechanism()
+
+    def _is_due(self, interval_steps: int, start_step: int = 0) -> bool:
+        """Tell whether a mechanism with this schedule runs now; there have to be particles."""
+        elapsed = self.step - start_step
+        return (
+            interval_steps > 0
+            and elapsed >= 0
+            and elapsed % interval_steps == 0
+            and self.particles.n_particles_total > 0
         )
 
-    def accept(
+    def _measure(self) -> ParticleStrengthMetrics:
+        """Return the metrics of the present particles."""
+        return ParticleStrengthMetrics.measure(
+            self.particles.vortex_strength_cpu(),
+            self.particles.particle_volume_cpu(),
+            slip_slab=self.slip_slab is not None,
+        )
+
+    def _accept(
         self,
         mechanism: str,
         before: ParticleStrengthMetrics,
         *,
-        conserves_vortex_strength: bool = True,
-        preserves_discretization: bool = True,
-        detail: str = "",
-    ) -> ParticleStrengthMetrics:
-        """Judge one completed event and record it, or raise.
+        detail: str,
+        conserves_strength: bool = True,
+        keeps_particles: bool = True,
+    ) -> None:
+        """Compare the particles with ``before``, record the event and log it, or raise.
 
-        The comparison is made on the uploaded field, so it also covers the
-        cast to the solver's production precision.  Every number is recorded;
-        the two flags say which of them this mechanism can be held to.
+        ``conserves_strength`` and ``keeps_particles`` tell which limits apply to the mechanism.
         """
-        cfg = self.config
-        after = self.measure()
-        scale = max(before.vortex_strength_magnitude_sum, np.finfo(float).tiny)
-        vortex_strength_error = (
-            float(np.linalg.norm(after.vortex_strength - before.vortex_strength)) / scale
+        config = self.config
+        after = self._measure()
+        scale = max(before.magnitude_sum, _TINY)
+        error = float(np.linalg.norm(after.vortex_strength - before.vortex_strength)) / scale
+        strength_growth = (after.magnitude_sum - before.magnitude_sum) / scale
+        vorticity_growth = (after.peak_vorticity - before.peak_vorticity) / max(
+            before.peak_vorticity, _TINY
         )
-        strength_growth = (
-            after.vortex_strength_magnitude_sum - before.vortex_strength_magnitude_sum
-        ) / scale
-        vorticity_growth = (after.max_vorticity_magnitude - before.max_vorticity_magnitude) / max(
-            before.max_vorticity_magnitude, np.finfo(float).tiny
-        )
-
-        checks = []
-        if conserves_vortex_strength:
-            checks.append(
-                ("vortex_strength error", vortex_strength_error, cfg.max_vortex_strength_error)
-            )
-        if preserves_discretization:
-            checks += [
-                ("strength growth", strength_growth, cfg.max_vortex_strength_growth),
-                ("peak-vorticity growth", vorticity_growth, cfg.max_vorticity_growth),
-            ]
-        for name, value, limit in checks:
-            if not np.isfinite(value) or value > limit:
+        for name, value, limit, applies in (
+            (
+                "change of the total strength",
+                error,
+                config.max_vortex_strength_error,
+                conserves_strength,
+            ),
+            (
+                "growth of the strength magnitudes",
+                strength_growth,
+                config.max_vortex_strength_growth,
+                keeps_particles,
+            ),
+            (
+                "growth of the peak vorticity",
+                vorticity_growth,
+                config.max_vorticity_growth,
+                keeps_particles,
+            ),
+        ):
+            if applies and not (np.isfinite(value) and value <= limit):
                 raise StabilizationError(
-                    f"{mechanism} produced a {name} of {value:.3e}, beyond the admissible "
+                    f"{mechanism}: the relative {name} is {value:.3e}, beyond the admissible "
                     f"{limit:.3e}"
                 )
 
-        self.events += 1
-        self.last_mechanism = mechanism
-        # Recorded for every mechanism.  A rotation carries vortex_strength with it
-        # by construction, so for those this number is the reported transfer
-        # rather than an error, and only the check below is skipped.
-        self.last_vortex_strength_error = vortex_strength_error
-        self.last_strength_growth = strength_growth
-        self.last_vorticity_growth = vorticity_growth
-        self.max_vorticity_growth = max(self.max_vorticity_growth, vorticity_growth)
-
-        rows = [
+        self._events += 1
+        self._last_mechanism = mechanism
+        self._last_vortex_strength_error = error
+        self._last_strength_growth = strength_growth
+        self._last_vorticity_growth = vorticity_growth
+        self._max_vorticity_growth = max(self._max_vorticity_growth, vorticity_growth)
+        self.solver.logger.section(
+            "stabilization",
             ("mechanism", mechanism),
-            ("particles, before", f"{before.n_particles_total:,}"),
-            ("particles, after", f"{after.n_particles_total:,}"),
-            ("vortex strength closure, relative", f"{vortex_strength_error:.2e}"),
+            ("particles, before", f"{before.n_particles:,}"),
+            ("particles, after", f"{after.n_particles:,}"),
+            ("vortex strength closure, relative", f"{error:.2e}"),
             ("vortex strength sum, relative change", f"{strength_growth:+.2e}"),
             ("peak vorticity, relative change", f"{vorticity_growth:+.2e}"),
-        ]
-        if detail:
-            rows.append(("detail", detail))
-        self.ctx.logger.section("stabilization", *rows)
-
-        return after
+            ("detail", detail),
+        )
 
     @property
     def diagnostics(self) -> dict[str, float | int | str]:
-        """The compact per-step record exported with the flow integrals."""
+        """Counters and last changes, as the flow integrals and the backup record them."""
         return {
             **{
-                f"pedrizzetti_cumulative_{quantity}_transfer_{axis}": float(
-                    self.pedrizzetti_moment_transfer[row, column]
-                )
-                for row, quantity in enumerate(
-                    ("vortex_strength", "linear_impulse", "angular_impulse")
-                )
-                for column, axis in enumerate("xyz")
+                f"pedrizzetti_cumulative_{moment}_transfer_{axis}": float(value)
+                for moment, row in zip(_MOMENTS, self._pedrizzetti_moment_transfer, strict=True)
+                for axis, value in zip("xyz", row, strict=True)
             },
-            "n_stabilization_events": self.events,
-            "n_regularization_events": self.regularization_events,
-            "regularization_cumulative_total_kinetic_energy_transfer": self.regularization_energy_transfer,
-            "regularization_cumulative_total_enstrophy_transfer": self.regularization_enstrophy_transfer,
-            "last_stabilization_mechanism": self.last_mechanism,
-            "stabilization_vortex_strength_error": self.last_vortex_strength_error,
-            "stabilization_vortex_strength_growth": self.last_strength_growth,
-            "stabilization_vorticity_growth": self.last_vorticity_growth,
-            "max_stabilization_vorticity_growth": self.max_vorticity_growth,
+            "n_stabilization_events": self._events,
+            "n_regularization_events": self._regularization_events,
+            "regularization_cumulative_total_kinetic_energy_transfer": (
+                self._regularization_energy_transfer
+            ),
+            "regularization_cumulative_total_enstrophy_transfer": (
+                self._regularization_enstrophy_transfer
+            ),
+            "last_stabilization_mechanism": self._last_mechanism,
+            "stabilization_vortex_strength_error": self._last_vortex_strength_error,
+            "stabilization_vortex_strength_growth": self._last_strength_growth,
+            "stabilization_vorticity_growth": self._last_vorticity_growth,
+            "max_stabilization_vorticity_growth": self._max_vorticity_growth,
             "lagrangian_cfl": self.lagrangian_cfl,
         }
 
-    def restore_diagnostics(self, values: dict) -> None:
-        """Restore the current stabilization diagnostics."""
-        self.events = int(values["n_stabilization_events"])
-        for row, quantity in enumerate(("vortex_strength", "linear_impulse", "angular_impulse")):
-            for column, axis in enumerate("xyz"):
-                key = f"pedrizzetti_cumulative_{quantity}_transfer_{axis}"
-                self.pedrizzetti_moment_transfer[row, column] = float(values[key])
-        self.regularization_events = int(values["n_regularization_events"])
-        self.last_mechanism = str(values["last_stabilization_mechanism"])
-        for key, attribute in (
-            (
-                "regularization_cumulative_total_kinetic_energy_transfer",
-                "regularization_energy_transfer",
-            ),
-            (
-                "regularization_cumulative_total_enstrophy_transfer",
-                "regularization_enstrophy_transfer",
-            ),
-            ("stabilization_vortex_strength_error", "last_vortex_strength_error"),
-            ("stabilization_vortex_strength_growth", "last_strength_growth"),
-            ("stabilization_vorticity_growth", "last_vorticity_growth"),
-            ("max_stabilization_vorticity_growth", "max_vorticity_growth"),
-            ("lagrangian_cfl", "lagrangian_cfl"),
-        ):
-            setattr(self, attribute, float(values[key]))
-
-    def active_mechanisms(self) -> tuple[str, ...]:
-        """Names of the mechanisms this configuration switches on."""
-        cfg = self.config
-        active = []
-        if (cfg.selective_eddy_viscosity_coefficient or 0.0) > 0.0:
-            active.append("selective eddy viscosity")
-        if cfg.pedrizzetti_relaxation_enabled:
-            active.append("Pedrizzetti relaxation")
-        if cfg.filament_refinement.enabled:
-            active.append("filament refinement")
-        if cfg.divergence_relaxation.enabled:
-            active.append("divergence relaxation")
-        if cfg.regularization_interval_steps > 0:
-            active.append("conservative regularization")
-        if cfg.remove_particles_by_bounds is not None:
-            active.append("bounded-domain retention")
-        if cfg.outflow_fringe_depth is not None and max(cfg.outflow_fringe_depth) > 0.0:
-            active.append("outflow fringe")
-        return tuple(active)
-
-    def _due(self, interval_steps: int, start_step: int) -> bool:
-        step = self.ctx.state.step
-        return (
-            interval_steps > 0 and step >= start_step and (step - start_step) % interval_steps == 0
+    def restore_diagnostics(self, values: dict[str, float | int | str]) -> None:
+        """Continue from the :attr:`diagnostics` of a backup."""
+        self._pedrizzetti_moment_transfer = np.array(
+            [
+                [values[f"pedrizzetti_cumulative_{moment}_transfer_{axis}"] for axis in "xyz"]
+                for moment in _MOMENTS
+            ],
+            dtype=np.float64,
         )
-
-    def begin_step(self, *, step: int, time: float, time_step_size: float) -> None:
-        """Reset per-step bookkeeping before the first stabilization phase."""
-        state = self.ctx.state
-        state.step = step
-        state.time = time
-        state.time_step_size = time_step_size
-        state.particles_removed = 0
-        state.vortex_strength_removed = np.zeros(3, dtype=self.ctx.np_dtype)
-        state.domain_bounds_enforced = False
-
-    def stage_clock(self, *, step: int, time: float) -> None:
-        """Make the proposed accepted clock visible to in-step workers."""
-        self.ctx.state.step = step
-        self.ctx.state.time = time
-
-    # -- run phases -------------------------------------------------------
-
-    def run_phase(self, phase: str, profiler: Profiler | None = None) -> None:
-        """Run every stabilization worker scheduled in ``phase``.
-
-        The phase schedule is the package-level :data:`PHASES` table, so the
-        solver's step loop only ever calls this method - it never grows its own
-        ``apply_*()`` sequence.  Each worker keeps its own admissibility rules
-        and gating; this method only dispatches them in the declared order.
-
-        When a profiler is supplied, each worker is timed under its
-        :data:`_PHASE_SECTION_LABELS` phase name, without the induction and
-        other phases it calls.
-        """
-        for worker_name in PHASES[phase]:
-            worker = getattr(self, worker_name)
-            if profiler is not None and worker_name in _PHASE_SECTION_LABELS:
-                with remainder_section(profiler, _PHASE_SECTION_LABELS[worker_name]):
-                    worker()
-            else:
-                worker()
-
-    # -- mechanisms ------------------------------------------------------------
-
-    def capture_reference_state(self) -> None:
-        """Capture the refinement reference the workers relax toward."""
-        particles = self.ctx.particles
-        if self.reference_vortex_strength is not None:
-            return
-        if not (
-            self.config.filament_refinement.enabled or self.config.divergence_relaxation.enabled
-        ):
-            return
-
-        vortex_strength = particles.vortex_strength_cpu()
-        magnitude = np.linalg.norm(vortex_strength, axis=1)
-        floor = max(float(magnitude.max(initial=0.0)) * 1e-12, np.finfo(np.float64).tiny)
-        self.reference_vortex_strength = np.maximum(magnitude, floor)
-        self.reference_lengths = np.cbrt(particles.particle_volume_cpu())
+        self._events = int(values["n_stabilization_events"])
+        self._regularization_events = int(values["n_regularization_events"])
+        self._regularization_energy_transfer = float(
+            values["regularization_cumulative_total_kinetic_energy_transfer"]
+        )
+        self._regularization_enstrophy_transfer = float(
+            values["regularization_cumulative_total_enstrophy_transfer"]
+        )
+        self._last_mechanism = str(values["last_stabilization_mechanism"])
+        self._last_vortex_strength_error = float(values["stabilization_vortex_strength_error"])
+        self._last_strength_growth = float(values["stabilization_vortex_strength_growth"])
+        self._last_vorticity_growth = float(values["stabilization_vorticity_growth"])
+        self._max_vorticity_growth = float(values["max_stabilization_vorticity_growth"])
+        self.lagrangian_cfl = float(values["lagrangian_cfl"])
 
     def update_selective_eddy_viscosity(self) -> None:
-        """Add the configured selective eddy viscosity to ``effective_viscosity``."""
-        cfg = self.config
-        step = self.ctx.state.step
-        if step < cfg.selective_eddy_viscosity_start_step:
+        """Set the effective viscosity to the sum with the selective eddy viscosity."""
+        config, particles = self.config, self.particles
+        if (
+            not config.selective_eddy_viscosity_enabled
+            or self.step < config.selective_eddy_viscosity_start_step
+        ):
             return
-        coefficient = cfg.selective_eddy_viscosity_coefficient or 0.0
-        if coefficient <= 0.0:
-            return
-        self.operators.apply_selective_eddy_viscosity(self.ctx.particles, coefficient)
+        add_selective_eddy_viscosity(
+            particles.vortex_strength,
+            particles.strain_rate,
+            particles.particle_volume,
+            particles.kinematic_viscosity,
+            particles.eddy_viscosity,
+            particles.effective_viscosity,
+            config.selective_eddy_viscosity_coefficient,
+            particles.n_particles_total,
+        )
 
     def apply_relaxation(self) -> None:
-        """Rotate the scheduled fraction of the vortex_strength-omega misalignment away.
+        """Turn the strengths towards the vorticity that they induce.
 
-        The particle field is a vorticity field only while ``Gamma_p`` stays
-        parallel to the vorticity it induces, and the divergence of the
-        discrete field grows exactly where it does not. Optional moment
-        restoration removes the global impulse introduced by that rotation.
+        The strengths represent a vorticity field only while the two are parallel, and the
+        divergence of the field grows where they are not.
         """
-        cfg = self.config
+        config, particles = self.config, self.particles
+        end_step = config.pedrizzetti_relaxation_end_step
         if (
-            not cfg.pedrizzetti_relaxation_enabled
-            or self.ctx.particles.n_particles_total == 0
-            or (
-                cfg.pedrizzetti_relaxation_end_step is not None
-                and self.ctx.state.step >= cfg.pedrizzetti_relaxation_end_step
-            )
-            or not self._due(
-                cfg.pedrizzetti_relaxation_interval_steps, cfg.pedrizzetti_relaxation_start_step
+            not config.pedrizzetti_relaxation_enabled
+            or (end_step is not None and self.step >= end_step)
+            or not self._is_due(
+                config.pedrizzetti_relaxation_interval_steps,
+                config.pedrizzetti_relaxation_start_step,
             )
         ):
             return
-
-        before = self.measure()
-        original_strength = self.ctx.particles.vortex_strength_cpu(use_cache=False).copy()
-        position = self.ctx.particles.position_cpu(use_cache=False).astype(np.float64)
-        core_radius = self.ctx.particles.core_radius_cpu(use_cache=False).astype(np.float64)
-        reference_vortex_strength = None
-        if cfg.pedrizzetti_relaxation_preserve_moments:
-            particles = self.ctx.particles
-            reference_vortex_strength = original_strength.astype(np.float64)
-            particle_volume = particles.particle_volume_cpu().astype(np.float64)
-        statistics = self.operators.apply_pedrizzetti_relaxation(
-            self.ctx.particles,
-            cfg.pedrizzetti_relaxation_factor,
-            preserve_vortex_strength_magnitude=(
-                cfg.pedrizzetti_relaxation_preserve_vortex_strength
-            ),
+        before = self._measure()
+        position = particles.position_cpu().astype(np.float64)
+        core_radius = particles.core_radius_cpu().astype(np.float64)
+        original = particles.vortex_strength_cpu().astype(np.float64)
+        angle_sum, magnitude_sum = align_with_vorticity(
+            particles.vortex_strength,
+            particles.velocity_gradient,
+            config.pedrizzetti_relaxation_factor,
+            config.pedrizzetti_relaxation_preserve_vortex_strength,
+            particles.n_particles_total,
         )
-        correction_relative = 0.0
-        if reference_vortex_strength is not None:
-            from .divergence_relaxation import restore_particle_moments
+        particles.touch_state()
+        relaxed = particles.vortex_strength_cpu().astype(np.float64)
 
-            relaxed = self.ctx.particles.vortex_strength_cpu(use_cache=False).astype(np.float64)
-            corrected, correction_relative = restore_particle_moments(
+        kernel = {
+            "angular_core_coefficient": self.solver.physics.angular_core_coefficient,
+            "slip_slab": self.slip_slab is not None,
+        }
+        correction_relative = 0.0
+        if config.pedrizzetti_relaxation_preserve_moments:
+            correction = restore_moments(
                 position,
                 relaxed,
                 core_radius,
-                particle_volume,
-                reference_vortex_strength,
-                angular_core_coefficient=self.ctx.physics.angular_core_coefficient,
-                slip_slab=self.ctx.slip_slab is not None,
+                particles.particle_volume_cpu(),
+                particle_moments(position, original, core_radius, **kernel),
+                **kernel,
             )
-            self.ctx.mutations.set_properties(vortex_strength=corrected.astype(self.ctx.np_dtype))
-        from .filament_refinement import particle_moments
-
-        # The operator holds positions/cores fixed, so moments of delta-Gamma
-        # are the exact transfers and avoid subtracting large impulse totals.
-        delta_strength = self.ctx.particles.vortex_strength_cpu(use_cache=False).astype(
-            np.float64
-        ) - original_strength.astype(np.float64)
-        transfer = particle_moments(
-            position,
-            delta_strength,
-            core_radius,
-            angular_core_coefficient=self.ctx.physics.angular_core_coefficient,
-            slip_slab=self.ctx.slip_slab is not None,
-        )
-        self.accept(
+            correction_relative = float(
+                np.linalg.norm(correction) / max(np.linalg.norm(relaxed), _TINY)
+            )
+            self.solver.set_particle_properties(
+                vortex_strength=(relaxed + correction).astype(self.solver.np_dtype)
+            )
+            relaxed = particles.vortex_strength_cpu().astype(np.float64)
+        self._accept(
             "Pedrizzetti relaxation",
             before,
-            conserves_vortex_strength=reference_vortex_strength is not None,
+            conserves_strength=config.pedrizzetti_relaxation_preserve_moments,
             detail=(
-                f"blend={cfg.pedrizzetti_relaxation_factor:.6g}, "
-                f"misalignment={statistics['pedrizzetti_misalignment_deg']:.2f} deg, "
+                f"blend={config.pedrizzetti_relaxation_factor:.6g}, "
+                f"misalignment={np.degrees(angle_sum / max(magnitude_sum, _TINY)):.2f} deg, "
                 f"moment correction={correction_relative:.2e}"
             ),
         )
-        self.pedrizzetti_moment_transfer += np.stack((transfer[0], transfer[2], transfer[3]))
+        # The moments of the change itself, not the small difference of two large sums
+        transfer = particle_moments(position, relaxed - original, core_radius, **kernel)
+        self._pedrizzetti_moment_transfer += transfer.invariants.reshape(3, 3)
 
     def apply_filament_refinement(self) -> None:
-        """Bisect over-stretched Lagrangian elements at the configured cadence."""
-        ctx = self.ctx
-        cfg = self.config.filament_refinement
-        if (
-            not cfg.enabled
-            or not self._due(cfg.interval_steps, 0)
-            or ctx.particles.n_particles_total == 0
-        ):
+        """Bisect the particles that stretching has made too strong."""
+        config, particles = self.config.filament_refinement, self.particles
+        if not self._is_due(config.interval_steps):
             return
-
-        from .filament_refinement import FilamentRefinementError, split_stretched_filaments
-
-        if self.reference_vortex_strength is None or self.reference_lengths is None:
+        if self.reference_vortex_strength is None or not (
+            len(self.reference_vortex_strength)
+            == len(self.reference_lengths)
+            == particles.n_particles_total
+        ):
             raise FilamentRefinementError(
-                "filament-refinement references were not captured before time integration"
+                "the reference strengths of the filament refinement do not match the particles"
             )
-        particles = ctx.particles
-        position = particles.position_cpu()
-        if len(self.reference_vortex_strength) != len(position) or len(
-            self.reference_lengths
-        ) != len(position):
-            raise FilamentRefinementError(
-                "filament-refinement reference state no longer matches the particle cloud"
-            )
-        capacity = int(particles._max_particles)
-
-        before = self.measure()
+        before = self._measure()
         result = split_stretched_filaments(
-            position,
+            particles.position_cpu(),
             particles.vortex_strength_cpu(),
             particles.core_radius_cpu(),
             particles.particle_volume_cpu(),
-            reference_vortex_strength=self.reference_vortex_strength,
-            reference_length=self.reference_lengths,
-            max_stretch_factor=cfg.max_vortex_strength_factor,
-            offset_fraction=cfg.offset_fraction,
-            max_n_particles=capacity,
-            max_absolute_vortex_strength=cfg.max_absolute_vortex_strength,
-            slip_slab=ctx.slip_slab,
+            self.reference_vortex_strength,
+            self.reference_lengths,
+            config,
+            max_n_particles=particles.capacity,
+            slip_slab=self.slip_slab,
         )
-        if result.refined_particles == 0:
+        if result is None:
             return
-
-        source = result.source_index
-        ctx.mutations.replace(
-            position=result.position.astype(ctx.np_dtype),
+        # The next evaluation of the induction renews the velocity gradient at the children.
+        source, dtype = result.source_index, self.solver.np_dtype
+        self.solver.replace_vortex_particles(
+            position=result.position.astype(dtype),
             velocity=particles.velocity_cpu()[source],
-            vortex_strength=result.vortex_strength.astype(ctx.np_dtype),
-            core_radius=result.core_radius.astype(ctx.np_dtype),
-            particle_volume=result.particle_volume.astype(ctx.np_dtype),
+            vortex_strength=result.vortex_strength.astype(dtype),
+            core_radius=result.core_radius.astype(dtype),
+            particle_volume=result.particle_volume.astype(dtype),
             kinematic_viscosity=particles.kinematic_viscosity_cpu()[source],
             eddy_viscosity=particles.eddy_viscosity_cpu()[source],
             group_id=particles.group_id_cpu()[source],
             zone_id=particles.zone_id_cpu()[source],
-            report_removal=False,
         )
-        # The next stage recomputes gradients and model viscosity at the
-        # displaced children. Neither is a material inheritance property.
         self.reference_vortex_strength = result.reference_vortex_strength
         self.reference_lengths = result.reference_length
-        self.accept(
+        self._accept(
             "filament refinement",
             before,
             detail=f"split={result.refined_particles}, stretch={result.max_stretch_ratio:.2f}",
         )
 
     def apply_divergence_relaxation(self) -> None:
-        """Reassign vortex_strength onto the solenoidal subspace of the blob field."""
-        ctx = self.ctx
-        cfg = self.config.divergence_relaxation
-        if (
-            not self._due(cfg.interval_steps, cfg.start_step)
-            or ctx.particles.n_particles_total == 0
-        ):
+        """Move the strengths towards those of a divergence-free vorticity field."""
+        config, particles = self.config.divergence_relaxation, self.particles
+        if not self._is_due(config.interval_steps, config.start_step):
             return
-
-        from .divergence_relaxation import (
-            DivergenceRelaxationError,
-            constrained_divergence_relaxation,
-        )
-
-        particle_kernel = str(getattr(ctx.physics, "particle_kernel", "gaussian")).lower()
-        if particle_kernel != "gaussian":
+        kernel = self.solver.physics.particle_kernel
+        if kernel != "gaussian":
             raise DivergenceRelaxationError(
-                "divergence relaxation currently implements the Gaussian blob/grid "
-                f"operator only, not particle_kernel={particle_kernel}",
+                f"divergence relaxation needs the Gaussian particle kernel, not {kernel!r}",
                 check="kernel compatibility",
             )
-
-        particles = ctx.particles
-        position = particles.position_cpu().astype(np.float64)
-        vortex_strength = particles.vortex_strength_cpu().astype(np.float64)
-        core_radius = particles.core_radius_cpu().astype(np.float64)
-        particle_volume = particles.particle_volume_cpu().astype(np.float64)
-
-        before = self.measure()
-        # Each event keeps the strength and impulses of the cloud it finds: wake
-        # shedding, coupling, retention and the outflow fringe change them between
-        # events, so no earlier state is the right target.
+        before = self._measure()
+        old_strength = particles.vortex_strength_cpu()
+        # Wakes, the coupler, retention and fringes change the moments between two events, so each
+        # event keeps those of the particles it finds.
         result = constrained_divergence_relaxation(
-            position,
-            vortex_strength,
-            core_radius,
-            particle_volume,
-            cfg,
-            slip_slab=ctx.slip_slab,
+            particles.position_cpu(),
+            old_strength,
+            particles.core_radius_cpu(),
+            particles.particle_volume_cpu(),
+            config,
+            slip_slab=self.slip_slab,
         )
-
-        uploaded_vortex_strength = result.vortex_strength.astype(ctx.np_dtype)
-        ctx.mutations.set_properties(vortex_strength=uploaded_vortex_strength)
-        self._rescale_refinement_reference(
-            vortex_strength, uploaded_vortex_strength.astype(np.float64)
-        )
-        self.accept(
+        new_strength = result.vortex_strength.astype(self.solver.np_dtype)
+        self.solver.set_particle_properties(vortex_strength=new_strength)
+        self._rescale_reference(old_strength, new_strength)
+        self._accept(
             "divergence relaxation",
             before,
             detail=(
@@ -636,151 +504,108 @@ class StabilizationManager:
         )
 
     def apply_regularization(self) -> None:
-        """Redistribute a distorted cloud when its resolution metrics require it."""
-        cfg = self.config
-        if not self._due(cfg.regularization_interval_steps, cfg.regularization_start_step):
+        """Remesh the particles if they are distorted beyond a trigger."""
+        config = self.config
+        if not self._is_due(config.regularization_interval_steps, config.regularization_start_step):
             return
-
-        from .regularization import regularize
-
-        before = self.measure()
-        outcome = regularize(self.ctx, cfg)
+        before = self._measure()
+        outcome = regularize(self.solver, config)
         if outcome is None:
             return
-        self.regularization_energy_transfer += outcome.total_kinetic_energy_transfer
-        self.regularization_enstrophy_transfer += outcome.total_enstrophy_transfer
-        # Conservative regularization rebuilds a cloud on its own lattice, so
-        # it invalidates any prior grid-regeneration bounds guarantee.
-        self.ctx.state.domain_bounds_enforced = False
-        # This worker rebuilds the cloud on its own grid, so total variation and
-        # peak vorticity are measured against a different discretization; its
-        # energy and enstrophy limits are the physics check, enforced inside it.
-        self.accept(
-            "conservative regularization",
-            before,
-            preserves_discretization=False,
-            detail=outcome.detail,
+        self._regularization_energy_transfer += outcome.energy_transfer
+        self._regularization_enstrophy_transfer += outcome.enstrophy_transfer
+        self._accept(
+            "conservative regularization", before, detail=outcome.detail, keeps_particles=False
         )
-        self.regularization_events += 1
+        self._regularization_events += 1
 
     def apply_outflow_fringe(self) -> None:
-        """Decay vortex strength smoothly through the keep-box outflow fringes.
+        """Damp the strength of the particles inside the outflow fringes.
 
-        The damping rate rises from zero with a quintic smoothstep of the depth
-        into each fringe. Transport at the freestream speed attenuates strength by
-        ``outflow_fringe_attenuation`` e-folds across the fringe, so particles
-        reach the face with negligible strength instead of vanishing abruptly.
+        Transport at the freestream speed weakens a particle by the configured number of e-folds
+        before it reaches the face, so its removal there leaves no jump in the induced velocity.
         """
-        ctx = self.ctx
-        cfg = self.config
-        depth = cfg.outflow_fringe_depth
-        if depth is None or ctx.particles.n_particles_total == 0:
+        config, particles = self.config, self.particles
+        depth = config.outflow_fringe_depth
+        if depth is None or particles.n_particles_total == 0:
             return
-        speed = float(np.linalg.norm(ctx.particles.velocity_background_cpu()))
+        speed = float(np.linalg.norm(particles.velocity_background_cpu()))
         if speed == 0.0:
             return
-        position = ctx.particles.position_cpu(use_cache=False).astype(np.float64)
         rate = outflow_fringe_damping_rate(
-            position,
-            cfg.remove_particles_by_bounds,
+            particles.position_cpu(),
+            config.remove_particles_by_bounds,
             depth,
             speed=speed,
-            attenuation=cfg.outflow_fringe_attenuation,
+            attenuation=config.outflow_fringe_attenuation,
         )
         damped = rate > 0.0
         if not np.any(damped):
             return
-        strength = ctx.particles.vortex_strength_cpu(use_cache=False).astype(np.float64)
-        factor = np.exp(-rate[damped] * ctx.state.time_step_size)
-        removed = strength[damped] * (1.0 - factor)[:, None]
-        strength[damped] *= factor[:, None]
-        update = {"vortex_strength": strength.astype(ctx.np_dtype)}
-        vorticity = ctx.particles.vorticity_cpu().astype(np.float64)
-        vorticity[damped] *= factor[:, None]
-        update["vorticity"] = vorticity.astype(ctx.np_dtype)
-        ctx.mutations.set_properties(**update)
+        factor = np.exp(-rate[damped] * self.time_step_size)[:, None]
+        strength = particles.vortex_strength_cpu().astype(np.float64)
+        vorticity = particles.vorticity_cpu().astype(np.float64)
+        removed = strength[damped] * (1.0 - factor)
+        strength[damped] *= factor
+        vorticity[damped] *= factor
+        dtype = self.solver.np_dtype
+        self.solver.set_particle_properties(
+            vortex_strength=strength.astype(dtype), vorticity=vorticity.astype(dtype)
+        )
         self.outflow_fringe_vortex_strength_removed += removed.sum(axis=0)
 
     def apply_retention(self) -> None:
-        """Remove particles that have left the configured VPM domain."""
+        """Remove the particles that have left their domain."""
         bounds = self.config.remove_particles_by_bounds
-        if bounds is not None:
-            if self.ctx.state.domain_bounds_enforced:
-                return
-            # Removal compacts the stored vorticity field; no O(N^2) rebuild is needed.
-            self.ctx.mutations.remove_by_bounds(bounds, invert_selection=True)
+        if bounds is not None and not self.domain_bounds_enforced:
+            self.solver.remove_particles_by_bounds(bounds, invert_selection=True)
 
-    # -- refinement reference bookkeeping ---------------------------------------------------
-
-    def _rescale_refinement_reference(
-        self, vortex_strength: np.ndarray, relaxed: np.ndarray
-    ) -> None:
-        """Keep the refinement reference consistent with reassigned vortex_strength."""
-        reference = self.reference_vortex_strength
-        if reference is None or len(reference) != len(vortex_strength):
-            return
-        old_magnitude = np.linalg.norm(vortex_strength, axis=1)
-        new_magnitude = np.linalg.norm(relaxed, axis=1)
-        floor = max(float(old_magnitude.max(initial=0.0)) * 1e-14, np.finfo(float).tiny)
-        updated = np.asarray(reference, dtype=np.float64).copy()
-        scalable = old_magnitude > floor
-        updated[scalable] *= new_magnitude[scalable] / old_magnitude[scalable]
-        updated[~scalable] = np.maximum(updated[~scalable], new_magnitude[~scalable])
-        self.reference_vortex_strength = np.maximum(updated, floor)
-
-    def on_removal(
-        self,
-        *,
-        indices: np.ndarray | None = None,
-        keep_mask: np.ndarray | None = None,
-        remove_all: bool = False,
-    ) -> None:
-        """Trim the refinement references to match a particle removal.
-
-        Called by the solver's particle-mutation entry points so the refinement
-        references never drift from the live cloud.  A no-op when no refinement reference has
-        been captured yet (``reference_strengths is None``).
-        """
-        if self.reference_vortex_strength is None or self.reference_lengths is None:
-            return
-        if remove_all:
-            self.reference_vortex_strength = np.empty(0, dtype=np.float64)
-            self.reference_lengths = np.empty(0, dtype=np.float64)
-            return
-        if keep_mask is not None:
-            keep = np.asarray(keep_mask, dtype=bool)
-        elif indices is not None and len(indices) > 0:
-            keep = np.ones(len(self.reference_vortex_strength), dtype=bool)
-            keep[np.asarray(indices, dtype=np.int64)] = False
-        else:
-            return
-        self.reference_vortex_strength = np.asarray(self.reference_vortex_strength)[keep]
-        self.reference_lengths = np.asarray(self.reference_lengths)[keep]
-
-    def on_replacement(self, magnitude: np.ndarray, particle_volume: np.ndarray) -> None:
-        """Reset the refinement references to the new cloud's own magnitudes."""
+    def _rescale_reference(self, old_strength: np.ndarray, new_strength: np.ndarray) -> None:
+        """Scale the reference strengths with a change of the strengths that is no stretching."""
         if self.reference_vortex_strength is None:
             return
-        floor = max(float(magnitude.max(initial=0.0)) * 1e-12, np.finfo(np.float64).tiny)
-        self.reference_vortex_strength = np.maximum(magnitude, floor)
-        self.reference_lengths = np.cbrt(np.asarray(particle_volume, dtype=np.float64))
+        old = np.linalg.norm(old_strength.astype(np.float64), axis=1)
+        new = np.linalg.norm(new_strength.astype(np.float64), axis=1)
+        floor = max(float(old.max(initial=0.0)) * 1e-14, _TINY)
+        updated = np.array(self.reference_vortex_strength, dtype=np.float64)
+        resolved = old > floor
+        updated[resolved] *= new[resolved] / old[resolved]
+        updated[~resolved] = np.maximum(updated[~resolved], new[~resolved])
+        self.reference_vortex_strength = np.maximum(updated, floor)
 
     def on_add(
-        self, magnitude: np.ndarray, particle_volume: np.ndarray, start: int, loading: bool = False
+        self,
+        magnitude: np.ndarray,
+        particle_volume: np.ndarray,
+        start: int,
+        loading: bool = False,
     ) -> None:
-        """Extend the refinement references for an appended batch of particles."""
-        if self.reference_vortex_strength is None or self.reference_lengths is None:
-            return
-        if loading:
+        """Append the references of particles added behind the first ``start`` ones.
+
+        ``magnitude`` is the strength magnitude in m^3/s. With ``loading`` the particles come from
+        a backup, which restores the references itself.
+        """
+        if self.reference_vortex_strength is None or loading:
             return
         if len(self.reference_vortex_strength) != start:
             raise RuntimeError(
-                "filament-refinement reference state did not match the cloud before insertion"
+                "the reference strengths of the filament refinement do not match the particles"
             )
-        floor = max(float(magnitude.max(initial=0.0)) * 1e-12, np.finfo(np.float64).tiny)
         self.reference_vortex_strength = np.concatenate(
-            (self.reference_vortex_strength, np.maximum(magnitude, floor))
+            (self.reference_vortex_strength, _above_round_off(magnitude))
         )
         self.reference_lengths = np.concatenate(
             (self.reference_lengths, np.cbrt(np.asarray(particle_volume, dtype=np.float64)))
         )
+
+    def on_removal(self, keep: np.ndarray) -> None:
+        """Drop the references of the particles outside the mask ``keep``."""
+        if self.reference_vortex_strength is not None:
+            self.reference_vortex_strength = np.asarray(self.reference_vortex_strength)[keep]
+            self.reference_lengths = np.asarray(self.reference_lengths)[keep]
+
+    def on_replacement(self, magnitude: np.ndarray, particle_volume: np.ndarray) -> None:
+        """Take the present strengths and volumes of new particles as their references."""
+        if self.reference_vortex_strength is not None:
+            self.reference_vortex_strength = _above_round_off(magnitude)
+            self.reference_lengths = np.cbrt(np.asarray(particle_volume, dtype=np.float64))

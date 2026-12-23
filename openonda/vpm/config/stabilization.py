@@ -1,4 +1,4 @@
-"""Stabilization configuration for the VPM solver."""
+"""Stabilization configuration of the VPM solver."""
 
 from dataclasses import dataclass, field, replace
 
@@ -7,93 +7,87 @@ import numpy as np
 from .divergence_relaxation import DivergenceRelaxationConfig
 from .filament_refinement import FilamentRefinementConfig
 
-# Winckelmans (1995) uses C_w = 0.5, so C = 2 C_w**2 = 0.5. With h**2 = V**(2/3)
-# this holds a vortex tube stretched at rate sigma at r**2 = 4 nu / sigma > h**2
-# once the eddy viscosity reaches 0.5 h**2 sigma, i.e. above the particle spacing.
+
+def _require(condition: bool, message: str) -> None:
+    """Raise ValueError with ``message`` unless ``condition`` holds."""
+    if not condition:
+        raise ValueError(message)
 
 
 @dataclass(frozen=True, slots=True)
 class StabilizationConfig:
-    """Configure accepted-step VPM correction, refinement, and retention settings.
+    """Select the stabilization mechanisms of the particles and their limits.
 
     Parameters
     ----------
     selective_eddy_viscosity_coefficient : float or None, default=None
-        Selective eddy-viscosity coefficient C=2*C_w**2 (Winckelmans 1995,
-        Eq. 26, positive-production version, with h=V**(1/3)). It acts only
-        where the resolved strain stretches the particle vorticity. ``None``
-        and zero leave it off. A stretched vortex tube reaches the equilibrium
-        radius ``r**2 = 4 nu / (omega.S.omega/|omega|**2)``; without this term
-        an under-resolved stretched tube can collapse below the particle
-        spacing and grow without bound.
+        Coefficient C of the eddy viscosity ``C h^2 max(e . S . e, 0)``, with the direction e of the
+        particle strength, the strain rate S and the particle spacing h. It acts only where the
+        flow stretches the vorticity. Viscosity holds a tube stretched at the rate s at the squared
+        radius 4 nu / s; without this term a tube thinner than the spacing keeps collapsing, and
+        its vorticity grows without bound. With C = 0.5 the radius stays above the spacing. None
+        and zero switch it off.
     selective_eddy_viscosity_start_step : int, default=0
-        First accepted step on which selective eddy viscosity may act.
+        First step with selective eddy viscosity.
     pedrizzetti_relaxation_factor : float, default=0
-        Blend fraction in ``[0, 1]``; zero disables relaxation.
-    pedrizzetti_relaxation_interval_steps : int, default=1
-        Positive accepted-step cadence.
-    pedrizzetti_relaxation_start_step : int, default=0
-        First eligible accepted step.
+        Fraction in [0, 1] of the strength that is replaced by a vector of the same magnitude along
+        the local vorticity; zero switches the relaxation off.
+    pedrizzetti_relaxation_interval_steps, pedrizzetti_relaxation_start_step : int
+        Steps between two relaxations, and first step with one.
     pedrizzetti_relaxation_end_step : int or None, optional
-        Last eligible window boundary; it cannot precede the start step.
+        First step without relaxation again.
     pedrizzetti_relaxation_preserve_vortex_strength : bool, default=True
-        Renormalize each relaxed particle to retain its strength magnitude.
-        This does not preserve the net vector strength of the particle field.
+        Keep the strength magnitude of every particle. The total strength still changes.
     pedrizzetti_relaxation_preserve_moments : bool, default=False
-        Restore net vector strength and first moments when the correction is
-        well conditioned; this can change individual particle magnitudes.
+        Restore the total strength and both impulses, which changes the magnitudes slightly.
     filament_refinement : FilamentRefinementConfig
-        Conservative particle-splitting settings.
+        Bisection of stretched particles.
     divergence_relaxation : DivergenceRelaxationConfig
-        Guarded divergence-projection settings.
+        Relaxation of the divergence of the vorticity field.
     remove_particles_by_bounds : tuple[float, ...] or None, optional
-        Cartesian keep-box ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m.
+        Box ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m; particles outside it are removed.
     outflow_fringe_depth : tuple[float, ...] or None, optional
-        Inward fringe depth in m at each keep-box face, ordered as the bounds.
-        Vortex strength decays smoothly through a fringe before particles reach
-        the face. Abrupt removal of a shed vortex changes the vortex strength and
-        impulse left in the domain, and induces a spurious velocity at the body.
-        A fringe spanning at least two wake wavelengths removes that forcing.
-        Zero disables a face; leave faces on slip planes at zero.
+        Depth in m of the fringe inside each face of the box, in the order of the bounds. The
+        strength of a particle decays smoothly through the fringe. The abrupt removal of a shed
+        vortex would change the impulse of the wake and induce a velocity at the body; a fringe of
+        at least two wake wavelengths avoids that. Zero for a face without fringe, such as a slip
+        plane.
     outflow_fringe_attenuation : float, default=8
-        Strength e-folds across a fringe for transport at the freestream speed.
+        E-folds of the strength across a fringe for transport at the freestream speed.
     regularization_interval_steps, regularization_start_step : int
-        Non-negative cadence and first eligible step for conservative remeshing.
+        Steps between two checks for a remesh, and first step with one. Zero steps switch it off.
     regularization_grid_spacing : float or None
-        Positive standard remeshing lattice spacing in m when enabled.
+        Spacing in m of the remeshed particles; required when enabled.
     regularization_tail_budget : float, default=3e-3
-        Fractional vortex-strength-magnitude budget in ``(0, 1)`` available to weak-strength removal.
+        Fraction in (0, 1) of the summed strength magnitude that may be dropped with weak nodes.
     regularization_solenoidal_remesh : bool, default=False
-        Project the remeshed lattice toward a divergence-free field.
+        Remove the divergence of the field on the lattice.
     regularization_transfer_only : bool, default=False
-        Apply Gaussian redistribution and moment restoration only. Disable
-        adaptive core broadening, enstrophy adjustment and projection. The
-        energy/enstrophy limits then bound absolute transfer errors, allowing
-        either sign rather than enforcing dissipation.
+        Remap and restore the moments only, without growth of the core radius, restoration of the
+        enstrophy and relaxation of the divergence. The limits of energy and enstrophy then hold
+        for a gain as for a loss.
+    regularization_preserve_groups : bool, default=False
+        Remap the particles of every group and zone by themselves and restore the moments of each.
+        Overlapping groups need more particles. Requires the transfer-only mode. A group labels
+        where vorticity came from, not the core it has merged into.
     regularization_total_kinetic_energy_dissipation_limit,
-    regularization_total_enstrophy_dissipation_limit : float
-        Allowed fractional losses in ``(0, 1)`` for an accepted proposal.
-    regularization_divergence_trigger : float or None
-        Non-negative normalized divergence trigger.
-    regularization_misalignment_trigger : float or None
-        Trigger angle in degrees within ``[0, 180]``.
-    regularization_core_radius_trigger : float or None
-        Positive maximum-core trigger in m.
-    regularization_core_radius : float or None
-        Optional positive output core radius in m.
+    regularization_total_enstrophy_dissipation_limit : float, default=0.15
+        Largest accepted loss in (0, 1), relative to the value before the remesh.
+    regularization_divergence_trigger : float or None, default=0.04
+        Divergence of the vorticity over the norm of its gradient that triggers a remesh.
+    regularization_misalignment_trigger : float or None, default=20
+        Mean angle in degrees between strength and vorticity that triggers a remesh.
+    regularization_core_radius_trigger : float or None, optional
+        Largest core radius in m that triggers a remesh.
+    regularization_core_radius : float or None, optional
+        Core radius in m of the remeshed particles; None takes the smallest present one.
     regularization_projection_trigger : float, default=0.08
-        Non-negative normalized divergence at which projection is attempted.
+        Relative divergence after a remesh above which the field is relaxed once.
     regularization_projection_max_correction : float, default=0.20
-        Maximum relative projection correction, strictly between 0 and 1.
-    max_vortex_strength_error, max_vortex_strength_growth,
-    max_vorticity_growth : float
-        Non-negative conservation and relative-growth checks applied to proposals.
-
-    Notes
-    -----
-    All enabled operators run after a physical time step has been accepted.
-    They mutate particle fields with state restoration on failure: rejected proposals restore the
-    pre-event state and do not advance time.
+        Largest change in (0, 1) of the strength by that relaxation, relative to its norm.
+    max_vortex_strength_error, max_vortex_strength_growth, max_vorticity_growth : float
+        Largest relative change of the total strength, growth of the summed strength magnitudes
+        and growth of the peak vorticity by one stabilization event.
     """
 
     selective_eddy_viscosity_coefficient: float | None = None
@@ -124,11 +118,6 @@ class StabilizationConfig:
     regularization_solenoidal_remesh: bool = False
     regularization_transfer_only: bool = False
     regularization_preserve_groups: bool = False
-    """Remap each group/zone contribution and restore its moments separately.
-
-    Requires transfer-only redistribution; overlapping groups cost additional
-    particles. Labels identify vorticity contributions, not post-merger cores.
-    """
     regularization_total_kinetic_energy_dissipation_limit: float = 0.15
     regularization_total_enstrophy_dissipation_limit: float = 0.15
     regularization_divergence_trigger: float | None = 0.04
@@ -143,122 +132,117 @@ class StabilizationConfig:
     max_vorticity_growth: float = 5.0e-2
 
     def __post_init__(self) -> None:
-        if self.selective_eddy_viscosity_coefficient is not None and (
-            not np.isfinite(self.selective_eddy_viscosity_coefficient)
-            or self.selective_eddy_viscosity_coefficient < 0.0
-        ):
-            raise ValueError(
-                "selective_eddy_viscosity_coefficient must be finite and non-negative or None"
-            )
-        if self.selective_eddy_viscosity_start_step < 0:
-            raise ValueError("selective_eddy_viscosity_start_step must be non-negative")
-        if (
-            not np.isfinite(self.pedrizzetti_relaxation_factor)
-            or not 0.0 <= self.pedrizzetti_relaxation_factor <= 1.0
-        ):
-            raise ValueError("pedrizzetti_relaxation_factor must lie in [0, 1]")
-        if self.pedrizzetti_relaxation_interval_steps < 1:
-            raise ValueError("pedrizzetti_relaxation_interval_steps must be at least one")
-        if self.pedrizzetti_relaxation_start_step < 0:
-            raise ValueError("pedrizzetti_relaxation_start_step must be non-negative")
-        if self.pedrizzetti_relaxation_end_step is not None and (
-            self.pedrizzetti_relaxation_end_step < self.pedrizzetti_relaxation_start_step
-        ):
-            raise ValueError(
-                "pedrizzetti_relaxation_end_step must be no smaller than the start step"
-            )
-
-        if self.remove_particles_by_bounds is not None:
-            bounds = tuple(float(value) for value in self.remove_particles_by_bounds)
-            if len(bounds) != 6:
-                raise ValueError("remove_particles_by_bounds must contain six values")
-            object.__setattr__(
-                self,
-                "remove_particles_by_bounds",
-                bounds,
-            )
-        if self.outflow_fringe_depth is not None:
-            if self.remove_particles_by_bounds is None:
-                raise ValueError("outflow_fringe_depth requires remove_particles_by_bounds")
-            depth = tuple(float(value) for value in self.outflow_fringe_depth)
-            if len(depth) != 6 or not all(np.isfinite(depth)) or min(depth) < 0.0:
-                raise ValueError("outflow_fringe_depth must contain six finite non-negative depths")
-            extent = np.diff(np.reshape(self.remove_particles_by_bounds, (3, 2)), axis=1).ravel()
-            if np.any(np.reshape(depth, (3, 2)).sum(axis=1) > extent):
-                raise ValueError("opposite outflow fringes must not overlap")
-            object.__setattr__(self, "outflow_fringe_depth", depth)
-        if (
-            not np.isfinite(self.outflow_fringe_attenuation)
-            or self.outflow_fringe_attenuation <= 0.0
-        ):
-            raise ValueError("outflow_fringe_attenuation must be finite and positive")
-
-        if self.regularization_interval_steps < 0:
-            raise ValueError("regularization_interval_steps must be non-negative")
-        if self.regularization_transfer_only and self.regularization_solenoidal_remesh:
-            raise ValueError("transfer-only redistribution cannot enable solenoidal projection")
-        if self.regularization_preserve_groups and not self.regularization_transfer_only:
-            raise ValueError("group-preserving redistribution requires transfer-only mode")
-        if self.regularization_start_step < 0:
-            raise ValueError("regularization_start_step must be non-negative")
-        if self.regularization_interval_steps > 0 and (
-            self.regularization_grid_spacing is None
-            or not np.isfinite(self.regularization_grid_spacing)
-            or self.regularization_grid_spacing <= 0.0
-        ):
-            raise ValueError("enabled regularization requires finite positive grid spacing")
-        if not 0.0 < self.regularization_tail_budget < 1.0:
-            raise ValueError("regularization_tail_budget must lie in (0, 1)")
-        if not 0.0 < self.regularization_total_kinetic_energy_dissipation_limit < 1.0:
-            raise ValueError(
-                "regularization_total_kinetic_energy_dissipation_limit must lie in (0, 1)"
-            )
-        if not 0.0 < self.regularization_total_enstrophy_dissipation_limit < 1.0:
-            raise ValueError("regularization_total_enstrophy_dissipation_limit must lie in (0, 1)")
-        if self.regularization_divergence_trigger is not None and (
-            not np.isfinite(self.regularization_divergence_trigger)
-            or self.regularization_divergence_trigger < 0.0
-        ):
-            raise ValueError("regularization_divergence_trigger must be non-negative or None")
-        if self.regularization_misalignment_trigger is not None and not (
-            0.0 <= self.regularization_misalignment_trigger <= 180.0
-        ):
-            raise ValueError("regularization_misalignment_trigger must lie in [0, 180] or be None")
-        if self.regularization_core_radius_trigger is not None and (
-            not np.isfinite(self.regularization_core_radius_trigger)
-            or self.regularization_core_radius_trigger <= 0.0
-        ):
-            raise ValueError("regularization_core_radius_trigger must be finite and positive")
-        if self.regularization_core_radius is not None and (
-            not np.isfinite(self.regularization_core_radius)
-            or self.regularization_core_radius <= 0.0
-        ):
-            raise ValueError("regularization_core_radius must be finite and positive")
-        if (
-            not np.isfinite(self.regularization_projection_trigger)
-            or self.regularization_projection_trigger < 0.0
-        ):
-            raise ValueError("regularization_projection_trigger must be non-negative")
-        if not 0.0 < self.regularization_projection_max_correction < 1.0:
-            raise ValueError("regularization_projection_max_correction must lie in (0, 1)")
-
         for name in (
+            "selective_eddy_viscosity_start_step",
+            "pedrizzetti_relaxation_start_step",
+            "regularization_interval_steps",
+            "regularization_start_step",
+            "regularization_projection_trigger",
             "max_vortex_strength_error",
             "max_vortex_strength_growth",
             "max_vorticity_growth",
         ):
             value = getattr(self, name)
-            if not np.isfinite(value) or value < 0.0:
-                raise ValueError(f"{name} must be finite and non-negative")
+            _require(np.isfinite(value) and value >= 0, f"{name} must be finite and non-negative")
+        for name in ("selective_eddy_viscosity_coefficient", "regularization_divergence_trigger"):
+            value = getattr(self, name)
+            _require(
+                value is None or (np.isfinite(value) and value >= 0.0),
+                f"{name} must be finite and non-negative, or None",
+            )
+        for name in ("regularization_core_radius_trigger", "regularization_core_radius"):
+            value = getattr(self, name)
+            _require(
+                value is None or (np.isfinite(value) and value > 0.0),
+                f"{name} must be finite and positive, or None",
+            )
+        for name in (
+            "regularization_tail_budget",
+            "regularization_total_kinetic_energy_dissipation_limit",
+            "regularization_total_enstrophy_dissipation_limit",
+            "regularization_projection_max_correction",
+        ):
+            _require(0.0 < getattr(self, name) < 1.0, f"{name} must lie in (0, 1)")
+        self._check_pedrizzetti_relaxation()
+        self._check_domain()
+        self._check_regularization()
+
+    def _check_pedrizzetti_relaxation(self) -> None:
+        """Check the blend and the schedule of the Pedrizzetti relaxation."""
+        _require(
+            0.0 <= self.pedrizzetti_relaxation_factor <= 1.0,
+            "pedrizzetti_relaxation_factor must lie in [0, 1]",
+        )
+        _require(
+            self.pedrizzetti_relaxation_interval_steps >= 1,
+            "pedrizzetti_relaxation_interval_steps must be at least one",
+        )
+        end_step = self.pedrizzetti_relaxation_end_step
+        _require(
+            end_step is None or end_step >= self.pedrizzetti_relaxation_start_step,
+            "pedrizzetti_relaxation_end_step must be no smaller than the start step",
+        )
+
+    def _check_domain(self) -> None:
+        """Convert the domain and its fringes to tuples of floats and check them."""
+        _require(
+            np.isfinite(self.outflow_fringe_attenuation) and self.outflow_fringe_attenuation > 0.0,
+            "outflow_fringe_attenuation must be finite and positive",
+        )
+        bounds, depth = self.remove_particles_by_bounds, self.outflow_fringe_depth
+        if bounds is not None:
+            bounds = tuple(float(value) for value in bounds)
+            _require(len(bounds) == 6, "remove_particles_by_bounds must contain six values")
+            object.__setattr__(self, "remove_particles_by_bounds", bounds)
+        if depth is not None:
+            _require(bounds is not None, "outflow_fringe_depth requires remove_particles_by_bounds")
+            depth = tuple(float(value) for value in depth)
+            _require(
+                len(depth) == 6 and all(np.isfinite(depth)) and min(depth) >= 0.0,
+                "outflow_fringe_depth must contain six finite non-negative depths",
+            )
+            extent = np.diff(np.reshape(bounds, (3, 2)), axis=1).ravel()
+            _require(
+                bool(np.all(np.reshape(depth, (3, 2)).sum(axis=1) <= extent)),
+                "opposite outflow fringes must not overlap",
+            )
+            object.__setattr__(self, "outflow_fringe_depth", depth)
+
+    def _check_regularization(self) -> None:
+        """Check the mode, the lattice and the misalignment trigger of the regularization."""
+        _require(
+            not (self.regularization_transfer_only and self.regularization_solenoidal_remesh),
+            "transfer-only redistribution cannot enable solenoidal projection",
+        )
+        _require(
+            self.regularization_transfer_only or not self.regularization_preserve_groups,
+            "group-preserving redistribution requires transfer-only mode",
+        )
+        spacing = self.regularization_grid_spacing
+        _require(
+            self.regularization_interval_steps == 0
+            or (spacing is not None and np.isfinite(spacing) and spacing > 0.0),
+            "enabled regularization requires a finite positive regularization_grid_spacing",
+        )
+        angle = self.regularization_misalignment_trigger
+        _require(
+            angle is None or 0.0 <= angle <= 180.0,
+            "regularization_misalignment_trigger must lie in [0, 180], or be None",
+        )
+
+    @property
+    def selective_eddy_viscosity_enabled(self) -> bool:
+        """Whether the selective eddy viscosity is switched on."""
+        return (self.selective_eddy_viscosity_coefficient or 0.0) > 0.0
 
     @property
     def pedrizzetti_relaxation_enabled(self) -> bool:
-        """Whether a non-zero Pedrizzetti strength-alignment blend is configured."""
+        """Whether the Pedrizzetti relaxation is switched on."""
         return self.pedrizzetti_relaxation_factor > 0.0
 
     @staticmethod
     def disabled() -> "StabilizationConfig":
-        """Return no field-modifying stabilization; retain the solution check."""
+        """Return a configuration without any stabilization."""
         return StabilizationConfig(selective_eddy_viscosity_coefficient=0.0)
 
     def resolved(self) -> "StabilizationConfig":
@@ -308,7 +292,7 @@ class StabilizationConfig:
             pedrizzetti_relaxation_interval_steps=interval_steps,
             pedrizzetti_relaxation_start_step=start_step,
             pedrizzetti_relaxation_end_step=end_step,
-            pedrizzetti_relaxation_preserve_vortex_strength=(preserve_vortex_strength),
+            pedrizzetti_relaxation_preserve_vortex_strength=preserve_vortex_strength,
             pedrizzetti_relaxation_preserve_moments=preserve_moments,
         )
 
@@ -330,7 +314,7 @@ class StabilizationConfig:
         projection_trigger: float = 0.08,
         projection_max_correction: float = 0.20,
     ) -> "StabilizationConfig":
-        """Enable residual viscosity plus conservative redistribution."""
+        """Enable the selective eddy viscosity and the conservative regularization."""
         return StabilizationConfig(
             selective_eddy_viscosity_coefficient=coefficient,
             regularization_interval_steps=interval_steps,
@@ -341,11 +325,11 @@ class StabilizationConfig:
             regularization_total_kinetic_energy_dissipation_limit=(
                 total_kinetic_energy_dissipation_limit
             ),
-            regularization_total_enstrophy_dissipation_limit=(total_enstrophy_dissipation_limit),
+            regularization_total_enstrophy_dissipation_limit=total_enstrophy_dissipation_limit,
             regularization_divergence_trigger=divergence_trigger,
             regularization_misalignment_trigger=misalignment_trigger,
             regularization_core_radius_trigger=core_radius_trigger,
             regularization_core_radius=core_radius,
             regularization_projection_trigger=projection_trigger,
-            regularization_projection_max_correction=(projection_max_correction),
+            regularization_projection_max_correction=projection_max_correction,
         )

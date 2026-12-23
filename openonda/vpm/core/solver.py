@@ -56,11 +56,6 @@ from ..runtime.backend import (
 from ..runtime.timing import remainder_section
 from ..sampling.manager import SamplerManager
 from ..stabilization import StabilizationManager
-from ..stabilization.context import (
-    SolverParticleMutations,
-    StabilizationContext,
-    StabilizationStepState,
-)
 from ..turbulence.spectral_cusp import SpectralCuspClosure
 from ..vlm.output import record_forces, record_loading
 from .evolution import EvolutionStepper
@@ -408,35 +403,13 @@ class VPMSolver:
         # coupler solves the particles in a frame that follows a moving mesh: frames and field
         # samples are then written in the inertial frame, as the FVM writes its moving mesh.
         self.output_frame: tuple[np.ndarray, np.ndarray] | None = None
-        self._particles_removed_this_step = 0
-        self._vortex_strength_removed_this_step = np.zeros(3, dtype=self.np_dtype)
 
     def _initialize_solvers(self, final_setup: Numerics) -> None:
-        """Initialize the stabilization master and the optional sub-solvers."""
+        """Create the stabilization manager and the optional lifting surfaces."""
 
         # Accepted times and vortex centroids, read by the flow-integral log.
         self._diagnostics_history: dict = {"time": [], "vortex_centroid": []}
-        stabilization_state = StabilizationStepState(
-            step=self.step,
-            time=self.time,
-            time_step_size=self.time_step_size,
-            vortex_strength_removed=np.zeros(3, dtype=self.np_dtype),
-        )
-        self.stabilization = StabilizationManager(
-            StabilizationContext(
-                particles=self.particles,
-                physics=self.physics,
-                field_diagnostics=self.field_diagnostics,
-                config=self.numerics.stabilization,
-                compute_dtype=self.compute_dtype,
-                np_dtype=self.np_dtype,
-                flow_model=self.flow_model,
-                state=stabilization_state,
-                mutations=SolverParticleMutations(self, stabilization_state),
-                logger=self.logger,
-                slip_slab=self.physics.lattice.slip_slab_bounds,
-            )
-        )
+        self.stabilization = StabilizationManager(self)
         active = self.stabilization.active_mechanisms()
         if active:
             self.logger.section(
@@ -1015,7 +988,7 @@ class VPMSolver:
         ``"Viscous diffusion"`` is the rest of the diffusion operator, such
         as the particle downloads and the regeneration of the particles, and
         all of it for the other schemes. ``"Particle replacement"`` uploads
-        the regenerated particles. The stabilization workers, ``"Strain-rate
+        the regenerated particles. The stabilization mechanisms, ``"Strain-rate
         tensor"``, ``"Selective eddy viscosity"``,
         ``"External stage rates"`` and ``"VLM coupling"`` have their own
         phases, and the output has ``"Particle state
@@ -1213,16 +1186,8 @@ class VPMSolver:
         )
 
     def remove_all_particles(self) -> None:
-        """Remove the complete active cloud and record removed-strength diagnostics.
-
-        Side Effects
-        ------------
-        Compacts device particle fields, resets the stabilization refinement
-        reference, and stores the removed count and vortex strength for diagnostics.
-        """
-        self._particles_removed_this_step = len(self.particles)
-        self._vortex_strength_removed_this_step = self.particles.net_vortex_strength()
-        self.stabilization.on_removal(remove_all=True)
+        """Remove every particle."""
+        self.stabilization.on_removal(slice(0))
         self.particles.remove_all_particles()
 
     def add_vortex_particles(
@@ -1309,14 +1274,8 @@ class VPMSolver:
         zone_id: np.ndarray | None = None,
         velocity_gradient: np.ndarray | None = None,
         strain_rate: np.ndarray | None = None,
-        report_removal: bool = True,
     ) -> None:
         """Replace the active particle cloud in one field-upload operation.
-
-        ``report_removal`` should be set to ``False`` by mechanisms that rebuild
-        the cloud in place without representing physical removal (for example
-        filament refinement), so the removed-this-step diagnostic counters stay
-        untouched.
 
         Parameters
         ----------
@@ -1331,9 +1290,6 @@ class VPMSolver:
             Integer labels with shape ``(N,)``.
         velocity_gradient, strain_rate : numpy.ndarray or None
             Optional tensor fields with shape ``(N, 3, 3)`` in 1/s.
-        report_removal : bool, default=True
-            Include the old cloud in removal diagnostics and stabilization
-            bookkeeping.
 
         Raises
         ------
@@ -1345,15 +1301,6 @@ class VPMSolver:
         Clears/repopulates active device fields, invalidates caches, and
         notifies stabilization of replacement.
         """
-        if report_removal:
-            vortex_strength_removed = (
-                self.particles.net_vortex_strength()
-                if len(self.particles) > 0
-                else np.zeros(3, dtype=self.np_dtype)
-            )
-            self._particles_removed_this_step = len(self.particles)
-            self._vortex_strength_removed_this_step = vortex_strength_removed
-
         if kinematic_viscosity is None:
             kinematic_viscosity = self._configured_kinematic_viscosity(len(position))
 
@@ -1701,7 +1648,7 @@ class VPMSolver:
         )
 
         if n_removed > 0:
-            self.stabilization.on_removal(keep_mask=keep_mask)
+            self.stabilization.on_removal(keep_mask)
             xmin, xmax, ymin, ymax, zmin, zmax = bounds
             action = "outside" if invert_selection else "inside"
             self.logger.section(

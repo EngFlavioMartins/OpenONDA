@@ -798,7 +798,6 @@ def transfer_vorticity_to_particles(
         eddy_viscosity=eddy_viscosity,
         group_id=group_id,
         zone_id=zone_id,
-        report_removal=False,
     )
     if int(particles.n_particles_total) != n_after:
         raise RuntimeError(
