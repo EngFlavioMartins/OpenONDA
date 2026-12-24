@@ -16,7 +16,7 @@ import math
 from pathlib import Path
 import tempfile
 import time as wall_clock
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -423,6 +423,15 @@ def _verdict(
     return status, findings["fail"] + findings["warn"]
 
 
+def _holds_function(value: Any) -> bool:
+    """Tell whether a described motion contains a Python function, whose body no digest covers."""
+    if isinstance(value, dict):
+        return any(_holds_function(item) for item in value.values())
+    if isinstance(value, list | tuple):
+        return any(_holds_function(item) for item in value)
+    return callable(value)
+
+
 def _build_mesh(case: FVMCase) -> MeshData:
     """Return the mesh of the case, stored under ``mesh/`` like a run does."""
     from ..mesh.construction import build_or_load_mesh, save_mesh
@@ -532,7 +541,8 @@ def check_mesh_motion(
         coupling interval. Exceeding it warns.
     reuse : bool, default=True
         Return the stored report of ``mesh/<name>_motion_check.json`` when the
-        mesh, the motion and the settings are unchanged.
+        mesh, the motion and the settings are unchanged. A motion given by
+        Python functions is always checked again.
     quiet : bool, default=False
         Do not print the report.
 
@@ -559,10 +569,11 @@ def check_mesh_motion(
         ).raise_if_failed()
 
     mesh = _build_mesh(case)
+    motion = mesh_motion_to_dict(case.mesh_motion)
     digest = configuration_digest(
         {
             "revision": REVISION,
-            "motion": mesh_motion_to_dict(case.mesh_motion),
+            "motion": motion,
             "mesh": mesh_digest(mesh),
             "step": case.numerics.time_step_size,
             "time_scheme": case.numerics.schemes.time_scheme,
@@ -574,7 +585,7 @@ def check_mesh_motion(
             },
         }
     )
-    if reuse and store.is_file():
+    if reuse and store.is_file() and not _holds_function(motion):
         stored = json.loads(store.read_text())
         if stored.get("digest") == digest:
             report = MotionCheckReport.from_dict(stored["report"])

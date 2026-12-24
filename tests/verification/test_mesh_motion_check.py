@@ -15,7 +15,7 @@ FREQUENCY = 2.0  # Hz
 
 
 def _wall_wave(amplitude):
-    """Return displacement and velocity of a wave that lifts the lower wall of the unit square."""
+    """Return a standing wave that is largest at mid-height and leaves the walls in place."""
 
     def displacement(points, time):
         result = np.zeros_like(points)
@@ -83,12 +83,27 @@ def test_folding_motion_fails_and_names_the_worst_cell(tmp_path):
 
 def test_unchanged_case_reuses_its_stored_report(tmp_path):
     case = _case(tmp_path, 0.02, 0.6)
-    first = fvm.check_mesh_motion(case, period=0.5, quiet=True)
-    stored = tmp_path / "mesh" / "motion_check_motion_check.json"
-    assert stored.is_file()
-    second = fvm.check_mesh_motion(case, period=0.5, quiet=True)
+    wave = fvm.TravellingWaveDeformation(
+        length=1.0,
+        amplitude_coefficients=(0.0, 0.02, 0.0),
+        wavelength=1.0,
+        frequency=FREQUENCY,
+        ramp_time=0.1,
+        head=(0.0, 0.0, 0.0),
+    )
+    deformation = replace(case.mesh_motion.deformation, kinematics=wave)
+    case = replace(case, mesh_motion=replace(case.mesh_motion, deformation=deformation))
+    first = fvm.check_mesh_motion(case, quiet=True)
+    assert (tmp_path / "mesh" / "motion_check_motion_check.json").is_file()
+    second = fvm.check_mesh_motion(case, quiet=True)
     assert second.to_dict() == first.to_dict()
-    assert fvm.check_mesh_motion(case, period=0.5, quiet=True, reuse=False).seconds != 0.0
+    assert fvm.check_mesh_motion(case, quiet=True, reuse=False).seconds != first.seconds
+
+
+def test_motion_given_by_functions_is_always_checked_again(tmp_path):
+    gentle = fvm.check_mesh_motion(_case(tmp_path, 0.02, 0.6), period=0.5, quiet=True)
+    larger = fvm.check_mesh_motion(_case(tmp_path, 0.04, 0.6), period=0.5, quiet=True)
+    assert larger.worst["volume_ratio"].value < gentle.worst["volume_ratio"].value
 
 
 def test_report_of_a_rigid_motion_is_stored(tmp_path):

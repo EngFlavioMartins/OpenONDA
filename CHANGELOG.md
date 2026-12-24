@@ -250,6 +250,9 @@ listed at the top.
 
 ### Fixed
 
+- `fvm.check_mesh_motion` and `openonda check-motion` returned the stored report after a change
+  inside a Python function of the motion (`FunctionDeformation`, `ManeuverMotion`). Such a motion is
+  now checked every time. The motion classes with parameters were not affected.
 - The validation script of the coupled bat averages the lift and drag of the downstrokes and of the
   upstrokes over these strokes only. It integrated across the strokes in between, which moved the
   two means towards each other. Its `--plot` option works; it stopped with "text overlap".
