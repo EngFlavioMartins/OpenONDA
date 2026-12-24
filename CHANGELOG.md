@@ -250,6 +250,9 @@ listed at the top.
 
 ### Fixed
 
+- The validation script of the coupled bat averages the lift and drag of the downstrokes and of the
+  upstrokes over these strokes only. It integrated across the strokes in between, which moved the
+  two means towards each other. Its `--plot` option works; it stopped with "text overlap".
 - The animation of the coupled oscillating cylinder follows the present FVM domain and span. It moved
   the particles by the displacement of the cylinder, although they are saved in the inertial frame.
 - The GIFs of the coupled cylinders show the flow without a GPU too, where the picture held the

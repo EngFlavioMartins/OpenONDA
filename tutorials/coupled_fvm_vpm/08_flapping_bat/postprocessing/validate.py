@@ -1,17 +1,14 @@
-#!/usr/bin/env python3
 """Compare the lift and drag coefficients with Kumar, Seo and Mittal (2025).
 
-Reads samples/forces_history.csv and averages over the last whole wing-beat periods after the
-start-up: the lift coefficient C_L = F_z / (rho U^2 A / 2) and the drag coefficient
-C_D = F_x / (rho U^2 A / 2) on the planform area A of both free wings, over the whole cycle, the
-downstroke and the upstroke. The forces are those on the whole flyer, torso and head included.
-The reference is a bat wing whose kinematics are not public, so the case is bat-like: the
-force levels and their downstroke-upstroke split are the comparison, not a point-by-point match.
-Runs while the case is writing. With --plot it also draws both coefficients over the wing beats
-beside the published means of the stroke, in media/bat_forces.png.
+    python -m postprocessing.validate [--case-dir DIR] [--start-periods N] [--plot]
 
-Usage, from the case directory:
-    python -m postprocessing.validate [--start-periods N] [--plot]
+Averages over the last whole wing beats after the start-up: the lift coefficient
+C_L = F_z / (rho U^2 A / 2) and the drag coefficient C_D = F_x / (rho U^2 A / 2) on the planform
+area A of both free wings, over the whole cycle, the downstroke and the upstroke. The forces are
+those on the whole flyer, torso and head included. The kinematics of the reference wing are not
+public, so the comparison is of the force levels and of their split between the strokes. With
+--plot it also draws both coefficients over the wing beats in media/bat_forces.png. It also reads
+a run that is still writing.
 """
 
 import argparse
@@ -21,70 +18,61 @@ from pathlib import Path
 import numpy as np
 
 from openonda.plotting import PALETTE, save_validation_figure, validation_subplots
+from openonda.signals import read_history
+
+from setup import DENSITY, FREESTREAM_VELOCITY, PERIOD, WING_AREA
 
 CASE_DIR = Path(__file__).resolve().parents[1]
-FREESTREAM_SPEED = 1.0  # m/s
-DENSITY = 1.0  # kg/m^3
-WING_AREA = 2.66  # m^2, planform area of both free wings
-STROUHAL_NUMBER = 0.25
-TIP_EXCURSION = 1.04  # m
 WINDOW_PERIODS = 4
+FORCE_SCALE = 0.5 * DENSITY * FREESTREAM_VELOCITY[0] ** 2 * WING_AREA  # N
 
 
-def published():
-    """Values of reference_data/kumar_seo_mittal_2025.csv."""
-    path = CASE_DIR / "reference_data" / "kumar_seo_mittal_2025.csv"
-    with open(path, newline="") as handle:
+def published_values():
+    """Return the published values by their names."""
+    with open(CASE_DIR / "reference_data/kumar_seo_mittal_2025.csv", newline="") as handle:
         return {row["quantity"]: float(row["value"]) for row in csv.DictReader(handle)}
 
 
-def read(path):
-    data = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
-    _, keep = np.unique(
-        data["time"][::-1], return_index=True
-    )  # a time written again: the later row
-    return data[len(data) - 1 - keep]
+def is_downstroke(beats):
+    """Return where the wing moves down: the flap angle follows sin(2 pi t / T), up positive."""
+    return np.cos(2.0 * np.pi * beats) < 0.0
 
 
 def strokes(beats):
-    """Return (first, last, is_downstroke) index ranges of the strokes in `beats` (wing beats).
+    """Return the first and the last sample of each stroke and whether it is a downstroke."""
+    down = is_downstroke(beats)
+    changes = np.flatnonzero(np.diff(down)) + 1
+    samples = np.split(np.arange(len(beats)), changes)
+    return [(part[0], part[-1], down[part[0]]) for part in samples if len(part) > 1]
 
-    The flap angle follows sin(2 pi f t), so the wing moves down while cos(2 pi beats) is negative.
+
+def stroke_mean(beats, values, downstroke):
+    """Return the mean of ``values`` over the downstrokes or the upstrokes of a record."""
+    parts = [slice(a, b + 1) for a, b, down in strokes(beats) if down == downstroke]
+    integral = sum(np.trapezoid(values[part], beats[part]) for part in parts)
+    duration = sum(np.ptp(beats[part]) for part in parts)
+    return integral / duration if parts else np.nan
+
+
+def plot_forces(beats, lift, drag, window, reference, path):
+    """Draw both coefficients over the wing beats with the published means of the strokes.
+
+    The downstrokes are shaded; dotted lines mark the averaging ``window``.
     """
-    down = np.cos(2.0 * np.pi * beats) < 0.0
-    edges = np.flatnonzero(np.diff(down.astype(int)) != 0) + 1
-    return [
-        (stretch[0], stretch[-1], bool(down[stretch[0]]))
-        for stretch in np.split(np.arange(len(beats)), edges)
-        if len(stretch) > 1
-    ]
-
-
-def plot_forces(forces, frequency, window, reference, path):
-    """Draw C_L and C_D over the wing beats with the published stroke means.
-
-    The downstrokes are shaded, the published means of each stroke are drawn over it, and the dotted
-    vertical lines mark the averaging window.
-    """
-    scale = 0.5 * DENSITY * FREESTREAM_SPEED**2 * WING_AREA
-    beats = forces["time"] * frequency
     fig, axes = validation_subplots(2, sharex=True, top_padding_cm=1.4)
-    quantities = (
-        ("total_force_z", "lift", "Lift coefficient, $C_L$"),
-        ("total_force_x", "drag", "Drag coefficient, $C_D$"),
+    curves = (
+        ("a", lift, "lift", "Lift, $C_L$"),
+        ("b", drag, "drag", "Drag, $C_D$"),
     )
-    for tag, axis, (column, name, label) in zip("ab", axes, quantities, strict=True):
-        axis.plot(beats, forces[column] / scale, color=PALETTE["teal"], label="Computed")
-        for number, (start, end, down) in enumerate(strokes(beats)):
-            key = "downstroke" if down else "upstroke"
+    for axis, (tag, coefficient, name, label) in zip(axes, curves, strict=True):
+        axis.plot(beats, coefficient, color=PALETTE["teal"], label="Computed")
+        legend = "Published"
+        for start, end, down in strokes(beats):
             if down:
                 axis.axvspan(beats[start], beats[end], color="0.92", zorder=0)
-            axis.plot(
-                beats[[start, end]],
-                [reference[f"{key}_{name}_coefficient"]] * 2,
-                color=PALETTE["red"],
-                label="Published" if number < 2 and down else None,
-            )
+            mean = reference[f"{'downstroke' if down else 'upstroke'}_{name}_coefficient"]
+            axis.plot(beats[[start, end]], [mean, mean], color=PALETTE["red"], label=legend)
+            legend = None
         for edge in window:
             axis.axvline(edge, color="0.5", linestyle=":", linewidth=0.8)
         axis.set_ylabel(label)
@@ -94,58 +82,50 @@ def plot_forces(forces, frequency, window, reference, path):
     save_validation_figure(fig, path)
 
 
+def print_means(label, means, reference, key):
+    """Print the mean lift and drag coefficients beside the published ones."""
+    lift, drag = means
+    print(
+        f"{label:<11} C_L {lift:+.2f} (reference {reference[key + '_lift_coefficient']:.2f})"
+        f"   C_D {drag:+.2f} (reference {reference[key + '_drag_coefficient']:.2f})"
+    )
+
+
 def main():
+    """Print the mean coefficients of a run beside the published values."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--case-dir", type=Path, default=CASE_DIR)
+    parser.add_argument("--case-dir", type=Path, default=CASE_DIR, help="folder with samples/")
     parser.add_argument(
-        "--start-periods", type=float, default=2.0, help="wing-beat periods left out as start-up"
+        "--start-periods", type=float, default=2.0, help="wing beats left out as start-up"
     )
     parser.add_argument("--plot", action="store_true", help="draw the coefficients over the beats")
-    arguments = parser.parse_args()
-    frequency = STROUHAL_NUMBER * FREESTREAM_SPEED / TIP_EXCURSION
-    period = 1.0 / frequency
-    forces = read(arguments.case_dir / "samples" / "forces_history.csv")
-    t = forces["time"]
-    print(f"period {period:.4f} s; record to t = {t[-1] / period:.1f} periods")
+    options = parser.parse_args()
+    forces = read_history(options.case_dir / "samples/forces_history.csv")
+    beats = forces["time"] / PERIOD
+    lift, drag = forces["total_force_z"] / FORCE_SCALE, forces["total_force_x"] / FORCE_SCALE
+    print(f"period {PERIOD:.4f} s; record to t = {beats[-1]:.1f} periods")
 
-    whole = int(np.floor(t[-1] / period + 1.0e-9))
-    first = max(arguments.start_periods, whole - WINDOW_PERIODS)
-    reference = published()
-    enough = whole - first >= 1
-    if arguments.plot:
-        edges = (first, whole) if enough else ()
-        plot_forces(
-            forces, frequency, edges, reference, arguments.case_dir / "media" / "bat_forces"
-        )
+    last = int(beats[-1] + 1.0e-9)
+    first = max(options.start_periods, last - WINDOW_PERIODS)
+    enough = last - first >= 1
+    reference = published_values()
+    if options.plot:
+        window = (first, last) if enough else ()
+        plot_forces(beats, lift, drag, window, reference, options.case_dir / "media/bat_forces")
     if not enough:
-        print(f"no whole period after {arguments.start_periods:g} periods of start-up yet")
+        print(f"no whole period after {options.start_periods:g} periods of start-up yet")
         return
-    window = (t >= first * period - 1.0e-9) & (t <= whole * period + 1.0e-9)
-    tw = t[window]
-    scale = 0.5 * DENSITY * FREESTREAM_SPEED**2 * WING_AREA
-    lift = forces["total_force_z"][window] / scale
-    drag = forces["total_force_x"][window] / scale
-    # The flap angle follows sin(2 pi f t), so the wing moves down while its rate is negative.
-    down = np.cos(2.0 * np.pi * frequency * tw) < 0.0
 
-    def mean(values, mask):
-        if mask.sum() < 2:
-            return float("nan")
-        return np.trapezoid(values[mask], tw[mask]) / (tw[mask][-1] - tw[mask][0])
-
-    everything = np.ones_like(down)
-    print(f"window: periods {first:g} to {whole}")
-    for label, mask, key in (
-        ("cycle", everything, "mean"),
-        ("downstroke", down, "downstroke"),
-        ("upstroke", ~down, "upstroke"),
-    ):
-        print(
-            f"{label:<11} C_L {mean(lift, mask):+.2f} (reference {reference[key + '_lift_coefficient']:.2f})"
-            f"   C_D {mean(drag, mask):+.2f} (reference {reference[key + '_drag_coefficient']:.2f})"
-        )
+    inside = (beats >= first - 1.0e-9) & (beats <= last + 1.0e-9)
+    beats, lift, drag = beats[inside], lift[inside], drag[inside]
+    print(f"window: periods {first:g} to {last}")
+    print_means(
+        "cycle", [np.trapezoid(c, beats) / np.ptp(beats) for c in (lift, drag)], reference, "mean"
+    )
+    for down, name in ((True, "downstroke"), (False, "upstroke")):
+        print_means(name, [stroke_mean(beats, c, down) for c in (lift, drag)], reference, name)
 
 
 if __name__ == "__main__":
