@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 import hashlib
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -12,6 +13,9 @@ from openonda.vpm.wall_errors import WallCorrectionTooLargeError
 
 from .clearance_grid import ClearanceGrid
 from .triangle_grid import TriangleGrid
+
+if TYPE_CHECKING:
+    from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
 
 # Wall corners closer than this fraction of the wall size are one point.
 _COINCIDENT_CORNERS = 1.0e-10
@@ -54,7 +58,7 @@ def _merge_coincident_corners(triangles: np.ndarray) -> np.ndarray:
     return corners[corner[kept]]
 
 
-def _surface_distance(points: np.ndarray, connectivity: np.ndarray):
+def _surface_distance(points: np.ndarray, connectivity: np.ndarray) -> vtkImplicitPolyDataDistance:
     """Return the VTK distance function of the triangles ``connectivity`` of ``points``."""
     from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
     from vtkmodules.vtkCommonCore import vtkPoints

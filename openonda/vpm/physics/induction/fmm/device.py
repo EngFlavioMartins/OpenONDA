@@ -129,7 +129,7 @@ def _initial_active_cells(max_n_particles: int, leaf_size: int) -> int:
 class _InteractionListCapacityError(RuntimeError):
     """The pair lists are too small; raised before any list is consumed."""
 
-    def __init__(self, capacities: _ListCapacities, counts: _ListCapacities):
+    def __init__(self, capacities: _ListCapacities, counts: _ListCapacities) -> None:
         self.counts = counts
         super().__init__(f"FMM interaction lists hold {capacities}; the traversal needs {counts}")
 
@@ -137,7 +137,7 @@ class _InteractionListCapacityError(RuntimeError):
 class _ExpansionCapacityError(RuntimeError):
     """The expansion storage is too small; raised before any expansion is written."""
 
-    def __init__(self, capacity: int, active_cells: int):
+    def __init__(self, capacity: int, active_cells: int) -> None:
         self.active_cells = active_cells
         super().__init__(
             f"FMM expansion storage holds {capacity} cells; the source tree has {active_cells}"

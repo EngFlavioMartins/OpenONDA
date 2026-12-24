@@ -14,11 +14,15 @@ makes its maximum NaN and the first NaN particle the argument, as in
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 import taichi as ti
 
 from ..config.state_limits import ParticleStateLimits
+
+if TYPE_CHECKING:
+    from ..particles.container import Particles
 
 __all__ = [
     "MAX_STRAIN_EXCLUDED_BOXES",
@@ -406,7 +410,7 @@ def _reduce_particle_state(
 
 
 def measure_particle_state(
-    particles,
+    particles: "Particles",
     time_step_size: float,
     strain_excluded_bounds: Sequence[Sequence[float]] | None = None,
 ) -> MeasuredParticleState:

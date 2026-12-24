@@ -162,7 +162,7 @@ class SlipSlabInduction:
         velocity_scale: float = 1.0,
         gradient_scale: float = 1.0,
         gaussian_mesh_settings: GaussianSlabSettings = GaussianSlabSettings(),
-    ):
+    ) -> None:
         if not (math.isfinite(z_min) and math.isfinite(z_max) and z_min < z_max):
             raise ValueError(f"the slip planes need z_min < z_max; got {z_min!r} and {z_max!r}")
         if not 0.0 < tail_tolerance < 1.0:

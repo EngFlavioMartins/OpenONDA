@@ -310,7 +310,7 @@ class GaussianCoreCorrectionGPU:
         accumulation_dtype: str = "float64",
         max_images: int = 513,
         kernel: str = "gaussian",
-    ):
+    ) -> None:
         self._cleanup_failure: BaseException | None = None
         self.closed = True
         self._memory_pool = CUDAMemoryPool(max_scratch_bytes)
@@ -550,6 +550,6 @@ class GaussianCoreCorrectionGPU:
             raise RuntimeError("correction solver is closed")
         return self
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, *_: object) -> None:
         """Free the index."""
         self.close()

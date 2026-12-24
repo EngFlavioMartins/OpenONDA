@@ -424,7 +424,7 @@ class GaussianImageFields:
         profile: bool = False,
         kernel: str = "gaussian",
         _lattice_origin: np.ndarray | None = None,
-    ):
+    ) -> None:
         self._memory_pool: CUDAMemoryPool | None = None
         self._plans: FFTPlanPair | None = None
         self._correction: GaussianCoreCorrectionGPU | None = None
@@ -1369,6 +1369,6 @@ class GaussianImageFields:
         self._check_context()
         return self
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, *_: object) -> None:
         """Close the field."""
         self.close()

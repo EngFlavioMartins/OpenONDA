@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 class PortableGaussianImageFields:
     """Image field that switches to CUDA blocks when the GPU runs out of memory."""
 
-    def __init__(self, *args, execution_backend: str = "cpu", **kwargs):
+    def __init__(self, *args: Any, execution_backend: str = "cpu", **kwargs: Any) -> None:
         self._implementation: ImageFields | None = None
         self._failed_implementation: ImageFields | None = None
         self._args, self._kwargs = args, kwargs

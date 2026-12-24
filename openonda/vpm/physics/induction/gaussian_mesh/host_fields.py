@@ -437,7 +437,7 @@ class GaussianHostImageFields:
         complete_image_tail: bool = False,
         profile: bool = False,
         kernel: str = "gaussian",
-    ):
+    ) -> None:
         self.closed = False
         self._thread = threading.get_ident()
         self._prepared_images: tuple[tuple[int, bool], ...] | None = None
@@ -818,6 +818,6 @@ class GaussianHostImageFields:
         self._check_context()
         return self
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, *_: object) -> None:
         """Close the field."""
         self.close()

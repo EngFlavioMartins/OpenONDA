@@ -28,7 +28,7 @@ class InductionReuseStatistics:
 class _InductionStorage:
     """Velocity, gradient and strength-rate fields in one disposable SNode tree."""
 
-    def __init__(self, capacity: int, dtype: TaichiDataType):
+    def __init__(self, capacity: int, dtype: TaichiDataType) -> None:
         self.capacity = capacity
         self.dtype = dtype
         self._fields = DeviceFields()

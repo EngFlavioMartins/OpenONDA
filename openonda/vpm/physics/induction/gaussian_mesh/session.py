@@ -150,7 +150,7 @@ class _FieldConstructionError(RuntimeError):
 
     def __init__(
         self, failure: BaseException, field: object, cleanup_failure: BaseException | None = None
-    ):
+    ) -> None:
         super().__init__(str(failure))
         self.failure, self.field, self.cleanup_failure = failure, field, cleanup_failure
 
@@ -211,7 +211,7 @@ class GaussianSlabFieldSession:
         settings: "GaussianSlabSettings | None" = None,
         execution_backend: str,
         kernel: str = "gaussian",
-    ):
+    ) -> None:
         if (
             not all(
                 math.isfinite(value)

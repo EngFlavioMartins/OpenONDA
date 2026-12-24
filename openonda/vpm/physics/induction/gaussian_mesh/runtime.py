@@ -41,7 +41,7 @@ def positive_integer(value: object, name: str, maximum: int | None = None) -> in
 class CUDAMemoryPool:
     """Memory pool with a cap in bytes, tied to the device, stream and thread that made it."""
 
-    def __init__(self, max_bytes: int):
+    def __init__(self, max_bytes: int) -> None:
         import cupy as cp
 
         self.cp = cp
@@ -98,7 +98,7 @@ class FFTPlanPair:
         max_plan_bytes: int,
         *,
         single_workspace: bool = False,
-    ):
+    ) -> None:
         memory_pool.check_context()
         self.memory_pool = memory_pool
         self.cp = memory_pool.cp
