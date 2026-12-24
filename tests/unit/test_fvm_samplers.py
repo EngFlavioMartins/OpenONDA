@@ -6,6 +6,7 @@ import csv
 
 import numpy as np
 import pytest
+import pyvista as pv
 
 from openonda import fvm
 from openonda.core.output_events import OutputEvent
@@ -133,8 +134,6 @@ def test_field_sampler_follows_a_deforming_mesh(tmp_path):
 
 
 def test_plane_sample_blanks_the_body(tmp_path):
-    import pyvista as pv
-
     sampler = fvm.SurfaceSampler(
         (0.0, 0.2, 0.0), (0, 1, 0), (0.1, 0.9, 0.1, 0.3), 0.1, body_bounds=(0.35, 0.65, 0, 1, 0, 1)
     )

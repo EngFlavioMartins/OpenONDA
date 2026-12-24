@@ -98,14 +98,14 @@ def test_refinement_keeps_the_balance():
     assert octree.refine(np.zeros(len(octree.leaves), dtype=bool)) == 0
 
 
-def test_layer_around_the_selected_leaves():
+def test_a_layer_with_leaves_of_the_finest_level_is_refused():
     octree = _octree()
     octree.balance()
     is_surface = octree.leaves[:, 5] == SURFACE
     low, high = octree.leaves[:, :3], octree.leaves[:, :3] + octree.leaves[:, 3:4]
     touches = np.all((low <= high[is_surface]) & (high >= low[is_surface]), axis=1)
     coarse = touches & (octree.leaves[:, 4] < LEVEL)
-    selected = is_surface & False
+    selected = np.zeros(len(octree.leaves), dtype=bool)
     selected[np.flatnonzero(coarse)[0]] = True
     n_leaves = len(octree.leaves)
     with pytest.raises(ValueError, match="finest level"):
