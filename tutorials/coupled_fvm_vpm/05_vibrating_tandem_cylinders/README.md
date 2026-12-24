@@ -46,7 +46,7 @@ A run writes to `solution/span_12D/ur_6/` and `samples/span_12D/ur_6/`, on the 2
 
 ## Results
 
-`python -m postprocessing.validate` compares the mean amplitude of the downstream cylinder with `reference_data/published_values.csv`: $A_y/D=0.87$ at $U_r=6$, read from figure 18(a) to about 0.02, with 0.82 at $U_r=5$ and 0.73 at $U_r=8.5$. It also prints the largest amplitude, $f_y/f_n$, the rms lift and the mean drag, which the paper does not report in three dimensions. It also prints the phase of the lift and the energy balance of each cycle: the work of the lift minus the damper loss and the change of stored energy, which stays near zero when the structure receives the load that the flow reports.
+`python -m postprocessing.validate` compares the mean amplitude of the downstream cylinder with `reference_data/published_values.csv`: $A_y/D=0.87$ at $U_r=6$, read from figure 18(a) to about 0.02, with 0.82 at $U_r=5$ and 0.73 at $U_r=8.5$. It also prints the largest amplitude, $f_y/f_n$, the rms lift and the mean drag, which the paper does not report in three dimensions, and the phase of the lift and the energy balance of each cycle: the work of the lift minus the damper loss and the change of stored energy, which stays near zero when the structure receives the load that the flow reports.
 
 Each cylinder writes `forces_history.csv` every 0.036 s and mid-span slices every 0.468 s; the downstream one adds `motion_history.csv`. The particles write transverse lines 2 and 4 D behind each cylinder, and lines along the span on the 12 m span. The fields of the 12 m span are written every 0.108 s over the last two periods.
 

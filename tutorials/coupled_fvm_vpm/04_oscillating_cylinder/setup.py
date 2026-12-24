@@ -12,7 +12,6 @@ al. and writes to ``span_9.6D/``; ``--span 2.04`` runs a coarser, shorter span f
 """
 
 import argparse
-from dataclasses import replace
 import math
 from pathlib import Path
 
@@ -22,7 +21,6 @@ import openonda.coupler as coupler
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
-from openonda.core.file_output import write_text_once
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -100,7 +98,8 @@ FULL_SPAN_PARTICLE_LIMIT = 5_000_000  # the GPU memory of the particles is reser
 
 # FVM-VPM transfer
 TRANSFER_INSET = 8.75  # cells between the outer FVM boundary and the transfer surface
-FVM_SUBSTEPS = 10  # per particle step: coupling interval 0.05 s
+FVM_SUBSTEPS = 10  # per particle step
+COUPLING_INTERVAL = FVM_SUBSTEPS * FVM_TIME_STEP  # s, 0.05
 COUPLING_TOLERANCE = 3.0e-5  # residual of the boundary data that ends the coupling iterations
 END_PERIODS = 16  # natural periods; the response grows over the first eight
 
@@ -120,10 +119,12 @@ SPANWISE_LINE_SPACING = 0.03  # m, half the particle spacing
 
 CYLINDER_STL = CASE_DIR / "geometry/cylinder_long.stl"
 CYLINDER_HALF_LENGTH = 1.5  # m, of CYLINDER_STL
+KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
+DISPLACED_MASS = DENSITY * math.pi * DIAMETER**2 / 4.0  # kg per m of span
 
 
-def layer_count(span, cell_size=CELL_SIZE):
-    """Number of interface cells across ``span``, which has to be a whole number of them."""
+def layer_count(span, cell_size):
+    """Return the number of cells across ``span``, which has to be a whole number of them."""
     n_layers = round(span / cell_size)
     if n_layers < 1 or abs(n_layers * cell_size - span) > 1.0e-9 * span:
         raise ValueError(f"the span {span:g} m is not a whole number of {cell_size:g} m cells")
@@ -131,49 +132,17 @@ def layer_count(span, cell_size=CELL_SIZE):
 
 
 def spanwise_modes(span):
-    """Mode numbers m of the seeds cos(pi m s), s = (z - z_min) / span, of wavelength 2 span / m.
+    """Return the mode numbers m of the seeds cos(pi m s), s = (z - z_min) / span.
 
-    Every m keeps zero slope at both slip planes.
+    Their wavelength is 2 span / m, and every m keeps zero slope at both slip planes.
     """
     if span < MODE_WAVELENGTHS[0] * DIAMETER:
         return (2, 4)  # one and two wavelengths across the span
     return tuple(max(1, round(2.0 * span / (length * DIAMETER))) for length in MODE_WAVELENGTHS)
 
 
-def cylinder_surface(span):
-    """The long cylinder, stretched along its axis to reach past both span planes when needed.
-
-    Every wall vertex of the extruded mesh has to lie on the surface.
-    """
-    half_length = 0.5 * span + 0.5 * DIAMETER
-    if half_length - 0.5 * DIAMETER < CYLINDER_HALF_LENGTH:
-        return CYLINDER_STL
-    stretch = half_length / CYLINDER_HALF_LENGTH
-    lines = []
-    for line in CYLINDER_STL.read_text().splitlines():
-        words = line.split()
-        if words and words[0] == "vertex":
-            x, y, z = (float(value) for value in words[1:])
-            line = f"      vertex {x:.12e} {y:.12e} {z * stretch:.12e}"
-        lines.append(line)
-    path = CASE_DIR / f"geometry/cylinder_span{span / DIAMETER:g}D.stl"
-    return write_text_once(path, "\n".join(lines) + "\n")
-
-
-def structure(span, reduced_velocity=REDUCED_VELOCITY, mass_ratio=MASS_RATIO):
-    """Mass, stiffness and damping in kg, N/m and N s/m of the modelled span.
-
-    The natural frequency of ``reduced_velocity`` is that in vacuum, sqrt(k/m) / (2 pi).
-    """
-    mass = mass_ratio * DENSITY * math.pi * DIAMETER**2 / 4.0 * span
-    natural_frequency = FREESTREAM_VELOCITY[0] / (reduced_velocity * DIAMETER)  # Hz
-    stiffness = (2.0 * math.pi * natural_frequency) ** 2 * mass
-    damping = 2.0 * DAMPING_RATIO * math.sqrt(stiffness * mass)
-    return mass, stiffness, damping
-
-
-def initial_velocity(position, span=SPAN):
-    """The starting stream plus the curl of psi = A g(z) (1 - r^2/R^2)^4 behind the cylinder.
+def initial_velocity(position, span):
+    """Return the starting stream plus the curl of psi = A g(z) (1 - r^2/R^2)^4 behind the cylinder.
 
     g(z) = 1 + a1 cos(pi m1 s) + a2 cos(pi m2 s), s = (z - z_min) / span, has zero slope at
     both slip planes; the in-plane field stays divergence-free at every z.
@@ -195,96 +164,69 @@ def initial_velocity(position, span=SPAN):
 
 
 def wall_resolution(span):
-    """Default wall layer and near-wake cell size of ``span`` [D]."""
+    """Return the default wall layer and near-wake cell size of ``span``, both in D."""
     if span == SPAN:
         return 0.0, CELL_SIZE / DIAMETER
     return FULL_SPAN_WALL_LAYER, FULL_SPAN_NEAR_WAKE_CELL
 
 
-def mesh_parts(span, wall_layer, near_wake_cell):
-    """What sets the mesh apart from that of the test span, for the names of folders and meshes."""
-    default_layer, default_cell = wall_resolution(span)
-    parts = [f"span_{span / DIAMETER:g}D"] if span != SPAN else []
-    if wall_layer != default_layer:
-        parts.append(f"layer_{wall_layer:g}D")
-    if near_wake_cell != default_cell:
-        parts.append(f"near_{near_wake_cell:g}D")
-    return parts
+def output_names(options):
+    """Return the folder of the run below solution/ and the name of its stored mesh.
 
-
-def build_case(
-    end_time=None,
-    compute_device="auto",
-    reduced_velocity=REDUCED_VELOCITY,
-    span=SPAN,
-    damping_schedule=(),
-    wall_layer=None,
-    convection_scheme=CONVECTION_SCHEME,
-    near_wake_cell=None,
-    fvm_substeps=FVM_SUBSTEPS,
-    mesh_file=None,
-):
-    """Return the FVM case, the particle case and the coupling settings.
-
-    A span other than SPAN writes to ``span_<span>D/``. Below it, each setting other than the
-    default of the span adds a folder: ``layer_<wall_layer>D/``, ``near_<near_wake_cell>D/``,
-    ``scheme_<convection_scheme>/``, ``substeps_<fvm_substeps>/`` and ``ur_<reduced_velocity>/``.
-
-    ``wall_layer`` [D] keeps the wall cell size over that distance from the wall; 0 leaves a shell
-    of about three cells. ``near_wake_cell`` [D] is the cell size over NEAR_WAKE; the interface
-    cell size leaves it unrefined. ``fvm_substeps`` divides the coupling interval into that many
-    FVM steps. ``damping_schedule`` holds ``(start, end, damping ratio)`` windows in s of extra
-    damping on the mount; it may change when a run is continued. ``mesh_file``, a native mesh of
-    the same domain and patches, replaces the mesher.
+    Both are None for the defaults of the test span; every other setting adds a part.
     """
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2/s
-    natural_period = reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]  # s
-    if end_time is None:
-        end_time = END_PERIODS * natural_period
-    default_layer, default_cell = wall_resolution(span)
-    wall_layer = default_layer if wall_layer is None else wall_layer
-    near_wake_cell = default_cell if near_wake_cell is None else near_wake_cell
-    parts = mesh_parts(span, wall_layer, near_wake_cell)
+    default_layer, default_cell = wall_resolution(options.span)
+    parts = [f"span_{options.span / DIAMETER:g}D"] if options.span != SPAN else []
+    if options.wall_layer != default_layer:
+        parts.append(f"layer_{options.wall_layer:g}D")
+    if options.near_wake_cell != default_cell:
+        parts.append(f"near_{options.near_wake_cell:g}D")
     mesh_name = "_".join(["coupled_elastic_cylinder", *parts]) if parts else None
-    if convection_scheme != CONVECTION_SCHEME:
-        parts.append(f"scheme_{convection_scheme}")
-    if fvm_substeps != FVM_SUBSTEPS:
-        parts.append(f"substeps_{fvm_substeps}")
-    if reduced_velocity != REDUCED_VELOCITY:
-        parts.append(f"ur_{reduced_velocity:g}")
-    variant = "/".join(parts) or None
+    if options.mesh_file:
+        mesh_name = Path(options.mesh_file).stem.removesuffix("_mesh")
+    if options.convection_scheme != CONVECTION_SCHEME:
+        parts.append(f"scheme_{options.convection_scheme}")
+    if options.fvm_substeps != FVM_SUBSTEPS:
+        parts.append(f"substeps_{options.fvm_substeps}")
+    if options.reduced_velocity != REDUCED_VELOCITY:
+        parts.append(f"ur_{options.reduced_velocity:g}")
+    return "/".join(parts) or None, mesh_name
 
-    half_span = 0.5 * span
-    full = span != SPAN
-    field_interval = FULL_SPAN_FIELD_INTERVAL if full else FIELD_INTERVAL
-    field_start = FULL_SPAN_FIELD_START if full else 0.0
-    cell_size = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
-    wall_cell_size = FULL_SPAN_WALL_CELL_SIZE if full else WALL_CELL_SIZE
-    coupling_time_step_size = FVM_SUBSTEPS * FVM_TIME_STEP
-    fvm_time_step = coupling_time_step_size / fvm_substeps
-    n_layers = layer_count(span, cell_size)
-    mass, stiffness, damping = structure(span, reduced_velocity)
 
-    # FVM domain, transfer region and coupling interval.
-    fvm_domain_bounds = (
+def cylinder_surface(span):
+    """Return the STL file of the cylinder, stretched along its axis where the span needs it.
+
+    It reaches past both span planes: every wall vertex of the extruded mesh lies on it.
+    """
+    half_length = 0.5 * span + 0.5 * DIAMETER
+    if half_length - 0.5 * DIAMETER < CYLINDER_HALF_LENGTH:
+        return CYLINDER_STL
+    return msh.write_moved_stl(
+        CYLINDER_STL,
+        CASE_DIR / f"geometry/cylinder_span{span / DIAMETER:g}D.stl",
+        scale=(1.0, 1.0, half_length / CYLINDER_HALF_LENGTH),
+    )
+
+
+def fvm_box():
+    """Return the x and y bounds in m of the FVM box around the cylinder at rest."""
+    return (
         -BOX_UPSTREAM * DIAMETER,
         BOX_DOWNSTREAM * DIAMETER,
         -BOX_SIDE * DIAMETER,
         BOX_SIDE * DIAMETER,
     )
-    inset = TRANSFER_INSET * cell_size
-    transfer_region = (
-        fvm_domain_bounds[0] + inset,
-        fvm_domain_bounds[1] - inset,
-        fvm_domain_bounds[2] + inset,
-        fvm_domain_bounds[3] - inset,
-    )
-    # Choose enough diffusion stages for the particle spacing and time step.
-    fourier_number = kinematic_viscosity * coupling_time_step_size / cell_size**2
-    diffusion_stages = math.floor(12.0 * fourier_number) + 1
 
-    # Mesh a slab through the long cylinder, then extrude its section across the span in
-    # layers of one interface cell.
+
+def cylinder_mesh(span, wall_layer, near_wake_cell):
+    """Return the mesher: an octree slab around the cylinder, its section extruded over the span.
+
+    ``wall_layer`` in D is the distance over which the wall cells are kept, and 0 leaves a shell
+    of about three; ``near_wake_cell`` in D is the cell size over NEAR_WAKE.
+    """
+    full = span != SPAN
+    cell_size = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
+    wall_cell_size = FULL_SPAN_WALL_CELL_SIZE if full else WALL_CELL_SIZE
     patches = msh.BoxPatches(
         xmin="numericalBoundary",
         xmax="numericalBoundary",
@@ -295,50 +237,77 @@ def build_case(
         # The x and y faces form the coupling interface, meshed as exact Cartesian planes.
         coupling=("numericalBoundary",),
     )
-    slab_half_depth = SLAB_HALF_CELLS * cell_size
+    slab_depth = (-SLAB_HALF_CELLS * cell_size, SLAB_HALF_CELLS * cell_size)
+    near_wake = msh.BoxRefinement(
+        "nearWake",
+        (*(DIAMETER * bound for bound in NEAR_WAKE), *slab_depth),
+        near_wake_cell * DIAMETER,
+    )
     slab = msh.CartesianMesher(
-        domain=msh.BoxDomain(
-            bounds=(*fvm_domain_bounds, -slab_half_depth, slab_half_depth),
-            patches=patches,
-        ),
+        domain=msh.BoxDomain(bounds=(*fvm_box(), *slab_depth), patches=patches),
         surfaces=(msh.STLSurface(cylinder_surface(span), patch="cylinder"),),
         max_cell_size=cell_size,
         # The exact lattice is anchored at the finest size; the interface keeps cell_size cells
         cell_size_anchor=wall_cell_size,
-        refinements=(
-            (
-                msh.BoxRefinement(
-                    "nearWake",
-                    (*(DIAMETER * x for x in NEAR_WAKE), -slab_half_depth, slab_half_depth),
-                    near_wake_cell * DIAMETER,
-                ),
-            )
-            if near_wake_cell * DIAMETER < cell_size
-            else ()
-        ),
+        refinements=(near_wake,) if near_wake_cell * DIAMETER < cell_size else (),
         patch_refinements=(
             msh.PatchRefinement("cylinder", wall_cell_size, thickness=wall_layer * DIAMETER),
         ),
         surface_may_cross_domain_boundary=True,
     )
-    mesh = msh.ExtrudedCartesianMesher(
+    levels = np.linspace(-0.5 * span, 0.5 * span, layer_count(span, cell_size) + 1)
+    return msh.ExtrudedCartesianMesher(
         source=slab,
         domain=msh.BoxDomain(
-            bounds=(*slab.domain.bounds[:4], -half_span, half_span), patches=patches
+            bounds=(*slab.domain.bounds[:4], -0.5 * span, 0.5 * span), patches=patches
         ),
-        levels=tuple(float(z) for z in np.linspace(-half_span, half_span, n_layers + 1)),
+        levels=tuple(float(z) for z in levels),
     )
 
-    flow = fvm.FVMCase(
+
+def elastic_mount(options):
+    """Return the spring that carries the cylinder with its FVM box, across the stream only."""
+    mass = MASS_RATIO * DISPLACED_MASS * options.span  # kg
+    # Natural frequency in vacuum, sqrt(k/m) / (2 pi)
+    natural_frequency = FREESTREAM_VELOCITY[0] / (options.reduced_velocity * DIAMETER)  # Hz
+    stiffness = (2.0 * math.pi * natural_frequency) ** 2 * mass  # N/m
+    return fvm.MeshMotion(
+        fvm.ElasticMount(
+            mass=mass,
+            stiffness=stiffness,
+            damping=2.0 * DAMPING_RATIO * math.sqrt(stiffness * mass),
+            directions=((0.0, 1.0, 0.0),),
+            patch_names=("cylinder",),
+            # The ideal added mass: the staggered fluid force of a body this light diverges
+            # without it
+            added_mass=DISPLACED_MASS * options.span,
+            damping_schedule=tuple(tuple(window) for window in options.extra_damping),
+        )
+    )
+
+
+def field_schedule(options, every_time):
+    """Return when the fields are saved, as an ``EveryTime`` of either solver."""
+    if options.span == SPAN:
+        return every_time(FIELD_INTERVAL)
+    return every_time(FULL_SPAN_FIELD_INTERVAL, start_time=FULL_SPAN_FIELD_START)
+
+
+def flow_case(options):
+    """Return the FVM case of the flow around the cylinder, on the mesh that moves with it."""
+    variant, mesh_name = output_names(options)
+    return fvm.FVMCase(
         name="coupled_elastic_cylinder",
         directory=CASE_DIR,
         variant=variant,
-        mesh_name=Path(mesh_file).stem.removesuffix("_mesh") if mesh_file else mesh_name,
+        mesh_name=mesh_name,
         numerics=fvm.Numerics(
-            time_step_size=fvm_time_step,
-            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
+            time_step_size=COUPLING_INTERVAL / options.fvm_substeps,
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
             schemes=fvm.DiscretizationConfig(
-                convection_scheme=convection_scheme, gradient_scheme="gauss", time_scheme="backward"
+                convection_scheme=options.convection_scheme,
+                gradient_scheme="gauss",
+                time_scheme="backward",
             ),
             linear=fvm.LinearSolverConfig(
                 pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
@@ -352,11 +321,9 @@ def build_case(
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=START_VELOCITY),
-        run=fvm.RunPlan(end_time=end_time),
+        run=fvm.RunPlan(end_time=options.end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(field_interval, start_time=field_start),
-            compression="lz4",
-            ghost_layers=0,
+            schedule=field_schedule(options, fvm.EveryTime), compression="lz4", ghost_layers=0
         ),
         samplers=fvm.Samplers(
             (
@@ -364,7 +331,7 @@ def build_case(
                 fvm.ForceSampler(
                     patch_names=["cylinder"],
                     reference_velocity=FREESTREAM_VELOCITY[0],
-                    reference_area=DIAMETER * span,
+                    reference_area=DIAMETER * options.span,
                     reference_length=DIAMETER,
                     schedule=fvm.EveryTime(FORCE_INTERVAL),
                 ),
@@ -373,7 +340,8 @@ def build_case(
             )
         ),
         logging=fvm.LoggingConfig(console=False),
-        mesh=mesh_file or mesh,
+        mesh=options.mesh_file
+        or cylinder_mesh(options.span, options.wall_layer, options.near_wake_cell),
         boundaries=(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
@@ -387,47 +355,78 @@ def build_case(
             # A wall on the moving mesh moves with it
             fvm.BoundaryConfig.wall("cylinder"),
         ),
-        # The whole FVM box rides on the spring of the cylinder, across the stream only
-        mesh_motion=fvm.MeshMotion(
-            fvm.ElasticMount(
-                mass=mass,
-                stiffness=stiffness,
-                damping=damping,
-                directions=((0.0, 1.0, 0.0),),
-                patch_names=("cylinder",),
-                # The ideal added mass: the staggered fluid force of a body this light
-                # diverges without it
-                added_mass=DENSITY * math.pi * DIAMETER**2 / 4.0 * span,
-                damping_schedule=damping_schedule,
-            )
-        ),
-        cores=FVM_CORES if span == SPAN else FULL_SPAN_FVM_CORES,
+        mesh_motion=elastic_mount(options),
+        cores=options.cores,
     )
 
-    particles = vpm.VPMCase(
+
+def wake_samplers(span):
+    """Return the lines through the wake and the integrals over the particles."""
+    profiles = vpm.EveryTime(PROFILE_INTERVAL)
+    distances = (2.0, 4.0)  # D behind the rest position of the axis, fixed in the inertial frame
+    samplers = [
+        vpm.LineSampler(
+            (distance * DIAMETER, -5.0 * DIAMETER, 0.0),
+            (distance * DIAMETER, 5.0 * DIAMETER, 0.0),
+            spacing=0.1 * DIAMETER,
+            include_derivatives=True,
+            file_name=f"vpm_transverse_x{distance:g}D",
+            schedule=profiles,
+        )
+        for distance in distances
+    ]
+    if span >= MODE_WAVELENGTHS[0] * DIAMETER:
+        samplers += [
+            vpm.LineSampler(
+                (distance * DIAMETER, 0.0, -0.5 * span),
+                (distance * DIAMETER, 0.0, 0.5 * span),
+                spacing=SPANWISE_LINE_SPACING,
+                include_derivatives=True,
+                file_name=f"vpm_spanwise_x{distance:g}D",
+                schedule=profiles,
+            )
+            for distance in distances
+        ]
+    if span == SPAN:  # after every coupling interval
+        return (*samplers, vpm.FlowIntegralsSampler())
+    return (
+        *samplers,
+        vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(FULL_SPAN_INTEGRALS_INTERVAL)),
+    )
+
+
+def particle_case(options):
+    """Return the particle case of the outer wake, in the frame of the cylinder axis."""
+    full = options.span != SPAN
+    spacing = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
+    span_planes = (-0.5 * options.span, 0.5 * options.span)
+    # Choose enough diffusion stages for the particle spacing and time step.
+    fourier_number = KINEMATIC_VISCOSITY * COUPLING_INTERVAL / spacing**2
+    diffusion_stages = math.floor(12.0 * fourier_number) + 1
+    return vpm.VPMCase(
         name="coupled_elastic_cylinder",
         directory=CASE_DIR,
-        variant=variant,
+        variant=output_names(options)[0],
         numerics=vpm.Numerics(
-            time_step_size=coupling_time_step_size,
-            compute_device=compute_device,
+            time_step_size=COUPLING_INTERVAL,
+            compute_device=options.compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=vpm.RK2(),
             # Full 3D induction of the particles and all their images in the span planes
             induction=vpm.SlipSlabInduction(
                 vpm.FMMInduction(),
-                z_min=-half_span,
-                z_max=half_span,
+                z_min=span_planes[0],
+                z_max=span_planes[1],
                 gaussian_mesh_settings=(
-                    IMAGE_FIELD_MEMORY if span == SPAN else FULL_SPAN_IMAGE_FIELD_MEMORY
+                    FULL_SPAN_IMAGE_FIELD_MEMORY if full else IMAGE_FIELD_MEMORY
                 ),
             ),
             viscous=vpm.ViscousConfig.gbd(
-                particle_spacing=cell_size,
+                particle_spacing=spacing,
                 padding=max(5.0, diffusion_stages + 1.0),
-                kinematic_viscosity=kinematic_viscosity,
+                kinematic_viscosity=KINEMATIC_VISCOSITY,
                 threshold_mode="absolute",
-                threshold=VORTICITY_FLOOR * cell_size**3,
+                threshold=VORTICITY_FLOOR * spacing**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
                 # Removes the divergent part that remeshing leaves in the lattice vorticity,
                 # which stretching amplifies in the three-dimensional wake
@@ -436,74 +435,55 @@ def build_case(
             # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
             turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
-                (*VPM_DOMAIN, -half_span, half_span),
+                (*VPM_DOMAIN, *span_planes),
                 outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
             ),
-            domain_bounds=(*VPM_DOMAIN, -half_span, half_span),
-            max_n_particles=PARTICLE_LIMIT if span == SPAN else FULL_SPAN_PARTICLE_LIMIT,
+            domain_bounds=(*VPM_DOMAIN, *span_planes),
+            max_n_particles=FULL_SPAN_PARTICLE_LIMIT if full else PARTICLE_LIMIT,
         ),
-        run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(field_interval, start_time=field_start)),
-        samplers=vpm.Samplers(
-            (
-                # Transverse wake profiles at mid-span, fixed in the inertial frame behind the rest
-                # position of the axis
-                *(
-                    vpm.LineSampler(
-                        (distance * DIAMETER, -5.0 * DIAMETER, 0.0),
-                        (distance * DIAMETER, 5.0 * DIAMETER, 0.0),
-                        spacing=0.1 * DIAMETER,
-                        include_derivatives=True,
-                        file_name=f"vpm_transverse_x{distance:g}D",
-                        schedule=vpm.EveryTime(PROFILE_INTERVAL),
-                    )
-                    for distance in (2.0, 4.0)
-                ),
-                # Spanwise lines through the wake, in a span that holds mode A
-                *(
-                    vpm.LineSampler(
-                        (distance * DIAMETER, 0.0, -half_span),
-                        (distance * DIAMETER, 0.0, half_span),
-                        spacing=SPANWISE_LINE_SPACING,
-                        include_derivatives=True,
-                        file_name=f"vpm_spanwise_x{distance:g}D",
-                        schedule=vpm.EveryTime(PROFILE_INTERVAL),
-                    )
-                    for distance in ((2.0, 4.0) if span >= MODE_WAVELENGTHS[0] * DIAMETER else ())
-                ),
-                # Particle invariants after every coupling interval
-                vpm.FlowIntegralsSampler(
-                    **({"schedule": vpm.EveryTime(FULL_SPAN_INTEGRALS_INTERVAL)} if full else {})
-                ),
-            )
-        ),
+        run=vpm.RunPlan(end_time=options.end_time),
+        output=vpm.Output(schedule=field_schedule(options, vpm.EveryTime)),
+        samplers=vpm.Samplers(wake_samplers(options.span)),
         logging=vpm.LoggingConfig(console=False),
     )
 
-    coupling = coupler.CouplerConfig(
+
+def coupling_settings(options):
+    """Return how the particles and the FVM box exchange vorticity and boundary data."""
+    full = options.span != SPAN
+    xmin, xmax, ymin, ymax = fvm_box()
+    inset = TRANSFER_INSET * (FULL_SPAN_CELL_SIZE if full else CELL_SIZE)
+    return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
         freestream=coupler.VelocityRamp(
             initial=START_VELOCITY, final=FREESTREAM_VELOCITY, start_time=0.0, end_time=RAMP_TIME
         ),
-        transfer_region_bounds=(*transfer_region, -half_span, half_span),
+        transfer_region_bounds=(
+            xmin + inset,
+            xmax - inset,
+            ymin + inset,
+            ymax - inset,
+            -0.5 * options.span,
+            0.5 * options.span,
+        ),
         # A wake vortex crossing the uncorrected outer strip raises the mismatch for about half a
         # second and leaves; the default limits (1 U and 0.1 U rms) would stop the run there
         boundary_mismatch_limit=2.5,
         boundary_mismatch_rms_limit=0.2,
-        normal_velocity_tolerance=COUPLING_TOLERANCE,
-        normal_gradient_tolerance=COUPLING_TOLERANCE,
-        transfer_diagnostic_interval_steps=round(
-            TRANSFER_DIAGNOSTIC_INTERVAL / coupling_time_step_size
-        ),
+        normal_velocity_tolerance=options.coupling_tolerance,
+        normal_gradient_tolerance=options.coupling_tolerance,
+        transfer_diagnostic_interval_steps=round(TRANSFER_DIAGNOSTIC_INTERVAL / COUPLING_INTERVAL),
         backup=coupler.Backup(
             schedule=coupler.EveryTime(FULL_SPAN_BACKUP_INTERVAL if full else BACKUP_INTERVAL)
         ),
     )
-    return flow, particles, coupling
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_options(arguments=None):
+    """Return the options of the command line, with the defaults that depend on the span."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--end-time", type=float, default=None, help="end time [s]; default 16 natural periods"
     )
@@ -582,30 +562,40 @@ if __name__ == "__main__":
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
-    arguments = parser.parse_args()
-    span = arguments.span * DIAMETER
-    flow, particles, coupling = build_case(
-        arguments.end_time,
-        arguments.compute_device,
-        arguments.reduced_velocity,
-        span,
-        tuple(tuple(window) for window in arguments.extra_damping),
-        arguments.wall_layer,
-        arguments.convection_scheme,
-        arguments.near_wake_cell,
-        arguments.fvm_substeps,
-        arguments.mesh_file,
-    )
-    if arguments.cores is not None:
-        flow = replace(flow, cores=arguments.cores)
-    coupling = replace(
-        coupling,
-        normal_velocity_tolerance=arguments.coupling_tolerance,
-        normal_gradient_tolerance=arguments.coupling_tolerance,
-    )
-    with coupler.CoupledSolver(flow, particles, coupling) as solver:
+    options = parser.parse_args(arguments)
+    options.span *= DIAMETER  # m
+    wall_layer, near_wake_cell = wall_resolution(options.span)
+    if options.end_time is None:
+        options.end_time = (
+            END_PERIODS * options.reduced_velocity * DIAMETER / FREESTREAM_VELOCITY[0]
+        )
+    if options.wall_layer is None:
+        options.wall_layer = wall_layer
+    if options.near_wake_cell is None:
+        options.near_wake_cell = near_wake_cell
+    if options.cores is None:
+        options.cores = FVM_CORES if options.span == SPAN else FULL_SPAN_FVM_CORES
+    return options
+
+
+def build_case(options=None):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    ``options`` are those of :func:`parse_options`, by default without any argument.
+    """
+    options = options or parse_options([])
+    return flow_case(options), particle_case(options), coupling_settings(options)
+
+
+def main():
+    options = parse_options()
+    with coupler.CoupledSolver(*build_case(options)) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup
-        fvm_solver = solver.fvm_solver
-        cell_centres = fvm_solver.geo_data["cell_centre"][: fvm_solver.mesh_data["n_cells"]]
-        fvm_solver.set_initial_velocity(initial_velocity(cell_centres, span))
+        solver.fvm_solver.set_initial_velocity(
+            lambda position: initial_velocity(position, options.span)
+        )
         solver.run(start_from="latest")
+
+
+if __name__ == "__main__":
+    main()

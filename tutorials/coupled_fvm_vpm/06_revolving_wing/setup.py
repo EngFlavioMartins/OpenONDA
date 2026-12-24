@@ -12,7 +12,7 @@ of the Kraichnan cusp.
 """
 
 import argparse
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import math
 from pathlib import Path
 
@@ -51,8 +51,9 @@ TRAVEL = 6.0  # chords of travel at the radius of gyration, 135 degrees: the win
 
 # Resolution: the particle spacing equals the cell size on the coupling faces
 CELL_SIZE = 0.06  # m
-WING_CELL_SIZE = 0.0075  # m, three octree levels finer: four cells across the plate and about eight
-#                          across the boundary layer 5 c / sqrt(Re) (the wall shell grades 2:1)
+# Three octree levels finer: four cells across the plate and about eight across the boundary layer
+# 5 c / sqrt(Re) (the wall shell grades 2:1).
+WING_CELL_SIZE = 0.0075  # m
 VORTEX_CELL_SIZE = 0.03  # m, over the leading-edge vortex and the near tip vortex
 VORTEX_MARGINS = ((0.24, 0.24), (0.60, 0.18), (0.18, 0.60))  # m, round the wing in x, y and z
 
@@ -92,19 +93,21 @@ class LinearSpinUp(fvm.RotatingMotion):
     rounding: float = 0.0
 
     def _phases(self, time):
-        """Time spent [s] at constant acceleration, in its fade-out and at constant speed."""
+        """Return the time in s at constant acceleration, in its fade-out and at constant speed."""
         start = self.acceleration_time - self.rounding
         ramp = min(max(time, 0.0), start)
         fade = min(max(time - start, 0.0), 2.0 * self.rounding)
         return ramp, fade, max(time - start - 2.0 * self.rounding, 0.0)
 
     def get_angular_velocity(self, time):
+        """Return the angular velocity in rad/s at ``time`` in s."""
         ramp, fade, _ = self._phases(time)
         lost = fade**2 / (4.0 * self.rounding) if fade else 0.0
         speed = self.angular_speed * (ramp + fade - lost) / self.acceleration_time
         return speed * np.asarray(self.rotation_axis, dtype=np.float64)
 
     def rotation_angle(self, time):
+        """Return the angle in rad turned until ``time`` in s."""
         ramp, fade, after = self._phases(time)
         lost = fade**3 / (12.0 * self.rounding) if fade else 0.0
         turned = 0.5 * ramp**2 + ramp * fade + 0.5 * fade**2 - lost
@@ -112,32 +115,30 @@ class LinearSpinUp(fvm.RotatingMotion):
 
 
 def acceleration_time(acceleration_distance):
-    """Duration of the linear spin-up over ``acceleration_distance`` chords of travel [s]."""
+    """Return the duration in s of the spin-up over a travel in chords."""
     return 2.0 * acceleration_distance * CHORD / REFERENCE_SPEED
 
 
 def variant_name(
     acceleration_distance=ACCELERATION_DISTANCE, abrupt_ramp=False, fvm_substeps=FVM_SUBSTEPS
 ):
-    """Folder of a run in solution/ and samples/."""
+    """Return the folder of a run in solution/ and samples/."""
     ramp = "" if abrupt_ramp else "_rounded"
     steps = "" if fvm_substeps == FVM_SUBSTEPS else f"_substeps_{fvm_substeps}"
     return f"acceleration_{acceleration_distance:g}c{ramp}{steps}"
 
 
-def default_end_time(acceleration_distance=ACCELERATION_DISTANCE):
-    """Time at which the wing has travelled TRAVEL chords at the radius of gyration [s]."""
-    return (TRAVEL + acceleration_distance) * CHORD / REFERENCE_SPEED
-
-
 def wing_bounds():
-    """Lower and upper corner of the wing at rest."""
+    """Return the lower and upper corner in m of the box round the wing at rest."""
     corners = wing_corners(CHORD, SPAN, ROOT_RADIUS, THICKNESS, ANGLE_OF_ATTACK).reshape(-1, 3)
     return corners.min(axis=0), corners.max(axis=0)
 
 
 def padded_bounds(margins, cell):
-    """Box round the wing at rest, widened by ``margins`` and put on the lattice of ``cell``."""
+    """Return the box round the wing at rest, widened and put outward on the lattice of ``cell``.
+
+    ``margins`` holds the distances in m below and above the wing in x, y and z.
+    """
     lower, upper = wing_bounds()
     margins = np.asarray(margins)
     lower = np.floor((lower - margins[:, 0]) / cell + 1.0e-9) * cell
@@ -146,54 +147,38 @@ def padded_bounds(margins, cell):
 
 
 def box_bounds():
-    """The FVM box in the frame of the wing at rest."""
+    """Return the bounds in m of the FVM box in the frame of the wing at rest."""
     return padded_bounds(np.asarray(CLEARANCE) + TRANSFER_LAYOUT * CELL_SIZE, CELL_SIZE)
 
 
-def build_case(
-    end_time=None,
-    compute_device="auto",
-    acceleration_distance=ACCELERATION_DISTANCE,
-    abrupt_ramp=False,
-    field_interval=None,
-    fvm_substeps=FVM_SUBSTEPS,
-):
-    """Return the FVM case, the particle case and the coupling settings.
-
-    The output goes to ``acceleration_<distance>c_rounded/``, without the suffix for a ramp that
-    ends abruptly; another number of FVM steps in a coupling interval adds ``_substeps_<number>``.
-    """
-    if end_time is None:
-        end_time = default_end_time(acceleration_distance)
-    variant = variant_name(acceleration_distance, abrupt_ramp, fvm_substeps)
-    interval = fvm_substeps * FVM_TIME_STEP
-    if field_interval is None:
-        field_interval = FIELD_SUBSTEPS * interval
-    wing = msh.STLSurface(
-        write_wing_stl(
-            CASE_DIR / "geometry/wing.stl", CHORD, SPAN, ROOT_RADIUS, THICKNESS, ANGLE_OF_ATTACK
-        ),
-        patch="wing",
+def wing_mesh():
+    """Return the mesher of the box round the wing."""
+    path = write_wing_stl(
+        CASE_DIR / "geometry/wing.stl", CHORD, SPAN, ROOT_RADIUS, THICKNESS, ANGLE_OF_ATTACK
     )
-    mesh = msh.CartesianMesher(
+    vortex = padded_bounds(VORTEX_MARGINS, VORTEX_CELL_SIZE)
+    return msh.CartesianMesher(
         domain=msh.BoxDomain(
             bounds=box_bounds(), patches=msh.BoxPatches.coupled("numericalBoundary")
         ),
-        surfaces=(wing,),
+        surfaces=(msh.STLSurface(path, patch="wing"),),
         max_cell_size=CELL_SIZE,
         # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
         cell_size_anchor=WING_CELL_SIZE,
-        refinements=(
-            msh.BoxRefinement(
-                "vortex", padded_bounds(VORTEX_MARGINS, VORTEX_CELL_SIZE), VORTEX_CELL_SIZE
-            ),
-        ),
+        refinements=(msh.BoxRefinement("vortex", vortex, VORTEX_CELL_SIZE),),
         patch_refinements=(msh.PatchRefinement("wing", WING_CELL_SIZE),),
     )
-    flow = fvm.FVMCase(
+
+
+def flow_case(options):
+    """Return the FVM case of the flow round the wing, on the mesh that turns with it."""
+    every_interval = fvm.EveryTime(options.fvm_substeps * FVM_TIME_STEP)
+    return fvm.FVMCase(
         name="coupled_revolving_wing",
         directory=CASE_DIR,
-        variant=variant,
+        variant=variant_name(
+            options.acceleration_distance, options.abrupt_ramp, options.fvm_substeps
+        ),
         numerics=fvm.Numerics(
             time_step_size=FVM_TIME_STEP,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
@@ -212,9 +197,9 @@ def build_case(
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=STILL_FLUID),
-        run=fvm.RunPlan(end_time=end_time),
+        run=fvm.RunPlan(end_time=options.end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(field_interval), compression="lz4", ghost_layers=0
+            schedule=fvm.EveryTime(options.field_interval), compression="lz4", ghost_layers=0
         ),
         samplers=fvm.Samplers(
             (
@@ -225,13 +210,13 @@ def build_case(
                     reference_area=CHORD * SPAN,
                     reference_length=CHORD,
                     moment_centre=(0.0, 0.0, 0.0),
-                    schedule=fvm.EveryTime(interval),
+                    schedule=every_interval,
                 ),
-                fvm.MotionSampler(schedule=fvm.EveryTime(interval)),
+                fvm.MotionSampler(schedule=every_interval),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
-        mesh=mesh,
+        mesh=wing_mesh(),
         boundaries=(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
@@ -247,19 +232,25 @@ def build_case(
             LinearSpinUp(
                 angular_speed=ANGULAR_SPEED,
                 rotation_axis=(0.0, 0.0, 1.0),
-                acceleration_time=acceleration_time(acceleration_distance),
-                rounding=0.0 if abrupt_ramp else RAMP_ROUNDING,
+                acceleration_time=acceleration_time(options.acceleration_distance),
+                rounding=0.0 if options.abrupt_ramp else RAMP_ROUNDING,
             )
         ),
-        cores=FVM_CORES,
+        cores=options.cores,
     )
-    particles = vpm.VPMCase(
+
+
+def particle_case(options):
+    """Return the particle case of the wake, in the inertial frame."""
+    return vpm.VPMCase(
         name="coupled_revolving_wing",
         directory=CASE_DIR,
-        variant=variant,
+        variant=variant_name(
+            options.acceleration_distance, options.abrupt_ramp, options.fvm_substeps
+        ),
         numerics=vpm.Numerics(
-            time_step_size=interval,
-            compute_device=compute_device,
+            time_step_size=options.fvm_substeps * FVM_TIME_STEP,
+            compute_device=options.compute_device,
             freestream_velocity=STILL_FLUID,
             integrator=vpm.RK2(),
             induction=vpm.FMMInduction(),
@@ -279,24 +270,30 @@ def build_case(
             domain_bounds=VPM_DOMAIN,
             max_n_particles=PARTICLE_LIMIT,
         ),
-        run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(schedule=vpm.EveryTime(field_interval)),
+        run=vpm.RunPlan(end_time=options.end_time),
+        output=vpm.Output(schedule=vpm.EveryTime(options.field_interval)),
         samplers=vpm.Samplers(
             (vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL)),)
         ),
         logging=vpm.LoggingConfig(console=False),
     )
-    coupling = coupler.CouplerConfig(
+
+
+def coupling_settings():
+    """Return how the particles and the FVM box exchange vorticity and boundary data."""
+    return coupler.CouplerConfig(
         freestream_velocity=STILL_FLUID,
         normal_velocity_tolerance=COUPLING_TOLERANCE,
         normal_gradient_tolerance=COUPLING_TOLERANCE,
         backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
     )
-    return flow, particles, coupling
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_options(arguments=None):
+    """Return the options of the command line, with the times that depend on others."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--end-time", type=float, default=None, help="end time [s]; default 6 chords of travel"
     )
@@ -304,7 +301,8 @@ if __name__ == "__main__":
         "--acceleration-distance",
         type=float,
         default=ACCELERATION_DISTANCE,
-        help="travel at the radius of gyration until constant speed [c]; 0.25, 0.5, 1 or 2 in the paper",
+        help="travel at the radius of gyration until constant speed [c]; 0.25, 0.5, 1 or 2 in the"
+        " paper",
     )
     parser.add_argument(
         "--abrupt-ramp",
@@ -331,15 +329,27 @@ if __name__ == "__main__":
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
-    arguments = parser.parse_args()
-    flow, particles, coupling = build_case(
-        arguments.end_time,
-        arguments.compute_device,
-        arguments.acceleration_distance,
-        arguments.abrupt_ramp,
-        arguments.field_interval,
-        arguments.fvm_substeps,
-    )
-    flow = replace(flow, cores=arguments.cores)
-    with coupler.CoupledSolver(flow, particles, coupling) as solver:
+    options = parser.parse_args(arguments)
+    if options.end_time is None:
+        options.end_time = (TRAVEL + options.acceleration_distance) * CHORD / REFERENCE_SPEED
+    if options.field_interval is None:
+        options.field_interval = FIELD_SUBSTEPS * options.fvm_substeps * FVM_TIME_STEP
+    return options
+
+
+def build_case(options=None):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    ``options`` are those of :func:`parse_options`, by default without any argument.
+    """
+    options = options or parse_options([])
+    return flow_case(options), particle_case(options), coupling_settings()
+
+
+def main():
+    with coupler.CoupledSolver(*build_case(parse_options())) as solver:
         solver.run(start_from="latest")
+
+
+if __name__ == "__main__":
+    main()

@@ -13,6 +13,7 @@ which gives the angle of the FVM box at every time; the view has a wake of 135 d
 from pathlib import Path
 
 from openonda.flow_render import Force, Scene, main
+
 from setup import (
     ACCELERATION_DISTANCE,
     ANGULAR_SPEED,

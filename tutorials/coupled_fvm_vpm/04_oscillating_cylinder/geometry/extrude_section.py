@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Build the mesh of the 9.6 D span from its stored section, in minutes instead of hours.
 
 section_wall_layer.npz holds one layer of cells: the octree section of the short span with its
@@ -15,16 +14,18 @@ import argparse
 from openonda.fvm.io.mesh_storage import load_native_mesh
 from openonda.fvm.mesh.cartesian.extrusion import extrude_mesh_section
 from openonda.fvm.mesh.construction import save_mesh
-from setup import CASE_DIR, DIAMETER, FULL_SPAN, build_case
+
+from setup import CASE_DIR, FULL_SPAN, flow_case, parse_options
 
 
 def main():
+    """Extrude the section and store the mesh in mesh/."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--span", type=float, default=FULL_SPAN, help="span [D]")
     span = parser.parse_args().span
-    flow = build_case(span=span * DIAMETER, compute_device="cpu")[0]
+    flow = flow_case(parse_options(["--span", str(span)]))
     mesh = extrude_mesh_section(
         load_native_mesh(CASE_DIR / "geometry/section_wall_layer.npz"),
         coordinate=0.0,

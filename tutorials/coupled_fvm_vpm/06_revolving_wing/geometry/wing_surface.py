@@ -8,10 +8,11 @@ from openonda.core.file_output import write_text_once
 
 
 def wing_corners(chord, span, root_radius, thickness, angle_of_attack):
-    """The eight corners of the plate, shape (2, 2, 2, 3): along the span, the chord and the thickness.
+    """Return the corners of the plate in m, shape (2, 2, 2, 3).
 
-    The span lies along +x from ``root_radius``. The leading edge is on the x axis; the chord points
-    back (-y) and down (-z) at ``angle_of_attack`` degrees for a wing moving towards +y.
+    The first three axes run along the span, the chord and the thickness. The span lies along +x
+    from ``root_radius``. The leading edge is on the x axis; the chord points back (-y) and down
+    (-z) at ``angle_of_attack`` degrees for a wing moving towards +y.
     """
     angle = math.radians(angle_of_attack)
     along_chord = np.array([0.0, -math.cos(angle), -math.sin(angle)])
