@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from ...runtime.device_fields import TaichiDataType, TaichiField
 
@@ -116,9 +116,9 @@ class InductionMethod(Protocol):
     """
 
     method: str
-    supported_kernels: ClassVar[frozenset[str]]
-    supported_devices: ClassVar[frozenset[str]]
-    supports_f64: ClassVar[bool]
+    supported_kernels: frozenset[str]
+    supported_devices: frozenset[str]
+    supports_f64: bool
     stretching_scheme: StretchingScheme
     kernel: RadialVortexKernel
 

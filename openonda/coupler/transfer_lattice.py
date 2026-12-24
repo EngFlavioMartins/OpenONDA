@@ -377,7 +377,7 @@ def _shell_moves(
 
 
 @njit(cache=True)
-def _add_rows(target, rows, values):
+def _add_rows(target: np.ndarray, rows: np.ndarray, values: np.ndarray) -> None:
     """Add each row of ``values`` to the row of ``target`` at the same place of ``rows``."""
     for index in range(len(rows)):
         for component in range(3):
@@ -385,7 +385,9 @@ def _add_rows(target, rows, values):
 
 
 @njit(cache=True)
-def _scatter_m4_prime(coordinates, vortex_strength, shape):
+def _scatter_m4_prime(
+    coordinates: np.ndarray, vortex_strength: np.ndarray, shape: tuple[int, int, int]
+) -> np.ndarray:
     """Return the M4' deposits of particles at fractional node indices, shape ``(*shape, 3)``."""
     deposit = np.zeros((*shape, 3))
     weights = np.empty((3, 4))

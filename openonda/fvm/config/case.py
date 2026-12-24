@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeAlias
@@ -17,8 +17,8 @@ from .mesh_quality import MeshQualityConfig
 from .numerics import Numerics
 from .output import Backup, LoggingConfig, Output, Samplers
 
-VelocityInput: TypeAlias = tuple[float, float, float] | list[float] | NDArray[np.float64]
-MeshMapping: TypeAlias = dict[str, object]
+VelocityInput: TypeAlias = Sequence[float] | NDArray[np.float64]
+MeshMapping: TypeAlias = Mapping[str, object]
 
 
 class BuildableMesh(Protocol):
@@ -34,7 +34,7 @@ MeshSource: TypeAlias = (
     | Path
     | MeshMapping
     | BuildableMesh
-    | Callable[[], MeshMapping | tuple[MeshMapping, object]]
+    | Callable[[], MeshMapping | BuildableMesh | tuple[MeshMapping, object]]
 )
 
 

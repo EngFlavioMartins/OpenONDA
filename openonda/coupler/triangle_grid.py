@@ -31,14 +31,20 @@ _MAX_CELLS = 4_000_000
 
 
 @njit(cache=True)
-def _cell_index(position, origin, inverse_size, count):
+def _cell_index(position: float, origin: float, inverse_size: float, count: int) -> int:
     """Return the cell of a coordinate along one axis, the nearest one if outside the grid."""
     index = np.floor((position - origin) * inverse_size)
     return int(min(max(index, 0.0), count - 1.0))
 
 
 @njit(cache=True)
-def _cell_ranges(triangles, origin, inverse_size, shape, margin):
+def _cell_ranges(
+    triangles: np.ndarray,
+    origin: np.ndarray,
+    inverse_size: np.ndarray,
+    shape: np.ndarray,
+    margin: float,
+) -> np.ndarray:
     """Return the first and last cell on each axis of the bounding box of each triangle."""
     ranges = np.empty((triangles.shape[0], 3, 2), dtype=np.int64)
     for triangle in range(triangles.shape[0]):
@@ -54,7 +60,7 @@ def _cell_ranges(triangles, origin, inverse_size, shape, margin):
 
 
 @njit(cache=True)
-def _sort_into_cells(ranges, shape):
+def _sort_into_cells(ranges: np.ndarray, shape: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Return the start of the triangle list of each cell and the lists one after another."""
     start = np.zeros(shape[0] * shape[1] * shape[2] + 1, dtype=np.int64)
     for i_range, j_range, k_range in ranges:
@@ -77,7 +83,9 @@ def _sort_into_cells(ranges, shape):
 
 
 @njit(cache=True)
-def _clip_to_grid(begin, delta, lower, upper):
+def _clip_to_grid(
+    begin: np.ndarray, delta: np.ndarray, lower: np.ndarray, upper: np.ndarray
+) -> tuple[float, float]:
     """Return the parameters at which a segment enters and leaves a box; it misses if they swap."""
     enter = 0.0
     leave = 1.0
@@ -94,13 +102,15 @@ def _clip_to_grid(begin, delta, lower, upper):
 
 
 @njit(cache=True)
-def _dot(a, b):
-    """Return the scalar product of two vectors given as tuples."""
+def _dot(a: np.ndarray | tuple[float, float, float], b: tuple[float, float, float]) -> float:
+    """Return the scalar product of two vectors."""
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 @njit(cache=True)
-def _offset(points, row, column, origin):
+def _offset(
+    points: np.ndarray, row: int, column: int, origin: np.ndarray
+) -> tuple[float, float, float]:
     """Return the vector from ``origin`` to the vertex ``column`` of triangle ``row``."""
     return (
         points[row, column, 0] - origin[0],
@@ -110,7 +120,15 @@ def _offset(points, row, column, origin):
 
 
 @njit(cache=True)
-def _entry_parameter(begin, delta, length, triangle, triangles, normals, limit):
+def _entry_parameter(
+    begin: np.ndarray,
+    delta: np.ndarray,
+    length: float,
+    triangle: int,
+    triangles: np.ndarray,
+    normals: np.ndarray,
+    limit: float,
+) -> float:
     """Return where a segment enters the solid through a triangle, or ``limit`` if not before it."""
     normal = (normals[triangle, 0], normals[triangle, 1], normals[triangle, 2])
     approach = _dot(delta, normal)
@@ -147,7 +165,17 @@ def _entry_parameter(begin, delta, length, triangle, triangles, normals, limit):
 
 
 @njit(cache=True)
-def _first_entries(starts, ends, triangles, normals, origin, inverse_size, shape, start, members):
+def _first_entries(
+    starts: np.ndarray,
+    ends: np.ndarray,
+    triangles: np.ndarray,
+    normals: np.ndarray,
+    origin: np.ndarray,
+    inverse_size: np.ndarray,
+    shape: np.ndarray,
+    start: np.ndarray,
+    members: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     """Return the parameter of the first entry of each segment and its triangle, or inf and -1."""
     fraction = np.full(starts.shape[0], np.inf)
     entered = np.full(starts.shape[0], -1, dtype=np.int64)
@@ -209,7 +237,9 @@ def _first_entries(starts, ends, triangles, normals, origin, inverse_size, shape
 
 
 @njit(cache=True)
-def _distance_to_triangle(point, triangle, triangles, normals):
+def _distance_to_triangle(
+    point: np.ndarray, triangle: int, triangles: np.ndarray, normals: np.ndarray
+) -> tuple[float, float, bool]:
     """Return the distance of a point to a triangle, its height over the plane and a flag.
 
     The flag tells whether the nearest point lies strictly inside the triangle.
@@ -253,18 +283,18 @@ def _distance_to_triangle(point, triangle, triangles, normals):
 
 @njit(cache=True)
 def _face_distances(
-    points,
-    triangles,
-    normals,
-    centres,
-    radii,
-    origin,
-    inverse_size,
-    shape,
-    start,
-    members,
-    rings,
-):
+    points: np.ndarray,
+    triangles: np.ndarray,
+    normals: np.ndarray,
+    centres: np.ndarray,
+    radii: np.ndarray,
+    origin: np.ndarray,
+    inverse_size: np.ndarray,
+    shape: np.ndarray,
+    start: np.ndarray,
+    members: np.ndarray,
+    rings: int,
+) -> tuple[np.ndarray, np.ndarray]:
     """Return the signed distance of the points nearest to the inside of one triangle.
 
     The cells around a point are searched ring by ring, up to ``rings`` rings. A point

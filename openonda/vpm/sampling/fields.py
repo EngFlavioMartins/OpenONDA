@@ -154,9 +154,9 @@ class SurfaceSampler(_FieldSampler):
 
     def __init__(
         self,
-        point: np.ndarray | list,
-        normal: np.ndarray | list,
-        bounds: np.ndarray | list,
+        point: Sequence[float] | np.ndarray,
+        normal: Sequence[float] | np.ndarray,
+        bounds: Sequence[float] | np.ndarray,
         spacing: float,
         include_derivatives: bool = False,
         *,
@@ -282,8 +282,8 @@ class LineSampler(_FieldSampler):
 
     def __init__(
         self,
-        start: np.ndarray | list,
-        end: np.ndarray | list,
+        start: Sequence[float] | np.ndarray,
+        end: Sequence[float] | np.ndarray,
         n_points: int | None = None,
         spacing: float | None = None,
         include_derivatives: bool = False,

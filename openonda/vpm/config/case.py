@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import math
 from numbers import Real
@@ -80,8 +81,8 @@ class Numerics:
     precision: Literal["f32", "f64"] = "f32"
     random_seed: int = 42
     state_limits: ParticleStateLimits = field(default_factory=ParticleStateLimits)
-    freestream_velocity: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    domain_bounds: tuple[float, ...] | None = None
+    freestream_velocity: Sequence[float] = (0.0, 0.0, 0.0)
+    domain_bounds: Sequence[float] | None = None
 
     def __post_init__(self) -> None:
         self._check_types()

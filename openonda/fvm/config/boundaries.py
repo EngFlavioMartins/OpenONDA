@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -59,7 +60,7 @@ class BoundaryConfig:
 
     name: str
     velocity_type: str = "fixed_value"
-    velocity_value: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0)
+    velocity_value: Sequence[float] | np.ndarray = (0.0, 0.0, 0.0)
     pressure_type: str = "zero_gradient"
     kinematic_pressure_value: float = 0.0
     neighbour_patch: str | None = None
@@ -84,8 +85,8 @@ class BoundaryConfig:
             raise ValueError("BoundaryConfig.mesh_type must be patch, wall, empty, cyclic, or None")
 
     @staticmethod
-    def inlet(name: str, velocity: tuple[float, float, float]) -> BoundaryConfig:
-        """Return a fixed-velocity inlet with zero-gradient pressure."""
+    def inlet(name: str, velocity: Sequence[float] | np.ndarray) -> BoundaryConfig:
+        """Return an inlet of fixed velocity, uniform or per face, with zero-gradient pressure."""
         return BoundaryConfig(name=name, velocity_type="fixed_value", velocity_value=velocity)
 
     @staticmethod
@@ -100,7 +101,7 @@ class BoundaryConfig:
 
     @staticmethod
     def freestream(
-        name: str, velocity: tuple[float, float, float], kinematic_pressure: float = 0.0
+        name: str, velocity: Sequence[float] | np.ndarray, kinematic_pressure: float = 0.0
     ) -> BoundaryConfig:
         """Return an incompressible external-flow boundary."""
         return BoundaryConfig(

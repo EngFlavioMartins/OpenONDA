@@ -60,7 +60,9 @@ class _Groups(NamedTuple):
 
 
 @njit(cache=True, parallel=True)
-def direct_sheet_velocity(targets, centre, source, vortex, planar):
+def direct_sheet_velocity(
+    targets: np.ndarray, centre: np.ndarray, source: np.ndarray, vortex: np.ndarray, planar: bool
+) -> np.ndarray:
     """Velocity in m/s at ``targets`` of source and vortex elements at ``centre``.
 
     Point elements, kernel 1/(4 pi r^3), or with ``planar`` line elements along z,
@@ -89,7 +91,14 @@ def direct_sheet_velocity(targets, centre, source, vortex, planar):
 
 
 @njit(cache=True)
-def _kernel(rx, ry, rz, planar, kernel_vector, kernel_gradient):
+def _kernel(
+    rx: float,
+    ry: float,
+    rz: float,
+    planar: bool,
+    kernel_vector: np.ndarray,
+    kernel_gradient: np.ndarray,
+) -> None:
     """Fill the kernel vector K and its gradient dK_i/dx_k at the offset ``r``."""
     kernel_vector[:] = 0.0
     kernel_gradient[:, :] = 0.0
@@ -114,7 +123,16 @@ def _kernel(rx, ry, rz, planar, kernel_vector, kernel_gradient):
 
 
 @njit(cache=True)
-def _add_group(induced, q, q_moment, vortex, vortex_moment, kernel_vector, kernel_gradient, work):
+def _add_group(
+    induced: np.ndarray,
+    q: float,
+    q_moment: np.ndarray,
+    vortex: np.ndarray,
+    vortex_moment: np.ndarray,
+    kernel_vector: np.ndarray,
+    kernel_gradient: np.ndarray,
+    work: np.ndarray,
+) -> None:
     """Add the velocity of a group with strength and first moment, with the kernel set."""
     for i in range(3):
         value = q * kernel_vector[i]
@@ -133,7 +151,14 @@ def _add_group(induced, q, q_moment, vortex, vortex_moment, kernel_vector, kerne
 
 
 @njit(cache=True, parallel=True)
-def _tree_velocity(targets, groups, top_first, elements, acceptance, planar):
+def _tree_velocity(
+    targets: np.ndarray,
+    groups: _Groups,
+    top_first: int,
+    elements: _Elements,
+    acceptance: float,
+    planar: bool,
+) -> np.ndarray:
     """Return the velocity in m/s at ``targets``, from the groups ``top_first`` on downwards."""
     induced = np.zeros_like(targets)
     group_count = len(groups.radius)

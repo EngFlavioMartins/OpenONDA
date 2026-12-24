@@ -59,7 +59,9 @@ def remove_weak_strengths(
 
 
 @njit(cache=True)
-def _neighbour(node, axis, step, labels, links):
+def _neighbour(
+    node: tuple[int, int, int], axis: int, step: int, labels: np.ndarray, links: np.ndarray
+) -> tuple[int, int, int]:
     """Return the lattice neighbour of a node along an axis, or (-1, -1, -1).
 
     There is none beyond the edge of the lattice, across a wall-crossing link or in
@@ -81,7 +83,9 @@ def _neighbour(node, axis, step, labels, links):
 
 
 @njit(cache=True)
-def _nearest_retained_node(retained, labels, links):
+def _nearest_retained_node(
+    retained: np.ndarray, labels: np.ndarray, links: np.ndarray
+) -> np.ndarray:
     """Return the flat index of the retained node nearest to each node, or -1.
 
     The distance is the number of lattice edges along a path that stays in the region of
@@ -119,7 +123,14 @@ def _nearest_retained_node(retained, labels, links):
 
 
 @njit(cache=True)
-def _move_removed_strength(removed, output, retained, nearest, labels, links):
+def _move_removed_strength(
+    removed: np.ndarray,
+    output: np.ndarray,
+    retained: np.ndarray,
+    nearest: np.ndarray,
+    labels: np.ndarray,
+    links: np.ndarray,
+) -> None:
     """Add each removed strength to its retained neighbours in equal parts, or to ``nearest``."""
     nx, ny, nz = retained.shape
     receivers = np.empty((6, 3), dtype=np.int64)

@@ -22,7 +22,14 @@ _ON_CELL_CENTRE = 1.0e-12
 
 
 @njit(cache=True, fastmath=False)
-def _sample_velocity(position, cell_centre, velocity, gradient, indices, weights):
+def _sample_velocity(
+    position: np.ndarray,
+    cell_centre: np.ndarray,
+    velocity: np.ndarray,
+    gradient: np.ndarray,
+    indices: np.ndarray,
+    weights: np.ndarray,
+) -> np.ndarray:
     """Blend the Taylor values of the stencil cells; a uniform velocity is kept exactly."""
     sampled = np.empty((len(position), 3))
     for row in range(len(position)):
