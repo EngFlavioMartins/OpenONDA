@@ -7,7 +7,12 @@ import pytest
 
 from openonda.saved_times import match_saved_times
 from openonda.validation import profile_error, time_mean
-from openonda.vpm.io.ensemble import mean_standard_error, table_ensemble
+from openonda.vpm.io.ensemble import (
+    field_ensemble,
+    mean_standard_error,
+    realization_metadata,
+    table_ensemble,
+)
 from openonda.vpm.io.postprocess import (
     accepted_history,
     backup_frames,
@@ -140,3 +145,62 @@ def test_ensemble_statistics():
     np.testing.assert_allclose(clock["time"], [0.0, 0.1])
     np.testing.assert_allclose(mean, [1.0, 3.0])
     np.testing.assert_allclose(error, [0.0, 1.0])
+
+
+def _run_record(name, seed, *, viscosity=0.01, step=20, compute_device="cpu"):
+    """Return the part of the metadata of a run that an ensemble reads."""
+    return {
+        "schema_version": 3,
+        "solver": "vpm",
+        "case_name": name,
+        "configuration": {
+            "numerics": {
+                "random_seed": seed,
+                "compute_device": compute_device,
+                "time_step_size": 0.1,
+                "viscous": {"kinematic_viscosity": viscosity},
+            },
+            "initial_conditions": [],
+        },
+        "state": {"initial_step": 0, "initial_time": 0.0, "step": step, "time": 0.1 * step},
+    }
+
+
+def test_realizations_differ_only_in_name_seed_and_device():
+    records = [_run_record("a", 1), _run_record("b", 2, compute_device="cuda")]
+    assert realization_metadata(records) == tuple(records)
+
+
+@pytest.mark.parametrize(
+    ("other", "message"),
+    [
+        (_run_record("a", 2), "different names"),
+        (_run_record("b", 1), "random seeds"),
+        (_run_record("b", 2, viscosity=0.02), "different settings"),
+        (_run_record("b", 2, step=19), "different times"),
+    ],
+)
+def test_runs_that_are_no_realizations_of_one_case_are_refused(other, message):
+    with pytest.raises(ValueError, match=message):
+        realization_metadata([_run_record("a", 1), other])
+
+
+def test_field_ensemble_stacks_the_runs():
+    x = np.linspace(0.0, 1.0, 4)
+    records = [
+        {"step": 5, "time": 0.5, "x": x, "speed": run * x, "velocity": np.full((4, 3), run)}
+        for run in (1.0, 2.0, 3.0)
+    ]
+    result = field_ensemble(records, coordinates=["x"], fields=["speed", "velocity"])
+    assert (result["step"], result["time"]) == (5, 0.5)
+    assert result["speed"].shape == (3, 4) and result["velocity"].shape == (3, 4, 3)
+    mean, error = mean_standard_error(result["speed"])
+    assert mean == pytest.approx(2.0 * x)
+    assert error == pytest.approx(x / np.sqrt(3.0))
+
+    shifted = {**records[1], "x": x + 0.1}
+    with pytest.raises(ValueError, match="sample points"):
+        field_ensemble([records[0], shifted], coordinates=["x"], fields=["speed"])
+    later = {**records[1], "step": 6, "time": 0.6}
+    with pytest.raises(ValueError, match="different times"):
+        field_ensemble([records[0], later], coordinates=["x"], fields=["speed"])
