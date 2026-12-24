@@ -96,9 +96,7 @@ tutorials/**/mesh/
 # Geometry that a tutorial reads
 !tutorials/fvm/05_stl_body/geometry/object.stl
 !tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/geometry/cylinder_long.stl
-!tutorials/coupled_fvm_vpm/01_cylinder_shedding_flow/reference_flow/geometry/cylinder_long.stl
 !tutorials/coupled_fvm_vpm/02_cube_flow/geometry/cube.stl
-!tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/geometry/cube.stl
 !tutorials/coupled_fvm_vpm/04_oscillating_cylinder/geometry/cylinder_long.stl
 !tutorials/coupled_fvm_vpm/04_oscillating_cylinder/geometry/section_wall_layer.npz
 !tutorials/coupled_fvm_vpm/05_vibrating_tandem_cylinders/geometry/cylinder_long.stl

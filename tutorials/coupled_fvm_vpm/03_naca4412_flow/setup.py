@@ -4,14 +4,13 @@
 The FVM resolves the no-slip wing, its tips and its near wake on a body-fitted
 Cartesian mesh; vortex particles carry the trailing vortices and the outer
 wake. The FVM uses the WALE model, the particles the spectral eddy viscosity
-of the Kraichnan cusp. The freestream runs along
-x and the wing is pitched nose-up about its mid-chord, so the stream crosses the
-outer FVM faces normally or not at all.
+of the Kraichnan cusp. The freestream runs along x and the wing is pitched
+nose-up about its mid-chord, so the stream crosses the outer FVM faces normally
+or not at all.
 """
 
-import math
 import argparse
-from dataclasses import replace
+import math
 from pathlib import Path
 
 import openonda.coupler as coupler
@@ -20,26 +19,9 @@ import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
 from geometry.naca_surface import write_wing_stl
+from geometry.wing_mesh import edge_refinements, on_lattice
 
 CASE_DIR = Path(__file__).resolve().parent
-
-
-def _cell_size_option(default):
-    """Read --cell-size before the case is built; the mesh and the lattice depend on it."""
-    early = argparse.ArgumentParser(add_help=False)
-    early.add_argument("--cell-size", type=float, default=default)
-    return early.parse_known_args()[0].cell_size
-
-
-def _on_lattice(bounds, spacing):
-    """Move each bound outward onto the lattice of the given spacing (lower down, upper up)."""
-    return tuple(
-        round((math.floor if i % 2 == 0 else math.ceil)(round(b / spacing, 6)) * spacing, 10)
-        for i, b in enumerate(bounds)
-    )
-
-
-CASE_NAME = "coupled_naca4412_flow"
 
 # Wing geometry
 NACA_CODE = "4412"
@@ -58,30 +40,27 @@ ALPHA = math.radians(ANGLE_OF_ATTACK)
 FREESTREAM_VELOCITY = (FREESTREAM_SPEED, 0.0, 0.0)
 
 # FVM mesh and particle spacing
-CELL_SIZE = _cell_size_option(0.03)  # m, 33 cells per chord; --cell-size 0.04 is the 25-cell grid
-# Wing, tips and near wake; the box faces lie on the lattice of the cell size, so its cells
-# lie on those of the reference mesh of the same cell size
-FVM_DOMAIN_BOUNDS = _on_lattice((-1.6, 2.56, -1.32, 1.24, -3.6, 3.6), CELL_SIZE)  # m
-# The nose and the last 10 % of the chord in cells of a quarter of the interface cell size
-LEADING_EDGE_BOX = (-0.52, -0.29, 0.0, 0.17, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, first 20 % of the chord
-TRAILING_EDGE_BOX = (0.39, 0.52, -0.13, 0.0, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
-# Its corners with the flat tip caps in cells of a quarter of the wing cell size: in half-size
-# cells one wall face there spans the trailing edge and leaves its cell centre inside the wing
-TIP_CORNER = (0.38, 0.47, -0.11, -0.02)  # m, x and y bounds around the round trailing edge
-TIP_CORNER_SPAN = (0.5 * SPAN - 2 * CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, |z| bounds
-FVM_INITIAL_TIME_STEP = 0.0035 * CELL_SIZE / 0.04  # s, just below the CFL step of the trailing-edge corner cells
+CELL_SIZE = 0.03  # m, 33 cells per chord; --cell-size 0.04 is the 25-cell grid
+# Wing, tips and near wake. The box is moved outward onto the lattice of the cell size, so its cells
+# lie on those of the reference mesh of the same cell size.
+FVM_DOMAIN_BOUNDS = (-1.6, 2.56, -1.32, 1.24, -3.6, 3.6)  # m
+# Just below the Courant step of the trailing-edge corner cells
+FVM_INITIAL_TIME_STEP = 0.0035  # s, at a cell size of 0.04 m
 FVM_MAX_TIME_STEP = 0.04  # s, the FVM step adapts to a Courant number of 0.9
-VPM_MAX_COUPLING_INTERVAL = 0.08  # s; at most 23 FVM substeps per particle step (0.08/0.0035),
-# so the output times or the particle strain (CFL 0.9) set the interval, not the FVM CFL step
+# At most 23 FVM steps per particle step, so the output times or the particle strain set the
+# interval and not the Courant number of the FVM
+VPM_MAX_COUPLING_INTERVAL = 0.08  # s
 FVM_CORES = 8
 
 # VPM: particles in the outer wake
-VPM_DOMAIN = _on_lattice((-3.2, 24.0, -4.0, 3.2, -4.8, 4.8), CELL_SIZE)  # m
+VPM_DOMAIN = (-3.2, 24.0, -4.0, 3.2, -4.8, 4.8)  # m, moved outward onto the lattice
 OUTFLOW_FRINGE = 12.0  # m, smooth vorticity removal near the downstream boundary
-VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles (cylinder study: 1e-3 moved the forces, 1e-2 did not)
-CORE_RADIUS_RATIO = 1.05
-WALL_FALLBACK_LIMIT = 0.01  # largest strength fraction per step deposited without first moments
-PARTICLE_LIMIT = round(4_000_000 * (0.04 / CELL_SIZE) ** 3)  # 9.5 M at 0.03 m, 1.8 times the expected peak
+VORTICITY_FLOOR = 0.01  # 1/s, weaker diffused particles are removed
+CORE_RADIUS_RATIO = 1.05  # core radius over particle spacing
+# Largest strength fraction per step deposited without its first moments: next to the 20 mm
+# trailing edge, thinner than the lattice, a particle can lack a bounded wall stencil that keeps them.
+WALL_FALLBACK_LIMIT = 0.01
+PARTICLE_LIMIT = 4_000_000  # at a spacing of 0.04 m, 1.8 times the expected peak
 
 # FVM-VPM transfer and run duration
 COUPLING_TOLERANCE = 5.0e-5  # residual of the boundary data that ends the coupling iterations
@@ -89,21 +68,21 @@ SLICE_START = 12.0  # s, first slice output
 END_TIME = 48.0  # s; the comparison takes its statistics from 36 s
 
 # Output
-FORCE_INTERVAL = 0.08  # s, the interval ceiling; with the 0.2 s profiles and slices, kept on the
-# sample times of the reference flow, the intervals are 0.08 and 0.04 s, 0.067 s on average
+# The profiles and slices keep the sample times of the reference flow, so the coupling intervals are
+# 0.08 and 0.04 s, 0.067 s on average
+FORCE_INTERVAL = 0.08  # s, the longest coupling interval
 PROFILE_INTERVAL = 0.2  # s, wake profiles over the whole run
 SLICE_INTERVAL = 0.2  # s, planar slices over the statistics window
-# FVM fields and particles for the animations: one per coupling interval ceiling, so they do not
-# shorten it; 601 frames from FIELD_START, 10 s of video at 60 frames per second. About 200 MB per
-# pair of frames (2.4 million particles), 120 GB over the run.
+# FVM fields and particles at the longest coupling interval, so they do not shorten it. A pair of
+# frames takes about 200 MB with 2.4 million particles, a whole run 120 GB.
 FIELD_INTERVAL = 0.08  # s
 FIELD_START = 0.0  # s
 BACKUP_INTERVAL = 0.8  # s, coupled restart states; a run writes none when it is stopped
 WAKE_STATIONS = (2.0, 5.0)  # m, inside the replacement region and in the particle wake
-PROFILE_SPACING = 2.0 * CELL_SIZE  # m
+PROFILE_SPACING = 2.0  # cells
 TRANSFER_DIAGNOSTIC_INTERVAL_STEPS = 36  # accepted shared steps, 2.4 s at 0.067 s
 
-# Trailing-edge height and the force moment centre
+# Trailing-edge height and the centre of the force moment
 WAKE_HEIGHT = -0.5 * CHORD * math.sin(ALPHA)  # m
 QUARTER_CHORD = (-0.25 * CHORD * math.cos(ALPHA), 0.25 * CHORD * math.sin(ALPHA), 0.0)  # m
 VPM_SLICE_Z0 = (-1.6, 8.0, -2.4, 2.4)  # m, x and y bounds of the mid-span plane
@@ -112,245 +91,215 @@ STARTING_VORTEX_PLANES = (4.0, 8.0)  # m, cross-flow planes of the starting-vort
 STARTING_VORTEX_SPACING = 0.04  # m
 
 
-# The wing surface for the mesher
-write_wing_stl(WING_STL, NACA_CODE, CHORD, SPAN, N_SECTION_POINTS, 1, ANGLE_OF_ATTACK)
+def wing_mesh(cell_size):
+    """Return the mesher of the box around the wing."""
+    write_wing_stl(WING_STL, NACA_CODE, CHORD, SPAN, N_SECTION_POINTS, ANGLE_OF_ATTACK)
+    return msh.CartesianMesher(
+        domain=msh.BoxDomain(
+            bounds=on_lattice(FVM_DOMAIN_BOUNDS, cell_size),
+            # The whole box is the coupling interface: exact Cartesian faces, edges and corners.
+            patches=msh.BoxPatches.coupled("numericalBoundary"),
+        ),
+        surfaces=(msh.STLSurface(WING_STL, patch="wing"),),
+        max_cell_size=cell_size,
+        cell_size_anchor=0.25 * cell_size,
+        patch_refinements=(msh.PatchRefinement("wing", 0.5 * cell_size),),
+        refinements=edge_refinements(cell_size, SPAN),
+    )
 
-FVM_MESH = msh.CartesianMesher(
-    domain=msh.BoxDomain(
-        bounds=FVM_DOMAIN_BOUNDS,
-        # The whole box is the coupling interface: exact Cartesian faces, edges and corners.
-        patches=msh.BoxPatches.coupled("numericalBoundary"),
-    ),
-    surfaces=(msh.STLSurface(WING_STL, patch="wing"),),
-    max_cell_size=CELL_SIZE,
-    cell_size_anchor=0.25 * CELL_SIZE,
-    patch_refinements=(msh.PatchRefinement("wing", 0.5 * CELL_SIZE),),
-    refinements=(
-        msh.BoxRefinement("trailingEdge", TRAILING_EDGE_BOX, 0.25 * CELL_SIZE),
-        msh.BoxRefinement("leadingEdge", LEADING_EDGE_BOX, 0.25 * CELL_SIZE),
+
+def flow_samplers(cell_size):
+    """Return the samplers of the loads, the wake profiles and the slices in the FVM box."""
+    box = on_lattice(FVM_DOMAIN_BOUNDS, cell_size)
+    x = WAKE_STATIONS[0]
+
+    def line(start, end, name):
+        return fvm.LineSampler(
+            start,
+            end,
+            spacing=PROFILE_SPACING * cell_size,
+            n_neighbours=12,
+            reconstruction="affine",
+            file_name=name,
+            schedule=fvm.EveryTime(PROFILE_INTERVAL),
+        )
+
+    def plane(point, normal, bounds, name):
+        return fvm.SurfaceSampler(
+            point,
+            normal,
+            bounds,
+            PROFILE_SPACING * cell_size,
+            n_neighbours=12,
+            reconstruction="affine",
+            file_name=name,
+            schedule=fvm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START),
+            initial=False,
+        )
+
+    return (
+        # Drag and lift coefficients on the planform area; the moment about the quarter chord
+        fvm.ForceSampler(
+            patch_names=["wing"],
+            reference_velocity=FREESTREAM_SPEED,
+            reference_area=CHORD * SPAN,
+            reference_length=CHORD,
+            moment_centre=QUARTER_CHORD,
+            schedule=fvm.EveryTime(FORCE_INTERVAL),
+        ),
+        # Across the mid-span wake and along the span through both tip vortices
+        line((x, box[2], 0.0), (x, box[3], 0.0), f"fvm_transverse_x{x:g}"),
+        line((x, WAKE_HEIGHT, box[4]), (x, WAKE_HEIGHT, box[5]), f"fvm_spanwise_x{x:g}"),
+        # Mid-span plane and cross-flow plane over the box
+        plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), box[:4], "fvm_slice_z0"),
+        plane((x, 0.0, 0.0), (1.0, 0.0, 0.0), box[2:], f"fvm_slice_x{x:g}"),
+    )
+
+
+def flow_case(options):
+    """Return the FVM case: the wing, its tips and the near wake."""
+    return fvm.FVMCase(
+        name="coupled_naca4412_flow",
+        directory=CASE_DIR,
+        numerics=fvm.Numerics(
+            time_step_size=FVM_INITIAL_TIME_STEP * options.cell_size / 0.04,
+            time_step_control=fvm.MaximumCourantTimeStep(
+                maximum=0.9, maximum_time_step_size=FVM_MAX_TIME_STEP
+            ),
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
+            schemes=fvm.DiscretizationConfig(
+                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+            ),
+            linear=fvm.LinearSolverConfig(
+                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+            ),
+            pimple=fvm.PimpleConfig(
+                n_outer_correctors=2,
+                n_nonorthogonal_correctors=1,
+                velocity_relaxation=0.7,
+                pressure_relaxation=0.3,
+            ),
+            turbulence=fvm.TurbulenceConfig.wale(),
+            execution=fvm.ComputeConfig(operator_backend="numba"),
+        ),
+        initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
+        run=fvm.RunPlan(end_time=options.end_time),
+        output=fvm.Output(
+            schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START),
+            compression="lz4",
+            ghost_layers=0,
+        ),
+        samplers=fvm.Samplers(flow_samplers(options.cell_size)),
+        logging=fvm.LoggingConfig(console=False),
+        mesh=wing_mesh(options.cell_size),
+        boundaries=(
+            # Particles supply the normal velocity and the normal derivative of tangential velocity.
+            fvm.BoundaryConfig(
+                name="numericalBoundary",
+                velocity_value=FREESTREAM_VELOCITY,
+                pressure_type="fixed_flux_pressure",
+            ),
+            fvm.BoundaryConfig.wall("wing"),
+        ),
+        cores=options.cores,
+    )
+
+
+def particle_samplers(cell_size):
+    """Return the samplers of the wake profiles and the slices in the particle domain."""
+    y_min, y_max, z_min, z_max = VPM_SLICE_CROSS
+
+    def line(start, end, name):
+        return vpm.LineSampler(
+            start,
+            end,
+            spacing=PROFILE_SPACING * cell_size,
+            include_derivatives=False,
+            file_name=name,
+            schedule=vpm.EveryTime(PROFILE_INTERVAL),
+        )
+
+    def plane(point, normal, bounds, name, spacing, start_time):
+        return vpm.SurfaceSampler(
+            point,
+            normal,
+            bounds,
+            spacing,
+            include_derivatives=False,
+            file_name=name,
+            schedule=vpm.EveryTime(SLICE_INTERVAL, start_time=start_time),
+            initial=start_time == 0.0,
+        )
+
+    def cross_plane(x, spacing, start_time):
+        name = f"vpm_slice_x{x:g}"
+        point, normal = (x, 0.0, 0.0), (1.0, 0.0, 0.0)
+        return plane(point, normal, VPM_SLICE_CROSS, name, spacing, start_time)
+
+    spacing = PROFILE_SPACING * cell_size
+    return (
+        *(line((x, y_min, 0.0), (x, y_max, 0.0), f"vpm_transverse_x{x:g}") for x in WAKE_STATIONS),
         *(
-            msh.BoxRefinement(f"tipCorner{side}", (*TIP_CORNER, *bounds), 0.25 * CELL_SIZE)
-            for side, bounds in (
-                ("Min", (-TIP_CORNER_SPAN[1], -TIP_CORNER_SPAN[0])),
-                ("Max", TIP_CORNER_SPAN),
-            )
+            line((x, WAKE_HEIGHT, z_min), (x, WAKE_HEIGHT, z_max), f"vpm_spanwise_x{x:g}")
+            for x in WAKE_STATIONS
         ),
-    ),
-)
+        plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), VPM_SLICE_Z0, "vpm_slice_z0", spacing, SLICE_START),
+        *(cross_plane(x, spacing, SLICE_START) for x in WAKE_STATIONS),
+        # The planes that the starting vortex crosses, from t = 0
+        *(cross_plane(x, STARTING_VORTEX_SPACING, 0.0) for x in STARTING_VORTEX_PLANES),
+    )
 
-profiles = fvm.EveryTime(PROFILE_INTERVAL)
-slices = fvm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START)
-fields = fvm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START)
 
-FVM_CASE = fvm.FVMCase(
-    name=CASE_NAME,
-    directory=CASE_DIR,
-    numerics=fvm.Numerics(
-        time_step_size=FVM_INITIAL_TIME_STEP,
-        time_step_control=fvm.MaximumCourantTimeStep(
-            maximum=0.9,
-            maximum_time_step_size=FVM_MAX_TIME_STEP,
-        ),
-        transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
-        schemes=fvm.DiscretizationConfig(
-            convection_scheme="linear_upwind",
-            gradient_scheme="gauss",
-            time_scheme="backward",
-        ),
-        linear=fvm.LinearSolverConfig(
-            pressure_solver="amg",
-            pressure_tolerance=1.0e-7,
-            pressure_relative_tolerance=0.005,
-        ),
-        pimple=fvm.PimpleConfig(
-            n_outer_correctors=2,
-            n_nonorthogonal_correctors=1,
-            velocity_relaxation=0.7,
-            pressure_relaxation=0.3,
-        ),
-        turbulence=fvm.TurbulenceConfig.wale(),
-        execution=fvm.ComputeConfig(operator_backend="numba"),
-    ),
-    initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
-    run=fvm.RunPlan(end_time=END_TIME),
-    output=fvm.Output(schedule=fields, compression="lz4", ghost_layers=0),
-    samplers=fvm.Samplers(
-        (
-            # Drag and lift coefficients on the planform area c b; the moment about the quarter chord
-            fvm.ForceSampler(
-                patch_names=["wing"],
-                reference_velocity=FREESTREAM_SPEED,
-                reference_area=CHORD * SPAN,
-                reference_length=CHORD,
-                moment_centre=QUARTER_CHORD,
-                schedule=fvm.EveryTime(FORCE_INTERVAL),
+def particle_case(options):
+    """Return the particle case: the trailing vortices and the outer wake."""
+    spacing = options.cell_size
+    domain = on_lattice(VPM_DOMAIN, spacing)
+    return vpm.VPMCase(
+        name="coupled_naca4412_flow",
+        directory=CASE_DIR,
+        numerics=vpm.Numerics(
+            time_step_size=VPM_MAX_COUPLING_INTERVAL,
+            compute_device=options.compute_device,
+            freestream_velocity=FREESTREAM_VELOCITY,
+            integrator=vpm.RK2(),
+            induction=vpm.FMMInduction(),
+            viscous=vpm.ViscousConfig.gbd(
+                particle_spacing=spacing,
+                padding=5.0,
+                kinematic_viscosity=KINEMATIC_VISCOSITY,
+                threshold_mode="absolute",
+                threshold=VORTICITY_FLOOR * spacing**3,
+                core_radius_ratio=CORE_RADIUS_RATIO,
+                solenoidal_projection=True,
+                wall_fallback_limit=WALL_FALLBACK_LIMIT,
             ),
-            # Wake profile across the mid-span wake and along the span through both tip vortices
-            fvm.LineSampler(
-                (WAKE_STATIONS[0], FVM_DOMAIN_BOUNDS[2], 0.0),
-                (WAKE_STATIONS[0], FVM_DOMAIN_BOUNDS[3], 0.0),
-                spacing=PROFILE_SPACING,
-                n_neighbours=12,
-                reconstruction="affine",
-                file_name=f"fvm_transverse_x{WAKE_STATIONS[0]:g}",
-                schedule=profiles,
+            turbulence=vpm.TurbulenceConfig.spectral_cusp(),
+            stabilization=vpm.StabilizationConfig.bounded_domain(
+                domain, outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0)
             ),
-            fvm.LineSampler(
-                (WAKE_STATIONS[0], WAKE_HEIGHT, FVM_DOMAIN_BOUNDS[4]),
-                (WAKE_STATIONS[0], WAKE_HEIGHT, FVM_DOMAIN_BOUNDS[5]),
-                spacing=PROFILE_SPACING,
-                n_neighbours=12,
-                reconstruction="affine",
-                file_name=f"fvm_spanwise_x{WAKE_STATIONS[0]:g}",
-                schedule=profiles,
-            ),
-            # Mid-span plane and cross-flow plane, over the FVM box
-            fvm.SurfaceSampler(
-                (0.0, 0.0, 0.0),
-                (0.0, 0.0, 1.0),
-                FVM_DOMAIN_BOUNDS[:4],
-                PROFILE_SPACING,
-                n_neighbours=12,
-                reconstruction="affine",
-                file_name="fvm_slice_z0",
-                schedule=slices,
-                initial=False,
-            ),
-            fvm.SurfaceSampler(
-                (WAKE_STATIONS[0], 0.0, 0.0),
-                (1.0, 0.0, 0.0),
-                FVM_DOMAIN_BOUNDS[2:],
-                PROFILE_SPACING,
-                n_neighbours=12,
-                reconstruction="affine",
-                file_name=f"fvm_slice_x{WAKE_STATIONS[0]:g}",
-                schedule=slices,
-                initial=False,
-            ),
-        )
-    ),
-    logging=fvm.LoggingConfig(console=False),
-    mesh=FVM_MESH,
-    boundaries=(
-        # Particles supply the normal velocity and the normal derivative of tangential velocity
-        fvm.BoundaryConfig(
-            name="numericalBoundary",
-            velocity_value=FREESTREAM_VELOCITY,
-            pressure_type="fixed_flux_pressure",
+            domain_bounds=domain,
+            max_n_particles=round(PARTICLE_LIMIT * (0.04 / spacing) ** 3),
         ),
-        fvm.BoundaryConfig.wall("wing"),
-    ),
-    cores=FVM_CORES,
-)
+        run=vpm.RunPlan(end_time=options.end_time),
+        output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START)),
+        samplers=vpm.Samplers(particle_samplers(spacing)),
+        logging=vpm.LoggingConfig(console=False),
+    )
 
-particle_profiles = vpm.EveryTime(PROFILE_INTERVAL)
-particle_slices = vpm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START)
 
-VPM_CASE = vpm.VPMCase(
-    name=CASE_NAME,
-    directory=CASE_DIR,
-    numerics=vpm.Numerics(
-        time_step_size=VPM_MAX_COUPLING_INTERVAL,
+def coupling_settings():
+    """Return the tolerances of the coupling iterations and the backups."""
+    return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
-        integrator=vpm.RK2(),
-        induction=vpm.FMMInduction(),
-        viscous=vpm.ViscousConfig.gbd(
-            particle_spacing=CELL_SIZE,
-            padding=5.0,
-            kinematic_viscosity=KINEMATIC_VISCOSITY,
-            threshold_mode="absolute",
-            threshold=VORTICITY_FLOOR * CELL_SIZE**3,
-            core_radius_ratio=CORE_RADIUS_RATIO,
-            solenoidal_projection=True,
-            # The 20 mm trailing edge is thinner than the 0.04 m lattice: particles at it can
-            # have no bounded moment-conserving wall stencil. They keep their strength; the run
-            # stops if they carry more than 1 % of the total in one step (first run: t = 0.16 s).
-            wall_fallback_limit=WALL_FALLBACK_LIMIT,
-        ),
-        turbulence=vpm.TurbulenceConfig.spectral_cusp(),
-        stabilization=vpm.StabilizationConfig.bounded_domain(
-            VPM_DOMAIN,
-            outflow_fringe_depth=(0.0, OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0),
-        ),
-        domain_bounds=VPM_DOMAIN,
-        max_n_particles=PARTICLE_LIMIT,
-    ),
-    run=vpm.RunPlan(end_time=END_TIME),
-    output=vpm.Output(schedule=vpm.EveryTime(FIELD_INTERVAL, start_time=FIELD_START)),
-    samplers=vpm.Samplers(
-        (
-            *(
-                vpm.LineSampler(
-                    (x, VPM_SLICE_CROSS[0], 0.0),
-                    (x, VPM_SLICE_CROSS[1], 0.0),
-                    spacing=PROFILE_SPACING,
-                    include_derivatives=False,
-                    file_name=f"vpm_transverse_x{x:g}",
-                    schedule=particle_profiles,
-                )
-                for x in WAKE_STATIONS
-            ),
-            *(
-                vpm.LineSampler(
-                    (x, WAKE_HEIGHT, VPM_SLICE_CROSS[2]),
-                    (x, WAKE_HEIGHT, VPM_SLICE_CROSS[3]),
-                    spacing=PROFILE_SPACING,
-                    include_derivatives=False,
-                    file_name=f"vpm_spanwise_x{x:g}",
-                    schedule=particle_profiles,
-                )
-                for x in WAKE_STATIONS
-            ),
-            vpm.SurfaceSampler(
-                (0.0, 0.0, 0.0),
-                (0.0, 0.0, 1.0),
-                VPM_SLICE_Z0,
-                PROFILE_SPACING,
-                include_derivatives=False,
-                file_name="vpm_slice_z0",
-                schedule=particle_slices,
-                initial=False,
-            ),
-            *(
-                vpm.SurfaceSampler(
-                    (x, 0.0, 0.0),
-                    (1.0, 0.0, 0.0),
-                    VPM_SLICE_CROSS,
-                    PROFILE_SPACING,
-                    include_derivatives=False,
-                    file_name=f"vpm_slice_x{x:g}",
-                    schedule=particle_slices,
-                    initial=False,
-                )
-                for x in WAKE_STATIONS
-            ),
-            # The planes the starting vortex crosses, from t = 0
-            *(
-                vpm.SurfaceSampler(
-                    (x, 0.0, 0.0),
-                    (1.0, 0.0, 0.0),
-                    VPM_SLICE_CROSS,
-                    STARTING_VORTEX_SPACING,
-                    include_derivatives=False,
-                    file_name=f"vpm_slice_x{x:g}",
-                    schedule=vpm.EveryTime(SLICE_INTERVAL),
-                )
-                for x in STARTING_VORTEX_PLANES
-            ),
-        )
-    ),
-    logging=vpm.LoggingConfig(console=False),
-)
+        normal_velocity_tolerance=COUPLING_TOLERANCE,
+        normal_gradient_tolerance=COUPLING_TOLERANCE,
+        transfer_diagnostic_interval_steps=TRANSFER_DIAGNOSTIC_INTERVAL_STEPS,
+        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
+    )
 
-COUPLER_CONFIG = coupler.CouplerConfig(
-    freestream_velocity=FREESTREAM_VELOCITY,
-    normal_velocity_tolerance=COUPLING_TOLERANCE,
-    normal_gradient_tolerance=COUPLING_TOLERANCE,
-    transfer_diagnostic_interval_steps=TRANSFER_DIAGNOSTIC_INTERVAL_STEPS,
-    backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_INTERVAL)),
-)
 
-if __name__ == "__main__":
+def parse_options(arguments=None):
+    """Return the options of the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
     parser.add_argument(
@@ -366,14 +315,22 @@ if __name__ == "__main__":
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
-    arguments = parser.parse_args()
-    flow = replace(
-        FVM_CASE, cores=arguments.cores, run=replace(FVM_CASE.run, end_time=arguments.end_time)
-    )
-    particles = replace(
-        VPM_CASE,
-        numerics=replace(VPM_CASE.numerics, compute_device=arguments.compute_device),
-        run=replace(VPM_CASE.run, end_time=arguments.end_time),
-    )
-    with coupler.CoupledSolver(flow, particles, COUPLER_CONFIG) as solver:
+    return parser.parse_args(arguments)
+
+
+def build_case(options=None):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    ``options`` are those of :func:`parse_options`, by default without any argument.
+    """
+    options = options or parse_options([])
+    return flow_case(options), particle_case(options), coupling_settings()
+
+
+def main():
+    with coupler.CoupledSolver(*build_case(parse_options())) as solver:
         solver.run(start_from="latest")
+
+
+if __name__ == "__main__":
+    main()

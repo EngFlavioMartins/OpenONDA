@@ -15,6 +15,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 
 CASE_DIR = Path(__file__).resolve().parent
+CYLINDER_STL = CASE_DIR.parent / "geometry/cylinder_long.stl"  # of the coupled case
 
 # Flow
 DIAMETER = 1.0  # m
@@ -31,10 +32,10 @@ DISTURBANCE_CENTRE = 0.65  # m, downstream of the cylinder axis
 # Domain sizing, Behr et al. (1995, CMAME 123)
 DOMAIN = (-16.0, 30.0, -16.0, 16.0)  # m, x and y bounds
 
-# Mesh: octree cells of CELL_SIZE over the coupled FVM domain, as in the coupled case, then
-# cells of 2 CELL_SIZE along the wake all the way to the outlet
+# Mesh: cells of CELL_SIZE over the FVM domain of the coupled case, then of 2 CELL_SIZE along the
+# wake to the outlet
 CELL_SIZE = 0.04  # m
-FINE_BOX_MARGIN = 2.4  # D upstream and sideways, 2 D more downstream: the coupled FVM domain
+FINE_BOX_MARGIN = 2.4  # D, upstream and sideways, 2 D farther downstream: the coupled FVM domain
 WAKE = (-3.0, DOMAIN[1], -3.0, 3.0)  # m, cells of 2 CELL_SIZE
 BACKGROUND = 16  # background cells in units of CELL_SIZE
 
@@ -42,8 +43,7 @@ BACKGROUND = 16  # background cells in units of CELL_SIZE
 TIME_STEP = 0.008  # s, at CELL_SIZE
 END_TIME = 60.0  # s, statistics from 30 s
 
-# Forces, wake profiles, flow fields and backups at the intervals of the coupled case
-# (setup.py one level up), rounded to whole steps as there
+# Output at the intervals of the coupled case (setup.py one level up), rounded to whole steps
 FORCE_INTERVAL = 0.04  # s
 PROFILE_INTERVAL = 0.2  # s, transverse wake profiles at x = 2 and 4 m
 FIELD_INTERVAL = 0.2  # s
@@ -52,7 +52,7 @@ BACKUP_INTERVAL = 1.0  # s
 
 
 def initial_velocity(position):
-    """Freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder."""
+    """Return the freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder."""
     x = position[:, 0] - DISTURBANCE_CENTRE
     y = position[:, 1]
     support = np.maximum(1.0 - (x**2 + y**2) / DISTURBANCE_RADIUS**2, 0.0)
@@ -64,48 +64,55 @@ def initial_velocity(position):
     return velocity
 
 
-def build_case(
-    name,
-    reynolds_number=REYNOLDS_NUMBER,
-    cell_size=CELL_SIZE,
-    fine_box_margin=FINE_BOX_MARGIN,
-    end_time=END_TIME,
-    closure="wale",
-    domain_scale=1.0,
-) -> fvm.FVMCase:
-    """Return the FVM case of the cylinder flow, written under ``solution/<name>``.
+def parse_options():
+    """Return the parameters of one reference; allrun.sh lists those of the study."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    add = parser.add_argument
+    add("--name", required=True, help="case name: solution/<name>, samples/<name>")
+    add("--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Reynolds number U D / nu")
+    add("--cell-size", type=float, default=CELL_SIZE, help="cell size near the body [m]")
+    add(
+        "--fine-box-margin",
+        type=float,
+        default=FINE_BOX_MARGIN,
+        help="box margin of the coupled FVM domain that the cells of --cell-size fill [D]",
+    )
+    add("--end-time", type=float, default=END_TIME, help="end time [s]")
+    add(
+        "--closure",
+        default="wale",
+        choices=("wale", "dns"),
+        help="LES model: wale, or dns for none",
+    )
+    add(
+        "--domain-scale",
+        type=float,
+        default=1.0,
+        help="factor on the distances of the outer boundaries; the far wake keeps its cell size",
+    )
+    return parser.parse_args()
 
-    Cells of ``cell_size`` fill the coupled FVM domain of the box margin ``fine_box_margin``.
-    ``closure`` is "wale" or "dns" (no model), as in the coupled case. ``domain_scale`` moves the
-    outer boundaries away from the cylinder; the far wake keeps its cell size.
-    """
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / reynolds_number  # m^2/s
-    half_span = 0.5 * SPAN
-    time_step = cell_size / CELL_SIZE * TIME_STEP
+
+def cylinder_mesh(cell_size, fine_box_margin, domain_scale):
+    """Return the mesher of a slab around the long cylinder, cut to one periodic cell."""
     margin = fine_box_margin * DIAMETER
     fine_box = (-margin, margin + 2.0 * DIAMETER, -margin, margin)
     domain = tuple(domain_scale * bound for bound in DOMAIN)
     wake = (WAKE[0], domain[1], WAKE[2], WAKE[3])
-
-    # Output times are whole steps (a fixed step is shortened to land on any other output time),
-    # written with at most 3 decimals: every step of allrun.sh has 3 decimals, so are its multiples
-    def on_steps(interval):
-        return round(max(1, round(interval / time_step)) * time_step, 3)
-
-    # Requested sizes sit between octree levels, which then select 1 and 2 CELL_SIZE
+    # Requested sizes sit between octree levels, which then select 1 and 2 cell sizes.
     request = 4.0 * cell_size / 3.0
-    # The meshed slab holds the whole cylinder STL (|z| <= 0.6 m): a slab that cuts through it
-    # (half-depth 0.5 m) stalls the mesh optimisation
+    # The slab holds the whole cylinder STL (|z| <= 0.6 m): the mesh optimisation stalls on a slab
+    # that cuts through it.
     slab = 16 * request
 
-    # Mesh a slab around the long cylinder, then keep one periodic cell across the span
     patches = msh.BoxPatches(
         xmin="inlet", xmax="outlet", ymin="ymin", ymax="ymax", zmin="zmin", zmax="zmax"
     )
-    mesh = msh.ExtrudedCartesianMesher(
+    span = (-0.5 * SPAN, 0.5 * SPAN)
+    return msh.ExtrudedCartesianMesher(
         source=msh.CartesianMesher(
             domain=msh.BoxDomain(bounds=(*domain, -slab, slab), patches=patches),
-            surfaces=(msh.STLSurface(CASE_DIR / "geometry/cylinder_long.stl", patch="cylinder"),),
+            surfaces=(msh.STLSurface(CYLINDER_STL, patch="cylinder"),),
             max_cell_size=BACKGROUND * cell_size,
             refinements=(
                 msh.BoxRefinement("coupledDomain", (*fine_box, -slab, slab), request),
@@ -114,9 +121,33 @@ def build_case(
             patch_refinements=(msh.PatchRefinement("cylinder", request),),
             surface_may_cross_domain_boundary=True,
         ),
-        domain=msh.BoxDomain(bounds=(*domain, -half_span, half_span), patches=patches),
-        levels=(-half_span, half_span),
+        domain=msh.BoxDomain(bounds=(*domain, *span), patches=patches),
+        levels=span,
     )
+
+
+def profile(start, end, n_points, name, schedule):
+    """Return a sampler of velocity and vorticity along a line."""
+    return fvm.LineSampler(
+        start,
+        end,
+        n_points=n_points,
+        n_neighbours=12,
+        reconstruction="affine",
+        file_name=name,
+        schedule=schedule,
+    )
+
+
+def build_case(options) -> fvm.FVMCase:
+    """Return the FVM case of the cylinder flow, written under ``solution/<name>``."""
+    kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / options.reynolds_number  # m^2/s
+    time_step = options.cell_size / CELL_SIZE * TIME_STEP
+
+    # Output times are whole steps, because a fixed step is shortened to land on any other time.
+    # All steps of the study have at most 3 decimals, and so have their multiples.
+    def on_steps(interval):
+        return round(max(1, round(interval / time_step)) * time_step, 3)
 
     profiles = fvm.EveryTime(on_steps(PROFILE_INTERVAL))
     samplers = (
@@ -129,49 +160,33 @@ def build_case(
             schedule=fvm.EveryTime(on_steps(FORCE_INTERVAL)),
         ),
         # Recirculation and vortex formation on the wake centreline
-        fvm.LineSampler(
-            (0.55, 0.0, 0.0),
-            (5.95, 0.0, 0.0),
-            n_points=109,
-            n_neighbours=12,
-            reconstruction="affine",
-            file_name="centreline",
-            schedule=profiles,
-        ),
+        profile((0.55, 0.0, 0.0), (5.95, 0.0, 0.0), 109, "centreline", profiles),
         # Transverse wake profiles
         *(
-            fvm.LineSampler(
-                (x, -2.0, 0.0),
-                (x, 2.0, 0.0),
-                n_points=41,
-                n_neighbours=12,
-                reconstruction="affine",
-                file_name=f"transverse_x{x:g}",
-                schedule=profiles,
-            )
+            profile((x, -2.0, 0.0), (x, 2.0, 0.0), 41, f"transverse_x{x:g}", profiles)
             for x in (2.0, 4.0)
         ),
     )
-    numerics = fvm.Numerics(
-        time_step_size=time_step,
-        transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
-        schemes=fvm.DiscretizationConfig(time_scheme="backward"),
-        linear=fvm.LinearSolverConfig(pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005),
-        pimple=fvm.PimpleConfig(
-            n_outer_correctors=2, velocity_relaxation=0.7, pressure_relaxation=0.3
-        ),
-        turbulence=(
-            fvm.TurbulenceConfig.wale() if closure == "wale" else fvm.TurbulenceConfig.dns()
-        ),
-        execution=fvm.ComputeConfig(operator_backend="numba"),
-    )
+    models = {"wale": fvm.TurbulenceConfig.wale, "dns": fvm.TurbulenceConfig.dns}
     return fvm.FVMCase(
-        name=name,
+        name=options.name,
         directory=CASE_DIR,
-        variant=name,
-        numerics=numerics,
+        variant=options.name,
+        numerics=fvm.Numerics(
+            time_step_size=time_step,
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
+            schemes=fvm.DiscretizationConfig(time_scheme="backward"),
+            linear=fvm.LinearSolverConfig(
+                pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+            ),
+            pimple=fvm.PimpleConfig(
+                n_outer_correctors=2, velocity_relaxation=0.7, pressure_relaxation=0.3
+            ),
+            turbulence=models[options.closure](),
+            execution=fvm.ComputeConfig(operator_backend="numba"),
+        ),
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
-        run=fvm.RunPlan(end_time=end_time),
+        run=fvm.RunPlan(end_time=options.end_time),
         output=fvm.Output(
             schedule=fvm.EveryTime(on_steps(FIELD_INTERVAL), start_time=on_steps(FIELD_START)),
             compression="lz4",
@@ -180,7 +195,7 @@ def build_case(
         samplers=fvm.Samplers(samplers),
         backup=fvm.Backup(schedule=fvm.EveryTime(on_steps(BACKUP_INTERVAL))),
         logging=fvm.LoggingConfig(detailed_timing=True),  # wall time per step
-        mesh=mesh,
+        mesh=cylinder_mesh(options.cell_size, options.fine_box_margin, options.domain_scale),
         boundaries=(
             fvm.BoundaryConfig.inlet("inlet", FREESTREAM_VELOCITY),
             fvm.BoundaryConfig.outlet("outlet", kinematic_pressure=0.0),
@@ -193,47 +208,12 @@ def build_case(
     )
 
 
-if __name__ == "__main__":
-    # One case per call; allrun.sh lists the cases
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--name", required=True, help="case name: solution/<name>, samples/<name>")
-    parser.add_argument(
-        "--reynolds-number", type=float, default=REYNOLDS_NUMBER, help="Reynolds number U D / nu"
-    )
-    parser.add_argument(
-        "--cell-size", type=float, default=CELL_SIZE, help="cell size near the body [m]"
-    )
-    parser.add_argument(
-        "--fine-box-margin",
-        type=float,
-        default=FINE_BOX_MARGIN,
-        help="box margin of the coupled FVM domain that the cells of --cell-size fill [D]",
-    )
-    parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
-    parser.add_argument(
-        "--closure",
-        default="wale",
-        choices=("wale", "dns"),
-        help="LES model: wale, or dns for none",
-    )
-    parser.add_argument(
-        "--domain-scale",
-        type=float,
-        default=1.0,
-        help="factor on the distances of the outer boundaries",
-    )
-    arguments = parser.parse_args()
-
-    case = build_case(
-        arguments.name,
-        arguments.reynolds_number,
-        arguments.cell_size,
-        arguments.fine_box_margin,
-        arguments.end_time,
-        arguments.closure,
-        arguments.domain_scale,
-    )
-    with fvm.FVMSolver(case) as solver:
-        cell_centres = solver.geo_data["cell_centre"][: solver.mesh_data["n_cells"]]
-        solver.set_initial_velocity(initial_velocity(cell_centres))
+def main():
+    with fvm.FVMSolver(build_case(parse_options())) as solver:
+        # The startup vortex behind the cylinder; a restart replaces it with the backup
+        solver.set_initial_velocity(initial_velocity)
         solver.run(start_from="latest")
+
+
+if __name__ == "__main__":
+    main()

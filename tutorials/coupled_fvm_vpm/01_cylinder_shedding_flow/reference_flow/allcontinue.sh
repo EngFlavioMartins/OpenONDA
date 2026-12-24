@@ -3,8 +3,8 @@ set -e
 
 cd "$(dirname "$0")"
 
-# Continue every case of allrun.sh from its latest accepted FVM backup; a case without one starts
-# from t = 0.
+# The references of the coupled study (allrun.sh one level up), on its cells and FVM step. Each case
+# continues from its latest accepted FVM backup; a case without one starts from t = 0.
 for re in 100 150 300; do
     # The baseline of the study and its series L and F are averaged up to 120 s
     if [ $re = 150 ]; then end=120; else end=60; fi

@@ -28,4 +28,4 @@ python setup.py --name grid_h0045_dt0.0025 -h 0.045 --time-step 0.0025 --end-tim
 
 `--time-step` fixes the step instead of the Courant number and leaves the run out of the grid study. `--end-time` sets the end of the run; the default is 98 s.
 
-Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `python -m postprocessing.validate` in the case folder compares the completed reference with the coupled solution; `python -m postprocessing.postprocess_grid_study` here gives the force statistics and grid-convergence estimates.
+Force histories, profiles and mid-plane slices are written below `samples/<case>/`. `python -m postprocessing.validate` in the case folder compares the completed reference with the coupled solution. After the third grid, `solution/grid_study.md` holds the force statistics over the second half of the runs and the grid-convergence estimates, with the numbers in `grid_study.json` and `grid_study.csv` and a plot in `grid_study.png`.

@@ -13,6 +13,8 @@ crosses its boundary is described in [docs/coupling.md](../../docs/theory/coupli
 | [05 vibrating tandem cylinders](05_vibrating_tandem_cylinders/README.md) | two cylinders 5 D apart, 3D wakes | 300 | flow-induced vibration of the downstream one, two FVM domains | Carmo et al. (2011) |
 | [06 revolving wing](06_revolving_wing/README.md) | flat plate at 45 degrees starting to revolve in still fluid | 1500 | rotating mesh | Chen et al. (2020) |
 | [07 swimming fish](07_swimming_fish/README.md) | tethered fish-like body with a carangiform travelling wave, 3D wake | 300 | deforming mesh | Borazjani and Sotiropoulos (2008) |
+| [08 flapping bat](08_flapping_bat/README.md) | tethered bat-like flyer with flapping, folding and twisting wings | 1000 | deforming mesh | Kumar, Seo and Mittal (2025) |
+| [09 mesosaur swimmer](09_mesosaur_swimmer/README.md) | tethered slender reptile with an anguilliform travelling wave | 300 | deforming mesh | trends of Maertens et al. (2017) |
 
 Each case folder holds `setup.py` (the case definition), `allrun.sh`, `allclean.sh`, a README with
 the parameters, the run commands and the results, `geometry/`, `reference_data/`,

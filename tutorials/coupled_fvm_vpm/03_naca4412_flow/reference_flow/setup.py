@@ -7,37 +7,25 @@ the freestream faces carry the stream along x; distant slip faces bound the span
 
 import argparse
 import math
-from dataclasses import replace
 from pathlib import Path
+import sys
 
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 
-from geometry.naca_surface import write_wing_stl
-
 CASE_DIR = Path(__file__).resolve().parent
+COUPLED_CASE_DIR = CASE_DIR.parent
+sys.path.append(str(COUPLED_CASE_DIR))  # the wing geometry of the coupled case
 
-
-def _cell_size_option(default):
-    """Read --cell-size before the case is built; the mesh depends on it."""
-    early = argparse.ArgumentParser(add_help=False)
-    early.add_argument("--cell-size", type=float, default=default)
-    return early.parse_known_args()[0].cell_size
-
-
-def _on_lattice(bounds, spacing):
-    """Move each bound outward onto the lattice of the given spacing (lower down, upper up)."""
-    return tuple(
-        round((math.floor if i % 2 == 0 else math.ceil)(round(b / spacing, 6)) * spacing, 10)
-        for i, b in enumerate(bounds)
-    )
+from geometry.naca_surface import write_wing_stl
+from geometry.wing_mesh import edge_refinements, on_lattice
 
 # Wing geometry
 NACA_CODE = "4412"
 CHORD = 1.0  # m
 SPAN = 5.0  # m
-N_SECTION_POINTS = 161
-WING_STL = CASE_DIR / "geometry/naca4412_wing.stl"
+N_SECTION_POINTS = 161  # per surface
+WING_STL = COUPLED_CASE_DIR / "geometry/naca4412_wing.stl"
 
 # Flow
 ANGLE_OF_ATTACK = 10.0  # degrees
@@ -48,25 +36,19 @@ KINEMATIC_VISCOSITY = FREESTREAM_SPEED * CHORD / REYNOLDS_NUMBER  # m^2/s
 ALPHA = math.radians(ANGLE_OF_ATTACK)
 FREESTREAM_VELOCITY = (FREESTREAM_SPEED, 0.0, 0.0)
 
-# Outer FVM domain
-DOMAIN_REQUESTED = (-10.24, 30.72, -12.8, 12.8, -12.8, 12.8)  # m, moved onto the background lattice
-
-# Mesh refinement from the wing into the wake
-CELL_SIZE = _cell_size_option(0.03)  # m, as the coupled case; --cell-size 0.04 is the 25-cell grid
-# The wing surface has cells of CELL_SIZE / 2; the first 20 % and the last 10 % of the chord have
-# cells of CELL_SIZE / 4, and so do the corners of the trailing edge with the flat tip caps
-LEADING_EDGE_BOX = (-0.52, -0.29, 0.0, 0.17, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
-TRAILING_EDGE_BOX = (0.39, 0.52, -0.13, 0.0, -0.5 * SPAN - CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m
-TIP_CORNER = (0.38, 0.47, -0.11, -0.02)  # m, x and y bounds around the round trailing edge
-TIP_CORNER_SPAN = (0.5 * SPAN - 2 * CELL_SIZE, 0.5 * SPAN + CELL_SIZE)  # m, |z| bounds
-NEAR_BODY = _on_lattice((-1.6, 2.72, -1.28, 1.24, -3.6, 3.6), CELL_SIZE)  # m, cells of CELL_SIZE
-NEAR_WAKE = _on_lattice((-2.0, 6.0, -1.84, 1.84, -4.0, 4.0), CELL_SIZE)  # m, cells of 2 CELL_SIZE
-WAKE = _on_lattice((-2.4, 14.0, -3.2, 3.2, -4.8, 4.8), CELL_SIZE)  # m, cells of 4 CELL_SIZE
-BACKGROUND = 16  # background cells in units of CELL_SIZE
-DOMAIN = _on_lattice(DOMAIN_REQUESTED, BACKGROUND * CELL_SIZE)  # m
+# Mesh, from the wing into the wake. The wing surface has cells of half the cell size; its leading
+# and trailing edges and their corners with the tip caps have cells of a quarter of it.
+CELL_SIZE = 0.03  # m, as the coupled case; --cell-size 0.04 is the 25-cell grid
+BACKGROUND = 16  # background cells in units of the cell size
+# Boxes in m, moved outward onto the lattice of the cells: the domain and the regions with cells of
+# 1, 2 and 4 times the cell size
+DOMAIN = (-10.24, 30.72, -12.8, 12.8, -12.8, 12.8)
+NEAR_BODY = (-1.6, 2.72, -1.28, 1.24, -3.6, 3.6)
+NEAR_WAKE = (-2.0, 6.0, -1.84, 1.84, -4.0, 4.0)
+WAKE = (-2.4, 14.0, -3.2, 3.2, -4.8, 4.8)
 
 # Time integration, as the FVM of the coupled case (setup.py one level up): the step adapts to a
-# Courant number of 0.9
+# Courant number of 0.9.
 FVM_INITIAL_TIME_STEP = 0.008  # s
 FVM_MAX_TIME_STEP = 0.04  # s
 SLICE_START = 12.0  # s, first slice and field output
@@ -80,8 +62,8 @@ SLICE_INTERVAL = 0.2  # s
 FIELD_INTERVAL = 1.0  # s
 BACKUP_INTERVAL = 0.48  # s
 WAKE_STATIONS = (2.0, 5.0)  # m
-PROFILE_SPACING = 2.0 * CELL_SIZE  # m
-# Trailing-edge height and the force moment centre
+PROFILE_SPACING = 2.0  # cells
+# Trailing-edge height and the centre of the force moment
 WAKE_HEIGHT = -0.5 * CHORD * math.sin(ALPHA)  # m
 QUARTER_CHORD = (-0.25 * CHORD * math.cos(ALPHA), 0.25 * CHORD * math.sin(ALPHA), 0.0)  # m
 SLICE_Z0 = (-1.6, 8.0, -2.4, 2.4)  # m, x and y bounds of the mid-span plane
@@ -90,152 +72,135 @@ STARTING_VORTEX_PLANES = (4.0, 8.0)  # m, cross-flow planes of the starting-vort
 STARTING_VORTEX_SPACING = 0.04  # m
 
 
-write_wing_stl(WING_STL, NACA_CODE, CHORD, SPAN, N_SECTION_POINTS, 1, ANGLE_OF_ATTACK)
-
-MESH = msh.CartesianMesher(
-    domain=msh.BoxDomain(
-        bounds=DOMAIN,
-        patches=msh.BoxPatches(
-            xmin="inlet", xmax="outlet", ymin="ymin", ymax="ymax", zmin="zmin", zmax="zmax"
+def wing_mesh(cell_size):
+    """Return the mesher of the outer domain, refined towards the wing."""
+    write_wing_stl(WING_STL, NACA_CODE, CHORD, SPAN, N_SECTION_POINTS, ANGLE_OF_ATTACK)
+    regions = {"nearBody": (NEAR_BODY, 1), "nearWake": (NEAR_WAKE, 2), "wake": (WAKE, 4)}
+    return msh.CartesianMesher(
+        domain=msh.BoxDomain(
+            bounds=on_lattice(DOMAIN, BACKGROUND * cell_size),
+            patches=msh.BoxPatches(
+                xmin="inlet", xmax="outlet", ymin="ymin", ymax="ymax", zmin="zmin", zmax="zmax"
+            ),
         ),
-    ),
-    surfaces=(msh.STLSurface(WING_STL, patch="wing"),),
-    max_cell_size=BACKGROUND * CELL_SIZE,
-    cell_size_anchor=0.25 * CELL_SIZE,
-    refinements=(
-        msh.BoxRefinement("trailingEdge", TRAILING_EDGE_BOX, 0.25 * CELL_SIZE),
-        msh.BoxRefinement("leadingEdge", LEADING_EDGE_BOX, 0.25 * CELL_SIZE),
-        *(
-            msh.BoxRefinement(f"tipCorner{side}", (*TIP_CORNER, *bounds), 0.25 * CELL_SIZE)
-            for side, bounds in (
-                ("Min", (-TIP_CORNER_SPAN[1], -TIP_CORNER_SPAN[0])),
-                ("Max", TIP_CORNER_SPAN),
-            )
+        surfaces=(msh.STLSurface(WING_STL, patch="wing"),),
+        max_cell_size=BACKGROUND * cell_size,
+        cell_size_anchor=0.25 * cell_size,
+        refinements=(
+            *edge_refinements(cell_size, SPAN),
+            *(
+                msh.BoxRefinement(name, on_lattice(box, cell_size), ratio * cell_size)
+                for name, (box, ratio) in regions.items()
+            ),
         ),
-        msh.BoxRefinement("nearBody", NEAR_BODY, CELL_SIZE),
-        msh.BoxRefinement("nearWake", NEAR_WAKE, 2 * CELL_SIZE),
-        msh.BoxRefinement("wake", WAKE, 4 * CELL_SIZE),
-    ),
-    patch_refinements=(msh.PatchRefinement("wing", 0.5 * CELL_SIZE),),
-)
-
-
-def probe(start, end, name):
-    """Velocity and vorticity along a line, every profile interval."""
-    return fvm.LineSampler(
-        start,
-        end,
-        spacing=PROFILE_SPACING,
-        n_neighbours=12,
-        reconstruction="affine",
-        file_name=name,
-        schedule=fvm.EveryTime(PROFILE_INTERVAL),
+        patch_refinements=(msh.PatchRefinement("wing", 0.5 * cell_size),),
     )
 
 
-def plane(point, normal, bounds, name):
-    """Velocity and vorticity on a plane, every slice interval of the statistics window."""
-    return fvm.SurfaceSampler(
-        point,
-        normal,
-        bounds,
-        PROFILE_SPACING,
-        n_neighbours=12,
-        reconstruction="affine",
-        file_name=name,
-        schedule=fvm.EveryTime(SLICE_INTERVAL, start_time=SLICE_START),
-        initial=False,
-    )
+def flow_samplers(cell_size):
+    """Return the samplers of the loads, the wake profiles and the slices of the coupled case."""
+    y_min, y_max, z_min, z_max = SLICE_CROSS
 
-
-SAMPLERS = (
-    # Drag and lift coefficients on the planform area c b; the moment about the quarter chord
-    fvm.ForceSampler(
-        patch_names=["wing"],
-        reference_velocity=FREESTREAM_SPEED,
-        reference_area=CHORD * SPAN,
-        reference_length=CHORD,
-        moment_centre=QUARTER_CHORD,
-        schedule=fvm.EveryTime(FORCE_INTERVAL),
-    ),
-    *(
-        probe((x, SLICE_CROSS[0], 0.0), (x, SLICE_CROSS[1], 0.0), f"transverse_x{x:g}")
-        for x in WAKE_STATIONS
-    ),
-    *(
-        probe(
-            (x, WAKE_HEIGHT, SLICE_CROSS[2]),
-            (x, WAKE_HEIGHT, SLICE_CROSS[3]),
-            f"spanwise_x{x:g}",
-        )
-        for x in WAKE_STATIONS
-    ),
-    plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), SLICE_Z0, "slice_z0"),
-    *(plane((x, 0.0, 0.0), (1.0, 0.0, 0.0), SLICE_CROSS, f"slice_x{x:g}") for x in WAKE_STATIONS),
-    # The planes the starting vortex crosses, from t = 0
-    *(
-        fvm.SurfaceSampler(
-            (x, 0.0, 0.0),
-            (1.0, 0.0, 0.0),
-            SLICE_CROSS,
-            STARTING_VORTEX_SPACING,
+    def line(start, end, name):
+        return fvm.LineSampler(
+            start,
+            end,
+            spacing=PROFILE_SPACING * cell_size,
             n_neighbours=12,
             reconstruction="affine",
-            file_name=f"slice_x{x:g}",
-            schedule=fvm.EveryTime(SLICE_INTERVAL),
+            file_name=name,
+            schedule=fvm.EveryTime(PROFILE_INTERVAL),
         )
-        for x in STARTING_VORTEX_PLANES
-    ),
-)
 
-CASE = fvm.FVMCase(
-    name="reference_naca4412_flow",
-    directory=CASE_DIR,
-    numerics=fvm.Numerics(
-        time_step_size=FVM_INITIAL_TIME_STEP,
-        time_step_control=fvm.MaximumCourantTimeStep(
-            maximum=0.9,
-            maximum_time_step_size=FVM_MAX_TIME_STEP,
+    def plane(point, normal, bounds, name, spacing, start_time):
+        return fvm.SurfaceSampler(
+            point,
+            normal,
+            bounds,
+            spacing,
+            n_neighbours=12,
+            reconstruction="affine",
+            file_name=name,
+            schedule=fvm.EveryTime(SLICE_INTERVAL, start_time=start_time),
+            initial=start_time == 0.0,
+        )
+
+    def cross_plane(x, spacing, start_time):
+        point, normal = (x, 0.0, 0.0), (1.0, 0.0, 0.0)
+        return plane(point, normal, SLICE_CROSS, f"slice_x{x:g}", spacing, start_time)
+
+    spacing = PROFILE_SPACING * cell_size
+    return (
+        # Drag and lift coefficients on the planform area; the moment about the quarter chord
+        fvm.ForceSampler(
+            patch_names=["wing"],
+            reference_velocity=FREESTREAM_SPEED,
+            reference_area=CHORD * SPAN,
+            reference_length=CHORD,
+            moment_centre=QUARTER_CHORD,
+            schedule=fvm.EveryTime(FORCE_INTERVAL),
         ),
-        transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
-        schemes=fvm.DiscretizationConfig(
-            convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+        *(line((x, y_min, 0.0), (x, y_max, 0.0), f"transverse_x{x:g}") for x in WAKE_STATIONS),
+        *(
+            line((x, WAKE_HEIGHT, z_min), (x, WAKE_HEIGHT, z_max), f"spanwise_x{x:g}")
+            for x in WAKE_STATIONS
         ),
-        linear=fvm.LinearSolverConfig(
-            pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+        plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), SLICE_Z0, "slice_z0", spacing, SLICE_START),
+        *(cross_plane(x, spacing, SLICE_START) for x in WAKE_STATIONS),
+        # The planes that the starting vortex crosses, from t = 0
+        *(cross_plane(x, STARTING_VORTEX_SPACING, 0.0) for x in STARTING_VORTEX_PLANES),
+    )
+
+
+def build_case(cell_size=CELL_SIZE, cores=CORES) -> fvm.FVMCase:
+    """Return the FVM case of the wing in the large domain."""
+    return fvm.FVMCase(
+        name="reference_naca4412_flow",
+        directory=CASE_DIR,
+        numerics=fvm.Numerics(
+            time_step_size=FVM_INITIAL_TIME_STEP,
+            time_step_control=fvm.MaximumCourantTimeStep(
+                maximum=0.9, maximum_time_step_size=FVM_MAX_TIME_STEP
+            ),
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
+            schemes=fvm.DiscretizationConfig(
+                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+            ),
+            linear=fvm.LinearSolverConfig(
+                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+            ),
+            pimple=fvm.PimpleConfig(
+                n_outer_correctors=2,
+                n_nonorthogonal_correctors=1,
+                velocity_relaxation=0.7,
+                pressure_relaxation=0.3,
+            ),
+            turbulence=fvm.TurbulenceConfig.wale(),
+            execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
-        pimple=fvm.PimpleConfig(
-            n_outer_correctors=2,
-            n_nonorthogonal_correctors=1,
-            velocity_relaxation=0.7,
-            pressure_relaxation=0.3,
+        initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
+        run=fvm.RunPlan(end_time=END_TIME),
+        output=fvm.Output(
+            schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=SLICE_START),
+            compression="lz4",
+            ghost_layers=0,
         ),
-        turbulence=fvm.TurbulenceConfig.wale(),
-        execution=fvm.ComputeConfig(operator_backend="numba"),
-    ),
-    initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
-    run=fvm.RunPlan(end_time=END_TIME),
-    output=fvm.Output(
-        schedule=fvm.EveryTime(FIELD_INTERVAL, start_time=SLICE_START),
-        compression="lz4",
-        ghost_layers=0,
-    ),
-    samplers=fvm.Samplers(SAMPLERS),
-    backup=fvm.Backup(schedule=fvm.EveryTime(BACKUP_INTERVAL)),
-    logging=fvm.LoggingConfig(detailed_timing=True),  # wall time per step
-    mesh=MESH,
-    boundaries=(
-        fvm.BoundaryConfig.inlet("inlet", FREESTREAM_VELOCITY),
-        fvm.BoundaryConfig.outlet("outlet", kinematic_pressure=0.0),
-        # The stream runs along the lateral faces
-        fvm.BoundaryConfig.freestream("ymin", FREESTREAM_VELOCITY),
-        fvm.BoundaryConfig.freestream("ymax", FREESTREAM_VELOCITY),
-        fvm.BoundaryConfig.slip("zmin"),
-        fvm.BoundaryConfig.slip("zmax"),
-        fvm.BoundaryConfig.wall("wing"),
-    ),
-    cores=CORES,
-)
+        samplers=fvm.Samplers(flow_samplers(cell_size)),
+        backup=fvm.Backup(schedule=fvm.EveryTime(BACKUP_INTERVAL)),
+        logging=fvm.LoggingConfig(detailed_timing=True),  # wall time per step
+        mesh=wing_mesh(cell_size),
+        boundaries=(
+            fvm.BoundaryConfig.inlet("inlet", FREESTREAM_VELOCITY),
+            fvm.BoundaryConfig.outlet("outlet", kinematic_pressure=0.0),
+            # The stream runs along the lateral faces.
+            fvm.BoundaryConfig.freestream("ymin", FREESTREAM_VELOCITY),
+            fvm.BoundaryConfig.freestream("ymax", FREESTREAM_VELOCITY),
+            fvm.BoundaryConfig.slip("zmin"),
+            fvm.BoundaryConfig.slip("zmax"),
+            fvm.BoundaryConfig.wall("wing"),
+        ),
+        cores=cores,
+    )
 
 
 if __name__ == "__main__":
@@ -247,6 +212,6 @@ if __name__ == "__main__":
         help="cell size around the wing [m]; 0.03 (default) or 0.04",
     )
     parser.add_argument("--cores", type=int, default=CORES, help="MPI ranks")
-    arguments = parser.parse_args()
-    with fvm.FVMSolver(replace(CASE, cores=arguments.cores)) as solver:
+    options = parser.parse_args()
+    with fvm.FVMSolver(build_case(options.cell_size, options.cores)) as solver:
         solver.run(start_from="latest")
