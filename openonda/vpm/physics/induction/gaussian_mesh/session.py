@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import math
 from threading import current_thread
 from types import TracebackType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -27,10 +27,12 @@ from .parameters import GaussianMeshParameters
 from .runtime import Diagnostics, positive_integer
 
 if TYPE_CHECKING:
-    from ..gaussian_tail.error_bounds import PreparedTailSource
+    from ..gaussian_tail.error_bounds import PreparedTailSource, QueryTailBound
+    from .error_bounds import FiniteCorrectionTailBound
     from .execution import PortableGaussianImageFields
     from .fields import GaussianImageFields
     from .host_fields import GaussianHostImageFields
+    from .parameters import ResolvedGaussianMesh
 
     SessionField = GaussianHostImageFields | PortableGaussianImageFields | GaussianImageFields
 
@@ -145,6 +147,29 @@ def _source_arrays(snapshot: "PreparedTailSource") -> tuple[np.ndarray, np.ndarr
     return position, strength, radius
 
 
+class _Truncation(NamedTuple):
+    """Image rows and core correction that meet the tolerance, and the bounds on the rest.
+
+    ``images`` holds the row ``k`` and whether it is mirrored. ``cutoff`` and
+    ``omitted_radius``, the distance of the nearest omitted correction, are in m.
+    """
+
+    shells: int
+    images: tuple[tuple[int, bool], ...]
+    cutoff_growth: float
+    cutoff: float
+    tail: "QueryTailBound"
+    correction: "FiniteCorrectionTailBound"
+    omitted_radius: float
+
+
+class _StoredField(NamedTuple):
+    """What the stored field holds: whether also the particles themselves, and which images."""
+
+    source_only: bool
+    truncation: _Truncation
+
+
 class _FieldConstructionError(RuntimeError):
     """A field failed to build; carries the original error and the result of its release."""
 
@@ -249,11 +274,7 @@ class GaussianSlabFieldSession:
             )
         self._snapshot: PreparedTailSource | None = None
         self._field: SessionField | None = None
-        self._role: bool | None = None
-        self._bounds: tuple[np.ndarray, np.ndarray] | None = None
-        self._shells: int | None = None
-        self._cutoff: float | None = None
-        self._cutoff_growth = 1.0
+        self._stored: _StoredField | None = None
         self._failed_field: object = None
         self._cleanup_uncertain = False
         self.closed = False
@@ -287,9 +308,7 @@ class GaussianSlabFieldSession:
 
     def _close_field(self) -> None:
         """Release the stored field."""
-        field, self._field = self._field, None
-        self._role = self._bounds = None
-        self._shells = self._cutoff = None
+        field, self._field, self._stored = self._field, None, None
         if field is not None:
             with on_failure(lambda _: self._mark_cleanup_uncertain(field)):
                 field.close()
@@ -334,6 +353,159 @@ class GaussianSlabFieldSession:
         self._snapshot = snapshot
         return snapshot, False
 
+    def _truncation(
+        self,
+        snapshot: "PreparedTailSource",
+        mesh: "ResolvedGaussianMesh",
+        lower: np.ndarray,
+        upper: np.ndarray,
+        source_only: bool,
+    ) -> _Truncation:
+        """Return the fewest image rows and the smallest cutoff that meet the tolerance.
+
+        ``lower`` and ``upper`` are the corners in m of the box around the evaluation points.
+        The search starts from the stored field, so that a slow drift keeps its shells.
+        """
+        envelope = self._split.defect_envelope
+        # One unit in the last place lower, because the product is rounded.
+        velocity_limit = math.nextafter(self.tolerance * self.velocity_scale, 0.0)
+        gradient_limit = math.nextafter(self.tolerance * self.gradient_scale, 0.0)
+        # The closed-form rows are smooth on the lattice only when they start a few broadened
+        # cores beyond the stencils.
+        separation = 3.0 * mesh.tau + mesh.order * mesh.spacing
+        largest = self.max_shells - 1
+        shells, cutoff_growth = min(3, largest), 1.0
+        if self._stored is not None and self._stored.source_only == source_only:
+            shells = max(shells, self._stored.truncation.shells)
+            cutoff_growth = self._stored.truncation.cutoff_growth
+        while True:
+            images = tuple(
+                (k, odd)
+                for k in range(-shells, shells + 1)
+                for odd in (False, True)
+                if source_only or (k, odd) != (0, False)
+            )
+            cutoff = mesh.correction_cutoff * cutoff_growth
+            try:
+                tail = query_tail_bound(
+                    snapshot,
+                    lower,
+                    upper,
+                    shells=shells,
+                    minimum_separation=separation,
+                    kernel_defect=envelope,
+                )
+            except ImageTailSeparationError:
+                if shells == largest:
+                    self._close_field()
+                    raise
+                shells = min(2 * shells + 1, largest)
+                continue
+            omitted_radius = omitted_distance_lower(
+                snapshot, lower, upper, cutoff=cutoff, images=images
+            )
+            correction = finite_image_correction_bound(
+                snapshot,
+                lower,
+                upper,
+                images=images,
+                tau=mesh.tau,
+                omitted_distance_lower=omitted_radius,
+                max_images=len(images),
+                kernel_defect=envelope,
+            )
+            velocity_error = float(upper_bound(tail.velocity_upper + correction.velocity_upper))
+            gradient_error = float(upper_bound(tail.gradient_upper + correction.gradient_upper))
+            if velocity_error <= velocity_limit and gradient_error <= gradient_limit:
+                return _Truncation(
+                    shells, images, cutoff_growth, cutoff, tail, correction, omitted_radius
+                )
+            correction_share = max(
+                correction.velocity_upper / velocity_limit,
+                correction.gradient_upper / gradient_limit,
+            )
+            tail_share = max(
+                tail.velocity_upper / velocity_limit, tail.gradient_upper / gradient_limit
+            )
+            # A wider correction removes the near part of an algebraic core defect, which more
+            # shells cannot. A Gaussian kernel never needs it.
+            if (
+                envelope is not None
+                and cutoff_growth < _MAX_CUTOFF_GROWTH
+                and correction_share >= tail_share
+            ):
+                cutoff_growth *= _CUTOFF_GROWTH
+            elif shells < largest:
+                shells = min(2 * shells + 1, largest)
+            else:
+                self._close_field()
+                raise RuntimeError(
+                    "Gaussian slab truncation exceeds unchanged velocity/gradient budget: "
+                    f"u={velocity_error}, J={gradient_error}, shells={shells}, "
+                    f"correction cutoff={cutoff:.6g} m"
+                )
+
+    def _rebuild_reason(
+        self, truncation: _Truncation, query: np.ndarray, *, source_only: bool, source_hit: bool
+    ) -> str | None:
+        """Return why the stored field does not serve these targets, or None if it does."""
+        if self._field is None or self._stored is None:
+            return "absent" if source_hit else "initial_or_changed_source"
+        if self._stored.source_only != source_only:
+            return "role_changed"
+        if self._stored.truncation.shells != truncation.shells:
+            return "image_shells_changed"
+        if self._stored.truncation.cutoff != truncation.cutoff:
+            return "correction_cutoff_changed"
+        if not self._field.can_evaluate_targets(query):
+            return "outside_logical_stencil_domain"
+        return None
+
+    def _build_field(
+        self,
+        source: tuple[np.ndarray, np.ndarray, np.ndarray],
+        query: np.ndarray,
+        mesh: "ResolvedGaussianMesh",
+        truncation: _Truncation,
+        source_only: bool,
+    ) -> "SessionField":
+        """Allocate the field of new sources, targets or images."""
+        settings = self.settings
+        try:
+            with on_failure(self._uncertain_unless_wrapped):
+                return _new_field(
+                    *source,
+                    query,
+                    zmin=self.z_min,
+                    zmax=self.z_max,
+                    execution_backend=self.execution_backend,
+                    portable=settings.backend == "auto",
+                    tau=mesh.tau,
+                    spacing=mesh.spacing,
+                    cutoff=truncation.cutoff,
+                    order=mesh.order,
+                    dtype=self.dtype,
+                    correction_dtype=self.dtype,
+                    source_only_primary=source_only,
+                    complete_image_tail=True,
+                    max_images=len(truncation.images),
+                    max_query_points=settings.max_query_points,
+                    max_scratch_bytes=settings.max_scratch_bytes,
+                    max_correction_bytes=settings.max_correction_bytes,
+                    max_plan_bytes=settings.max_plan_bytes,
+                    max_total_bytes=settings.max_total_bytes,
+                    kernel=self.kernel,
+                )
+        except _FieldConstructionError as outcome:
+            if outcome.cleanup_failure is not None:
+                self._mark_cleanup_uncertain(outcome.field)
+                outcome.failure.add_note(
+                    f"Gaussian field cleanup failed: {outcome.cleanup_failure!r}"
+                )
+            # Raise the original numerical error, not the wrapper, whose cause would point back
+            # to it, and not a later error of the release.
+            raise outcome.failure from outcome.failure.__cause__
+
     def evaluate(
         self,
         position: np.ndarray,
@@ -372,157 +544,30 @@ class GaussianSlabFieldSession:
             )
         source = _source_arrays(snapshot)
         lower, upper = axis_bounds(query)
-        # Take the fewest shells whose bounds meet the tolerance, up to ``max_shells``.
-        shells = min(3, self.max_shells - 1)
-        if self._field is not None and self._role == source_only and self._shells is not None:
-            shells = max(shells, self._shells)
-        envelope = self._split.defect_envelope
-        cutoff_growth = 1.0
-        if self._field is not None and self._role == source_only:
-            cutoff_growth = self._cutoff_growth
-        while True:
-            grow_cutoff = False
-            images = tuple(
-                (k, odd)
-                for k in range(-shells, shells + 1)
-                for odd in (False, True)
-                if source_only or (k, odd) != (0, False)
-            )
-            try:
-                # The broadening ratio refers to the actual cores, not to the partner widths.
-                resolved = self.settings.mesh.resolve(
-                    source[2] if ratio == 1.0 else source[2] / ratio
-                )
-                cutoff = resolved.correction_cutoff * cutoff_growth
-                # The closed-form rows are smooth on the lattice only when they start a few
-                # broadened cores beyond the stencils.
-                separation = 3.0 * resolved.tau + resolved.order * resolved.spacing
-                tail = query_tail_bound(
-                    snapshot,
-                    lower,
-                    upper,
-                    shells=shells,
-                    minimum_separation=separation,
-                    kernel_defect=envelope,
-                )
-                omitted_radius = omitted_distance_lower(
-                    snapshot, lower, upper, cutoff=cutoff, images=images
-                )
-                correction = finite_image_correction_bound(
-                    snapshot,
-                    lower,
-                    upper,
-                    images=images,
-                    tau=resolved.tau,
-                    omitted_distance_lower=omitted_radius,
-                    max_images=len(images),
-                    kernel_defect=envelope,
-                )
-                velocity_error = float(upper_bound(tail.velocity_upper + correction.velocity_upper))
-                gradient_error = float(upper_bound(tail.gradient_upper + correction.gradient_upper))
-                # One unit in the last place lower, because the product above is rounded.
-                velocity_limit = math.nextafter(self.tolerance * self.velocity_scale, 0.0)
-                gradient_limit = math.nextafter(self.tolerance * self.gradient_scale, 0.0)
-                if velocity_error <= velocity_limit and gradient_error <= gradient_limit:
-                    break
-                # A wider correction removes the near part of an algebraic core defect, which more
-                # shells cannot. A Gaussian kernel never needs it.
-                correction_share = max(
-                    correction.velocity_upper / velocity_limit,
-                    correction.gradient_upper / gradient_limit,
-                )
-                tail_share = max(
-                    tail.velocity_upper / velocity_limit, tail.gradient_upper / gradient_limit
-                )
-                grow_cutoff = (
-                    envelope is not None
-                    and cutoff_growth < _MAX_CUTOFF_GROWTH
-                    and correction_share >= tail_share
-                )
-                if not grow_cutoff and shells == self.max_shells - 1:
-                    self._close_field()
-                    raise RuntimeError(
-                        "Gaussian slab truncation exceeds unchanged velocity/gradient budget: "
-                        f"u={velocity_error}, J={gradient_error}, shells={shells}, "
-                        f"correction cutoff={cutoff:.6g} m"
-                    )
-            except ImageTailSeparationError:
-                if shells == self.max_shells - 1:
-                    self._close_field()
-                    raise
-            if grow_cutoff:
-                cutoff_growth *= _CUTOFF_GROWTH
-            else:
-                shells = min(2 * shells + 1, self.max_shells - 1)
+        # The broadening ratio refers to the actual cores, not to the partner widths.
+        mesh = self.settings.mesh.resolve(source[2] if ratio == 1.0 else source[2] / ratio)
+        truncation = self._truncation(snapshot, mesh, lower, upper, source_only)
         error_bound_finished = started.seconds
-        field_reused = False
-        field_close_seconds = field_build_seconds = field_prepare_seconds = 0.0
-        field_rebuild_reason = None
+        close_seconds = build_seconds = prepare_seconds = 0.0
         with on_failure(
             lambda failure: note_cleanup_failure(
                 failure, self._close_field, "Gaussian field cleanup"
             )
         ):
-            if self._field is None:
-                field_rebuild_reason = "absent" if source_hit else "initial_or_changed_source"
-            elif self._role != source_only:
-                field_rebuild_reason = "role_changed"
-            elif self._shells != shells:
-                field_rebuild_reason = "image_shells_changed"
-            elif self._cutoff != cutoff:
-                field_rebuild_reason = "correction_cutoff_changed"
-            elif not self._field.can_evaluate_targets(query):
-                field_rebuild_reason = "outside_logical_stencil_domain"
-            else:
-                field_reused = True
-            if not field_reused:
-                phase_started = Stopwatch()
+            rebuild_reason = self._rebuild_reason(
+                truncation, query, source_only=source_only, source_hit=source_hit
+            )
+            if rebuild_reason is not None:
+                phase = Stopwatch()
                 self._close_field()
-                field_close_seconds = phase_started.seconds
-                try:
-                    with on_failure(self._uncertain_unless_wrapped):
-                        phase_started = Stopwatch()
-                        self._field = _new_field(
-                            *source,
-                            query,
-                            zmin=self.z_min,
-                            zmax=self.z_max,
-                            execution_backend=self.execution_backend,
-                            portable=self.settings.backend == "auto",
-                            tau=resolved.tau,
-                            spacing=resolved.spacing,
-                            cutoff=cutoff,
-                            order=resolved.order,
-                            dtype=self.dtype,
-                            correction_dtype=self.dtype,
-                            source_only_primary=source_only,
-                            complete_image_tail=True,
-                            max_images=len(images),
-                            max_query_points=self.settings.max_query_points,
-                            max_scratch_bytes=self.settings.max_scratch_bytes,
-                            max_correction_bytes=self.settings.max_correction_bytes,
-                            max_plan_bytes=self.settings.max_plan_bytes,
-                            max_total_bytes=self.settings.max_total_bytes,
-                            kernel=self.kernel,
-                        )
-                        field_build_seconds = phase_started.seconds
-                except _FieldConstructionError as outcome:
-                    if outcome.cleanup_failure is not None:
-                        self._mark_cleanup_uncertain(outcome.field)
-                        outcome.failure.add_note(
-                            f"Gaussian field cleanup failed: {outcome.cleanup_failure!r}"
-                        )
-                    # Raise the original numerical error, not the wrapper, whose cause would point
-                    # back to it, and not a later error of the release.
-                    raise outcome.failure from outcome.failure.__cause__
-                phase_started = Stopwatch()
-                self._field.prepare(images)
-                self._shells, self._cutoff = shells, cutoff
-                self._cutoff_growth = cutoff_growth
-                field_prepare_seconds = phase_started.seconds
-                # The lattice window decides whether the field can be reused. The box of the first
-                # targets is stored for the report only.
-                self._role, self._bounds = source_only, (lower.copy(), upper.copy())
+                close_seconds = phase.seconds
+                phase = Stopwatch()
+                self._field = self._build_field(source, query, mesh, truncation, source_only)
+                build_seconds = phase.seconds
+                phase = Stopwatch()
+                self._field.prepare(truncation.images)
+                self._stored = _StoredField(source_only, truncation)
+                prepare_seconds = phase.seconds
             field = self._field
             if field is None:
                 raise RuntimeError("Gaussian slab field was not built")
@@ -532,31 +577,32 @@ class GaussianSlabFieldSession:
             gradient = field.cp.asnumpy(gradient)
             if not np.isfinite(velocity).all() or not np.isfinite(gradient).all():
                 raise NonFiniteSolutionError("nonfinite complete Gaussian slab query")
+        tail, correction = truncation.tail, truncation.correction
         return (
             velocity,
             gradient,
             {
                 "source_sha256": snapshot.source_sha256,
                 "source_snapshot_hit": source_hit,
-                "field_reused": field_reused,
+                "field_reused": rebuild_reason is None,
                 "source_only_primary": source_only,
-                "field_rebuild_reason": field_rebuild_reason,
+                "field_rebuild_reason": rebuild_reason,
                 "query_count": len(query),
                 "query_lower": lower.tolist(),
                 "query_upper": upper.tolist(),
                 "source_snapshot_seconds": source_finished,
                 "tail_bound_seconds": error_bound_finished - source_finished,
-                "field_close_seconds": field_close_seconds,
-                "field_build_seconds": field_build_seconds,
-                "field_prepare_seconds": field_prepare_seconds,
-                "finite_images": len(images),
-                "shell": shells,
+                "field_close_seconds": close_seconds,
+                "field_build_seconds": build_seconds,
+                "field_prepare_seconds": prepare_seconds,
+                "finite_images": len(truncation.images),
+                "shell": truncation.shells,
                 "velocity_tail_bound": tail.velocity_upper,
                 "gradient_tail_bound": tail.gradient_upper,
                 "velocity_correction_bound": correction.velocity_upper,
                 "gradient_correction_bound": correction.gradient_upper,
-                "omitted_distance_lower": omitted_radius,
-                "correction_cutoff": cutoff,
+                "omitted_distance_lower": truncation.omitted_radius,
+                "correction_cutoff": truncation.cutoff,
                 "kernel": self.kernel,
                 "finite_evaluation": finite,
                 "seconds": started.seconds,
