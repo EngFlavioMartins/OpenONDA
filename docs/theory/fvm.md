@@ -1,6 +1,6 @@
 # Finite-volume flow
 
-The finite-volume method (FVM) solves constant-density incompressible flow on a static or rigidly moving mesh. Use it where walls, pressure and thin shear layers must be resolved. The tutorials teach it step by step:
+The finite-volume method (FVM) solves constant-density incompressible flow on a static, moving or deforming mesh. Use it where walls, pressure and thin shear layers must be resolved. The tutorials teach it step by step:
 
 | To learn | Start with |
 | --- | --- |
@@ -51,7 +51,7 @@ On a uniform grid of cell size $h$ with speed $U$, `linear_upwind` damps a conve
 
 `LinearSolverConfig` sets the momentum and pressure solver tolerances; the discrete operators are compiled with Numba. The BiCGStab momentum solve is preconditioned by a diagonal incomplete LU, $(D^*+L)\,D^{*-1}(D^*+U)$ with the original off-diagonal coefficients, as in OpenFOAM. It is rebuilt from the current matrix in one sweep and suits the diagonally dominant transient momentum matrices. It changes only the iterations, not the converged tolerance; the PETSc backend uses its own block-Jacobi preconditioner.
 
-The default `momentum_tolerance=1e-9` converges each momentum predictor well below the discretisation error: on the cylinder reference a looser `1e-6` with `momentum_relative_tolerance=0.05` shifted the developed lift amplitude by 2.6 %, while DILU keeps the tight solve cheap. Repeat a case with finer cells and a smaller step before treating drag, shedding frequency or wall shear as converged; `fvm.update_grid_study` and `fvm.analyse_grid_study` estimate the discretisation error from a grid family, as in the [cube reference flow](../../tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/README.md).
+The default `momentum_tolerance=1e-9` converges each momentum predictor well below the discretisation error, and the preconditioner keeps this tight solve cheap. A looser solve, such as `1e-6` with `momentum_relative_tolerance=0.05`, changes the lift amplitude of a shedding cylinder by a few per cent. Repeat a case with finer cells and a smaller step before treating drag, shedding frequency or wall shear as converged; `fvm.update_grid_study` and `fvm.analyse_grid_study` estimate the discretisation error from a grid family, as in the [cube reference flow](../../tutorials/coupled_fvm_vpm/02_cube_flow/reference_flow/README.md).
 
 ## Moving meshes
 
@@ -82,7 +82,7 @@ The prescribed motion classes live in `openonda.core.kinematics` and are the sam
 
 Closed-form motions place the mesh exactly; `ManeuverMotion` and `CompositeMotion` integrate their velocities with the interval-midpoint rule. The mesh as constructed is the configuration at the start time, and every rotation centre moves with the mesh.
 
-`ElasticMount` is not prescribed: along each of its orthogonal `directions` the body obeys $m\ddot{x}+b\dot{x}+kx=\mathbf{F}\cdot\mathbf{d}$ with $\mathbf{F}$ the pressure and viscous force on `patch_names` (all walls when `None`). Each step the equation is integrated exactly with the force of the last accepted state (a staggered scheme, first order in the force), so halving the FVM step changes the trajectory only through the force lag; keep the step a small fraction of the natural period, as the [elastically mounted cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) does with 1200 steps per period. The fluid force holds the added-mass reaction $-m_a\ddot{x}$; lagged by one step, it multiplies the body acceleration by $-m_a/m$ per step, so the staggered scheme diverges for a body lighter than its added mass in the discrete flow. On a coarse planar cylinder at $m^*=2$ the velocity reached $0.6U_\infty$ in the first eight steps. `added_mass` $m_e$ moves that reaction to the implicit side, $(m+m_e)\ddot{x}+b\dot{x}+kx=F+m_e a_n$ with $a_n$ the body acceleration at the last accepted state: the two $m_e$ terms cancel to first order in the step, and the factor per step becomes $(m_e-m_a)/(m+m_e)$. Give the ideal added mass, $\rho\pi D^2L/4$ for a circular cylinder; the same planar cylinder then moved smoothly. The structural state (displacement, velocity and force) is saved with the backups, and `MotionSampler` records the displacement, position and velocity of the rotation centre and the angular velocity of any moving mesh. A `ForceSampler` also writes the power the fluid does on the body, `rotational_power` $=\mathbf{M}\cdot\boldsymbol{\Omega}$ about its moment centre, `translational_power` $=\mathbf{F}\cdot\mathbf{V}$ and their sum `power`, all zero on a static mesh; put the moment centre on the rotation axis for the shaft power of a rotor.
+`ElasticMount` is not prescribed: along each of its orthogonal `directions` the body obeys $m\ddot{x}+b\dot{x}+kx=\mathbf{F}\cdot\mathbf{d}$ with $\mathbf{F}$ the pressure and viscous force on `patch_names` (all walls when `None`). Each step the equation is integrated exactly with the force of the last accepted state (a staggered scheme, first order in the force), so halving the FVM step changes the trajectory only through the force lag; keep the step a small fraction of the natural period, as the [elastically mounted cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md) does with 1200 steps per period. The fluid force holds the added-mass reaction $-m_a\ddot{x}$; lagged by one step, it multiplies the body acceleration by $-m_a/m$ per step, so the staggered scheme diverges for a body lighter than its added mass in the discrete flow. `added_mass` $m_e$ moves that reaction to the implicit side, $(m+m_e)\ddot{x}+b\dot{x}+kx=F+m_e a_n$ with $a_n$ the body acceleration at the last accepted state: the two $m_e$ terms cancel to first order in the step, and the factor per step becomes $(m_e-m_a)/(m+m_e)$. Give the ideal added mass, $\rho\pi D^2L/4$ for a circular cylinder. The structural state (displacement, velocity and force) is saved with the backups, and `MotionSampler` records the displacement, position and velocity of the rotation centre and the angular velocity of any moving mesh. A `ForceSampler` also writes the power the fluid does on the body, `rotational_power` $=\mathbf{M}\cdot\boldsymbol{\Omega}$ about its moment centre, `translational_power` $=\mathbf{F}\cdot\mathbf{V}$ and their sum `power`, all zero on a static mesh; put the moment centre on the rotation axis for the shaft power of a rotor.
 
 The equations are solved in the arbitrary Lagrangian–Eulerian form
 
@@ -105,7 +105,7 @@ Volume output writes the moved mesh, and a `ForceSampler` moment centre moves wi
 
 A far-field `freestream` boundary keeps its pressure split fixed while the stream relative to its faces keeps its direction, so wake vortices crossing a static far field do not switch it. When the far field moves with an oscillating body the relative stream turns with the motion; in still fluid it is the mesh motion itself, and the whole far field switches between inflow and outflow conditions every half period. The switching disturbs the forces. For a moving far field, prefer a fixed `inlet` upstream and a fixed-pressure outlet downstream, as in the [oscillating cylinder](../../tutorials/fvm/07_oscillating_cylinder/README.md), or a fixed zero velocity on a distant boundary around a body oscillating in still fluid.
 
-Converge each step with outer correctors around an accelerating body. With one pass, PISO neglects the neighbour-velocity corrections, which are not small where the wall cells are thin, $\nu\Delta t/\Delta y^2>1$; on a moving mesh the pass also lags the motion of the faces. For a cylinder oscillating in still fluid (Wang 1968, $\beta=300$, $KC=0.5$, 128×60 O-grid):
+Converge each step with outer correctors around an accelerating body. With one pass, PISO neglects the neighbour-velocity corrections, which are not small where the wall cells are thin, $\nu\Delta t/\Delta y^2>1$; on a moving mesh the pass also lags the motion of the faces. For a cylinder oscillating in still fluid (Wang 1968, $\beta=300$, $KC=0.5$, 128×60 O-grid), the added-mass coefficient depends on the number of passes:
 
 | Steps per period | Moving mesh, 1 pass | Fixed mesh in an oscillating stream, 1 pass | Either, 3 passes |
 | --- | --- | --- | --- |
@@ -113,7 +113,7 @@ Converge each step with outer correctors around an accelerating body. With one p
 | 100 | 1.122 | 1.128 | 1.133 |
 | 200 | 1.127 | 1.127 | 1.132 |
 
-The table gives the added-mass coefficient; theory with the 15 D far field gives 1.133. Three outer passes converge the step (six give the same value to 0.02 %), and the converged added mass is second order in time and equal in both frames. A moving wall keeps `zero_gradient` pressure: its face flux is fixed by the wall velocity, and `fixed_flux_pressure` changes the added mass by less than 0.01 %. The FVM–VPM coupler follows translating and rotating meshes; see [moving bodies](coupling.md#moving-bodies).
+Theory with the 15 D far field gives 1.133. Three outer passes converge the step (six give the same value to 0.02 %), and the converged added mass is second order in time and equal in both frames. A moving wall keeps `zero_gradient` pressure: its face flux is fixed by the wall velocity, and `fixed_flux_pressure` changes the added mass by less than 0.01 %. The FVM–VPM coupler follows translating and rotating meshes; see [moving bodies](coupling.md#moving-bodies).
 
 ### Deforming walls
 
@@ -121,12 +121,18 @@ The table gives the added-mass coefficient; theory with the 15 D far field gives
 
 ```python
 wave = fvm.TravellingWaveDeformation(
-    length=1.0, amplitude_coefficients=(0.02, -0.0825, 0.1625),  # carangiform envelope
-    wavelength=1.0, frequency=1.0, ramp_time=0.5, head=(-0.25, 0, 0),
+    length=1.0,
+    amplitude_coefficients=(0.02, -0.0825, 0.1625),  # carangiform envelope
+    wavelength=1.0,
+    frequency=1.0,
+    ramp_time=0.5,
+    head=(-0.25, 0, 0),
 )
 motion = fvm.MeshMotion(
     fvm.StaticMotion(),
-    deformation=fvm.MeshDeformation(wave, patches=("airfoil",), rigid_distance=0.02, blend_distance=0.6),
+    deformation=fvm.MeshDeformation(
+        wave, patches=("airfoil",), rigid_distance=0.02, blend_distance=0.6
+    ),
 )
 ```
 
@@ -155,7 +161,7 @@ Each placement checks the cells: a non-positive volume, a cell compressed below 
 | Residual of the discrete space conservation law in a cell, over $V/\Delta t$ | $10^{-10}$ | $10^{-6}$ |
 | Largest wall point travel per solver step | the coupling limit, when given | |
 
-The report also lists the largest volume growth, the same measures on the undeformed mesh, and their history over the samples. `MotionLimits` changes the limits, `travel_limit` (in m per solver step) sets the wall travel a coupled case allows, and `raise_if_failed()` stops a script on a failing verdict. The check runs serially in a scratch folder, keeps the mesh in `mesh/` as a run does, and stores its report beside it as `mesh/<name>_motion_check.json`; an unchanged mesh, motion and setting reuses the stored report. The command-line form takes `--set name=value` for the arguments of the case's `build_case` function, `--period`, `--samples`, `--json` and `--strict`. Restarts continue a deforming run bit for bit, and partitioned runs take the geometry of their halo cells from the owning ranks. Cyclic patches work when the deformation is periodic across them. Elastically mounted deforming bodies are not supported yet. The FVM–VPM coupler takes deforming walls; see [deforming walls](coupling.md#deforming-walls).
+The report also lists the largest volume growth, the same measures on the undeformed mesh, and their history over the samples. `MotionLimits` changes the limits, `travel_limit` (in m per solver step) sets the wall travel a coupled case allows, and `raise_if_failed()` stops a script on a failing verdict. The check runs serially in a scratch folder, keeps the mesh in `mesh/` as a run does, and stores its report beside it as `mesh/<name>_motion_check.json`; an unchanged mesh, motion and setting reuses the stored report. The command-line form takes `--set name=value` for the arguments of the case's `build_case` function, `--period`, `--samples`, `--json` and `--strict`. Restarts continue a deforming run bit for bit, and partitioned runs take the geometry of their halo cells from the owning ranks. Cyclic patches work when the deformation is periodic across them. Elastically mounted deforming bodies are not supported. The FVM–VPM coupler takes deforming walls; see [deforming walls](coupling.md#deforming-walls).
 
 ## Turbulence and LES
 

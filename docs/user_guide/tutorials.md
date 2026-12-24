@@ -49,7 +49,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Lamb–Oseen vortices](../../tutorials/vpm/01_lamb_oseen_vortex/README.md) | Viscous vortex, dipole and merger | Building particle fields; CS, RWM, DVH and GBD diffusion |
 | [Flat plate](../../tutorials/vpm/02_flat_plate/README.md) | Inclined flat plate | Lifting surfaces, startup loads, wake shedding, moving frames |
 | [Tandem heaving wings](../../tutorials/vpm/03_heaving_wings/README.md) | Two heaving and pitching wings of aspect ratio 4, $St=0.4$ | Prescribed motion, wake–wing interaction, phase between the wings |
-| [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$ | Rotating blades, power, thrust and wake traverses against measurements and the coupled rotor |
+| [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | NTNU Blind Test model turbine at $\lambda=6$ | Rotating blades, power, thrust and wake traverses against measurements |
 | [Quadcopter](../../tutorials/vpm/05_quadcopter/README.md) | Four rotors in climb | Interacting rotor wakes, the Winckelmans kernel |
 | [Interacting vortex rings](../../tutorials/vpm/06_vortex_ring_interactions/README.md) | Leapfrogging and head-on colliding rings at $Re_\Gamma=2\times10^4$ | Grid-based diffusion without and with the spectral-cusp LES, energy budgets, spectra, sub-grid dissipation, velocity-gradient statistics |
 
@@ -71,4 +71,4 @@ Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow w
 
 ## Variants
 
-Several cases run variants from one `setup.py`, listed one per line in `allrun.sh`: diffusion schemes (`python setup.py vortex gbd`), stretching schemes (`--variant dns_transposed`), stabilization mechanisms (`python setup.py les_stabilized`), plate angles (`--angle -5`), grid levels (`--name grid_h0045 -h 0.045`), or coupling parameters (`--box-margin 1.4`). Run a single variant by copying its line. Each variant writes and resumes its own results.
+Several cases run variants from one `setup.py`, listed in `allrun.sh`: diffusion schemes (`python setup.py dipole gbd`), vortex rings without and with the LES (`python setup.py leapfrog_les_cusp`), plate angles (`--mode static --angle -5`) or coupling parameters (`--name L1.6 --box-side 1.6`). Run a single variant by copying its line. Each variant writes and resumes its own results.

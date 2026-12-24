@@ -330,7 +330,7 @@ def closest_point_on_triangle(point: Vector, a: Vector, b: Vector, c: Vector) ->
     """Return the point of a triangle that is nearest to ``point``.
 
     The corners and edges whose Voronoi regions hold the point come first, then
-    the face, as in Ericson, Real-Time Collision Detection, section 5.1.5.
+    the face (Ericson 2005, section 5.1.5).
     """
     ab, ac = minus(b, a), minus(c, a)
     from_a = minus(point, a)

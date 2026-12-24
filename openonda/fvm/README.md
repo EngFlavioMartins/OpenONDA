@@ -1,8 +1,8 @@
 # Finite-volume solver
 
-For examples, boundary conditions, units, output, and parallel execution,
-see the [FVM guide](../../docs/theory/fvm.md). The public API is
-`from openonda import fvm`.
+The public API is `from openonda import fvm`. The model and the schemes are in the
+[FVM theory](../../docs/theory/fvm.md); boundary conditions, output and parallel runs are in the
+[case guide](../../docs/user_guide/fvm_cases.md).
 
 The implementation is organized by numerical task:
 
@@ -17,9 +17,9 @@ The implementation is organized by numerical task:
 - `turbulence/`: subgrid-scale eddy-viscosity models.
 - `core/`: the solver, its state, time stepping, and parallel execution.
 - `io/`: backups, ParaView output, run logs and analysis files.
-- `utils/`: row-wise vector algebra.
 - `diagnostics/`: derived fields (Courant number, vorticity, forces, y+) and
   step records.
-- `motion/`: motion of the whole mesh, prescribed (`MeshMotion` with a motion from `openonda.core.kinematics`) or elastically mounted (`ElasticMount`).
+- `motion/`: motion of the whole mesh, prescribed (`MeshMotion` with a motion from
+  `openonda.core.kinematics`) or elastically mounted (`ElasticMount`), and deforming walls.
 - `sampling/`: force, y+, line and surface samplers.
 - `coupling/`: field gathers and boundary-condition setters for the FVM–VPM coupler.

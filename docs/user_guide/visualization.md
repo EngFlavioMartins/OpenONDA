@@ -6,7 +6,6 @@ Each tutorial opens its results in ParaView with a ready-made state:
 paraview --state=postprocessing/paraview_state.py
 ```
 
-
 The state loads the fields of `solution/` and, where the loads matter, plots the force history of `samples/` in charts beside them: each curve is drawn whole in grey and in colour up to the time shown. A case with several runs opens the most recent one; set `RUN` at the top of the state, or the environment variable `OPENONDA_RUN`, to pick another. `pvpython postprocessing/paraview_state.py --last --screenshot view.png` writes the last state as an image. Without a display, run it with EGL (`VTK_DEFAULT_OPENGL_WINDOW=vtkEGLRenderWindow`); ParaView's software renderer (OSMesa) can crash while saving a layout that holds charts. The layout is shared by all tutorials in `tutorials/paraview_case.py`. It reads the files relative to the case, so it works from any directory and on any machine. Perceptually uniform colour maps for ParaView are in `docs/assets/scientific_colour_maps/`.
 
 ## Reading the fields
@@ -49,12 +48,12 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `flapping_bat.mp4` | [Flapping bat](../../tutorials/coupled_fvm_vpm/08_flapping_bat/README.md) | `postprocessing/render_bat_animation.py` |
 | `mesosaur_swimmer.mp4` | [Mesosaur swimmer](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) | `postprocessing/render_mesosaur_animation.py` |
 
-The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s. The cube video comes from a rerun of the cube from its $t=98$ s backup to $t=207.7$ s with the fields saved every 0.1 s (1,097 states, 19 s at 60 frames per second).
+The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s.
 
-Such a render run has its own folder in the case's `solution/`: `render_t98_208/` for the cube, `render_t0_6/` and `render_t48_96/` for the wing (its start-up and its developed flow). The folder holds the run's `setup.py`, `solution/` and `samples/`. The fields take 50 to 150 GB per run, so `samples/vorticity_points.pvd` keeps what the videos draw: the FVM cell centres and the particles outside the FVM box whose $|\omega|$ lies above the disc cut, one lzma-compressed `.vtp` file per state, about 5 % of the fields (`openonda.video.write_vorticity_points`). The scripts read it when it is there and give the same frames as from the fields, and ParaView opens it. Only `setup.py`, `samples/` and the videos in `docs/assets/presentation/` are needed to remake a video. The frames go to `solution/presentation_frames/`; `--frames` sends them to another folder. From the case folder:
+A run that is made for a video, for example the continuation of a developed flow with more frequent fields, goes to a folder of its own that holds its `setup.py`, `solution/` and `samples/`; `--run` names it. The fields take 50 to 150 GB per run, so `samples/vorticity_points.pvd` keeps what the videos draw: the FVM cell centres and the particles outside the FVM box whose $|\omega|$ lies above the disc cut, one lzma-compressed `.vtp` file per state, about 5 % of the fields (`openonda.video.write_vorticity_points`). The scripts read it when it is there and give the same frames as from the fields, and ParaView opens it. Only `setup.py`, `samples/` and the videos in `docs/assets/presentation/` are needed to remake a video. The frames go to `solution/presentation_frames/`; `--frames` sends them to another folder. From the case folder:
 
 ```bash
-python -m postprocessing.render_cube_flow_animation presentation --run solution/render_t98_208
+python -m postprocessing.render_cube_flow_animation presentation --run solution/render
 ```
 
 A frame takes 1 to 2 s on a GPU. Without one, Mesa's software renderer works (`LIBGL_ALWAYS_SOFTWARE=1`, and `__GLX_VENDOR_LIBRARY_NAME=mesa` beside an NVIDIA driver) at about 25 s per 960 × 540 frame.

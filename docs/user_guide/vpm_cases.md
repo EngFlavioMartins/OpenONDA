@@ -19,6 +19,7 @@ from openonda import vpm
 
 h, a, nu = 0.2, 0.35, 0.01  # particle spacing [m], core radius [m], viscosity [m²/s]
 
+
 class GaussianColumn:
     """Vortex column of unit circulation along z, sampled on a cubic lattice."""
 
@@ -39,6 +40,7 @@ class GaussianColumn:
             spacing=h,
         )
 
+
 case = vpm.VPMCase(
     name="gaussian_column",
     directory="first-vpm-case",
@@ -53,9 +55,7 @@ case = vpm.VPMCase(
     initial_conditions=(GaussianColumn(),),
     run=vpm.RunPlan(end_time=0.02),
     output=vpm.Output(schedule=vpm.EverySteps(10)),
-    samplers=vpm.Samplers(samples=(
-        vpm.FlowIntegralsSampler(schedule=vpm.EverySteps(10)),
-    )),
+    samplers=vpm.Samplers(samples=(vpm.FlowIntegralsSampler(schedule=vpm.EverySteps(10)),)),
     backup=vpm.Backup(schedule=vpm.EverySteps(10)),
 )
 vpm.VPMSolver(case).run()

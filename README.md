@@ -16,9 +16,9 @@
 
 OpenONDA, the *Operator for Numerical Design and Aerodynamics* (*onda* is Portuguese for "wave"), provides three numerical methods:
 
-- **Finite Volume Method (FVM)** OpenFOAM-inspired finite-volume solver with meshing capabilities.
-- **Vortex Particle Method (VPM)** A 3D vortex particle solver written in Python with Taichi kernels, GPU-accelerated and with LES-modelling capabilities.
-- **Vortex Lattice Method (VLM)** solver for simple, lifting surfaces.
+- **Finite Volume Method (FVM)**: an OpenFOAM-inspired finite-volume solver with its own mesher.
+- **Vortex Particle Method (VPM)**: a three-dimensional vortex-particle solver, written in Python with Taichi kernels, that runs on GPUs and has an LES model.
+- **Vortex Lattice Method (VLM)**: a solver for thin lifting surfaces that shed their wake as particles.
 
 <p align="center">
   <img src="tutorials/vpm/03_heaving_wings/media/heaving_wings.gif" alt="Wake shed by two heaving and pitching wings in tandem" width="900">
@@ -42,7 +42,7 @@ Activate the environment in later sessions with
 
 ## The first simulation
 
-This project comes included with tutorial cases that showcase the solvers' capabilities and how to set them up:
+The tutorial cases show what the solvers can do and how a case is set up:
 
 ```bash
 cd tutorials/fvm/01_taylor_green
@@ -54,7 +54,7 @@ The run writes its fields to `solution/fvm.pvd` and its kinetic-energy history t
 
 ## Writing your own case
 
-A viscous vortex column represented by particles on a lattice
+A viscous vortex column represented by particles on a lattice:
 
 ```python
 import numpy as np
@@ -62,6 +62,7 @@ from openonda import vpm
 
 # particle spacing [m], core radius [m], viscosity [m²/s]
 h, a, nu = 0.2, 0.35, 0.01
+
 
 class GaussianColumn:
     """Vortex column of unit circulation along z, sampled on a cubic lattice."""
@@ -82,6 +83,7 @@ class GaussianColumn:
             kinematic_viscosity=np.full(n, nu),
             spacing=h,
         )
+
 
 case = vpm.VPMCase(
     name="gaussian_column",

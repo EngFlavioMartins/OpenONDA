@@ -40,14 +40,12 @@ forbids and runs on every push and pull request.
 
 - Validate input once, where it enters (configuration, file reading). Trust it inside the
   solver.
-- No `getattr` with a default on the object's own attributes; set them in `__init__`.
 - Catch specific exceptions. `except Exception` belongs only at process boundaries
   (MPI abort, command line).
   `except BaseException:` that releases a resource (a GPU field, a file, an MPI
   request) and then re-raises is fine.
-- `getattr(obj, name, default)` is for optional parts of a protocol (a sampler
-  without `schedule`); an object's own attributes are set in `__init__` and read
-  directly.
+- An object's own attributes are set in `__init__` and read directly. `getattr` with a
+  default is for optional parts of a protocol (a sampler without `schedule`).
 - Tuning parameters are documented arguments with defaults, not private module constants.
 - Functions over about 80 lines are split at their natural steps.
 
@@ -67,6 +65,8 @@ neither.
 ## Checks
 
 ```bash
+ruff check                             # lint
+ruff format openonda tests scripts docs install.py
 python scripts/check_style.py          # fails when a count rises above its limit
 python scripts/check_style.py --show dates
 python scripts/check_style.py --update # after a clean-up, lower the stored limits
@@ -79,7 +79,7 @@ model in a benchmark table) goes in `scripts/style_allow.txt`.
 
 ```bash
 pip install -e ".[dev]"
-pytest tests/unit tests/verification   # CPU, about two minutes
+pytest tests/unit tests/verification   # CPU, a few minutes
 ```
 
 `tests/unit/` checks single functions. `tests/verification/` checks the solvers against

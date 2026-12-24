@@ -204,4 +204,4 @@ Lattice fields: `transfer_region_bounds`, `remeshing_region_bounds`, `blending_w
 mask is their complement). Strength thresholds: `replacement_threshold = h³ τ_transfer √(U Δt/h)`
 in the replacement region and `surface_threshold`, the absolute GBD strength threshold,
 at the transfer surface.
-The VPM GBD diagnostic is `last_gbd_moment_correction`, an attribute of `physics.lattice`.
+The moment correction of the last GBD step is `physics.lattice.last_gbd_moment_correction`.

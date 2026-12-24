@@ -21,7 +21,8 @@ ParaView and LaTeX for the tutorial figures. OpenONDA is installed in editable
 mode, so edits to the code take effect immediately. The installer finishes by
 meshing, solving and restarting a tiny case with every solver. In a new
 terminal, run `conda activate OpenONDA`; re-run `source install.sh` to update
-the environment, and add `--dev` for the lint and packaging tools.
+the environment, and add `--dev` for the lint and packaging tools or
+`--gaussian-mesh-cuda12` for the CUDA extension below.
 
 ## Into your own Python environment
 
@@ -97,8 +98,9 @@ openonda-verify-install
 
 `openonda info` prints the installed version and location;
 `openonda-verify-install` meshes, solves and restarts a tiny case with every
-solver; it prints a JSON report and ends with "every installation check passed". `openonda api <name>` shows the documentation of any public class or
-function, for example `openonda api openonda.vpm.ViscousConfig`.
+solver, prints a JSON report and ends with "every installation check passed".
+`openonda api <name>` shows the documentation of any public class or function, for
+example `openonda api openonda.vpm.ViscousConfig`.
 
 ## Troubleshooting
 
@@ -123,8 +125,8 @@ function, for example `openonda api openonda.vpm.ViscousConfig`.
 
 ## For maintainers: building release packages
 
-A published GitHub release builds and tests the PyPI wheels
-(`.github/workflows/release.yml`) and the Conda packages
+A published GitHub release builds the PyPI wheel, tests it on every platform
+(`.github/workflows/release.yml`) and does the same with the Conda packages
 (`.github/workflows/conda.yml`, recipes in `conda/recipes`). The Conda upload
 needs the `ANACONDA_OWNER` repository variable (the anaconda.org channel, for
 example `openonda`) and the `ANACONDA_API_TOKEN` secret, and the PyPI upload
