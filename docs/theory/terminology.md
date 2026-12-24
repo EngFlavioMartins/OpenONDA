@@ -72,10 +72,10 @@ Defaults: `L_inset = 8.75h`, `δ_0 = 2h`, `δ_1 = 6h`, so the ramp width
 | FVM and VPM states at `t^n` | `ℱ^n`, `𝒫^n` | none |
 | Coupling iteration; its index; maximum number | `m`, `M` | `max_coupling_iterations` |
 | Boundary data | `b` | `BoundaryData` |
-| Start-of-interval data | `b^n` | none |
+| Start-of-interval data | `b^n` | `boundary_data` |
 | End-of-interval estimate | `b^(m)` | `estimate` |
 | Substep data | `b_k^(m)` | none |
-| Previous-interval correction | `Δb^n` | `boundary_data_correction` |
+| Previous-interval correction | `Δb^n` | `correction` |
 | Normal-velocity residual; tolerance | `r_{u_n}`; `ε_{u_n}` | `normal_velocity_residual`; `normal_velocity_tolerance` |
 | Normal-gradient residual; tolerance | `r_{g_t}`; `ε_{g_t}` | `normal_gradient_residual`; `normal_gradient_tolerance` |
 | FVM advance over one interval | `𝒜_FVM` | none |
@@ -90,7 +90,7 @@ Defaults: `L_inset = 8.75h`, `δ_0 = 2h`, `δ_1 = 6h`, so the ramp width
 | Particle velocity; particle velocity gradient | `u^VPM`; `G^VPM` | none |
 | FVM velocity, velocity gradient, vorticity | `u^FVM`, `G^FVM`, `ω^FVM` | none |
 | Normal and tangential velocity; tangential projector | `u_n`, `u_t`; `P_t = J − n nᵀ` | none |
-| Normal gradient of the tangential velocity (Neumann data) | `g_t^VPM = P_t G^VPM n` | `tangential_velocity_normal_gradient` |
+| Normal gradient of the tangential velocity (Neumann data) | `g_t^VPM = P_t G^VPM n` | `normal_gradient` |
 | Mixed boundary condition: boundary operator; data | `𝒞`; `b` | FVM velocity boundary type `mixed_velocity` |
 | Net volume flux through `Σ_FVM` | `q_net` | none |
 | Flux-corrected normal velocity | `u^VPM_{corr,n,f}` | none |
@@ -180,13 +180,16 @@ Constants: `TRANSFER_INSET_SPACINGS = 8.75`, `BLEND_START_SPACINGS = 2`,
 | `coupler/transfer_lattice.py` | `TransferLattice`, `build_transfer_lattice`, `blending_weight(positions, transfer_region_bounds, blend_start_depth, blend_end_depth)`, `scatter_m4_prime_to_lattice`, `blend_lattice_strength`, `remove_weak_strengths`, `redistribute_removed_strength`, `VortexMoments`, `vortex_moments`, `correct_vortex_moments` (moment correction), `vortex_moment_residual`, `transfer_on_lattice` (the FVM target strengths come from its argument `fvm_target_strength_at_node`) → `LatticeTransferResult` |
 | `core/m4_kernel.py` | `m4_prime`, `m4_prime_scalar`, `m4_prime_ti`, `m4_axis_weights` |
 | `coupler/vorticity_transfer.py` | `VorticityTransfer`, `transfer_vorticity_to_particles`, `remeshing_extension_length`, `TransferResult` |
-| `coupler/coupling_iteration.py` | `advance_coupling_iterations`, `_first_estimate`, `BoundaryData`, `CouplingIterationRow` |
+| `coupler/coupling_iteration.py` | `solve_interval` → `IntervalSolution`, `first_estimate`, `coupling_tolerances`, `boundary_residuals` |
 | `coupler/interpolation.py` | `FVMVelocityInterpolator`, `InterpolationStencil` |
-| `coupler/boundary.py` | `tangential_velocity_normal_gradient`, `boundary_flux_tolerance`, `evaluate_vpm_boundary` |
-| `coupler/solid.py` | `WallProjection` |
+| `coupler/boundary.py` | `BoundaryData`, `BoundaryFaces`, `evaluate_boundary_data`, `correct_net_flux`, `boundary_flux_tolerance`, `reference_speed` |
+| `coupler/boundary_mismatch.py` | `check_boundary_mismatch`, `face_side_rms` |
+| `coupler/solid.py` | `WallProjection`, `PlacedSolidBoundary` (walls of a moving mesh in the particle frame) |
 | `coupler/geometry.py` | `segments_cross_wall` (whether a segment crosses the wall) |
 | `fvm/fields/mixed_velocity_boundary.py` | `update_mixed_velocity_boundary`, `tangential_offset_increment`; set by `FVMSolver.set_mixed_velocity_boundary_condition`; patch fields `normal_velocity_field`, `tangential_velocity_normal_gradient_field` |
-| `coupler/solver.py` | `CoupledSolver.coupling_time(step)`, `boundary_data_correction`, `fvm_domain_bounds` |
+| `coupler/domain.py` | `CoupledDomain`: `boundary_data`, `correction`, `previous_correction`, `faces`, `fvm_domain_bounds` |
+| `coupler/domain_separation.py` | `remeshing_regions_overlap`, `lattice_phase` |
+| `coupler/solver.py` | `CoupledSolver.coupling_time(step)`, `vpm_time_step_size`, `absolute_freestream(time)` |
 
 Lattice fields: `transfer_region_bounds`, `remeshing_region_bounds`,
 `remeshing_extension_length` (`L_remesh`), `blending_weight` (`η` per node),

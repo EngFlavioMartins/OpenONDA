@@ -212,6 +212,8 @@ listed at the top.
   is made.
 - An unknown patch name in a `gather_...` method or a boundary setter of `FVMSolver` raises a
   `KeyError` in partitioned runs too, instead of an empty field.
+- `CoupledDomain` holds its boundary data as `boundary_data` and its corrections as `correction`
+  and `previous_correction`; the records of a coupled run have the same names and values.
 
 ### Fixed
 
@@ -278,3 +280,11 @@ listed at the top.
 - A coupled run that continues from a backup equals the uninterrupted run. The first FVM step after
   a restart used a zero pressure gradient on the outer boundary, which changed the velocity by
   about 2e-5 of the free-stream speed.
+- Several FVM domains whose bodies start to move in still fluid no longer stop with "the particle
+  velocity is zero". One domain was not affected.
+- `CoupledSolver.advance` without `start_from` gave the second FVM domain of the first interval a
+  wrong end time.
+- The final particle frame of a finished moving-mesh run that is started again lies in the
+  inertial frame, as the other frames do.
+- If the particle solver fails while it evaluates the boundary data after a transfer, all MPI ranks
+  stop with its message, instead of waiting for five minutes.

@@ -1,9 +1,9 @@
 """Numbered restart backups of the coupled FVM--VPM state.
 
-A coupled backup ``solution/coupled/coupled_{step:06d}/`` holds the FVM
-backup and the boundary data of every FVM domain and the VPM backup of one
-coupling step, described by ``checkpoint_info.json``. It is written to a hidden staging directory and
-renamed into place once complete.
+A coupled backup ``solution/coupled/coupled_{step:06d}/`` holds the FVM backup
+and the boundary data of every FVM domain and the VPM backup of one coupling
+step, described by ``checkpoint_info.json``. It is written to a hidden staging
+directory and renamed into place once complete.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -24,7 +25,14 @@ from openonda.core.file_output import rewind_jsonl, write_json_atomic
 from openonda.core.parallel import collective_phase
 from openonda.fvm.io.state_encoding import decode_state, encode_state
 
+from .boundary import BoundaryData
+from .domain import BoundaryCorrection
+from .particle_geometry import place_moving_geometry
 from .reporting import format_coupler_log
+
+if TYPE_CHECKING:
+    from .domain import CoupledDomain
+    from .solver import CoupledSolver
 
 BACKUP_FORMAT_VERSION = 20
 BOUNDARY_SCHEMA_VERSION = 6
@@ -81,110 +89,94 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def restart_configuration(coupler) -> dict:
+def restart_configuration(coupler: CoupledSolver) -> dict[str, Any]:
     """Return the coupling settings a continued run must share with its backup.
 
-    The settings, walls and transfer-lattice anchor of every domain, by name.
-    The FVM and VPM backups validate their own configurations.
+    They are the settings, walls and transfer-lattice anchor of every domain, by
+    name. The FVM and VPM backups validate their own configurations.
     """
-    configuration: dict[str, object] = {"domains": {}}
+    configuration: dict[str, Any] = {"domains": {}}
     for domain in coupler.domains:
-        settings = dict(domain.config.to_dict())
-        transfer = domain.vorticity_transfer
-        # Deforming walls change every interval; their set-up walls identify them.
-        revisions = (
-            list(domain._setup_wall_revisions)
-            if domain.deforming
-            else [body.revision for body in transfer._solid_bodies]
-        )
-        if any(revision is None for revision in revisions):
-            raise RuntimeError("Solid bodies need stable geometry revisions for coupled restart")
-        if revisions:
-            settings["solid_geometry"] = {"wall_revisions": revisions}
-        if transfer._lattice_anchor is not None:
-            settings["transfer_lattice"] = {"anchor": np.asarray(transfer._lattice_anchor).tolist()}
+        settings: dict[str, Any] = domain.config.to_dict()
+        # Deforming walls change every interval; their walls at the set-up identify them.
+        if domain.setup_wall_revisions:
+            settings["solid_geometry"] = {"wall_revisions": list(domain.setup_wall_revisions)}
+        anchor = domain.vorticity_transfer.lattice_anchor
+        settings["transfer_lattice"] = {"anchor": anchor.tolist()}
         configuration["domains"][domain.name] = settings
     return configuration
 
 
-def _without_coupling_tolerances(configuration: dict) -> dict:
-    """Return the coupling settings without the iteration tolerances a continued run may change.
+def _boundary_state(domain: CoupledDomain) -> dict[str, np.ndarray]:
+    """Return the boundary data of a domain and its last corrections, as stored arrays.
 
-    The tolerances only decide when the coupling iterations stop; the backup still
-    records them.
+    The first estimate of the next interval extrapolates the corrections.
     """
-    result = {**configuration, "domains": {}}
-    for name, settings in configuration.get("domains", {}).items():
-        settings = dict(settings)
-        if isinstance(settings.get("coupler"), dict):
-            coupler_settings = dict(settings["coupler"])
-            coupler_settings.pop("normal_velocity_tolerance", None)
-            coupler_settings.pop("normal_gradient_tolerance", None)
-            settings["coupler"] = coupler_settings
-        result["domains"][name] = settings
-    return result
-
-
-def _boundary_state(domain) -> dict:
-    """Return the boundary data of a domain and its two corrections, for ``np.savez``."""
-    boundary_data = {
-        "velocity": (domain._velocity_boundary_condition_old, (0, 3)),
-        "normal_velocity": (domain._normal_velocity_boundary_condition_old, (0,)),
-        "normal_gradient": (domain._normal_gradient_boundary_condition_old, (0, 3)),
-    }
     state = {"boundary_schema_version": np.asarray(BOUNDARY_SCHEMA_VERSION)}
-    for name, (values, empty_shape) in boundary_data.items():
-        state[f"has_{name}"] = np.asarray(values is not None)
-        state[name] = np.empty(empty_shape) if values is None else values
-    # The first estimate of the next interval extrapolates these corrections.
-    for correction in _CORRECTIONS:
-        values = getattr(domain, correction)
-        state[f"has_{correction}"] = np.asarray(values is not None)
-        state[f"{correction}_interval"] = np.asarray(
-            float(getattr(domain, f"{correction}_interval"))
-        )
-        for name, (_, empty_shape) in boundary_data.items():
-            stored = None if values is None else values[_BOUNDARY_FIELDS.index(name)]
-            state[f"{correction}_{name}"] = np.empty(empty_shape) if stored is None else stored
+    for name in _BOUNDARY_FIELDS:
+        state[f"has_{name}"] = np.asarray(True)
+        state[name] = getattr(domain.boundary_data, name)
+    for key, correction in zip(
+        _CORRECTIONS, (domain.correction, domain.previous_correction), strict=True
+    ):
+        change = BoundaryData.empty() if correction is None else correction.change
+        state[f"has_{key}"] = np.asarray(correction is not None)
+        state[f"{key}_interval"] = np.asarray(0.0 if correction is None else correction.interval)
+        for name in _BOUNDARY_FIELDS:
+            state[f"{key}_{name}"] = getattr(change, name)
     return state
 
 
-def save_coupled_backup(coupler, path: Path) -> Path:
-    """Write the FVM, VPM and boundary-data backup of the current coupling step.
+def _check_clocks(coupler: CoupledSolver) -> None:
+    """Refuse a backup in which the FVM and particle solvers stand at different times."""
+    vpm, step = coupler.vpm_solver, coupler.step
+    for domain in coupler.domains:
+        fvm = domain.fvm_solver
+        if vpm is None:
+            if not _is_close(coupler.time, fvm.time, tolerance=1.0e-12):
+                raise ValueError(f"The coupled clock differs from the FVM time of {domain.name!r}")
+        elif (
+            vpm.step != step
+            or vpm.time != fvm.time
+            or not _is_close(vpm.time_step_size, coupler.vpm_time_step_size)
+            or not _is_close(fvm.solved_time_step_size, domain.fvm_time_step_size)
+        ):
+            raise ValueError(
+                f"The FVM and VPM backup clocks of {domain.name!r} differ: "
+                f"steps={fvm.step}/{vpm.step}/{step}, "
+                f"times={fvm.time!r}/{vpm.time!r}, "
+                f"time steps={fvm.solved_time_step_size!r}/{vpm.time_step_size!r} "
+                f"(expected {domain.fvm_time_step_size!r}/{coupler.vpm_time_step_size!r})"
+            )
 
-    Collective under MPI. Returns ``path`` on every rank.
+
+def _is_close(first: float, second: float, *, tolerance: float = 1.0e-14) -> bool:
+    """Return whether two times or step sizes in s agree within a tolerance in s."""
+    return abs(first - second) <= tolerance
+
+
+def save_coupled_backup(coupler: CoupledSolver, path: Path) -> None:
+    """Write the FVM, VPM and boundary-data backup of the current coupling step (collective).
+
+    Parameters
+    ----------
+    coupler : CoupledSolver
+        Coupled solver between two coupling steps.
+    path : pathlib.Path
+        Backup directory; an earlier one is replaced.
+
+    Raises
+    ------
+    ValueError
+        If the solvers do not stand at the same time.
     """
-    comm = coupler._comm
-    vpm = coupler.vpm_solver
+    comm = coupler.comm
     step = coupler.step
     with collective_phase(comm, "coupled backup clock validation"):
-        for domain in coupler.domains:
-            fvm = domain.fvm_solver
-            if vpm is not None and (
-                vpm.step != step
-                or vpm.time != fvm.time
-                or not np.isclose(
-                    vpm.time_step_size, coupler.vpm_time_step_size, rtol=0.0, atol=1.0e-14
-                )
-                or not np.isclose(
-                    fvm.solved_time_step_size,
-                    domain.fvm_time_step_size,
-                    rtol=0.0,
-                    atol=1.0e-14,
-                )
-            ):
-                raise ValueError(
-                    f"The FVM and VPM backup clocks of {domain.name!r} differ: "
-                    f"steps={fvm.step}/{vpm.step}/{step}, "
-                    f"times={fvm.time!r}/{vpm.time!r}, "
-                    f"time steps={fvm.solved_time_step_size!r}/{vpm.time_step_size!r} "
-                    f"(expected {domain.fvm_time_step_size!r}/{coupler.vpm_time_step_size!r})"
-                )
-            if vpm is None and not np.isclose(coupler.time, fvm.time, rtol=0.0, atol=1.0e-12):
-                raise ValueError(f"The coupled clock differs from the FVM time of {domain.name!r}")
+        _check_clocks(coupler)
     staging = path.with_name(f".{path.name}.tmp")
     with collective_phase(comm, "coupled backup staging"):
-        if coupler._is_root:
+        if coupler.is_root:
             shutil.rmtree(staging, ignore_errors=True)
             staging.mkdir(parents=True)
     fvm_files = {}
@@ -194,42 +186,8 @@ def save_coupled_backup(coupler, path: Path) -> Path:
         fvm_files[domain.name] = stem if fvm.parallel.is_partitioned else f"{stem}.npz"
         fvm.save_backup(staging / fvm_files[domain.name])
     with collective_phase(comm, "coupled backup commit"):
-        if coupler._is_root:
-            files = {"vpm": vpm.save_backup(staging / f"vpm_{step:06d}.h5").name}
-            domains = {}
-            for domain in coupler.domains:
-                fvm = domain.fvm_solver
-                boundary_file = f"boundary_condition_{domain.name}_{step:06d}.npz"
-                with (staging / boundary_file).open("wb") as stream:
-                    np.savez_compressed(stream, **encode_state(_boundary_state(domain)))
-                files[f"fvm.{domain.name}"] = fvm_files[domain.name]
-                files[f"boundary_condition.{domain.name}"] = boundary_file
-                domains[domain.name] = {
-                    "fvm_time_step_size": float(fvm.solved_time_step_size),
-                    "fvm_step": int(fvm.step),
-                    "fvm": f"fvm.{domain.name}",
-                    "boundary_condition": f"boundary_condition.{domain.name}",
-                }
-            configuration = restart_configuration(coupler)
-            write_json_atomic(
-                staging / "checkpoint_info.json",
-                {
-                    "format_version": BACKUP_FORMAT_VERSION,
-                    "kind": "openonda.coupled_backup",
-                    "created_utc": datetime.now(UTC).isoformat(),
-                    "configuration_sha256": configuration_digest(configuration),
-                    "configuration": configuration,
-                    "step": step,
-                    "time": float(coupler.time),
-                    "vpm_time_step_size": float(vpm.time_step_size),
-                    "vpm_step": int(vpm.step),
-                    "domains": domains,
-                    "files": files,
-                    "file_sha256": {
-                        name: file_digest(staging / file) for name, file in files.items()
-                    },
-                },
-            )
+        if coupler.is_root:
+            _write_particles_and_description(coupler, staging, fvm_files)
             if path.exists():
                 shutil.rmtree(path)
             staging.rename(path)
@@ -241,227 +199,272 @@ def save_coupled_backup(coupler, path: Path) -> Path:
                     ("directory", str(path)),
                 )
             )
-    return path
 
 
-def _read_checkpoint_info(path: Path) -> dict:
-    """Read and check the description and file digests of a coupled backup."""
+def _write_particles_and_description(
+    coupler: CoupledSolver, directory: Path, fvm_files: Mapping[str, str]
+) -> None:
+    """Add the particles, the boundary data and ``checkpoint_info.json`` to the FVM backups.
+
+    ``fvm_files`` holds the name of the FVM backup of each domain.
+    """
+    vpm, step = coupler.vpm_solver, coupler.step
+    files = {"vpm": vpm.save_backup(directory / f"vpm_{step:06d}.h5").name}
+    domains = {}
+    for domain in coupler.domains:
+        fvm = domain.fvm_solver
+        boundary_file = f"boundary_condition_{domain.name}_{step:06d}.npz"
+        np.savez_compressed(directory / boundary_file, **encode_state(_boundary_state(domain)))
+        files[f"fvm.{domain.name}"] = fvm_files[domain.name]
+        files[f"boundary_condition.{domain.name}"] = boundary_file
+        domains[domain.name] = {
+            "fvm_time_step_size": float(fvm.solved_time_step_size),
+            "fvm_step": int(fvm.step),
+            "fvm": f"fvm.{domain.name}",
+            "boundary_condition": f"boundary_condition.{domain.name}",
+        }
+    configuration = restart_configuration(coupler)
+    write_json_atomic(
+        directory / "checkpoint_info.json",
+        {
+            "format_version": BACKUP_FORMAT_VERSION,
+            "kind": "openonda.coupled_backup",
+            "created_utc": datetime.now(UTC).isoformat(),
+            "configuration_sha256": configuration_digest(configuration),
+            "configuration": configuration,
+            "step": step,
+            "time": float(coupler.time),
+            "vpm_time_step_size": float(vpm.time_step_size),
+            "vpm_step": int(vpm.step),
+            "domains": domains,
+            "files": files,
+            "file_sha256": {name: file_digest(directory / file) for name, file in files.items()},
+        },
+    )
+
+
+def _read_checkpoint_info(path: Path) -> dict[str, Any]:
+    """Return the description of a coupled backup once its content and files are checked."""
     info = json.loads((path / "checkpoint_info.json").read_text(encoding="utf-8"))
-    if not isinstance(info, dict):
-        raise ValueError(f"{path} is not a coupled backup")
-    if info.get("format_version") != BACKUP_FORMAT_VERSION or set(info) != _INFO_KEYS:
+    if (
+        not isinstance(info, dict)
+        or info.get("format_version") != BACKUP_FORMAT_VERSION
+        or info.get("kind") != "openonda.coupled_backup"
+        or set(info) != _INFO_KEYS
+        or not info["domains"]
+        or any(set(entry) != _DOMAIN_KEYS for entry in info["domains"].values())
+    ):
         raise ValueError(f"{path} is not a supported coupled backup")
-    if info["kind"] != "openonda.coupled_backup":
-        raise ValueError(f"Unsupported coupled backup format in {path}")
     if info["configuration_sha256"] != configuration_digest(info["configuration"]):
         raise ValueError(f"The configuration digest of {path} does not match")
-    files = info["files"]
-    domains = info["domains"]
-    if not isinstance(domains, dict) or not domains:
-        raise ValueError(f"Coupled backup {path} names no FVM domain")
-    expected_files = {"vpm"}
-    for name, entry in domains.items():
-        if not isinstance(entry, dict) or set(entry) != _DOMAIN_KEYS:
-            raise ValueError(f"Incomplete coupled backup entry of {name!r} in {path}")
-        expected_files.update((entry["fvm"], entry["boundary_condition"]))
-    if set(files) != expected_files or set(info["file_sha256"]) != set(files):
-        raise ValueError(f"Incomplete coupled backup {path}")
-    for name, file in files.items():
-        relative = Path(file)
-        if relative.is_absolute() or len(relative.parts) != 1:
-            raise ValueError(f"Unsafe coupled backup file name {file!r}")
-        if (
-            not (path / relative).exists()
-            or file_digest(path / relative) != info["file_sha256"][name]
-        ):
-            raise ValueError(f"Coupled backup file {path / relative} is missing or changed")
-    clocks = [("step", info["step"]), ("vpm_step", info["vpm_step"])]
-    clocks.extend((f"{name}.fvm_step", entry["fvm_step"]) for name, entry in domains.items())
-    for name, value in clocks:
-        if type(value) is not int or value < 0:
-            raise ValueError(f"Invalid coupled backup clock {name!r}")
     if info["vpm_step"] != info["step"]:
         raise ValueError("The coupled backup steps do not match")
-    sizes = [("vpm_time_step_size", info["vpm_time_step_size"])]
-    sizes.extend(
-        (f"{name}.fvm_time_step_size", entry["fvm_time_step_size"])
-        for name, entry in domains.items()
-    )
-    for name, value in sizes:
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int | float)
-            or not np.isfinite(float(value))
-            or float(value) <= 0.0
-        ):
-            raise ValueError(f"Invalid coupled backup time-step size {name!r}")
-    if not np.isfinite(float(info["time"])) or float(info["time"]) < 0.0:
-        raise ValueError("Invalid coupled backup physical time")
+    files = info["files"]
+    named = {"vpm"}
+    for entry in info["domains"].values():
+        named.update((entry["fvm"], entry["boundary_condition"]))
+    if set(files) != named or set(info["file_sha256"]) != named:
+        raise ValueError(f"Incomplete coupled backup {path}")
+    for name, file in files.items():
+        if Path(file).name != file:
+            raise ValueError(f"Unsafe coupled backup file name {file!r}")
+        if not (path / file).exists() or file_digest(path / file) != info["file_sha256"][name]:
+            raise ValueError(f"Coupled backup file {path / file} is missing or changed")
     return info
 
 
-def _load_boundary_data(path: Path) -> tuple:
-    """Return the stored boundary data and the two boundary-data corrections.
-
-    The boundary data are the velocity, normal velocity and normal gradient of u_t;
-    each correction is ``(values or None, interval length in s)``.
-    """
+def _load_boundary_data(domain: CoupledDomain, path: Path) -> None:
+    """Restore the boundary data of a domain and its last corrections from a file."""
     with np.load(path, allow_pickle=False) as stored:
-        state = decode_state({name: np.array(stored[name], copy=True) for name in stored.files})
+        state = decode_state({name: stored[name] for name in stored.files})
     if int(state.get("boundary_schema_version", -1)) != BOUNDARY_SCHEMA_VERSION or any(
         name not in state for name in _BOUNDARY_KEYS
     ):
         raise ValueError(f"Unsupported coupled boundary backup {path}")
-    data = tuple(
-        state[name].copy() if bool(state[f"has_{name}"]) else None for name in _BOUNDARY_FIELDS
-    )
-    corrections = tuple(
-        (
-            tuple(state[f"{correction}_{name}"].copy() for name in _BOUNDARY_FIELDS)
-            if bool(state[f"has_{correction}"])
-            else None,
-            float(state[f"{correction}_interval"]),
+
+    def boundary_data(prefix: str) -> BoundaryData:
+        return BoundaryData(*(state[f"{prefix}{name}"] for name in _BOUNDARY_FIELDS))
+
+    def correction(key: str) -> BoundaryCorrection | None:
+        if not state[f"has_{key}"]:
+            return None
+        return BoundaryCorrection(boundary_data(f"{key}_"), float(state[f"{key}_interval"]))
+
+    has_data = all(state[f"has_{name}"] for name in _BOUNDARY_FIELDS)
+    domain.boundary_data = boundary_data("") if has_data else None
+    domain.correction, domain.previous_correction = (correction(key) for key in _CORRECTIONS)
+
+
+def _validated_info(
+    coupler: CoupledSolver,
+    path: Path,
+    allowed: Collection[str],
+    expected: Mapping[str, tuple[object, object]],
+) -> dict[str, Any]:
+    """Return the description of a backup that fits the FVM domains and settings of the run.
+
+    ``allowed`` and ``expected`` are the arguments of :func:`load_coupled_backup`
+    without the entries of the particle solver.
+    """
+    info = _read_checkpoint_info(path)
+    names = sorted(domain.name for domain in coupler.domains)
+    if sorted(info["domains"]) != names:
+        raise ValueError(
+            f"The coupled backup {path} holds the FVM domains {sorted(info['domains'])}, "
+            f"the run {names}"
         )
-        for correction in _CORRECTIONS
+    # The tolerances only decide when the coupling iterations stop.
+    ignored = [
+        f"domains.{name}.coupler.{tolerance}"
+        for name in names
+        for tolerance in ("normal_velocity_tolerance", "normal_gradient_tolerance")
+    ]
+    changes = check_configuration_changes(
+        restart_configuration(coupler),
+        info["configuration"],
+        allowed_config_differences=allowed,
+        expected_config_differences=expected,
+        ignored=ignored,
     )
-    return data, corrections
+    if changes:
+        logger.warning(
+            "Loading a coupled backup with allowed configuration differences: "
+            + ", ".join(sorted(change["path"] for change in changes))
+        )
+    return info
+
+
+def _load_particles(
+    coupler: CoupledSolver,
+    path: Path,
+    info: dict[str, Any],
+    allowed: Collection[str],
+    expected: Mapping[str, tuple[object, object]],
+) -> None:
+    """Restore the particle solver, which checks its particles against the walls of the FVM.
+
+    ``allowed`` and ``expected`` are the entries of the particle solver, without
+    their prefix.
+    """
+    vpm = coupler.vpm_solver
+    time = float(info["time"])
+    place_moving_geometry(
+        vpm, coupler.domains, coupler.vpm_particle_spacing, time, at_interval_end=False
+    )
+    vpm.load_backup(
+        path / info["files"]["vpm"],
+        allowed_config_differences=allowed,
+        expected_config_differences=expected,
+    )
+    if vpm.step != info["step"]:
+        raise ValueError("The VPM backup step differs from the coupled backup")
+    if not _is_close(vpm.time, time, tolerance=_time_tolerance(time)):
+        raise ValueError("The VPM time differs from the coupled backup time")
+    if not _is_close(vpm.time_step_size, info["vpm_time_step_size"]):
+        raise ValueError("The VPM time-step size differs from the coupled backup")
+
+
+def _time_tolerance(time: float) -> float:
+    """Return the difference in s that round-off may cause between two clocks at ``time``."""
+    return max(1.0e-12, 4.0 * abs(time) * np.finfo(np.float64).eps)
+
+
+def _check_fvm_clock(domain: CoupledDomain, info: dict[str, Any]) -> None:
+    """Refuse an FVM backup of another step, time or step size than the coupled backup."""
+    fvm, entry, time = domain.fvm_solver, info["domains"][domain.name], float(info["time"])
+    if fvm.step != entry["fvm_step"]:
+        raise ValueError(f"The FVM backup step of {domain.name!r} differs from the coupled backup")
+    if not _is_close(fvm.time, time, tolerance=_time_tolerance(time)):
+        raise ValueError(
+            f"Coupled backup time {time!r} s differs from the FVM time "
+            f"{fvm.time!r} s of {domain.name!r}"
+        )
+    if not _is_close(fvm.time_step_size, entry["fvm_time_step_size"]):
+        raise ValueError(
+            f"The FVM time-step size of {domain.name!r} differs from the coupled backup"
+        )
 
 
 def load_coupled_backup(
-    coupler,
+    coupler: CoupledSolver,
     path: Path,
     *,
     allowed_config_differences: Collection[str] = (),
     expected_config_differences: Mapping[str, tuple[object, object]] | None = None,
-) -> int:
-    """Restore both solvers and the boundary data; return the coupling step.
+) -> dict[str, Any]:
+    """Restore the solvers and the boundary data of every domain (collective).
 
-    Configuration differences are refused unless
-    listed. Paths starting with ``vpm.`` are passed to the VPM backup reader
-    without the prefix; the others name coupling settings. The FVM domains are
-    restored first: the walls and strain-excluded regions of the meshes that
-    move in the particle frame, and deforming walls, then take their restored
-    poses and shapes before the
-    particles are restored and checked against them. Collective under MPI.
+    The FVM domains are restored first: moving and deforming walls then take
+    their restored poses and shapes before the particles are checked against
+    them. The clock of the coupled solver itself is left to the caller.
+
+    Parameters
+    ----------
+    coupler : CoupledSolver
+        Coupled solver with the cases of the backup.
+    path : pathlib.Path
+        Backup directory.
+    allowed_config_differences : collection of str, default=()
+        Exact paths of the settings that may differ from the backup. Paths that
+        start with ``vpm.`` belong to the particle solver.
+    expected_config_differences : mapping or None, default=None
+        ``path: (stored, current)`` values that an allowed difference must have.
+
+    Returns
+    -------
+    dict[str, Any]
+        Description of the backup, with its ``step``, ``time`` and
+        ``vpm_time_step_size``.
+
+    Raises
+    ------
+    ValueError
+        If the backup is damaged or belongs to another case.
     """
-    comm = coupler._comm
-    if isinstance(allowed_config_differences, str | bytes):
+    if isinstance(allowed_config_differences, str):
         raise TypeError("allowed_config_differences must be a collection of exact paths")
-    allowed = tuple(allowed_config_differences)
+    allowed = set(allowed_config_differences)
     expected = dict(expected_config_differences or {})
-    if set(expected) - set(allowed):
+    if set(expected) - allowed:
         raise ValueError("Configuration expectations require their exact allowed paths")
+    vpm_allowed = {name.removeprefix("vpm.") for name in allowed if name.startswith("vpm.")}
+    vpm_expected = {
+        name.removeprefix("vpm."): expected.pop(name)
+        for name in list(expected)
+        if name.startswith("vpm.")
+    }
+    allowed = {name for name in allowed if not name.startswith("vpm.")}
+
+    comm = coupler.comm
     info = None
     with collective_phase(comm, "coupled backup validation"):
-        if coupler._is_root:
-            info = _read_checkpoint_info(path)
-            names = sorted(domain.name for domain in coupler.domains)
-            if sorted(info["domains"]) != names:
-                raise ValueError(
-                    f"The coupled backup {path} holds the FVM domains {sorted(info['domains'])}, "
-                    f"the run {names}"
-                )
-            changes = check_configuration_changes(
-                _without_coupling_tolerances(restart_configuration(coupler)),
-                _without_coupling_tolerances(info["configuration"]),
-                allowed_config_differences=tuple(p for p in allowed if not p.startswith("vpm.")),
-                expected_config_differences={
-                    p: v for p, v in expected.items() if not p.startswith("vpm.")
-                },
-            )
-            if changes:
-                logger.warning(
-                    "Loading a coupled backup with allowed configuration differences: "
-                    + ", ".join(sorted(change["path"] for change in changes))
-                )
-    if comm is not None and comm.Get_size() > 1:
-        info = comm.bcast(info, root=0)
+        if coupler.is_root:
+            info = _validated_info(coupler, path, allowed, expected)
+    info = coupler.broadcast(info)
     for domain in coupler.domains:
-        entry = info["domains"][domain.name]
         # With this condition set, the FVM takes the pressure on the outer boundary from its
         # backup; the first momentum predictor starts from it.
         domain.fvm_solver.set_flux_consistent_pressure_boundary_condition(
             domain.config.outer_boundary_patch
         )
+        entry = info["domains"][domain.name]
         domain.fvm_solver.load_backup(path / info["files"][entry["fvm"]])
-        if domain.deforming:
-            # Deforming walls take their restored shape before the particles are checked.
-            domain.refresh_deforming_geometry()
-    step = int(info["step"])
-    coupling_time = float(info["time"])
+        domain.refresh_deforming_geometry()
     with collective_phase(comm, "VPM restore"):
-        if coupler._is_root:
-            coupler._place_moving_geometry(None, coupling_time)
-            coupler.vpm_solver.load_backup(
-                path / info["files"]["vpm"],
-                allowed_config_differences=tuple(p[4:] for p in allowed if p.startswith("vpm.")),
-                expected_config_differences={
-                    p[4:]: v for p, v in expected.items() if p.startswith("vpm.")
-                },
-            )
-            if coupler.vpm_solver.step != step:
-                raise ValueError("The VPM backup step differs from the coupled backup")
+        if coupler.is_root:
+            _load_particles(coupler, path, info, vpm_allowed, vpm_expected)
     with collective_phase(comm, "coupled backup clock and boundary-data restore"):
-        tolerance = max(1.0e-12, 4.0 * abs(coupling_time) * np.finfo(np.float64).eps)
         for domain in coupler.domains:
-            entry = info["domains"][domain.name]
-            fvm = domain.fvm_solver
-            if fvm.step != entry["fvm_step"]:
-                raise ValueError(
-                    f"The FVM backup step of {domain.name!r} differs from the coupled backup"
-                )
-            if abs(fvm.time - coupling_time) > tolerance:
-                raise ValueError(
-                    f"Coupled backup time {coupling_time!r} s differs from the FVM time "
-                    f"{fvm.time!r} s of {domain.name!r}"
-                )
-            if not np.isclose(
-                fvm.time_step_size, float(entry["fvm_time_step_size"]), rtol=0.0, atol=1.0e-14
-            ):
-                raise ValueError(
-                    f"The FVM time-step size of {domain.name!r} differs from the coupled backup"
-                )
-            domain.fvm_time_step_size = fvm.time_step_size
-        if coupler._is_root and not np.isclose(
-            coupler.vpm_solver.time, coupling_time, rtol=0.0, atol=tolerance
-        ):
-            raise ValueError("The VPM time differs from the coupled backup time")
-        if coupler._is_root and not np.isclose(
-            coupler.vpm_solver.time_step_size,
-            float(info["vpm_time_step_size"]),
-            rtol=0.0,
-            atol=1.0e-14,
-        ):
-            raise ValueError("The VPM time-step size differs from the coupled backup")
-        coupler._selected_interval_end = None
-        coupler.vpm_time_step_size = float(info["vpm_time_step_size"])
-        if coupler._is_root:
-            coupler.vpm_solver.time_step_size = coupler.vpm_time_step_size
-        coupler._coupling_step = step
-        coupler._accepted_time = coupling_time
-        if coupler._is_root:
-            for domain in coupler.domains:
+            _check_fvm_clock(domain, info)
+            domain.fvm_time_step_size = domain.fvm_solver.time_step_size
+            domain.boundary_data = BoundaryData.empty()
+            domain.correction = domain.previous_correction = None
+            if coupler.is_root:
                 entry = info["domains"][domain.name]
-                data, corrections = _load_boundary_data(
-                    path / info["files"][entry["boundary_condition"]]
-                )
-                (
-                    domain._velocity_boundary_condition_old,
-                    domain._normal_velocity_boundary_condition_old,
-                    domain._normal_gradient_boundary_condition_old,
-                ) = data
-                for correction, (values, interval) in zip(_CORRECTIONS, corrections, strict=True):
-                    setattr(domain, correction, values)
-                    setattr(domain, f"{correction}_interval", interval)
-                domain._normal_velocity_boundary_condition = None
-                domain._normal_gradient_boundary_condition = None
-            rewind_jsonl(coupler.solution_dir / "coupler_diagnostics.jsonl", coupling_time)
-    # All solvers retain the same accepted physical time after restoration.
-    for domain in coupler.domains:
-        domain.fvm_solver.time = coupling_time
-    if coupler._is_root:
-        coupler.vpm_solver.time = coupling_time
-    return step
+                _load_boundary_data(domain, path / info["files"][entry["boundary_condition"]])
+        if coupler.is_root:
+            rewind_jsonl(coupler.solution_dir / "coupler_diagnostics.jsonl", float(info["time"]))
+    return info
 
 
 __all__ = [

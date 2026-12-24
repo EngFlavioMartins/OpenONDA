@@ -536,7 +536,14 @@ class SolidBoundary:
         return self.first_intersections(starts, ends)[0] < 1.0 - 1e-10
 
     def constrain_motion(
-        self, positions, spacing, *, starts=None, coordinate_scale=None, allowance=0.0
+        self,
+        positions,
+        spacing,
+        *,
+        starts=None,
+        coordinate_scale=None,
+        allowance=0.0,
+        overtaken=False,
     ):
         """Project bounded wall crossings onto fluid, without changing strength.
 
@@ -547,7 +554,7 @@ class SolidBoundary:
         ``coordinate_scale`` (m) sets the storage-precision margin; by default the
         largest coordinate of ``positions``. A correction may reach a quarter
         spacing plus ``allowance`` (m), the travel of deforming walls over the
-        interval.
+        interval. ``overtaken`` has no effect: these walls stay at rest.
         """
         original = np.asarray(positions)
         corrected = np.asarray(positions, dtype=np.float64).copy()

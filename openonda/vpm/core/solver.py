@@ -902,6 +902,14 @@ class VPMSolver:
         """
         return self.profiler.step_sections
 
+    @property
+    def last_strain_rate(self) -> float | None:
+        """Largest strain rate in 1/s at the state check of the last step; ``None`` before one."""
+        metrics = self._accepted_state_metrics
+        if metrics is None:
+            return None
+        return max(metrics.strain_increment_infinity, 0.0) / self.time_step_size
+
     def maximum_lagrangian_strain_rate(self) -> float:
         """Return the largest infinity norm of the strain rate at the particles, in 1/s."""
         self.stepper.update_velocity(gradient=True)

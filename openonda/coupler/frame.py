@@ -31,6 +31,26 @@ from openonda.fvm.motion.elastic import MountedBody
 if TYPE_CHECKING:
     from openonda.fvm import FVMSolver
 
+# Pose samples per time step in the checks over the whole run.
+_SAMPLES_PER_STEP = 4
+
+
+def _sample_times(start_time: float, end_time: float, time_step_size: float) -> np.ndarray:
+    """Return the times in s at which a motion is sampled over the run."""
+    n_steps = max(1, round((end_time - start_time) / time_step_size))
+    return np.linspace(start_time, end_time, _SAMPLES_PER_STEP * n_steps + 1)
+
+
+def box_corners(box: np.ndarray) -> np.ndarray:
+    """Return the eight corners, shape ``(8, 3)``, of a box ``(xmin, xmax, ymin, ...)``."""
+    ranges = np.asarray(box, dtype=np.float64).reshape(3, 2)
+    return np.array(np.meshgrid(*ranges, indexing="ij")).reshape(3, -1).T
+
+
+def points_bounds(points: np.ndarray) -> np.ndarray:
+    """Return the bounds ``(xmin, xmax, ymin, ...)`` of points of shape ``(n, 3)``."""
+    return np.ravel(np.column_stack((points.min(axis=0), points.max(axis=0))))
+
 
 class MeshFrame:
     """Translation and rotation of one FVM mesh seen from the particle frame.
@@ -49,7 +69,16 @@ class MeshFrame:
     Frame coordinates are inertial coordinates less the displacement of the
     frame since the start of the run. Body coordinates are the placed mesh
     coordinates at the start of the run. Methods taking ``pose`` default to
-    the current mesh pose.
+    the current mesh pose. :meth:`examine_motion` finds out how the mesh moves and
+    has to run before the coordinates are mapped.
+
+    Attributes
+    ----------
+    follows_mesh : bool
+        Whether the particle frame translates with this mesh.
+    rotates, translates : bool
+        Whether the body axes turn, and whether the body coordinates translate,
+        in the particle frame during the run.
     """
 
     def __init__(self, fvm_solver: FVMSolver, *, follows_mesh: bool = True) -> None:
@@ -62,6 +91,7 @@ class MeshFrame:
             if self._motion is None
             else np.asarray(self._motion.kinematics.rotation_centre, dtype=np.float64)
         )
+        self._sampled: tuple[tuple[float, float, float], np.ndarray, list[RigidPose]] | None = None
 
     @property
     def moving(self) -> bool:
@@ -115,36 +145,30 @@ class MeshFrame:
             return np.zeros(3)
         return np.array(self._motion.kinematics.get_angular_velocity(time), dtype=np.float64)
 
-    def pose_after(self, step_end_times: np.ndarray) -> RigidPose:
-        """Mesh pose after the coming FVM steps ending at ``step_end_times``.
+    @property
+    def accepted_pose(self) -> RigidPose:
+        """Mesh pose at the start of the coming FVM step."""
+        return RigidPose() if self._motion is None else self._motion.accepted_pose
 
-        The pose advances from the accepted pose step by step, as the FVM will
-        move it.
-        """
+    def pose_at(self, time_end: float) -> RigidPose:
+        """Return the mesh pose at ``time_end`` in s, reached in one step from the accepted pose."""
         if self._motion is None:
             return RigidPose()
-        pose = self._motion.accepted_pose
         time = self._motion.accepted_time
-        for end in step_end_times:
-            pose = advance_pose(self._motion.kinematics, pose, time, end - time)
-            time = end
-        return pose
+        return advance_pose(
+            self._motion.kinematics, self._motion.accepted_pose, time, time_end - time
+        )
 
-    def mesh_step_velocity(self, step_end_times: np.ndarray) -> np.ndarray:
-        """Mean velocity in m/s of the rotation centre from the accepted time over the coming FVM steps.
+    def mean_mesh_velocity(self, time_end: float) -> np.ndarray:
+        """Return the mean velocity in m/s of the rotation centre from the accepted time on.
 
-        ``step_end_times`` are the end times of the coming FVM steps. A frame
-        drifting with ``U - mesh_step_velocity`` over the shared time step
-        keeps particles at their exact position relative to the rotation
-        centre the FVM will reach.
+        Particles that drift with ``U`` less this velocity until ``time_end``
+        keep their exact position relative to the rotation centre at that time.
         """
         if self._motion is None:
             return np.zeros(3)
-        start = self._motion.accepted_time
-        displacement = self.offset(self.pose_after(step_end_times)) - self.offset(
-            self._motion.accepted_pose
-        )
-        return displacement / (step_end_times[-1] - start)
+        displacement = self.offset(self.pose_at(time_end)) - self.offset(self.accepted_pose)
+        return displacement / (time_end - self._motion.accepted_time)
 
     def to_frame(self, points: np.ndarray) -> np.ndarray:
         """Map current FVM coordinates to frame coordinates."""
@@ -160,6 +184,10 @@ class MeshFrame:
         if not self.rotates:
             return points
         return (points - self._centre) @ self.rotation(pose) + self._centre
+
+    def mesh_to_body(self, points: np.ndarray) -> np.ndarray:
+        """Map current FVM coordinates, shape ``(n, 3)``, to body coordinates."""
+        return self.to_body(self.to_frame(points))
 
     def from_body(self, points: np.ndarray, pose: RigidPose | None = None) -> np.ndarray:
         """Map body coordinates, shape ``(n, 3)``, to frame coordinates."""
@@ -182,14 +210,18 @@ class MeshFrame:
         vectors = np.asarray(vectors, dtype=np.float64)
         return vectors @ self.rotation(pose).T if self.rotates else vectors
 
-    def sample_poses(self, start_time: float, end_time: float, time_step_size: float):
-        """Times and poses over the coupled run, four samples per time step.
+    def sample_poses(
+        self, start_time: float, end_time: float, time_step_size: float
+    ) -> tuple[np.ndarray, list[RigidPose]]:
+        """Return times in s and mesh poses over the coupled run, four per time step.
 
         A static mesh has the start pose at every time. A flow-driven motion
         gives its free response without fluid force.
         """
-        n_steps = max(1, round((end_time - start_time) / time_step_size))
-        times = np.linspace(start_time, end_time, 4 * n_steps + 1)
+        run = (start_time, end_time, time_step_size)
+        if self._sampled is not None and self._sampled[0] == run:
+            return self._sampled[1:]
+        times = _sample_times(*run)
         if self._motion is None:
             return times, [RigidPose()] * len(times)
         pose = self._motion.accepted_pose
@@ -197,16 +229,28 @@ class MeshFrame:
         for begin, end in zip(times[:-1], times[1:], strict=True):
             pose = advance_pose(self._motion.kinematics, pose, float(begin), float(end - begin))
             poses.append(pose)
+        self._sampled = (run, times, poses)
         return times, poses
 
-    def validate(
+    def examine_motion(
         self, start_time: float, end_time: float, time_step_size: float, *, planar: bool
     ) -> None:
-        """Record how the body coordinates move and reject rotations a planar flow cannot take.
+        """Find out how the mesh moves and reject rotations a planar flow cannot take.
 
-        ``planar`` marks particles in one layer between slip planes normal to
-        z; the mesh may then only rotate about z. In the inertial particle
-        frame a mesh translates unless its rotation centre stays at rest.
+        Parameters
+        ----------
+        start_time, end_time : float
+            Times of the coupled run in s.
+        time_step_size : float
+            FVM time step in s, which sets the sampling of the motion.
+        planar : bool
+            Whether the particles lie in one layer between slip planes normal
+            to z; the mesh may then only rotate about z.
+
+        Raises
+        ------
+        ValueError
+            If the mesh of a planar flow tilts out of the plane.
         """
         if self._motion is None:
             return
@@ -230,12 +274,6 @@ class MeshFrame:
                     f"normal to z; the FVM mesh may only rotate about z (t = {time:.6g} s)"
                 )
 
-    def box_corners(self, box: np.ndarray, pose: RigidPose | None = None) -> np.ndarray:
-        """Frame coordinates of the eight corners of a body-coordinate box at ``pose``."""
-        box = np.asarray(box, dtype=np.float64).reshape(6)
-        corners = np.array(np.meshgrid(*box.reshape(3, 2), indexing="ij")).reshape(3, -1).T
-        return self.from_body(corners, pose)
-
     def swept_bounds(
         self, box: np.ndarray, start_time: float, end_time: float, time_step_size: float
     ) -> np.ndarray:
@@ -244,8 +282,8 @@ class MeshFrame:
         if not self.moves:
             return box
         _, poses = self.sample_poses(start_time, end_time, time_step_size)
-        points = np.concatenate([self.box_corners(box, pose) for pose in poses])
-        return np.ravel(np.column_stack((points.min(axis=0), points.max(axis=0))))
+        corners = box_corners(box)
+        return points_bounds(np.concatenate([self.from_body(corners, pose) for pose in poses]))
 
     def maximum_relative_speed(
         self,
@@ -260,18 +298,14 @@ class MeshFrame:
         ``freestream`` maps a time in s to the absolute freestream in m/s;
         ``box`` holds body coordinates in m.
         """
-        box = np.asarray(box, dtype=np.float64).reshape(6)
-        corners = np.array(np.meshgrid(*box.reshape(3, 2), indexing="ij")).reshape(3, -1).T
-        arm = float(np.max(np.linalg.norm(corners - self._centre, axis=1)))
-        n_steps = max(1, round((end_time - start_time) / time_step_size))
-        times = np.linspace(start_time, end_time, 4 * n_steps + 1)
+        arm = float(np.max(np.linalg.norm(box_corners(box) - self._centre, axis=1)))
         return float(
             max(
-                np.linalg.norm(freestream(time) - self.mesh_velocity(float(time)))
-                + arm * np.linalg.norm(self.angular_velocity(float(time)))
-                for time in times
+                np.linalg.norm(freestream(time) - self.mesh_velocity(time))
+                + arm * np.linalg.norm(self.angular_velocity(time))
+                for time in _sample_times(start_time, end_time, time_step_size).tolist()
             )
         )
 
 
-__all__ = ["MeshFrame"]
+__all__ = ["MeshFrame", "box_corners", "points_bounds"]

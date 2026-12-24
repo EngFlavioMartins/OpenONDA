@@ -13,7 +13,7 @@ from scipy.spatial import cKDTree  # type: ignore[missing-module-attribute]
 
 from openonda.core import log_style
 from openonda.core.parallel import collective_phase
-from openonda.coupler.frame import MeshFrame
+from openonda.coupler.frame import MeshFrame, box_corners
 from openonda.coupler.geometry import SolidBoundary, TriangulatedWall
 from openonda.coupler.interpolation import FVMVelocityInterpolator
 from openonda.coupler.reporting import format_coupler_log
@@ -341,7 +341,7 @@ def _rows_near_lattice(
             (lattice.origin - spacing, lattice.origin + spacing * np.asarray(lattice.shape))
         )
     )
-    corners = frame.box_corners(box)
+    corners = frame.from_body(box_corners(box))
     inside = (position >= corners.min(axis=0)) & (position <= corners.max(axis=0))
     return np.flatnonzero(np.all(inside, axis=1))
 
@@ -1043,10 +1043,8 @@ class VorticityTransfer:
 
     Parameters
     ----------
-    coupler : CoupledDomain
-        Initialized FVM domain of the coupled solver, providing the transfer
-        settings, the FVM domain bounds, the kinematic viscosity in m^2/s, the
-        particle spacing, the core radius ratio and the coupling time step in s.
+    domain : CoupledDomain
+        FVM domain of the coupled solver with its settings, frame and bounds.
 
     Attributes
     ----------
@@ -1064,15 +1062,6 @@ class VorticityTransfer:
         Mean normal FVM vorticity on each face of the transfer surface, relative to the
         mean vorticity magnitude.
 
-    Raises
-    ------
-    RuntimeError
-        If the coupled solver has not resolved the FVM domain bounds, the fluid
-        properties, the particle spacing and core radius ratio, or the coupling
-        time step.
-    ValueError
-        If the VPM does not use GBD diffusion with an absolute threshold.
-
     Notes
     -----
     It is used through the coupled solver. Call :meth:`setup` once for an FVM
@@ -1083,17 +1072,16 @@ class VorticityTransfer:
     transfer lattice, the interpolation stencils and the solid masks.
     """
 
-    def __init__(self, coupler: CoupledDomain) -> None:
+    def __init__(self, domain: CoupledDomain) -> None:
         """Read the transfer settings from an initialized FVM domain of the coupled solver."""
-        cfg = coupler.config
-        if coupler.kinematic_viscosity is None or coupler.fvm_domain_bounds is None:
-            raise RuntimeError("VorticityTransfer requires initialized FVM and VPM state")
+        coupler = domain.coupler
+        cfg = domain.config
         self.config = cfg
-        self._frame: MeshFrame | None = getattr(coupler, "frame", None)
+        self._frame = domain.frame
         numerics = coupler.vpm_case.numerics
         viscous = numerics.viscous
         # Fluid-side M4' remeshing of off-lattice particles, from the VPM GBD grid.
-        vpm = getattr(coupler, "vpm_solver", None)
+        vpm = coupler.vpm_solver
         self._vpm_lattice = None if vpm is None else vpm.physics.lattice
         self._wall_fallback_limit = None if vpm is None else viscous.gbd_wall_fallback_limit
         self._wall_scatter_correction = (
@@ -1104,22 +1092,17 @@ class VorticityTransfer:
                 wall_fallback_limit=viscous.gbd_wall_fallback_limit,
             )
         )
-        if not np.isfinite(coupler.vpm_core_radius_ratio):
-            raise RuntimeError("VorticityTransfer requires the resolved VPM core-radius ratio")
-        self.core_radius_ratio = float(coupler.vpm_core_radius_ratio)
-        if not np.isfinite(coupler.vpm_particle_spacing):
-            raise RuntimeError("VorticityTransfer requires the resolved VPM particle spacing")
-        self.particle_spacing = float(coupler.vpm_particle_spacing)
-        induction = numerics.induction
-        self._slip_slab = getattr(induction, "method", None) == "slip_slab"
-        self._slip_z = (float(induction.z_min), float(induction.z_max)) if self._slip_slab else None
+        self.core_radius_ratio = coupler.vpm_core_radius_ratio
+        self.particle_spacing = coupler.vpm_particle_spacing
+        self.is_planar = coupler.is_planar
+        self._slip_z = float(numerics.induction.z_min) if self.is_planar else None
         self.blend_start_depth, self.blend_end_depth = cfg.blend_depths(self.particle_spacing)
         self.band_weight = float(cfg.band_blending_weight)
         self.band_depth = cfg.band_depth(self.particle_spacing)
         self.strength_threshold = float(cfg.transfer_removal_threshold) * self.particle_spacing**3
         self.surface_strength_threshold = float(viscous.gbd_threshold)
-        self.kinematic_viscosity = float(coupler.kinematic_viscosity)
-        self.coupling_time_step_size = float(coupler.maximum_coupling_time_step_size)
+        self.kinematic_viscosity = coupler.kinematic_viscosity
+        self.coupling_time_step_size = coupler.maximum_coupling_time_step_size
         self.remeshing_extension_length = remeshing_extension_length(
             [cfg.maximum_freestream_speed, 0.0, 0.0],
             self.coupling_time_step_size,
@@ -1131,7 +1114,7 @@ class VorticityTransfer:
         # Set by the coupler before each transfer from the boundary data.
         self.reference_speed = float(np.linalg.norm(cfg.freestream_velocity_vector))
         self.wall_circulation_ratio_bounds = cfg.wall_circulation_ratio_bounds
-        self._fvm_domain_bounds = np.asarray(coupler.fvm_domain_bounds, dtype=np.float64)
+        self.fvm_domain_bounds = domain.fvm_domain_bounds
         self._transfer_region_bounds: np.ndarray | None = None
         self._cell_tree: cKDTree | None = None
         self._cell_centre: np.ndarray | None = None
@@ -1139,18 +1122,22 @@ class VorticityTransfer:
         self._velocity_interpolator: FVMVelocityInterpolator | None = None
         self._target_stencils: list | None = None
         self._fvm_solid_mask: np.ndarray | None = None
-        self._solid_bodies: tuple = ()
         self.solid_boundary: SolidBoundary | None = None
-        self._lattice_anchor: np.ndarray | None = None
+        self.lattice_anchor: np.ndarray | None = None
         # Velocity of the solid in body axes at body points, m/s, for deforming
         # walls; ``None`` for a solid at rest in body coordinates.
         self.solid_velocity: Callable[[np.ndarray], np.ndarray] | None = None
-        self._transfer_lattice: TransferLattice | None = None
+        self.lattice: TransferLattice | None = None
         self._face_cells: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._fvm_transfer_cell_mask: np.ndarray | None = None
         self.step = 0
         self.last_transfer_surface_flow: dict[str, float] = {}
         self.last_transfer_surface_vorticity: dict[str, float] = {}
+
+    @property
+    def wall_revisions(self) -> tuple[str, ...]:
+        """Identifiers of the wall shapes, empty without a wall."""
+        return () if self.solid_boundary is None else self.solid_boundary.revision
 
     @staticmethod
     def _vorticity_from_gradient(gradient: np.ndarray) -> np.ndarray:
@@ -1303,9 +1290,9 @@ class VorticityTransfer:
         # One mesh-derived lattice phase for every geometry, independent of cell
         # ordering, wall patch names and inferred body dimensions.
         anchor = self._cell_centre.min(axis=0)
-        if self._slip_z is not None:
+        if self.is_planar:
             # The FVM cell-centre z phase need not match the particle h.
-            anchor[2] = self._slip_z[0] + 0.5 * self.particle_spacing
+            anchor[2] = self._slip_z + 0.5 * self.particle_spacing
         return anchor
 
     def _body_wall_scatter_correction(self):
@@ -1339,15 +1326,11 @@ class VorticityTransfer:
         """
         self._target_stencils = None
         # FVM cells and walls are kept in body coordinates, fixed in the mesh.
-        frame = MeshFrame(fvm) if self._frame is None else self._frame
+        frame = self._frame
         self._transfer_region_bounds = self.config.transfer_region(
-            self._fvm_domain_bounds, self.particle_spacing, self._slip_slab
+            self.fvm_domain_bounds, self.particle_spacing, self.is_planar
         )
-        self._cell_centre = frame.to_body(
-            frame.to_frame(
-                np.asarray(fvm.gather_cell_centre_coordinates(), dtype=np.float64).reshape(-1, 3)
-            )
-        )
+        self._cell_centre = frame.mesh_to_body(fvm.gather_cell_centre_coordinates())
         self._cell_volume = np.asarray(fvm.gather_cell_volume(), dtype=np.float64).reshape(-1)
         self._wall_patches = [
             boundary_condition.name
@@ -1356,19 +1339,19 @@ class VorticityTransfer:
         ]
         wall_triangles = fvm.gather_wall_surface_triangles()
         if wall_triangles is not None:
-            wall_triangles = frame.to_body(frame.to_frame(wall_triangles))
-        self._wall_triangles = wall_triangles
+            wall_triangles = frame.mesh_to_body(wall_triangles)
+        self.wall_triangles = wall_triangles
 
     def _lattice_plane_rows(self) -> list[log_style.Row]:
         """Return the log rows of the streamwise planes that bound the transfer zones."""
-        if self._transfer_lattice is None:
+        if self.lattice is None:
             return []
         geometry_rows: list[log_style.Row] = []
         velocity = np.asarray(self.config.freestream_velocity, dtype=np.float64)
         streamwise_axis = int(np.argmax(np.abs(velocity)))
         downstream_is_maximum = velocity[streamwise_axis] >= 0.0
         axis_name = "xyz"[streamwise_axis]
-        lattice = self._transfer_lattice
+        lattice = self.lattice
         planes = lattice.origin[streamwise_axis] + self.particle_spacing * np.arange(
             lattice.shape[streamwise_axis]
         )
@@ -1477,7 +1460,7 @@ class VorticityTransfer:
         fields, VPM particles, or either accepted clock.
         """
         wall_patches = self._wall_patches
-        wall_triangles = self._wall_triangles
+        wall_triangles = self.wall_triangles
         comm = fvm.parallel.comm
         with collective_phase(comm, "transfer geometry"):
             if len(self._cell_centre) == 0:
@@ -1492,15 +1475,14 @@ class VorticityTransfer:
             )
             self._cell_tree = cKDTree(self._cell_centre)
 
-            self._solid_bodies = ()
+            self.solid_boundary = None
             if wall_triangles is not None and len(wall_triangles):
-                self._solid_bodies = (TriangulatedWall(wall_triangles, self._fvm_domain_bounds),)
+                wall = TriangulatedWall(wall_triangles, self.fvm_domain_bounds)
+                self.solid_boundary = SolidBoundary((wall,))
             elif wall_patches:
                 raise RuntimeError("Body-fitted transfer requires the FVM wall surface triangles")
-            self.solid_boundary = SolidBoundary(self._solid_bodies) if self._solid_bodies else None
             if (
                 self.solid_boundary is not None
-                and self._frame is not None
                 and (
                     self._frame.moves
                     or (fvm.mesh_motion is not None and fvm.mesh_motion.deformation is not None)
@@ -1512,7 +1494,7 @@ class VorticityTransfer:
                 self._wall_scatter_correction = self._body_wall_scatter_correction()
             if lattice_anchor is None:
                 raise RuntimeError("the transfer lattice of the gathered cells needs an anchor")
-            self._lattice_anchor = np.array(lattice_anchor, dtype=np.float64)
+            self.lattice_anchor = np.array(lattice_anchor, dtype=np.float64)
             self._velocity_interpolator = FVMVelocityInterpolator(
                 self._cell_centre,
                 self._cell_tree,
@@ -1527,7 +1509,7 @@ class VorticityTransfer:
                 # The distance to a cell centre is not a fluid-domain test:
                 # coarse or anisotropic cells span many particles. Solid
                 # exclusion uses the wall geometry, independently of h.
-                domain = self._fvm_domain_bounds
+                domain = self.fvm_domain_bounds
                 roundoff = 64 * np.finfo(float).eps * np.maximum(1.0, np.abs(domain))
                 return np.all(
                     (points >= domain[::2] - roundoff[::2])
@@ -1548,7 +1530,7 @@ class VorticityTransfer:
             def interior_at_node(points: np.ndarray) -> np.ndarray:
                 return self._points_in_solid(points, include_boundary=False)
 
-            self._transfer_lattice = build_transfer_lattice(
+            self.lattice = build_transfer_lattice(
                 self._transfer_region_bounds,
                 self.particle_spacing,
                 remeshing_extension_length=self.remeshing_extension_length,
@@ -1556,13 +1538,13 @@ class VorticityTransfer:
                 blend_end_depth=self.blend_end_depth,
                 band_weight=self.band_weight,
                 band_depth=self.band_depth,
-                lattice_anchor=self._lattice_anchor,
+                lattice_anchor=self.lattice_anchor,
                 mesh_weight_at_node=mesh_weight_at_node,
                 fluid_weight_at_node=fluid_weight_at_node if has_solid else None,
                 interior_at_node=interior_at_node if has_solid else None,
                 solid_boundary=self.solid_boundary,
                 wall_scatter_correction=self._wall_scatter_correction,
-                slip_slab=self._slip_slab,
+                slip_slab=self.is_planar,
             )
             self._fvm_solid_mask = self._points_in_solid(
                 self._cell_centre,
@@ -1578,9 +1560,7 @@ class VorticityTransfer:
             if fluid_cell_count == 0:
                 raise ValueError("the transfer region contains no FVM fluid cell centre")
             self._build_face_cell_index()
-            lattice_count = (
-                len(self._transfer_lattice.positions) if self._transfer_lattice is not None else 0
-            )
+            lattice_count = len(self.lattice.positions) if self.lattice is not None else 0
             geometry_rows = self._lattice_plane_rows()
             if not log:
                 return
@@ -1615,7 +1595,7 @@ class VorticityTransfer:
         fvm_velocity_gradient: np.ndarray,
     ) -> TransferResult:
         """Transfer the FVM vorticity of one accepted FVM state on the transfer lattice."""
-        if self._transfer_lattice is None or self._velocity_interpolator is None:
+        if self.lattice is None or self._velocity_interpolator is None:
             raise RuntimeError("the transfer lattice was not initialized")
         has_solid = self.solid_boundary is not None
 
@@ -1627,8 +1607,8 @@ class VorticityTransfer:
         def in_solid(points: np.ndarray) -> np.ndarray:
             return self._points_in_solid(points, include_boundary=False)
 
-        lattice = self._transfer_lattice
-        slab_bounds = self._transfer_region_bounds if self._slip_slab else None
+        lattice = self.lattice
+        slab_bounds = self._transfer_region_bounds if self.is_planar else None
         # Only the stencil geometry is cached: every coupling iteration supplies new fields.
         needed = (lattice.mesh_weight > 0.0) | (lattice.fluid_weight < 1.0)
         if slab_bounds is not None:
@@ -1732,7 +1712,7 @@ class VorticityTransfer:
 
         return transfer_vorticity_to_particles(
             vpm,
-            lattice=self._transfer_lattice,
+            lattice=self.lattice,
             fvm_target_strength_at_node=fvm_target_at_node,
             particle_fluid_weight=fluid_weight if has_solid else None,
             particle_in_solid=in_solid if has_solid else None,
@@ -1745,7 +1725,7 @@ class VorticityTransfer:
             max_moment_correction_fraction=self.max_moment_correction_fraction,
             circulation_budget_limit=self.circulation_budget_limit,
             wall_circulation_ratio_bounds=self.wall_circulation_ratio_bounds,
-            frame=self._frame if self._frame is not None and self._frame.moves else None,
+            frame=self._frame if self._frame.moves else None,
         )
 
     def interval_strength_threshold(self) -> float:
@@ -1821,7 +1801,7 @@ class VorticityTransfer:
         self.last_transfer_surface_vorticity = self.check_transfer_surface_vorticity(
             gradient_values
         )
-        if self._lattice_anchor is None:
+        if self.lattice_anchor is None:
             raise RuntimeError("VorticityTransfer.setup() did not resolve a lattice anchor")
         result = self._transfer_on_lattice(
             vpm,
