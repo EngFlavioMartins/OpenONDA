@@ -1,101 +1,32 @@
-"""Solid classification from the actual body-fitted FVM wall faces."""
+"""Solid walls described by the triangulated faces of the FVM wall patches."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterable
 import hashlib
 
 import numpy as np
 
 from openonda.vpm.wall_errors import WallCorrectionTooLargeError
 
+from .clearance_grid import ClearanceGrid
 from .triangle_grid import TriangleGrid
 
-# Wall corners closer than this fraction of the wall size are one point
+# Wall corners closer than this fraction of the wall size are one point.
 _COINCIDENT_CORNERS = 1.0e-10
-_DISTANCE_CACHE_MAX_BYTES = 256 * 1024 * 1024
-# Largest number of cells of the clearance grid of a wall (17 bytes each).
-_CLEARANCE_MAX_CELLS = 4_000_000
+# Kept distance queries: their number and the memory of their results in bytes.
+_CACHED_QUERIES = 8
+_CACHED_BYTES = 256 * 1024 * 1024
+# Rounds of corrections after which a particle is taken as trapped between walls.
+_CORRECTION_ROUNDS = 12
+# Largest wall correction of a particle in particle spacings, besides the travel of the wall.
+CORRECTION_SPACINGS = 0.25
 
 
-class _ClearanceGrid:
-    """Lower bounds of the wall distance on a coarse grid, filled where it is asked for.
-
-    Each cell holds the signed wall distance ``d_c`` at its centre. The distance is
-    1-Lipschitz, so every point of a cell of half diagonal ``r`` lies at least
-    ``|d_c| - r`` from the wall. Where that bound is positive no wall passes through
-    the cell, and its points are on the side of its centre. The side is taken from the
-    centre. The sign of the distance can change beyond an open edge of the surface
-    without a wall in between. A surface whose open edges all lie on the domain bounds
-    has no such region inside the domain. For any other surface the side is taken from
-    the centre only where the nearest wall point of every point of the cell is away
-    from the open edges.
-
-    Parameters
-    ----------
-    wall : TriangulatedWall
-        Wall whose distance the cells sample.
-    open_edge_points : numpy.ndarray
-        Points on the open edges of the surface, of shape ``(M, 3)``, at most
-        ``open_edge_spacing`` apart along each edge.
-    open_edge_spacing : float
-        Largest distance in m between neighbouring ``open_edge_points``.
-    cell_size : float
-        Requested cell size in m; it grows to keep the number of cells bounded.
-    """
-
-    def __init__(self, wall, open_edge_points, open_edge_spacing, cell_size):
-        self._wall = wall
-        lower, upper = wall._bounds[::2], wall._bounds[1::2]
-        extent = upper - lower
-        size = max(float(cell_size), float(np.cbrt(np.prod(extent) / _CLEARANCE_MAX_CELLS)))
-        self._shape = np.maximum(np.ceil(extent / size), 1).astype(np.int64)
-        self._lower = lower.copy()
-        self._size = extent / self._shape
-        self.radius = 0.5 * float(np.linalg.norm(self._size))
-        count = int(np.prod(self._shape))
-        self._distance = np.full(count, np.nan)
-        self._same_side = np.zeros(count, dtype=bool)
-        self._open_edge_spacing = float(open_edge_spacing)
-        self._open_edges = None
-        bounds_scale = float(np.max(np.abs(wall._bounds)))
-        on_bounds = np.any(
-            (np.abs(open_edge_points - lower) <= 1.0e-9 * bounds_scale)
-            | (np.abs(open_edge_points - upper) <= 1.0e-9 * bounds_scale),
-            axis=1,
-        )
-        self.open_edges_on_bounds = bool(np.all(on_bounds))
-        if not self.open_edges_on_bounds:
-            from scipy.spatial import cKDTree
-
-            self._open_edges = cKDTree(open_edge_points)
-
-    def lookup(self, points):
-        """Return the centre distance and the same-side flag of the cell of each point.
-
-        The points must lie inside the domain bounds of the wall.
-        """
-        index = np.floor((points - self._lower) / self._size).astype(np.int64)
-        np.clip(index, 0, self._shape - 1, out=index)
-        cell = (index[:, 0] * self._shape[1] + index[:, 1]) * self._shape[2] + index[:, 2]
-        distance = self._distance[cell]
-        unknown = np.isnan(distance)
-        if np.any(unknown):
-            new = np.unique(cell[unknown])
-            centre = (
-                self._lower
-                + (np.column_stack(np.unravel_index(new, tuple(self._shape))) + 0.5) * self._size
-            )
-            value = self._wall._evaluate_distance(centre)
-            self._distance[new] = value
-            reach = np.abs(value) + 2.0 * self.radius
-            if self._open_edges is None:
-                self._same_side[new] = True
-            else:
-                to_edge = self._open_edges.query(centre)[0] - 0.5 * self._open_edge_spacing
-                self._same_side[new] = to_edge > reach
-            distance = self._distance[cell]
-        return distance, self._same_side[cell]
+def _points(values: np.ndarray) -> np.ndarray:
+    """Return coordinates as float64 of shape ``(N, 3)``."""
+    return np.asarray(values, dtype=np.float64).reshape(-1, 3)
 
 
 def _merge_coincident_corners(triangles: np.ndarray) -> np.ndarray:
@@ -123,110 +54,121 @@ def _merge_coincident_corners(triangles: np.ndarray) -> np.ndarray:
     return corners[corner[kept]]
 
 
-class TriangulatedWall:
-    """Signed wall distance, positive in fluid, from oriented FVM triangles.
+def _surface_distance(points: np.ndarray, connectivity: np.ndarray):
+    """Return the VTK distance function of the triangles ``connectivity`` of ``points``."""
+    from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+    from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
 
-    Native face normals point out of the fluid. Reverse wall faces for
-    VTK's outward-from-solid convention. Open surfaces crossing a domain
-    boundary are only classified inside that domain: they are not continued
-    or closed outside it. Coordinates/distances are metres; the mesh
-    must be static and its wall faces consistently oriented.
+    vertices = vtkPoints()
+    vertices.SetData(numpy_to_vtk(points, deep=True))
+    offsets = np.arange(0, connectivity.size + 1, 3, dtype=np.int64)
+    faces = vtkCellArray()
+    faces.SetData(
+        numpy_to_vtkIdTypeArray(offsets, deep=True),
+        numpy_to_vtkIdTypeArray(connectivity.astype(np.int64).ravel(), deep=True),
+    )
+    surface = vtkPolyData()
+    surface.SetPoints(vertices)
+    surface.SetPolys(faces)
+    distance = vtkImplicitPolyDataDistance()
+    distance.SetInput(surface)
+    return distance
+
+
+def _open_edges(connectivity: np.ndarray) -> np.ndarray:
+    """Return the vertex pairs of the edges that do not lie between two triangles."""
+    edges = np.stack([connectivity, np.roll(connectivity, -1, axis=1)], axis=2).reshape(-1, 2)
+    pairs, count = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    return pairs[count != 2]
+
+
+class TriangulatedWall:
+    """Signed distance to one wall surface, positive in the fluid, from its triangles.
+
+    A surface that ends on the domain bounds, such as a cylinder between two end
+    planes, separates fluid and solid only inside the domain: it is not continued or
+    closed outside.
+
+    Parameters
+    ----------
+    triangles : numpy.ndarray
+        Wall triangles of shape ``(T, 3, 3)`` in m, ordered so that their normals point
+        out of the fluid, as those of the FVM wall faces.
+    domain_bounds : numpy.ndarray
+        Bounds (xmin, xmax, ymin, ymax, zmin, zmax) of the FVM domain in m. Points
+        outside them count as fluid at infinite distance.
+
+    Attributes
+    ----------
+    revision : str
+        Digest of the triangles and the bounds.
+    surface_bounds : numpy.ndarray
+        Bounds of the surface in m, in the order of ``domain_bounds``.
+    interior_tolerance : float
+        Distance in m below which a point lies on the wall: round-off of the coordinates.
+    solid_in_surface_bounds : bool
+        Whether the solid lies inside the bounding box of the surface. It does not for
+        walls around the fluid.
+
+    Raises
+    ------
+    ValueError
+        If the triangles are missing, not finite or without area, or if the bounds do
+        not increase.
     """
 
     def __init__(self, triangles: np.ndarray, domain_bounds: np.ndarray) -> None:
-        from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
-        from vtkmodules.vtkCommonCore import vtkPoints
-        from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
-        from vtkmodules.vtkFiltersCore import vtkImplicitPolyDataDistance
-
         triangles = np.asarray(triangles, dtype=np.float64).reshape(-1, 3, 3)
         if not len(triangles) or not np.all(np.isfinite(triangles)):
             raise ValueError("Wall triangles must be nonempty and finite")
+        self._bounds = np.array(domain_bounds, dtype=np.float64).reshape(6)
+        if not np.all(np.isfinite(self._bounds)) or np.any(self._bounds[1::2] <= self._bounds[::2]):
+            raise ValueError("Wall domain bounds must be finite and increasing")
         triangles = _merge_coincident_corners(triangles)
         self.revision = hashlib.blake2b(
-            np.ascontiguousarray(triangles).tobytes()
-            + np.ascontiguousarray(domain_bounds, dtype=np.float64).tobytes(),
-            digest_size=16,
+            np.ascontiguousarray(triangles).tobytes() + self._bounds.tobytes(), digest_size=16
         ).hexdigest()
-        points, connectivity = np.unique(
-            triangles[:, ::-1].reshape(-1, 3), axis=0, return_inverse=True
-        )
-        vertices = vtkPoints()
-        vertices.SetData(numpy_to_vtk(points, deep=True))
-        faces = vtkCellArray()
-        faces.SetData(
-            numpy_to_vtkIdTypeArray(
-                np.arange(0, connectivity.size + 1, 3, dtype=np.int64), deep=True
-            ),
-            numpy_to_vtkIdTypeArray(connectivity.astype(np.int64), deep=True),
-        )
-        self._surface = vtkPolyData()
-        self._surface.SetPoints(vertices)
-        self._surface.SetPolys(faces)
-        self.surface_bounds = np.asarray(self._surface.GetBounds(), dtype=np.float64)
-        self._distance = vtkImplicitPolyDataDistance()
-        self._distance.SetInput(self._surface)
+
+        # The reversed triangles have normals out of the solid, on whose side VTK
+        # counts the distance as positive.
+        points, vertex = np.unique(triangles[:, ::-1].reshape(-1, 3), axis=0, return_inverse=True)
+        connectivity = vertex.reshape(-1, 3)
+        self._distance = _surface_distance(points, connectivity)
+        self.surface_bounds = np.column_stack((points.min(axis=0), points.max(axis=0))).ravel()
+
         normals = np.cross(triangles[:, 2] - triangles[:, 0], triangles[:, 1] - triangles[:, 0])
         lengths = np.linalg.norm(normals, axis=1)
         if np.any(lengths == 0.0):
             raise ValueError("Wall triangles must have nonzero area")
         self._normals = normals / lengths[:, None]
-        self._segments = TriangleGrid(triangles, self._normals)
-        self._bounds = np.asarray(domain_bounds, dtype=np.float64).reshape(6).copy()
-        if not np.all(np.isfinite(self._bounds)) or np.any(self._bounds[1::2] <= self._bounds[::2]):
-            raise ValueError("Wall domain bounds must be finite and increasing")
-        body_scale = float(np.max(self.surface_bounds[1::2] - self.surface_bounds[::2]))
-        # Surface coordinates and VTK distance queries are float64. Particle
-        # storage precision is handled by the projection margin, not by
-        # erasing a float32-sized band from every solid interior.
-        coordinate_scale = float(np.max(np.abs(triangles)))
-        self.interior_tolerance = (
-            16.0 * np.finfo(np.float64).eps * max(body_scale, coordinate_scale, 1.0e-6)
+        self._triangles = TriangleGrid(triangles, self._normals)
+
+        scale = max(
+            float(np.max(self.surface_bounds[1::2] - self.surface_bounds[::2])),
+            float(np.max(np.abs(triangles))),
+            1.0e-6,
         )
+        self.interior_tolerance = 16.0 * np.finfo(np.float64).eps * scale
         self._cache: OrderedDict[bytes, np.ndarray] = OrderedDict()
         self._cache_bytes = 0
-        # A closed surface (every edge shared by two triangles) whose native normals
-        # point inward encloses a negative volume: its solid lies inside it, so no
-        # point outside its bounding box is in the solid. Walls around the fluid
-        # enclose a positive volume and keep the full query.
-        edges = np.sort(
-            np.stack(
-                [
-                    connectivity.reshape(-1, 3)[:, [0, 1]],
-                    connectivity.reshape(-1, 3)[:, [1, 2]],
-                    connectivity.reshape(-1, 3)[:, [2, 0]],
-                ],
-                axis=1,
-            ).reshape(-1, 2),
-            axis=1,
+
+        open_edges = _open_edges(connectivity)
+        edge_vectors = triangles - np.roll(triangles, 1, axis=1)
+        cell_size = 2.0 * float(np.median(np.linalg.norm(edge_vectors, axis=2)))
+        self._clearance = ClearanceGrid(
+            self._evaluate_distance, self._bounds, points[open_edges], cell_size
         )
-        _, edge_count = np.unique(edges, axis=0, return_counts=True)
-        enclosed_volume = float(
-            np.einsum("ij,ij->i", triangles[:, 0], np.cross(triangles[:, 1], triangles[:, 2])).sum()
-            / 6.0
-        )
-        encloses_solid = bool(np.all(edge_count == 2)) and enclosed_volume < 0.0
-        # Points far from the wall are classified from a coarse grid of distances
-        # instead of one distance query each.
-        edge_vertices, edge_count = np.unique(edges, axis=0, return_counts=True)
-        open_edges = points[edge_vertices[edge_count != 2]]
-        triangle_edge = triangles - np.roll(triangles, 1, axis=1)
-        cell_size = 2.0 * float(np.median(np.linalg.norm(triangle_edge, axis=2)))
-        samples = np.empty((0, 3))
-        if len(open_edges):
-            lengths = np.linalg.norm(open_edges[:, 1] - open_edges[:, 0], axis=1)
-            pieces = np.maximum(np.ceil(lengths / (0.5 * cell_size)), 1).astype(np.int64)
-            owner = np.repeat(np.arange(len(open_edges)), pieces + 1)
-            step = np.arange(len(owner)) - np.repeat(np.cumsum(pieces + 1) - pieces - 1, pieces + 1)
-            fraction = (step / pieces[owner])[:, None]
-            samples = open_edges[owner, 0] + fraction * (
-                open_edges[owner, 1] - open_edges[owner, 0]
-            )
-        self._clearance = _ClearanceGrid(self, samples, 0.5 * cell_size, cell_size)
+        # The normals of a closed surface around a solid point into its volume, which
+        # is then negative. Walls around the fluid enclose a positive volume.
+        first, second, third = triangles.transpose(1, 0, 2)
+        volume = float(np.einsum("ij,ij->i", first, np.cross(second, third)).sum() / 6.0)
+        encloses_solid = not len(open_edges) and volume < 0.0
         self.solid_in_surface_bounds = encloses_solid or self._fluid_outside_surface_bounds()
 
     def _fluid_outside_surface_bounds(self) -> bool:
-        """Whether the domain is fluid everywhere outside the bounding box of an open surface.
+        """Return whether the domain is fluid outside the bounding box of an open surface.
 
         A surface that ends on the domain bounds has one side on each face of its bounding
         box: no wall passes through the slab between that face and the domain bounds.
@@ -243,76 +185,12 @@ class TriangulatedWall:
                         return False
         return True
 
-    @classmethod
-    def from_box(cls, bounds, domain_bounds):
-        """Represent a box through the same surface-query interface as any wall."""
-        lower, upper = np.asarray(bounds)[::2], np.asarray(bounds)[1::2]
-        vertices = np.array(
-            [
-                [x, y, z]
-                for x in (lower[0], upper[0])
-                for y in (lower[1], upper[1])
-                for z in (lower[2], upper[2])
-            ]
-        )
-        faces = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
-        # Faces above point into the solid, like native FVM wall faces.
-        triangles = np.array(
-            [vertices[[a, c, b]] for a, b, c, d in faces]
-            + [vertices[[a, d, c]] for a, b, c, d in faces]
-        )
-        return cls(triangles, domain_bounds)
-
-    def closest_surface(self, points):
-        """Return nearest surface points and normals directed into the fluid."""
-        query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        closest = np.empty_like(query)
-        normals = np.empty_like(query)
-        for index, point in enumerate(query):
-            distance = self._distance.EvaluateFunctionAndGetClosestPoint(point, closest[index])
-            delta = point - closest[index]
-            length = np.linalg.norm(delta)
-            if length > 1e-14:
-                normals[index] = delta / length * (1.0 if distance >= 0 else -1.0)
-            else:
-                self._distance.EvaluateGradient(point, normals[index])
-                normals[index] /= np.linalg.norm(normals[index])
-        return closest, normals
-
-    def first_intersections(self, starts, ends):
-        """First entry into the solid along each segment, including thin solids.
-
-        The segments are tested against the actual triangles (see
-        :class:`~openonda.coupler.triangle_grid.TriangleGrid`). Tangency and exit
-        faces do not count as entries; no shape fit or sampling interval is used.
-        """
-        starts = np.asarray(starts, dtype=np.float64).reshape(-1, 3)
-        ends = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
-        delta = ends - starts
-        lengths = np.linalg.norm(delta, axis=1)
-        fraction = np.full(len(starts), np.inf)
-        normals = np.zeros_like(starts)
-        bounds = self.surface_bounds
-        nearby = np.flatnonzero(
-            (lengths > 0)
-            & np.all(np.maximum(starts, ends) >= bounds[::2], axis=1)
-            & np.all(np.minimum(starts, ends) <= bounds[1::2], axis=1)
-        )
-        if len(nearby):
-            # A segment shorter than the clearance of its start cannot reach the wall.
-            fluid, solid = self._clear_of_wall(
-                starts[nearby], lengths[nearby] + self.interior_tolerance, outside_is_fluid=False
-            )
-            nearby = nearby[~(fluid | solid)]
-        if len(nearby):
-            entry, triangle = self._segments.first_entries(starts[nearby], ends[nearby])
-            found = triangle >= 0
-            fraction[nearby[found]] = entry[found]
-            normals[nearby[found]] = self._normals[triangle[found]]
-        return fraction, normals
+    def _in_bounds(self, points: np.ndarray) -> np.ndarray:
+        """Return the mask of the points inside the domain bounds."""
+        return np.all((points >= self._bounds[::2]) & (points <= self._bounds[1::2]), axis=1)
 
     def _evaluate_distance(self, points: np.ndarray) -> np.ndarray:
-        """Signed distance of points inside the domain bounds, one surface query each."""
+        """Return the signed distance of points inside the domain bounds, one query each."""
         from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 
         values = numpy_to_vtk(np.empty(len(points), dtype=np.float64), deep=True)
@@ -321,8 +199,84 @@ class TriangulatedWall:
         )
         return vtk_to_numpy(values).copy()
 
+    def signed_distance(self, points: np.ndarray) -> np.ndarray:
+        """Return the distance in m to the wall, negative in the solid.
+
+        The distance of a point outside the domain bounds is infinite. The results of
+        the last queries are kept, as the transfer asks for the same nodes repeatedly.
+        """
+        query = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
+        if not np.all(np.isfinite(query)):
+            raise ValueError("Wall queries must be finite")
+        key = hashlib.blake2b(query.view(np.uint8), digest_size=16).digest()
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key].copy()
+        result = np.full(len(query), np.inf)
+        inside = self._in_bounds(query)
+        if np.any(inside):
+            result[inside] = self._evaluate_distance(query[inside])
+        self._cache[key] = result
+        self._cache_bytes += result.nbytes
+        while len(self._cache) > _CACHED_QUERIES or self._cache_bytes > _CACHED_BYTES:
+            self._cache_bytes -= self._cache.popitem(last=False)[1].nbytes
+        return result.copy()
+
+    def closest_surface(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return the nearest wall point of each point and the unit normal there into the fluid."""
+        query = _points(points)
+        closest = np.empty_like(query)
+        normals = np.empty_like(query)
+        for index, point in enumerate(query):
+            distance = self._distance.EvaluateFunctionAndGetClosestPoint(point, closest[index])
+            offset = point - closest[index]
+            length = np.linalg.norm(offset)
+            if length > 1.0e-14:
+                normals[index] = offset / length * (1.0 if distance >= 0 else -1.0)
+            else:
+                self._distance.EvaluateGradient(point, normals[index])
+                normals[index] /= np.linalg.norm(normals[index])
+        return closest, normals
+
+    def first_intersections(
+        self, starts: np.ndarray, ends: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the first entry of each segment into the solid.
+
+        The segments are tested against the triangles themselves, so a solid thinner
+        than the segment is found. Tangency and exits from the solid do not count.
+
+        Returns
+        -------
+        fraction : numpy.ndarray
+            Parameter in [0, 1] of the entry along each segment, infinite without one.
+        normals : numpy.ndarray
+            Unit normal into the fluid of the triangle entered, zero without one.
+        """
+        starts, ends = _points(starts), _points(ends)
+        lengths = np.linalg.norm(ends - starts, axis=1)
+        fraction = np.full(len(starts), np.inf)
+        normals = np.zeros_like(starts)
+        nearby = np.flatnonzero(
+            (lengths > 0)
+            & np.all(np.maximum(starts, ends) >= self.surface_bounds[::2], axis=1)
+            & np.all(np.minimum(starts, ends) <= self.surface_bounds[1::2], axis=1)
+        )
+        if len(nearby):
+            # A segment shorter than the clearance of its start cannot reach the wall.
+            fluid, solid = self._clear_of_wall(
+                starts[nearby], lengths[nearby] + self.interior_tolerance, outside_is_fluid=False
+            )
+            nearby = nearby[~(fluid | solid)]
+        if len(nearby):
+            entry, triangle = self._triangles.first_entries(starts[nearby], ends[nearby])
+            found = triangle >= 0
+            fraction[nearby[found]] = entry[found]
+            normals[nearby[found]] = self._normals[triangle[found]]
+        return fraction, normals
+
     def _clear_of_wall(
-        self, points: np.ndarray, margin, *, outside_is_fluid: bool = True
+        self, points: np.ndarray, margin: float | np.ndarray, *, outside_is_fluid: bool = True
     ) -> tuple[np.ndarray, np.ndarray]:
         """Classify the points that are provably farther than ``margin`` (m) from the wall.
 
@@ -332,10 +286,10 @@ class TriangulatedWall:
         Points outside the domain bounds, where the distance is infinite, count as
         fluid when ``outside_is_fluid`` and get neither flag otherwise.
         """
-        outside = ~np.all((points >= self._bounds[::2]) & (points <= self._bounds[1::2]), axis=1)
-        fluid = outside if outside_is_fluid else np.zeros(len(points), dtype=bool)
+        inside_bounds = self._in_bounds(points)
+        fluid = ~inside_bounds if outside_is_fluid else np.zeros(len(points), dtype=bool)
         solid = np.zeros(len(points), dtype=bool)
-        inside = np.flatnonzero(~outside)
+        inside = np.flatnonzero(inside_bounds)
         if len(inside):
             distance, same_side = self._clearance.lookup(points[inside])
             slack = 1.0e-9 * max(self._clearance.radius, self.interior_tolerance)
@@ -346,60 +300,53 @@ class TriangulatedWall:
         return fluid, solid
 
     def _face_side(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Plane distance of the points whose nearest wall point lies inside one triangle.
+        """Return the plane distance of the points nearest to the inside of one triangle.
 
-        Returns the distance, positive in the fluid, and the flags of the points it
-        decides: those nearest to the inside of one triangle and farther from it than
-        a margin far above the rounding of the distance. The other points, nearest to
-        an edge or a vertex or on the wall, need the surface query.
+        The second result flags the points it decides: those nearest to the inside of
+        one triangle and farther from it than a margin far above the rounding of the
+        distance. The other points, nearest to an edge or a vertex or on the wall, need
+        the distance query.
         """
-        distance, found = self._segments.face_distances(points)
+        distance, found = self._triangles.face_distances(points)
         return distance, found & (np.abs(distance) > 1.0e6 * self.interior_tolerance)
 
-    def signed_distance(self, points: np.ndarray) -> np.ndarray:
-        query = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
-        if not np.all(np.isfinite(query)):
-            raise ValueError("Wall queries must be finite")
-        key = hashlib.blake2b(query.view(np.uint8), digest_size=16).digest()
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key].copy()
+    def distance_below(self, points: np.ndarray, margin: float) -> np.ndarray:
+        """Return the signed distance in m, infinite where it is known to exceed ``margin`` (m).
+
+        The points known to be in the fluid beyond ``margin`` are not queried: those
+        outside the margin of the bounding box, those in a clear cell of the clearance
+        grid, and those beyond the margin from the triangle face nearest to them.
+        """
+        query = _points(points)
         result = np.full(len(query), np.inf)
-        inside_box = np.all((query >= self._bounds[::2]) & (query <= self._bounds[1::2]), axis=1)
-        if np.any(inside_box):
-            result[inside_box] = self._evaluate_distance(query[inside_box])
-        # Moving RK queries rarely repeat. Bound retained storage independently
-        # of particle count, while keeping small repeated grid queries useful.
-        if result.nbytes > _DISTANCE_CACHE_MAX_BYTES:
-            return result
-        self._cache[key] = result
-        self._cache_bytes += result.nbytes
-        while len(self._cache) > 8 or self._cache_bytes > _DISTANCE_CACHE_MAX_BYTES:
-            _, evicted = self._cache.popitem(last=False)
-            self._cache_bytes -= evicted.nbytes
-        return result.copy()
+        near = np.flatnonzero(self.near_surface(query, margin))
+        if len(near):
+            near = near[~self._clear_of_wall(query[near], margin)[0]]
+        if len(near):
+            distance, decided = self._face_side(query[near])
+            near = near[~(decided & (distance >= margin * (1.0 + 1.0e-9)))]
+        if len(near):
+            result[near] = self.signed_distance(query[near])
+        return result
 
     def near_surface(self, points: np.ndarray, margin: float) -> np.ndarray:
-        """Return the points within ``margin`` (m) of the bounding box of the surface.
+        """Return the mask of the points within ``margin`` (m) of the bounding box of the surface.
 
         Every point counts as near a surface with solid outside its bounding box, such
         as walls around the fluid.
         """
-        query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        query = _points(points)
         if not self.solid_in_surface_bounds:
             return np.ones(len(query), dtype=bool)
-        return np.all(
-            (query >= self.surface_bounds[::2] - margin)
-            & (query <= self.surface_bounds[1::2] + margin),
-            axis=1,
-        )
+        lower, upper = self.surface_bounds[::2] - margin, self.surface_bounds[1::2] + margin
+        return np.all((query >= lower) & (query <= upper), axis=1)
 
     def clear_of_solid(self, points: np.ndarray, distance: float) -> np.ndarray:
-        """Return the points known to have no solid within ``distance`` (m) of them.
+        """Return the mask of the points known to have no solid within ``distance`` (m).
 
         A point without the flag can still be clear: it needs a query of its own.
         """
-        query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        query = _points(points)
         margin = distance + 2.0 * self.interior_tolerance
         clear = ~self.near_surface(query, margin)
         if self._clearance.open_edges_on_bounds:
@@ -407,202 +354,233 @@ class TriangulatedWall:
             clear[near] = self._clear_of_wall(query[near], margin, outside_is_fluid=False)[0]
         return clear
 
-    def contains(self, points: np.ndarray, *, include_boundary: bool = True) -> np.ndarray:
-        query = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+    def contains(self, points: np.ndarray, *, include_boundary: bool) -> np.ndarray:
+        """Return the mask of the points in the solid, with those on the wall on request."""
+        query = _points(points)
         result = np.zeros(len(query), dtype=bool)
         near = np.flatnonzero(self.near_surface(query, 2.0 * self.interior_tolerance))
         if len(near):
             fluid, solid = self._clear_of_wall(query[near], self.interior_tolerance)
             result[near[solid]] = True
-            close = near[~(fluid | solid)]
-            if len(close):
-                # Next to a triangle face the side is the side of its plane.
-                distance, decided = self._face_side(query[close])
-                result[close[decided]] = distance[decided] < 0.0
-                close = close[~decided]
-            if len(close):
-                distance = self.signed_distance(query[close])
-                result[close] = (
-                    distance <= self.interior_tolerance
-                    if include_boundary
-                    else distance < -self.interior_tolerance
-                )
+            near = near[~(fluid | solid)]
+        if len(near):
+            distance, decided = self._face_side(query[near])
+            result[near[decided]] = distance[decided] < 0.0
+            near = near[~decided]
+        if len(near):
+            distance = self.signed_distance(query[near])
+            result[near] = (
+                distance <= self.interior_tolerance
+                if include_boundary
+                else distance < -self.interior_tolerance
+            )
         return result
 
 
 class SolidBoundary:
-    """One geometric description for transfer, particle motion and grid diffusion.
+    """The walls of one or more bodies, for the transfer, the particles and their diffusion.
 
-    Each wall supplies signed distance, membership, exact nearest points and
-    first segment intersections from its triangulated surface.
+    Parameters
+    ----------
+    bodies : iterable of TriangulatedWall
+        Wall surfaces, in the coordinates of the queries.
+
+    Attributes
+    ----------
+    bodies : tuple[TriangulatedWall, ...]
+        The wall surfaces.
+    bounds : numpy.ndarray
+        Bounds (xmin, xmax, ymin, ymax, zmin, zmax) of all walls in m.
+    revision : tuple[str, ...]
+        Digests of the wall surfaces.
+    correction_allowance : float
+        Travel in m of the walls over a step, by which a correction may exceed its
+        usual limit: zero, as these walls are at rest.
     """
 
-    # Distance in m that a wall projection may move a particle beyond its usual reach; a wall
-    # placed ahead in time widens it by the travel of the wall
     correction_allowance = 0.0
 
-    def __init__(self, bodies):
+    def __init__(self, bodies: Iterable[TriangulatedWall]) -> None:
         self.bodies = tuple(bodies)
-        values = np.asarray([body.surface_bounds for body in self.bodies], dtype=np.float64)
+        bounds = np.stack([body.surface_bounds for body in self.bodies])
         self.bounds = np.empty(6)
-        self.bounds[::2] = values[:, ::2].min(axis=0)
-        self.bounds[1::2] = values[:, 1::2].max(axis=0)
-        self.tolerance = max(getattr(body, "interior_tolerance", 0.0) for body in self.bodies)
+        self.bounds[::2] = bounds[:, ::2].min(axis=0)
+        self.bounds[1::2] = bounds[:, 1::2].max(axis=0)
+        self.revision = tuple(body.revision for body in self.bodies)
+        self._tolerance = max(body.interior_tolerance for body in self.bodies)
 
-    @property
-    def revision(self):
-        return tuple(body.revision for body in self.bodies)
+    def signed_distance(self, points: np.ndarray) -> np.ndarray:
+        """Return the distance in m to the nearest wall, negative in the solid."""
+        points = _points(points)
+        return np.minimum.reduce([body.signed_distance(points) for body in self.bodies])
 
-    def signed_distance(self, points):
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        result = np.full(len(points), np.inf)
-        for body in self.bodies:
-            result = np.minimum(result, body.signed_distance(points))
-        return result
-
-    def signed_distance_near(self, points, margin):
-        """Return the signed distance where it is below ``margin`` (m), and +inf elsewhere.
-
-        Points known to lie farther than ``margin`` on the fluid side are not queried:
-        those outside the margin of the bounding box of a closed body, those in a
-        clear cell of the clearance grid, and those beyond the margin from the triangle
-        face nearest to them.
-        """
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        result = np.full(len(points), np.inf)
-        for body in self.bodies:
-            near = np.flatnonzero(body.near_surface(points, margin))
-            if len(near):
-                # A point in the fluid, clear of the wall by the margin, keeps +inf.
-                fluid, _ = body._clear_of_wall(points[near], margin)
-                close = near[~fluid]
-                if len(close):
-                    # So does a point beyond the margin from the triangle face nearest to it.
-                    distance, decided = body._face_side(points[close])
-                    close = close[~(decided & (distance >= margin * (1.0 + 1.0e-9)))]
-                result[close] = np.minimum(result[close], body.signed_distance(points[close]))
+    def signed_distance_near(self, points: np.ndarray, margin: float) -> np.ndarray:
+        """Return the signed distance in m where it is below ``margin`` (m), and +inf elsewhere."""
+        points = _points(points)
+        result = np.minimum.reduce([body.distance_below(points, margin) for body in self.bodies])
         result[result >= margin] = np.inf
         return result
 
-    def near_surface(self, points, margin):
-        """Return the points within ``margin`` (m) of a body; see TriangulatedWall.near_surface."""
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        result = np.zeros(len(points), dtype=bool)
-        for body in self.bodies:
-            result |= body.near_surface(points, margin)
-        return result
+    def near_surface(self, points: np.ndarray, margin: float) -> np.ndarray:
+        """Return the mask of the points that may lie within ``margin`` (m) of a wall."""
+        points = _points(points)
+        return np.logical_or.reduce([body.near_surface(points, margin) for body in self.bodies])
 
-    def clear_of_solid(self, points, distance):
-        """Return the points known to have no solid within ``distance`` (m) of them."""
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        result = np.ones(len(points), dtype=bool)
-        for body in self.bodies:
-            result &= body.clear_of_solid(points, distance)
-        return result
+    def clear_of_solid(self, points: np.ndarray, distance: float) -> np.ndarray:
+        """Return the mask of the points known to have no solid within ``distance`` (m)."""
+        points = _points(points)
+        return np.logical_and.reduce(
+            [body.clear_of_solid(points, distance) for body in self.bodies]
+        )
 
-    def contains(self, points, *, include_boundary=False):
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        result = np.zeros(len(points), dtype=bool)
-        for body in self.bodies:
-            result |= body.contains(points, include_boundary=include_boundary)
-        return result
+    def contains(self, points: np.ndarray, *, include_boundary: bool = False) -> np.ndarray:
+        """Return the mask of the points in the solid, with those on the wall on request."""
+        points = _points(points)
+        return np.logical_or.reduce(
+            [body.contains(points, include_boundary=include_boundary) for body in self.bodies]
+        )
 
-    def closest_surface(self, points):
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        distances = np.stack([body.signed_distance(points) for body in self.bodies])
-        owners = np.argmin(distances, axis=0)
+    def closest_surface(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return the nearest wall point of each point and the unit normal there into the fluid."""
+        points = _points(points)
+        owner = np.argmin([body.signed_distance(points) for body in self.bodies], axis=0)
         closest, normals = np.empty_like(points), np.empty_like(points)
         for index, body in enumerate(self.bodies):
-            selected = owners == index
+            selected = owner == index
             if np.any(selected):
                 closest[selected], normals[selected] = body.closest_surface(points[selected])
         return closest, normals
 
-    def first_intersections(self, starts, ends):
-        starts = np.asarray(starts, dtype=np.float64).reshape(-1, 3)
-        ends = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
+    def first_intersections(
+        self, starts: np.ndarray, ends: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the first entry of each segment into a body.
+
+        The results are those of :meth:`TriangulatedWall.first_intersections`.
+        """
+        starts, ends = _points(starts), _points(ends)
         if starts.shape != ends.shape:
             raise ValueError("Wall segments need matching start and end arrays")
         fraction = np.full(len(starts), np.inf)
         normals = np.zeros_like(starts)
         for body in self.bodies:
-            hit, normal = body.first_intersections(starts, ends)
-            earlier = hit < fraction
-            fraction[earlier], normals[earlier] = hit[earlier], normal[earlier]
+            entry, normal = body.first_intersections(starts, ends)
+            earlier = entry < fraction
+            fraction[earlier], normals[earlier] = entry[earlier], normal[earlier]
         return fraction, normals
 
-    def segments_cross_wall(self, starts, ends):
-        """Whether a segment enters solid, even with two fluid endpoints."""
+    def segments_cross_wall(self, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
+        """Return the mask of the segments that enter the solid before their end."""
         return self.first_intersections(starts, ends)[0] < 1.0 - 1e-10
 
     def constrain_motion(
         self,
-        positions,
-        spacing,
+        positions: np.ndarray,
+        spacing: float,
         *,
-        starts=None,
-        coordinate_scale=None,
-        allowance=0.0,
-        overtaken=False,
-    ):
-        """Project bounded wall crossings onto fluid, without changing strength.
+        starts: np.ndarray | None = None,
+        coordinate_scale: float | None = None,
+        allowance: float = 0.0,
+        overtaken: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        """Move the particles that crossed a wall back into the fluid.
 
-        Segment queries stop tunnelling through thin walls. Successive local
-        projections handle corners and multiple bodies; all corrected points
-        and paths are verified against the complete geometry before return, the points
-        at their storage precision.
-        ``coordinate_scale`` (m) sets the storage-precision margin; by default the
-        largest coordinate of ``positions``. A correction may reach a quarter
-        spacing plus ``allowance`` (m), the travel of deforming walls over the
-        interval. ``overtaken`` has no effect: these walls stay at rest.
+        A particle goes to the wall it entered, or to the nearest one if it lies in the
+        solid, plus a margin above the round-off of the stored positions. Corners and
+        several bodies take more than one round.
+
+        Parameters
+        ----------
+        positions : numpy.ndarray
+            Particle positions of shape ``(N, 3)`` in m, in their storage precision.
+        spacing : float
+            Particle spacing in m.
+        starts : numpy.ndarray, optional
+            Positions in m before the motion. With them a particle that passed through
+            a thin solid is found too.
+        coordinate_scale : float, optional
+            Largest coordinate in m, which sets the round-off of the positions; by
+            default that of ``positions``.
+        allowance : float, default=0
+            Distance in m by which a correction may exceed a quarter of the spacing: the
+            travel of the walls over the interval.
+        overtaken : bool, default=False
+            Has no effect: walls at rest overtake no particle.
+
+        Returns
+        -------
+        positions : numpy.ndarray
+            Positions in the fluid, in the precision of the input.
+        changed : numpy.ndarray
+            Mask of the particles moved.
+        displacement : numpy.ndarray
+            Displacement in m of the moved particles.
+        maximum : float
+            Largest displacement in m.
+
+        Raises
+        ------
+        WallCorrectionTooLargeError
+            If a particle would move by more than a quarter of the spacing plus ``allowance``.
+        RuntimeError
+            If no fluid is found next to walls that intersect.
         """
         original = np.asarray(positions)
-        corrected = np.asarray(positions, dtype=np.float64).copy()
-        reference = None if starts is None else np.asarray(starts, dtype=np.float64).copy()
-        largest = (
-            float(np.max(np.abs(corrected), initial=0.0))
-            if coordinate_scale is None
-            else float(coordinate_scale)
-        )
-        scale = max(spacing, largest)
-        margin = max(4 * self.tolerance, 32 * np.finfo(original.dtype).eps * scale, 1e-7 * spacing)
-        for _ in range(12):
-            hits = np.full(len(corrected), np.inf)
-            if reference is not None:
-                hits, normals = self.first_intersections(reference, corrected)
-                crossing = np.isfinite(hits)
-                if np.any(crossing):
-                    contact = reference[crossing] + hits[crossing, None] * (
-                        corrected[crossing] - reference[crossing]
-                    )
-                    normal = normals[crossing]
-                    inward = np.einsum("ij,ij->i", corrected[crossing] - contact, normal)
-                    corrected[crossing] += np.maximum(margin - inward, 0)[:, None] * normal
-                    reference[crossing] = contact + margin * normal
+        corrected = original.astype(np.float64)
+        previous = None if starts is None else np.array(starts, dtype=np.float64)
+        if coordinate_scale is None:
+            coordinate_scale = float(np.max(np.abs(corrected), initial=0.0))
+        round_off = np.finfo(original.dtype).eps * max(spacing, coordinate_scale)
+        margin = max(4 * self._tolerance, 32 * round_off, 1e-7 * spacing)
+
+        def move_to_nearest_wall(selected: np.ndarray) -> None:
+            closest, normal = self.closest_surface(corrected[selected])
+            corrected[selected] = closest + margin * normal
+            if previous is not None:
+                previous[selected] = corrected[selected]
+
+        for _ in range(_CORRECTION_ROUNDS):
+            crossed = previous is not None and self._return_crossings(previous, corrected, margin)
             inside = self.contains(corrected)
             if np.any(inside):
-                closest, normal = self.closest_surface(corrected[inside])
-                corrected[inside] = closest + margin * normal
-                if reference is not None:
-                    reference[inside] = corrected[inside]
+                move_to_nearest_wall(inside)
             maximum = float(np.max(np.linalg.norm(corrected - original, axis=1), initial=0.0))
-            if maximum > 0.25 * spacing + allowance:
+            if maximum > CORRECTION_SPACINGS * spacing + allowance:
                 raise WallCorrectionTooLargeError(
                     "VPM wall correction exceeds a quarter of particle spacing; "
                     f"maximum={maximum:.6e} m, spacing={spacing:.6e} m. Reduce the time step."
                 )
-            if not np.any(inside) and not np.any(np.isfinite(hits)):
-                result = corrected.astype(original.dtype)
-                lost = self.contains(result)
-                if np.any(lost):
-                    # A point clear of the facet it crossed can lie within the storage rounding
-                    # of the next facet of a concave wall: it gets the margin from that one too
-                    closest, normal = self.closest_surface(corrected[lost])
-                    corrected[lost] = closest + margin * normal
-                    if reference is not None:
-                        reference[lost] = corrected[lost]
-                    continue
-                displacement = result.astype(np.float64) - original
-                selected = np.any(displacement != 0, axis=1)
-                return result, selected, displacement[selected], maximum
+            if crossed or np.any(inside):
+                continue
+            result = corrected.astype(original.dtype)
+            # A point clear of the facet it crossed can lie within the storage rounding of
+            # the next facet of a concave wall: it gets the margin from that one too.
+            rounded_into_solid = self.contains(result)
+            if np.any(rounded_into_solid):
+                move_to_nearest_wall(rounded_into_solid)
+                continue
+            displacement = result.astype(np.float64) - original
+            changed = np.any(displacement != 0, axis=1)
+            return result, changed, displacement[changed], maximum
         raise RuntimeError("Wall projection did not find fluid support at an intersecting boundary")
+
+    def _return_crossings(self, previous: np.ndarray, corrected: np.ndarray, margin: float) -> bool:
+        """Move points whose path entered the solid to the wall they met, in place.
+
+        The paths then start at the wall, ``margin`` (m) into the fluid. Returns whether
+        any path entered the solid.
+        """
+        entry, normals = self.first_intersections(previous, corrected)
+        crossing = np.isfinite(entry)
+        if not np.any(crossing):
+            return False
+        path = corrected[crossing] - previous[crossing]
+        contact = previous[crossing] + entry[crossing, None] * path
+        normal = normals[crossing]
+        clearance = np.einsum("ij,ij->i", corrected[crossing] - contact, normal)
+        corrected[crossing] += np.maximum(margin - clearance, 0)[:, None] * normal
+        previous[crossing] = contact + margin * normal
+        return True
+
+
+__all__ = ["CORRECTION_SPACINGS", "SolidBoundary", "TriangulatedWall"]

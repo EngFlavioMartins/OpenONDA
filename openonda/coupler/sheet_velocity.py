@@ -7,28 +7,56 @@ triangle, so elements are grouped in an octree and a group acts as a point
 source with its first moment, as in a Barnes-Hut treecode. A group is used
 once its distance to the target exceeds ``acceptance`` times its radius;
 otherwise its children are visited, and the elements themselves at the leaves.
-Positions are in m, strengths of sources in m^3/s, of vortex elements in m^3/s
-(vector) and velocities in m/s.
+Positions are in m, source and vortex strengths in m^3/s and velocities in m/s.
 """
 
 from __future__ import annotations
+
+from typing import NamedTuple
 
 from numba import prange
 import numpy as np
 
 from openonda.core._numba import cacheable_njit as njit
 
+# Target-element pairs up to which the plain double sum is used, as it is exact.
 DIRECT_PAIR_LIMIT = 20_000_000
-"""Target-element pairs below which the plain double sum is used, as it is exact."""
-
+# Distance of a group from a target in units of its radius that allows its first-moment form.
 ACCEPTANCE = 20.0
-"""Distance of a group from a target in units of its radius that allows its first-moment form."""
-
+# Leaf cells per axis, bounded by the 21 bits of each axis of the cell code.
 _MAXIMUM_CELLS_PER_AXIS = 1 << 20
-"""Leaf cells per axis, bounded by the 21 bits of each axis of the cell code."""
+# Leaf cells per smallest target-element distance, so that most leaves act as groups.
+_LEAVES_PER_DISTANCE = ACCEPTANCE
+# Groups of the top level, and levels, at which the octree ends.
+_TOP_GROUPS = 8
+_MAXIMUM_LEVELS = 21
 
-_LEAF_PER_MINIMUM_DISTANCE = ACCEPTANCE
-"""Leaf cells per minimum target-element distance, so that no leaf needs a direct sum."""
+
+class _Elements(NamedTuple):
+    """Positions in m and strengths in m^3/s of the elements, in the order of their cells."""
+
+    centre: np.ndarray
+    source: np.ndarray
+    vortex: np.ndarray
+
+
+class _Groups(NamedTuple):
+    """Octree groups from the leaves up: strengths, first moments about the centre, and links.
+
+    The radius is the largest distance in m of an element to the centre of its group.
+    A leaf has no children and holds the elements ``first_element`` to ``last_element``.
+    """
+
+    centre: np.ndarray
+    radius: np.ndarray
+    source: np.ndarray
+    source_moment: np.ndarray
+    vortex: np.ndarray
+    vortex_moment: np.ndarray
+    first_child: np.ndarray
+    child_count: np.ndarray
+    first_element: np.ndarray
+    last_element: np.ndarray
 
 
 @njit(cache=True, parallel=True)
@@ -105,75 +133,60 @@ def _add_group(induced, q, q_moment, vortex, vortex_moment, kernel_vector, kerne
 
 
 @njit(cache=True, parallel=True)
-def _tree_velocity(
-    targets,
-    group_centre,
-    group_radius,
-    group_source,
-    group_source_moment,
-    group_vortex,
-    group_vortex_moment,
-    first_child,
-    child_count,
-    leaf_first,
-    leaf_last,
-    top_first,
-    top_last,
-    centre,
-    source,
-    vortex,
-    acceptance,
-    planar,
-):
+def _tree_velocity(targets, groups, top_first, elements, acceptance, planar):
+    """Return the velocity in m/s at ``targets``, from the groups ``top_first`` on downwards."""
     induced = np.zeros_like(targets)
-    stack_size = top_last - top_first + 8 * 24
+    group_count = len(groups.radius)
+    # A visit replaces one group by at most eight children on each level.
+    stack_size = group_count - top_first + 8 * (_MAXIMUM_LEVELS + 3)
     for target in prange(targets.shape[0]):
         stack = np.empty(stack_size, dtype=np.int64)
         kernel_vector = np.empty(3)
         kernel_gradient = np.empty((3, 3))
         work = np.empty((3, 3))
-        zero_vector = np.zeros(3)
-        zero_matrix = np.zeros((3, 3))
+        no_moment = np.zeros(3)
+        no_vortex_moment = np.zeros((3, 3))
         result = np.zeros(3)
         depth = 0
-        for group in range(top_first, top_last):
+        for group in range(top_first, group_count):
             stack[depth] = group
             depth += 1
         while depth > 0:
             depth -= 1
             group = stack[depth]
-            rx = targets[target, 0] - group_centre[group, 0]
-            ry = targets[target, 1] - group_centre[group, 1]
-            rz = 0.0 if planar else targets[target, 2] - group_centre[group, 2]
-            reach = acceptance * group_radius[group]
+            rx = targets[target, 0] - groups.centre[group, 0]
+            ry = targets[target, 1] - groups.centre[group, 1]
+            rz = 0.0 if planar else targets[target, 2] - groups.centre[group, 2]
+            reach = acceptance * groups.radius[group]
             if rx * rx + ry * ry + rz * rz >= reach * reach:
                 _kernel(rx, ry, rz, planar, kernel_vector, kernel_gradient)
                 _add_group(
                     result,
-                    group_source[group],
-                    group_source_moment[group],
-                    group_vortex[group],
-                    group_vortex_moment[group],
+                    groups.source[group],
+                    groups.source_moment[group],
+                    groups.vortex[group],
+                    groups.vortex_moment[group],
                     kernel_vector,
                     kernel_gradient,
                     work,
                 )
-            elif child_count[group] > 0:
-                for child in range(first_child[group], first_child[group] + child_count[group]):
+            elif groups.child_count[group] > 0:
+                first = groups.first_child[group]
+                for child in range(first, first + groups.child_count[group]):
                     stack[depth] = child
                     depth += 1
             else:
-                for element in range(leaf_first[group], leaf_last[group]):
-                    ex = targets[target, 0] - centre[element, 0]
-                    ey = targets[target, 1] - centre[element, 1]
-                    ez = 0.0 if planar else targets[target, 2] - centre[element, 2]
+                for element in range(groups.first_element[group], groups.last_element[group]):
+                    ex = targets[target, 0] - elements.centre[element, 0]
+                    ey = targets[target, 1] - elements.centre[element, 1]
+                    ez = 0.0 if planar else targets[target, 2] - elements.centre[element, 2]
                     _kernel(ex, ey, ez, planar, kernel_vector, kernel_gradient)
                     _add_group(
                         result,
-                        source[element],
-                        zero_vector,
-                        vortex[element],
-                        zero_matrix,
+                        elements.source[element],
+                        no_moment,
+                        elements.vortex[element],
+                        no_vortex_moment,
                         kernel_vector,
                         kernel_gradient,
                         work,
@@ -194,10 +207,9 @@ def _spread(codes: np.ndarray) -> np.ndarray:
 
 
 def _minimum_distance(targets: np.ndarray, centre: np.ndarray, planar: bool) -> float:
-    """Lower bound in m of the distance from any target to any element.
+    """Return the smallest distance in m from a target to the bounding box of the elements.
 
-    It is the distance from the targets to the bounding box of the elements, in
-    the plane if ``planar``, which no element is closer than.
+    No element is closer to a target. With ``planar`` the distance is that in the plane.
     """
     columns = 2 if planar else 3
     lower = centre[:, :columns].min(axis=0)
@@ -207,73 +219,74 @@ def _minimum_distance(targets: np.ndarray, centre: np.ndarray, planar: bool) -> 
     return float(np.min(np.linalg.norm(gap, axis=1)))
 
 
-def _build_groups(centre, source, vortex, planar, leaf_size):
-    """Return the octree of groups over elements sorted by cell code.
+def _sorted_by_cell(elements: _Elements, leaf_size: float) -> tuple[_Elements, np.ndarray]:
+    """Return the elements in the order of the codes of their leaf cells, and these codes.
 
-    Level 0 holds the leaf cells of edge ``leaf_size`` in m, the last level a few
-    cells that contain all elements. Each group holds its element strengths, the
-    first moments about its mean position and its radius, the largest distance
-    of an element to that position.
+    ``leaf_size`` is the edge of a leaf cell in m. Dropping three bits of a code gives the
+    code of the parent cell.
     """
-    columns = 2 if planar else 3
-    position = np.zeros_like(centre)
-    position[:, :columns] = centre[:, :columns]
-    cell = np.floor((position - position.min(axis=0)) / leaf_size).astype(np.int64)
+    lower = elements.centre.min(axis=0)
+    cell = np.floor((elements.centre - lower) / leaf_size).astype(np.int64)
     code = (_spread(cell[:, 0]) | (_spread(cell[:, 1]) << np.uint64(1))) | (
         _spread(cell[:, 2]) << np.uint64(2)
     )
     order = np.argsort(code, kind="stable")
-    code = code[order]
-    centre = np.ascontiguousarray(position[order])
-    source = np.ascontiguousarray(source[order])
-    vortex = np.ascontiguousarray(vortex[order])
+    return _Elements(*(values[order] for values in elements)), code[order]
 
-    arrays = {name: [] for name in ("centre", "radius", "q", "qm", "w", "wm")}
-    firsts, lasts, codes = [], [], []
-    level_codes = code
-    level_start = []
-    total = 0
+
+def _group_level(elements: _Elements, first: np.ndarray, last: np.ndarray) -> tuple:
+    """Return the strengths and moments of the groups of elements ``first`` to ``last``.
+
+    The order is that of the first fields of :class:`_Groups`.
+    """
+    count = (last - first).astype(np.float64)
+    centre = np.add.reduceat(elements.centre, first, axis=0) / count[:, None]
+    offset = elements.centre - np.repeat(centre, last - first, axis=0)
+    source, vortex = elements.source, elements.vortex
+    return (
+        centre,
+        np.maximum.reduceat(np.linalg.norm(offset, axis=1), first),
+        np.add.reduceat(source, first),
+        np.add.reduceat(source[:, None] * offset, first, axis=0),
+        np.add.reduceat(vortex, first, axis=0),
+        np.add.reduceat(vortex[:, :, None] * offset[:, None, :], first, axis=0),
+    )
+
+
+def _build_groups(elements: _Elements, codes: np.ndarray) -> tuple[_Groups, int]:
+    """Return the octree over elements sorted by cell code, and its first top-level group.
+
+    The first level holds the leaf cells, the last one a few cells with all elements.
+    """
+    levels = []
+    level_codes = [codes]
+    element_ranges = None
     while True:
-        boundary = np.flatnonzero(np.diff(level_codes.astype(np.int64)) != 0) + 1
-        first = np.concatenate(([0], boundary))
-        last = np.concatenate((boundary, [len(level_codes)]))
-        count = (last - first).astype(np.float64)
-        mean = np.add.reduceat(centre, first, axis=0) / count[:, None]
-        owner = np.repeat(np.arange(len(first)), last - first)
-        offset = centre - mean[owner]
-        radius = np.maximum.reduceat(np.linalg.norm(offset, axis=1), first)
-        arrays["centre"].append(mean)
-        arrays["radius"].append(radius)
-        arrays["q"].append(np.add.reduceat(source, first))
-        arrays["qm"].append(np.add.reduceat(source[:, None] * offset, first, axis=0))
-        arrays["w"].append(np.add.reduceat(vortex, first, axis=0))
-        arrays["wm"].append(np.add.reduceat(vortex[:, :, None] * offset[:, None, :], first, axis=0))
-        firsts.append(first)
-        lasts.append(last)
-        codes.append(level_codes[first])
-        level_start.append(total)
-        total += len(first)
-        if len(first) <= 8 or len(codes) >= 21:
+        first = np.flatnonzero(np.diff(codes, prepend=codes[:1] ^ np.uint64(1)))
+        last = np.append(first[1:], len(codes))
+        if element_ranges is None:
+            element_ranges = first, last
+        levels.append(_group_level(elements, first, last))
+        level_codes.append(codes[first])
+        if len(first) <= _TOP_GROUPS or len(levels) >= _MAXIMUM_LEVELS:
             break
-        level_codes = level_codes >> np.uint64(3)
+        codes = codes >> np.uint64(3)
+    del level_codes[0]
 
-    first_child = np.zeros(total, dtype=np.int64)
-    child_count = np.zeros(total, dtype=np.int64)
-    for level in range(1, len(codes)):
-        parent_of_child = np.searchsorted(codes[level], codes[level - 1] >> np.uint64(3))
-        counts = np.bincount(parent_of_child, minlength=len(codes[level]))
-        starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
-        first_child[level_start[level] : level_start[level] + len(counts)] = (
-            level_start[level - 1] + starts
-        )
-        child_count[level_start[level] : level_start[level] + len(counts)] = counts
-    leaf_first = np.zeros(total, dtype=np.int64)
-    leaf_last = np.zeros(total, dtype=np.int64)
-    leaf_first[: len(firsts[0])] = firsts[0]
-    leaf_last[: len(lasts[0])] = lasts[0]
-    stacked = {name: np.ascontiguousarray(np.concatenate(items)) for name, items in arrays.items()}
-    top = (level_start[-1], total)
-    return stacked, first_child, child_count, leaf_first, leaf_last, top, (centre, source, vortex)
+    sizes = [len(cells) for cells in level_codes]
+    starts = np.cumsum([0, *sizes])
+    total = int(starts[-1])
+    first_child, child_count, first_element, last_element = np.zeros((4, total), dtype=np.int64)
+    first_element[: sizes[0]], last_element[: sizes[0]] = element_ranges
+    for level in range(1, len(levels)):
+        parent = np.searchsorted(level_codes[level], level_codes[level - 1] >> np.uint64(3))
+        counts = np.bincount(parent, minlength=sizes[level])
+        groups = slice(starts[level], starts[level + 1])
+        child_count[groups] = counts
+        first_child[groups] = starts[level - 1] + np.cumsum(counts) - counts
+    fields = (np.concatenate(values) for values in zip(*levels, strict=True))
+    groups = _Groups(*fields, first_child, child_count, first_element, last_element)
+    return groups, int(starts[-2])
 
 
 def sheet_velocity(
@@ -319,32 +332,13 @@ def sheet_velocity(
     if len(targets) * len(centre) <= DIRECT_PAIR_LIMIT:
         return direct_sheet_velocity(targets, centre, source, vortex, planar)
 
-    minimum = _minimum_distance(targets, centre, planar)
-    columns = 2 if planar else 3
-    extent = float(np.max(np.ptp(centre[:, :columns], axis=0)))
-    leaf_size = max(minimum / _LEAF_PER_MINIMUM_DISTANCE, extent / _MAXIMUM_CELLS_PER_AXIS)
-    leaf_size = max(leaf_size, np.finfo(float).tiny)
-    groups, first_child, child_count, leaf_first, leaf_last, top, elements = _build_groups(
-        centre, source, vortex, planar, leaf_size
+    if planar:
+        centre = np.column_stack((centre[:, :2], np.zeros(len(centre))))
+    leaf_size = max(
+        _minimum_distance(targets, centre, planar) / _LEAVES_PER_DISTANCE,
+        float(np.max(np.ptp(centre, axis=0))) / _MAXIMUM_CELLS_PER_AXIS,
+        np.finfo(float).tiny,
     )
-    sorted_centre, sorted_source, sorted_vortex = elements
-    return _tree_velocity(
-        targets,
-        groups["centre"],
-        groups["radius"],
-        groups["q"],
-        groups["qm"],
-        groups["w"],
-        groups["wm"],
-        first_child,
-        child_count,
-        leaf_first,
-        leaf_last,
-        top[0],
-        top[1],
-        sorted_centre,
-        sorted_source,
-        sorted_vortex,
-        float(acceptance),
-        planar,
-    )
+    elements, codes = _sorted_by_cell(_Elements(centre, source, vortex), leaf_size)
+    groups, top_first = _build_groups(elements, codes)
+    return _tree_velocity(targets, groups, top_first, elements, float(acceptance), planar)

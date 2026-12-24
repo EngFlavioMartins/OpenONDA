@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .frame import box_corners, points_bounds
-from .geometry import SolidBoundary
+from .geometry import CORRECTION_SPACINGS, SolidBoundary
 
 if TYPE_CHECKING:
     from openonda.core.kinematics import RigidPose
@@ -17,9 +17,6 @@ if TYPE_CHECKING:
     from openonda.vpm.physics.induction.base import StageState
 
     from .frame import MeshFrame
-
-# Largest wall correction of a particle, in particle spacings, besides the travel of the wall.
-_CORRECTION_SPACINGS = 0.25
 
 
 def empty_solid_projection() -> dict[str, Any]:
@@ -149,7 +146,7 @@ class PlacedSolidBoundary:
         body = self._to_body(original).astype(original.dtype)
         if overtaken and self._start_pose is not None:
             # Only a particle next to these walls can be overtaken by them.
-            reach = _CORRECTION_SPACINGS * spacing + self.correction_allowance
+            reach = CORRECTION_SPACINGS * spacing + self.correction_allowance
             reached = self._boundary.near_surface(body, reach)
             body_starts = body.astype(np.float64)
             body_starts[reached] = self._carried(original[reached])
@@ -345,7 +342,7 @@ class WallProjection:
             return positions, False
         # A particle can only be inside a wall or cross it from as far as the largest
         # correction, plus the length of its path.
-        reach = _CORRECTION_SPACINGS * self.spacing + self.boundary.correction_allowance
+        reach = CORRECTION_SPACINGS * self.spacing + self.boundary.correction_allowance
         if starts is not None:
             reach += float(np.max(np.linalg.norm(positions - starts, axis=1)))
         near = self.boundary.near_surface(positions, reach)

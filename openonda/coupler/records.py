@@ -52,7 +52,7 @@ def json_value(value: Any, name: str) -> Any:
 
     Parameters
     ----------
-    value : object
+    value : Any
         Number, flag, string, ``None``, NumPy array or a mapping or sequence of
         them.
     name : str
