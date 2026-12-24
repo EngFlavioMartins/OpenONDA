@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from openonda.core.slip_slab_images import add_slab_images, even_slab_field, onto_slab_planes
+from openonda.core.slip_slab_images import (
+    add_slab_images,
+    even_slab_field,
+    fold_into_slab,
+    onto_slab_planes,
+)
 import openonda.vpm as vpm
 
 SPACING = 0.1
@@ -87,3 +92,51 @@ def test_particles_stored_on_a_plane_are_accepted(tmp_path):
         assert np.abs(solver.particle_position[:, 2]).max() < planes[1] + 1.0e-6
     finally:
         solver.close()
+
+
+@pytest.mark.parametrize("precision", ["f32", "f64"])
+def test_a_random_walk_across_a_slip_plane_continues_as_that_of_the_image(tmp_path, precision):
+    planes = (-0.05, 0.05)
+    count = 200
+    rng = np.random.default_rng(1)
+    position = np.column_stack((rng.uniform(-1.0, 1.0, (count, 2)), rng.uniform(*planes, count)))
+    # Weak particles leave the walk as the only displacement
+    vortex_strength = 1.0e-12 * rng.normal(size=(count, 3))
+    end = {}
+    for name, induction in (
+        ("free", vpm.DirectInduction()),
+        ("slab", vpm.SlipSlabInduction(vpm.DirectInduction(), z_min=planes[0], z_max=planes[1])),
+    ):
+        solver = vpm.VPMSolver(
+            vpm.VPMCase(
+                name=name,
+                directory=tmp_path,
+                numerics=vpm.Numerics(
+                    compute_device="cpu",
+                    precision=precision,
+                    max_n_particles=count,
+                    time_step_size=0.1,
+                    induction=induction,
+                    viscous=vpm.ViscousConfig.rwm(
+                        kinematic_viscosity=0.1, particle_spacing=SPACING
+                    ),
+                ),
+                run=vpm.RunPlan(end_time=0.1, initial_output=False),
+                logging=vpm.LoggingConfig(console=False),
+            )
+        )
+        solver.add_vortex_particles(
+            position=position,
+            velocity=np.zeros((count, 3)),
+            vortex_strength=vortex_strength,
+            core_radius=np.full(count, SPACING),
+            particle_volume=np.full(count, SPACING**3),
+            kinematic_viscosity=np.full(count, 0.1),
+        )
+        solver.advance()
+        end[name] = solver.particle_position, solver.particle_vortex_strength
+        solver.close()
+    folded_position, folded_strength = fold_into_slab(*end["free"], planes)
+    assert np.count_nonzero(np.abs(end["free"][0][:, 2]) > planes[1]) > count / 2
+    assert np.allclose(end["slab"][0], folded_position, rtol=0.0, atol=1.0e-6)
+    assert np.allclose(end["slab"][1], folded_strength, rtol=1.0e-6)

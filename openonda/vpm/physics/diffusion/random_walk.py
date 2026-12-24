@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 @functools.cache
 def _fold_into_slab_kernel(dtype: TaichiDataType) -> Callable:
-    """Device fold of particles into the slab, for position fields of ``dtype``.
+    """Device fold of particles into the slab, for particle fields of ``dtype``.
 
     The reference definition is :func:`openonda.core.slip_slab_images.fold_into_slab`.
     """
@@ -94,7 +94,7 @@ def apply_random_walk(
     )
     slab = physics.lattice.slip_slab_bounds
     if slab is not None:
-        _fold_into_slab_kernel(particles.position.dtype)(
+        _fold_into_slab_kernel(physics.accumulator_dtype)(
             particles.position, particles.vortex_strength, count, *slab
         )
     # The kernels write the particle fields, so the host copies are out of date
