@@ -1,15 +1,11 @@
-"""Prescribed rigid-body motion shared by the FVM mesh and the VLM surfaces.
+"""Prescribed rigid-body motion of FVM meshes and VLM surfaces.
 
-Each motion gives the translational velocity of its rotation centre, the
-angular velocity, and the rigid increment of the pose over one time step.
-Motions with a closed form (translation, fixed-axis rotation, sinusoidal heave
-and pitch, smooth ramp) advance the pose exactly; motions defined by velocity
-functions (manoeuvre, composite) use the interval-midpoint rule.
+A motion gives the velocity of its rotation centre, the angular velocity and the change of
+the pose over one time step. Motions in closed form (translation, rotation about a fixed axis,
+sinusoidal heave and pitch, smooth ramp) advance the pose exactly; those defined by velocity
+functions (manoeuvre, composite) use the midpoint rule.
 
-The motion objects are immutable. The pose they advance belongs to the solver
-that moves the body: :class:`~openonda.fvm.motion.rigid.RigidMeshMotion` for
-the finite-volume mesh and :class:`~openonda.vpm.vlm.VLMSolver`
-for each lifting surface.
+Motions are immutable. The pose belongs to the solver that moves the body.
 """
 
 from __future__ import annotations
@@ -18,6 +14,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -35,6 +32,9 @@ __all__ = [
     "TranslatingMotion",
     "advance_pose",
     "axis_rotation_matrix",
+    "check_numbers",
+    "check_vectors",
+    "finite_number",
     "finite_placement",
     "finite_vector",
     "placement_pose",
@@ -77,27 +77,48 @@ def finite_placement(
     )
 
 
-def _finite(name: str, value: float, *, minimum: float | None = None) -> float:
-    """Return a finite float, optionally bounded below."""
+def finite_number(
+    name: str, value: float, *, minimum: float | None = None, above: float | None = None
+) -> float:
+    """Return a finite float of at least ``minimum``, or larger than ``above``."""
     if isinstance(value, bool):
         raise TypeError(f"{name} must be a real number")
     number = float(value)
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite")
     if minimum is not None and number < minimum:
-        raise ValueError(f"{name} must be >= {minimum}")
+        raise ValueError(f"{name} must be at least {minimum:g}")
+    if above is not None and number <= above:
+        raise ValueError(f"{name} must be greater than {above:g}")
     return number
 
 
+def check_numbers(
+    owner: Any, *names: str, minimum: float | None = None, above: float | None = None
+) -> None:
+    """Replace attributes of a frozen dataclass by their checked values as floats."""
+    for name in names:
+        label = f"{type(owner).__name__}.{name}"
+        value = finite_number(label, getattr(owner, name), minimum=minimum, above=above)
+        object.__setattr__(owner, name, value)
+
+
+def check_vectors(owner: Any, *names: str, unit: bool = False) -> None:
+    """Replace attributes of a frozen dataclass by finite triples, normalized with ``unit``."""
+    for name in names:
+        label = f"{type(owner).__name__}.{name}"
+        object.__setattr__(owner, name, finite_vector(label, getattr(owner, name), unit=unit))
+
+
 def axis_rotation_matrix(axis: ArrayLike, angle: float) -> np.ndarray:
-    """Rotation by ``angle`` radians about a unit ``axis`` (Rodrigues' formula)."""
+    """Return the rotation by ``angle`` radians about a unit ``axis`` (Rodrigues' formula)."""
     a = np.asarray(axis, dtype=np.float64)
     skew = np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
     return np.eye(3) + math.sin(angle) * skew + (1.0 - math.cos(angle)) * skew @ skew
 
 
 def rotation_vector_matrix(rotation_vector: ArrayLike) -> np.ndarray:
-    """Rotation matrix of a rotation vector ``angle * axis`` in radians."""
+    """Return the rotation of a rotation vector ``angle * axis`` in radians."""
     vector = np.asarray(rotation_vector, dtype=np.float64)
     angle = float(np.linalg.norm(vector))
     if angle < 1.0e-14:
@@ -266,9 +287,7 @@ class TranslatingMotion(_ExactTranslation):
     velocity: tuple[float, float, float]
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "velocity", finite_vector("TranslatingMotion.velocity", self.velocity)
-        )
+        check_vectors(self, "velocity")
 
     def get_velocity(self, time: float) -> np.ndarray:
         """Return the constant velocity in m/s."""
@@ -301,24 +320,10 @@ class RotatingMotion(_ExactAxisRotation):
     acceleration_time: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "angular_speed", _finite("RotatingMotion.angular_speed", self.angular_speed)
-        )
-        object.__setattr__(
-            self,
-            "rotation_axis",
-            finite_vector("RotatingMotion.rotation_axis", self.rotation_axis, unit=True),
-        )
-        object.__setattr__(
-            self,
-            "rotation_centre",
-            finite_vector("RotatingMotion.rotation_centre", self.rotation_centre),
-        )
-        object.__setattr__(
-            self,
-            "acceleration_time",
-            _finite("RotatingMotion.acceleration_time", self.acceleration_time, minimum=0.0),
-        )
+        check_numbers(self, "angular_speed")
+        check_numbers(self, "acceleration_time", minimum=0.0)
+        check_vectors(self, "rotation_axis", unit=True)
+        check_vectors(self, "rotation_centre")
 
     def get_angular_velocity(self, time: float) -> np.ndarray:
         """Return the angular velocity in rad/s, including the smooth spin-up."""
@@ -330,7 +335,7 @@ class RotatingMotion(_ExactAxisRotation):
         return factor * self.angular_speed * np.array(self.rotation_axis)
 
     def rotation_angle(self, time: float) -> float:
-        """Integrated rotation angle in rad since ``t = 0``."""
+        """Return the angle in rad turned since ``t = 0``."""
         if self.acceleration_time == 0.0:
             return self.angular_speed * time
         ramp = min(max(time, 0.0), self.acceleration_time)
@@ -371,11 +376,7 @@ class ManeuverMotion(RigidMotion):
             value = getattr(self, name)
             if value is not None and not callable(value):
                 raise TypeError(f"ManeuverMotion.{name} must be callable or None")
-        object.__setattr__(
-            self,
-            "rotation_centre",
-            finite_vector("ManeuverMotion.rotation_centre", self.rotation_centre),
-        )
+        check_vectors(self, "rotation_centre")
 
     def get_velocity(self, time: float) -> np.ndarray:
         """Evaluate the velocity function in m/s."""
@@ -412,14 +413,9 @@ class HeavingMotion(_ExactTranslation):
     direction: tuple[float, float, float] = (0.0, 0.0, 1.0)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "amplitude", _finite("HeavingMotion.amplitude", self.amplitude))
-        object.__setattr__(
-            self, "frequency", _finite("HeavingMotion.frequency", self.frequency, minimum=0.0)
-        )
-        object.__setattr__(self, "phase", _finite("HeavingMotion.phase", self.phase))
-        object.__setattr__(
-            self, "direction", finite_vector("HeavingMotion.direction", self.direction, unit=True)
-        )
+        check_numbers(self, "amplitude", "phase")
+        check_numbers(self, "frequency", minimum=0.0)
+        check_vectors(self, "direction", unit=True)
 
     def get_velocity(self, time: float) -> np.ndarray:
         """Return ``A omega cos(omega t + phase)`` along the direction in m/s."""
@@ -458,25 +454,10 @@ class PitchingMotion(_ExactAxisRotation):
     rotation_centre: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "amplitude_degrees",
-            _finite("PitchingMotion.amplitude_degrees", self.amplitude_degrees),
-        )
-        object.__setattr__(
-            self, "frequency", _finite("PitchingMotion.frequency", self.frequency, minimum=0.0)
-        )
-        object.__setattr__(self, "phase", _finite("PitchingMotion.phase", self.phase))
-        object.__setattr__(
-            self,
-            "rotation_axis",
-            finite_vector("PitchingMotion.rotation_axis", self.rotation_axis, unit=True),
-        )
-        object.__setattr__(
-            self,
-            "rotation_centre",
-            finite_vector("PitchingMotion.rotation_centre", self.rotation_centre),
-        )
+        check_numbers(self, "amplitude_degrees", "phase")
+        check_numbers(self, "frequency", minimum=0.0)
+        check_vectors(self, "rotation_axis", unit=True)
+        check_vectors(self, "rotation_centre")
 
     def get_angular_velocity(self, time: float) -> np.ndarray:
         """Return ``theta0 omega cos(omega t + phase)`` about the axis in rad/s."""
@@ -516,11 +497,7 @@ class CompositeMotion(RigidMotion):
         if not components or not all(isinstance(item, RigidMotion) for item in components):
             raise TypeError("CompositeMotion requires one or more RigidMotion components")
         object.__setattr__(self, "components", components)
-        object.__setattr__(
-            self,
-            "rotation_centre",
-            finite_vector("CompositeMotion.rotation_centre", self.rotation_centre),
-        )
+        check_vectors(self, "rotation_centre")
 
     def get_velocity(self, time: float) -> np.ndarray:
         """Return the summed component velocity in m/s."""
@@ -537,11 +514,8 @@ class SmoothRampMotion(_ExactTranslation):
 
     ``V(t) = V_final sin^2(pi (t - t0) / (2 T))`` for ``0 <= t - t0 < T`` and
     ``V_final`` afterwards, so velocity and acceleration are continuous at
-    both ends of the ramp. This is the body-motion law: a rigid body needs
-    continuous velocity and acceleration, and the displacement has a closed
-    form. The boundary velocity of
-    :class:`~openonda.core.forcing.VelocityRamp` uses a quintic whose second
-    derivative also vanishes at the ends.
+    both ends of the ramp. For a stream or a boundary velocity use
+    :class:`~openonda.core.forcing.VelocityRamp`.
 
     Parameters
     ----------
@@ -558,18 +532,9 @@ class SmoothRampMotion(_ExactTranslation):
     start_time: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "final_velocity",
-            finite_vector("SmoothRampMotion.final_velocity", self.final_velocity),
-        )
-        duration = _finite("SmoothRampMotion.acceleration_time", self.acceleration_time)
-        if duration <= 0.0:
-            raise ValueError("SmoothRampMotion.acceleration_time must be positive")
-        object.__setattr__(self, "acceleration_time", duration)
-        object.__setattr__(
-            self, "start_time", _finite("SmoothRampMotion.start_time", self.start_time)
-        )
+        check_vectors(self, "final_velocity")
+        check_numbers(self, "acceleration_time", above=0.0)
+        check_numbers(self, "start_time")
 
     def get_velocity(self, time: float) -> np.ndarray:
         """Return the sin^2 ramp velocity in m/s."""

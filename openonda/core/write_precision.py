@@ -1,19 +1,9 @@
-"""One output precision setting for every field OpenONDA writes to disk.
+"""Precision of the fields that OpenONDA writes to disk.
 
-Write precision is independent of the precision a solver computes in. A run
-may integrate in ``f64`` and still write ``f32`` output, because a stored
-field is read by ParaView and by post-processing, not by the time integrator.
-
-Three levels are available. ``f64`` and ``f32`` are stored in containers of
-the matching width. ``f16`` rounds each value to half precision and stores the
-result in a ``float32`` container: neither VTK XML nor other visualization
-readers understand a 16-bit float, so a native half array would produce files
-ParaView cannot open. Rounding still pays, because the discarded mantissa
-bytes become zeros that the deflate and byte-shuffle filters remove almost
-entirely.
-
-Integer fields remain unchanged at every precision: particle and cell identifiers
-are exact quantities and are never rounded.
+It does not depend on the precision of the solver: a run may compute in ``f64`` and write
+``f32``. ``f64`` and ``f32`` are stored at their own width. ``f16`` rounds to half precision
+but stores 32-bit numbers, since ParaView cannot read 16-bit ones; the zeros at the end of each
+number compress well. Integers, such as particle and cell numbers, are never rounded.
 """
 
 from __future__ import annotations
@@ -26,6 +16,7 @@ from numpy.typing import ArrayLike
 WritePrecision = Literal["f16", "f32", "f64"]
 
 DEFAULT_WRITE_PRECISION: WritePrecision = "f32"
+"""Precision of the written fields unless a case sets another one."""
 
 _STORAGE_DTYPE: dict[str, np.dtype] = {
     "f16": np.dtype(np.float32),
@@ -35,26 +26,18 @@ _STORAGE_DTYPE: dict[str, np.dtype] = {
 
 
 def validate_write_precision(value: str, *, field_name: str = "write_precision") -> str:
-    """Return *value* when it names a supported write precision."""
+    """Return ``value`` if it names a write precision, and raise ``ValueError`` otherwise."""
     if value not in _STORAGE_DTYPE:
         raise ValueError(f"{field_name} must be one of {', '.join(_STORAGE_DTYPE)}, got {value!r}")
     return value
 
 
-def storage_dtype(precision: str) -> np.dtype:
-    """Return the on-disk dtype a write precision is stored in."""
-    validate_write_precision(precision)
-    return _STORAGE_DTYPE[precision]
-
-
 def cast_for_write(values: ArrayLike, precision: str) -> np.ndarray:
-    """Return *values* as a contiguous array at the requested write precision.
+    """Return values as a contiguous array at a write precision.
 
-    Non-floating arrays pass through unchanged. A value beyond the range of
-    ``f32`` is written as an infinity, as a NaN is written as a NaN; VTK and
-    HDF5 store both. Half precision is clamped to its finite limits, so
-    that a diverging field still produces a file ParaView colour maps can
-    scale.
+    Arrays of other types pass unchanged. A value beyond the range of ``f32`` becomes an
+    infinity. Half precision is clamped to its finite limits, so that ParaView can still
+    scale the colours of a diverging field.
     """
     validate_write_precision(precision)
     array = np.asarray(values)

@@ -1,4 +1,4 @@
-"""Prove that an OpenONDA installation works outside its source checkout."""
+"""Check that an installed OpenONDA works: the ``openonda-verify-install`` command."""
 
 from __future__ import annotations
 
@@ -27,8 +27,43 @@ import openonda.coupler
 import openonda.fvm.mesher as msh
 import openonda.vpm
 
+_PARAVIEW_SCRIPT = """\
+from paraview.simple import (
+    AssignViewToLayout, CreateLayout, CreateView, SaveScreenshot, Show, Sphere
+)
+view = CreateView("RenderView")
+layout = CreateLayout(name="Verification")
+AssignViewToLayout(view=view, layout=layout, hint=0)
+Show(Sphere(), view)
+view.ResetCamera()
+assert SaveScreenshot("scene.png", layout, ImageResolution=[256, 256])
+"""
+"""Rendering of a sphere, for ``pvpython``."""
+
+_MPI_SCRIPT = """\
+from mpi4py import MPI
+from petsc4py import PETSc
+assert MPI.COMM_WORLD.size == 2
+assert MPI.COMM_WORLD.allreduce(MPI.COMM_WORLD.rank + 1) == 3
+matrix = PETSc.Mat().createAIJ([2, 2], comm=PETSc.COMM_SELF)
+matrix.setUp()
+matrix.setValue(0, 0, 2)
+matrix.setValue(1, 1, 2)
+matrix.assemble()
+right_side = matrix.createVecRight()
+right_side.set(2)
+solution = right_side.duplicate()
+solver = PETSc.KSP().create(comm=PETSc.COMM_SELF)
+solver.setOperators(matrix)
+solver.solve(right_side, solution)
+assert solver.getConvergedReason() > 0
+assert max(abs(solution.getArray() - 1)) < 1e-10
+"""
+"""Two communicating ranks that each solve a linear system with PETSc."""
+
 
 def _verify_package_location(require_site_packages: bool) -> Path:
+    """Return the file of the imported package, which must be an installed one on request."""
     package_path = Path(openonda.__file__).resolve()
     if require_site_packages and "site-packages" not in package_path.parts:
         raise RuntimeError(f"OpenONDA was not imported from site-packages: {package_path}")
@@ -36,14 +71,11 @@ def _verify_package_location(require_site_packages: bool) -> Path:
 
 
 def _verify_taichi() -> tuple[str, str]:
+    """Start Taichi on the CPU and return its version and architecture."""
     ti.reset()
     try:
         with tempfile.TemporaryDirectory(prefix="openonda-taichi-cache-") as cache:
-            ti.init(
-                arch=ti.cpu,
-                offline_cache=False,
-                offline_cache_file_path=cache,
-            )
+            ti.init(arch=ti.cpu, offline_cache=False, offline_cache_file_path=cache)
             architecture = str(ti.lang.impl.current_cfg().arch)
             return ".".join(str(value) for value in ti.__version__), architecture
     finally:
@@ -51,19 +83,11 @@ def _verify_taichi() -> tuple[str, str]:
 
 
 def _verify_gaussian_mesh() -> dict[str, object]:
-    """Check optional installed NVRTC and CUDA memory/cuFFT buffers.
-
-    Explicit opt-in only: normal installation verification stays CPU-only.
-    No global allocator/FFT cache is cleared, and no process-global device or
-    stream is selected. Discretization accuracy is tested separately.
-    """
+    """Compile a CUDA kernel and transform a small array forth and back on the GPU."""
     from openonda.vpm.physics.induction.gaussian_mesh.availability import (
         require_gaussian_mesh_runtime,
     )
-    from openonda.vpm.physics.induction.gaussian_mesh.runtime import (
-        CUDAMemoryPool,
-        FFTPlanPair,
-    )
+    from openonda.vpm.physics.induction.gaussian_mesh.runtime import CUDAMemoryPool, FFTPlanPair
 
     report = require_gaussian_mesh_runtime()
     memory_pool = CUDAMemoryPool(8 * 1024**2)
@@ -107,7 +131,7 @@ def _verify_gaussian_mesh() -> dict[str, object]:
 
 
 def _write_cube_stl(path: Path, half_width: float) -> None:
-    """Write an outward-oriented ASCII STL cube centred at the origin."""
+    """Write the STL file of a cube about the origin, with outward normals."""
     corners = half_width * np.array(
         [[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=float
     )
@@ -128,7 +152,7 @@ def _write_cube_stl(path: Path, half_width: float) -> None:
 
 
 def _verify_cartesian_mesher() -> dict[str, int]:
-    """Build the first mesh around a cube with the compiled functions of the mesher."""
+    """Cut the first mesh around a cube, which compiles the main functions of the mesher."""
     if numba.config.DISABLE_JIT:
         raise RuntimeError("Numba does not compile; unset NUMBA_DISABLE_JIT")
     with tempfile.TemporaryDirectory(prefix="openonda-mesher-") as directory:
@@ -145,13 +169,11 @@ def _verify_cartesian_mesher() -> dict[str, int]:
         ).build(stop_after="templateGeneration")
     if mesh["n_cells"] <= 0 or not np.all(np.isfinite(mesh["vertex_position"])):
         raise RuntimeError("Cartesian mesher installation check produced an invalid template")
-    return {
-        "n_cells": int(mesh["n_cells"]),
-        "n_faces": int(mesh["n_faces"]),
-    }
+    return {"n_cells": int(mesh["n_cells"]), "n_faces": int(mesh["n_faces"])}
 
 
-def _verify_native_fvm() -> dict[str, float | int]:
+def _verify_fvm() -> dict[str, float | int]:
+    """Advance the flow around a cube by one step with iterative linear solvers."""
     mesh = msh.coupling_box_mesh(
         (-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
         0.5,
@@ -189,13 +211,13 @@ def _verify_native_fvm() -> dict[str, float | int]:
             diagnostics = solver.last_diagnostics
 
     if not np.all(np.isfinite(velocity)) or not np.all(np.isfinite(pressure)):
-        raise RuntimeError("Native FVM installation check produced non-finite fields")
+        raise RuntimeError("FVM installation check produced non-finite fields")
     if diagnostics is None or diagnostics.n_nonfinite_values:
-        raise RuntimeError("Native FVM installation check did not produce finite diagnostics")
+        raise RuntimeError("FVM installation check did not produce finite diagnostics")
     if not diagnostics.linear_solves or not all(
         result.converged for result in diagnostics.linear_solves
     ):
-        raise RuntimeError("Native FVM installation check had an unconverged linear solve")
+        raise RuntimeError("FVM installation check had an unconverged linear solve")
     return {
         "n_cells": int(mesh["n_cells"]),
         "max_courant_number": float(diagnostics.max_courant_number),
@@ -206,8 +228,8 @@ def _verify_native_fvm() -> dict[str, float | int]:
     }
 
 
-def _verify_native_vpm() -> dict[str, object]:
-    """Advance particles, write native output, and resume from an installed wheel."""
+def _verify_vpm() -> dict[str, object]:
+    """Advance two particles by one step, write a frame and a backup, and continue from it."""
     import h5py
     import pyvista as pv
 
@@ -248,11 +270,11 @@ def _verify_native_vpm() -> dict[str, object]:
             solver.close()
 
         solution = Path(case.directory) / "solution"
-        checkpoints = vpm_backup_files(solution)
-        if len(checkpoints) != 1:
-            raise RuntimeError(f"VPM installation check expected one checkpoint: {checkpoints}")
-        checkpoint = checkpoints[0]
-        with h5py.File(checkpoint, "r") as archive:
+        backups = vpm_backup_files(solution)
+        if len(backups) != 1:
+            raise RuntimeError(f"VPM installation check expected one backup: {backups}")
+        backup = backups[0]
+        with h5py.File(backup, "r") as archive:
             positions = archive["particles/position"][:]
             step = int(archive["solver"].attrs["step"])
             time = float(archive["solver"].attrs["time"])
@@ -264,20 +286,20 @@ def _verify_native_vpm() -> dict[str, object]:
 
         resumed = vpm.VPMSolver(replace(case, directory=Path(directory) / "resumed"))
         try:
-            resumed.load_backup(checkpoint)
+            resumed.load_backup(backup)
             if resumed.step != step or resumed.time != time:
-                raise RuntimeError("VPM restart did not preserve the accepted clock")
+                raise RuntimeError("The continued VPM run starts at another time")
             np.testing.assert_array_equal(resumed.particle_position, positions)
             resumed.advance()
             if resumed.step != 2 or not np.isfinite(resumed.particle_position).all():
-                raise RuntimeError("VPM restarted step produced an invalid state")
+                raise RuntimeError("The continued VPM run produced an invalid state")
         finally:
             resumed.close()
     return {"n_particles": 2, "steps": 1, "restart_step": 2, "backend": "cpu"}
 
 
-def _verify_native_coupled() -> dict[str, object]:
-    """Advance and resume both installed solvers through the coupled solver."""
+def _verify_coupled() -> dict[str, object]:
+    """Advance a coupled uniform stream by one step, save it and continue from the backup."""
     from openonda import coupler, vpm
 
     velocity = (1.0, 0.0, 0.0)
@@ -309,7 +331,7 @@ def _verify_native_coupled() -> dict[str, object]:
                 domain_bounds=(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0),
                 freestream_velocity=velocity,
                 induction=vpm.DirectInduction(),
-                # The coupled transfer remeshes onto the GBD lattice.
+                # The vorticity transfer puts particles on the nodes of the diffusion grid.
                 viscous=vpm.ViscousConfig.gbd(
                     kinematic_viscosity=0.01,
                     particle_spacing=0.25,
@@ -320,7 +342,7 @@ def _verify_native_coupled() -> dict[str, object]:
             run=vpm.RunPlan(end_time=0.04),
             logging=vpm.LoggingConfig(console=False),
         )
-        # The four-cell box holds no default transfer inset: transfer on the outer FVM boundary
+        # The box has four cells per side, too few for the default inset of the transfer region.
         coupling = coupler.CouplerConfig(
             freestream_velocity=velocity, transfer_inset_spacings=0.0, blend_end_depth=0.0
         )
@@ -330,20 +352,34 @@ def _verify_native_coupled() -> dict[str, object]:
             first.save_backup()
         with coupler.CoupledSolver(flow, particles, coupling) as resumed:
             if not resumed.start_from("latest") or resumed.step != 1:
-                raise RuntimeError(
-                    "Installed coupled solver did not resume its accepted coupling step"
-                )
+                raise RuntimeError("The coupled solver did not continue from its backup")
             resumed.run(start_from=None)
             fvm_step = resumed.fvm_solver.step
             vpm_step = resumed.vpm_solver.step
             field = resumed.fvm_solver.gather_velocity_field()
             if fvm_step != 4 or vpm_step != 2 or not np.isfinite(field).all():
-                raise RuntimeError("Installed coupled restart produced invalid fields or clocks")
+                raise RuntimeError("The continued coupled run has invalid fields or times")
     return {"n_cells": int(mesh["n_cells"]), "fvm_step": fvm_step, "vpm_step": vpm_step}
 
 
+def _draw_figure(path: Path, *, use_tex: bool) -> None:
+    """Draw a line in the style of the package and save it to a file."""
+    from matplotlib import pyplot as plt
+
+    from openonda import plotting
+
+    plotting.set_publication_style(use_tex=use_tex)
+    figure, axes = plt.subplots(figsize=plotting.figure_size("single_short"))
+    axes.plot([0.0, 1.0], [0.0, 1.0])
+    axes.set_xlabel(r"$x/R$")
+    axes.set_ylabel(r"$u/U_\infty$")
+    plotting.centered_subplots_adjust(figure, outer=0.18, bottom=0.28, top=0.94)
+    plotting.fit_y_label_margins(figure, (axes,))
+    plotting.save_fig(figure, path, dpi=72)
+
+
 def _verify_distribution_resources() -> dict[str, object]:
-    """Verify typing and plotting resources from the installation."""
+    """Check the data files of the package and draw a figure with its style."""
     if not (resources.files("openonda") / "py.typed").is_file():
         raise RuntimeError("The installed distribution is missing openonda/py.typed")
     if not (resources.files("openonda") / "_resources/DejaVuSerif.ttf").is_file():
@@ -359,18 +395,9 @@ def _verify_distribution_resources() -> dict[str, object]:
             os.environ, {"MPLCONFIGDIR": str(cache / "matplotlib"), "XDG_CACHE_HOME": str(cache)}
         ):
             import matplotlib
-            from matplotlib import pyplot as plt
 
-            from openonda import plotting as theme
-
-            theme.set_publication_style(use_tex=False)
-            figure, axes = plt.subplots(figsize=theme.figure_size("single_short"))
-            axes.plot([0.0, 1.0], [0.0, 1.0])
-            axes.set_xlabel(r"$x$")
-            theme.centered_subplots_adjust(figure, outer=0.18, bottom=0.28, top=0.94)
-            theme.fit_y_label_margins(figure, (axes,))
             figure_path = workspace / "plot-check.png"
-            theme.save_fig(figure, figure_path, dpi=72)
+            _draw_figure(figure_path, use_tex=False)
             if not figure_path.is_file() or figure_path.stat().st_size == 0:
                 raise RuntimeError("Matplotlib installation check did not create a figure")
 
@@ -382,11 +409,31 @@ def _verify_distribution_resources() -> dict[str, object]:
 
 
 def _verify_environment() -> dict[str, object]:
-    """Exercise the non-Python tools supplied by the one-command installer."""
-    from matplotlib import pyplot as plt
+    """Run TeX, ParaView, MPI and PETSc, which the installer puts into the environment."""
+    _verify_commands()
+    with tempfile.TemporaryDirectory(prefix="openonda-environment-") as directory:
+        workspace = Path(directory)
+        _draw_figure(workspace / "figure", use_tex=True)
+        _render_overlay(workspace)
+        (workspace / "scene.py").write_text(_PARAVIEW_SCRIPT)
+        subprocess.run(
+            ["pvpython", "--force-offscreen-rendering", "scene.py"], cwd=workspace, check=True
+        )
+        subprocess.run(
+            ["mpiexec", "--oversubscribe", "-n", "2", sys.executable, "-I", "-c", _MPI_SCRIPT],
+            cwd=workspace,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+        )
+        for name in ("figure.png", "figure.pdf", "overlay.pdf", "overlay.png", "scene.png"):
+            if not (workspace / name).is_file() or (workspace / name).stat().st_size == 0:
+                raise RuntimeError(f"Environment verification did not create {name}")
+    return {"figure_png_pdf": True, "paraview_render": True, "mpi_ranks": 2, "petsc_solve": True}
 
-    from openonda import plotting as theme
 
+def _verify_commands() -> None:
+    """Raise unless the commands of the environment are found inside it."""
     commands = ("latex", "pdflatex", "dvipng", "pdftoppm", "pvpython", "mpiexec")
     executables = {command: shutil.which(command) for command in commands}
     missing = [command for command, path in executables.items() if path is None]
@@ -405,121 +452,53 @@ def _verify_environment() -> dict[str, object]:
             f"Commands resolve outside the OpenONDA environment: {', '.join(outside)}. "
             "Run 'conda activate OpenONDA', or put its bin directory first on PATH."
         )
-    with tempfile.TemporaryDirectory(prefix="openonda-environment-") as directory:
-        workspace = Path(directory)
-        theme.set_publication_style()
-        figure, axes = plt.subplots(figsize=theme.figure_size("single_short"))
-        axes.plot([0, 1], [0, 1])
-        axes.set_xlabel(r"$x/R$")
-        axes.set_ylabel(r"$u/U_\infty$")
-        theme.centered_subplots_adjust(figure, outer=0.18, bottom=0.28, top=0.94)
-        theme.fit_y_label_margins(figure, (axes,))
-        theme.save_fig(figure, workspace / "figure", dpi=72)
-        (workspace / "overlay.tex").write_text(
-            r"\documentclass{standalone}\usepackage{tikz}\usepackage{newpxtext}"
-            r"\usepackage{newpxmath}\begin{document}\begin{tikzpicture}"
-            r"\node {OpenONDA $u/U_\infty$};\end{tikzpicture}\end{document}"
-        )
-        latex = subprocess.run(
-            ["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "overlay.tex"],
-            cwd=workspace,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        if latex.returncode:
-            raise RuntimeError(f"TeX overlay verification failed:\n{latex.stdout}")
-        subprocess.run(
-            ["pdftoppm", "-png", "-singlefile", "-scale-to", "256", "overlay.pdf", "overlay"],
-            cwd=workspace,
-            check=True,
-        )
-        (workspace / "scene.py").write_text(
-            "from paraview.simple import (Sphere, Show, CreateView, SaveScreenshot, "
-            "CreateLayout, AssignViewToLayout)\n"
-            "view = CreateView('RenderView')\n"
-            "layout = CreateLayout(name='Verification')\n"
-            "AssignViewToLayout(view=view, layout=layout, hint=0)\n"
-            "Show(Sphere(), view)\n"
-            "view.ResetCamera()\n"
-            "assert SaveScreenshot('scene.png', layout, ImageResolution=[256, 256])\n"
-        )
-        subprocess.run(
-            ["pvpython", "--force-offscreen-rendering", "scene.py"],
-            cwd=workspace,
-            check=True,
-        )
-        # Use two real MPI processes and a PETSc solve, not just import checks.
-        parallel = (
-            "from mpi4py import MPI; from petsc4py import PETSc; "
-            "comm=MPI.COMM_WORLD; assert comm.size == 2; "
-            "assert comm.allreduce(comm.rank+1) == 3; "
-            "a=PETSc.Mat().createAIJ([2,2], comm=PETSc.COMM_SELF); "
-            "a.setUp(); a.setValue(0,0,2); a.setValue(1,1,2); a.assemble(); "
-            "b=a.createVecRight(); b.set(2); x=b.duplicate(); "
-            "k=PETSc.KSP().create(comm=PETSc.COMM_SELF); k.setOperators(a); "
-            "k.solve(b,x); assert k.getConvergedReason()>0; "
-            "assert max(abs(x.getArray()-1)) < 1e-10"
-        )
-        subprocess.run(
-            ["mpiexec", "--oversubscribe", "-n", "2", sys.executable, "-I", "-c", parallel],
-            cwd=workspace,
-            check=True,
-            stdin=subprocess.DEVNULL,
-            env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
-        )
-        for name in ("figure.png", "figure.pdf", "overlay.pdf", "overlay.png", "scene.png"):
-            if not (workspace / name).is_file() or (workspace / name).stat().st_size == 0:
-                raise RuntimeError(f"Environment verification did not create {name}")
-    return {"figure_png_pdf": True, "paraview_render": True, "mpi_ranks": 2, "petsc_solve": True}
+
+
+def _render_overlay(workspace: Path) -> None:
+    """Compile a small TikZ picture with pdflatex and turn it into a PNG file."""
+    (workspace / "overlay.tex").write_text(
+        r"\documentclass{standalone}\usepackage{tikz}\usepackage{newpxtext}"
+        r"\usepackage{newpxmath}\begin{document}\begin{tikzpicture}"
+        r"\node {OpenONDA $u/U_\infty$};\end{tikzpicture}\end{document}"
+    )
+    latex = subprocess.run(
+        ["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "overlay.tex"],
+        cwd=workspace,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if latex.returncode:
+        raise RuntimeError(f"TeX overlay verification failed:\n{latex.stdout}")
+    subprocess.run(
+        ["pdftoppm", "-png", "-singlefile", "-scale-to", "256", "overlay.pdf", "overlay"],
+        cwd=workspace,
+        check=True,
+    )
 
 
 def main() -> int:
-    """Run the command-line installation verification suite.
-
-    The check validates that the imported package, distribution resources,
-    Cartesian meshing, FVM iterative solves, VPM stepping/output/restart, and
-    coupled continuation are usable from an installed environment.
-
-    Returns
-    -------
-    int
-        Process exit status.  ``0`` is returned after every requested check
-        succeeds; failed checks raise their underlying exception before this
-        function returns.
-
-    Raises
-    ------
-    RuntimeError
-        If a package, meshing, runtime, or native-extension check fails.
-    ImportError
-        If an optional dependency required by a requested check is unavailable.
-
-    Notes
-    -----
-    The ``--require-site-packages`` option rejects editable/source-checkout
-    imports.
-    """
-    parser = argparse.ArgumentParser(description=__doc__)
+    """Run the checks, print their results as JSON and return the exit status."""
+    parser = argparse.ArgumentParser(description="Check that the installed OpenONDA works.")
     parser.add_argument(
         "--require-site-packages",
         action="store_true",
-        help="fail if OpenONDA resolves to an editable/source checkout",
+        help="fail if OpenONDA is imported from a source folder",
     )
     parser.add_argument(
         "--with-gaussian-mesh",
         action="store_true",
-        help="also verify optional installed CUDA 12 NVRTC and CUDA memory and cuFFT execution",
+        help="also run a kernel and a Fourier transform on the GPU with CuPy",
     )
     parser.add_argument(
         "--with-environment",
         action="store_true",
-        help="also render matplotlib and ParaView figures and exercise MPI/PETSc",
+        help="also run TeX, ParaView, MPI and PETSc",
     )
     args = parser.parse_args()
 
-    # Initialize Numba before FVM runtime setup, as in a mixed-solver process.
+    # Start the threads of Numba before the FVM limits them, as in a coupled run.
     numba.get_num_threads()
     report: dict[str, object] = {
         "openonda_version": openonda.__version__,
@@ -536,9 +515,9 @@ def main() -> int:
         {
             "taichi_version": taichi_version,
             "taichi_arch": taichi_arch,
-            "native_fvm": _verify_native_fvm(),
-            "native_vpm": _verify_native_vpm(),
-            "native_coupled": _verify_native_coupled(),
+            "fvm": _verify_fvm(),
+            "vpm": _verify_vpm(),
+            "coupled": _verify_coupled(),
         }
     )
     numba.config.reload_config()

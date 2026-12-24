@@ -1,4 +1,4 @@
-"""Error propagation around local work in a collective solver run."""
+"""Local work of MPI ranks that must fail on all of them together."""
 
 from __future__ import annotations
 
@@ -9,16 +9,13 @@ from typing import Any
 
 
 def _wait_completion(request: Any) -> BaseException | None:
-    """Complete a phase rendezvous without spending the wait busy-polling.
+    """Wait for a non-blocking barrier and return the interruption that came meanwhile, if any.
 
-    A few immediate tests keep short phases cheap. Longer waits sleep for
-    50 microseconds initially, increasing to at most one millisecond between
-    progress tests. A Python interruption during a progress test or sleep is
-    deferred until the collective completes, so every rank can enter the
-    error-summary exchange. Retesting the same request is valid even when an
-    interrupted Test already completed it and set its handle to REQUEST_NULL.
-    MPI request errors still propagate: a broken communicator is not recoverable
-    here. Never abandon, cancel, or time out a live collective locally.
+    The first tests follow each other at once; then the rank sleeps 50 microseconds between
+    two tests, rising to a millisecond, so that a waiting rank leaves its core free. An
+    interruption is kept until the barrier completes, so every rank reaches the exchange of the
+    errors. Errors of MPI itself are raised: nothing can restore the order of the collective
+    calls after them.
     """
     failure = None
     delay = 5e-5
@@ -37,22 +34,29 @@ def _wait_completion(request: Any) -> BaseException | None:
                     failure = error
             delay = min(2 * delay, 1e-3)
         except (KeyboardInterrupt, SystemExit) as error:
-            # Do not catch MPI.Exception or other request failures: continuing
-            # a broken communicator cannot restore collective ordering.
             if failure is None:
                 failure = error
 
 
 @contextmanager
 def collective_phase(comm: Any, description: str) -> Iterator[None]:
-    """Finish local work on every rank before propagating any failure.
+    """Run local work on every rank and raise on all of them if it fails on one.
 
-    All ranks enter in the same order. The body must contain local work only;
-    this cannot recover a failure inside an MPI collective. Exception summaries
-    are exchanged rather than potentially unpickleable exception objects.
-    MPI-3 communicators first rendezvous with bounded polling and sleeping, so
-    idle ranks do not busy-spin while another rank performs long local work.
-    Serial execution does not enter collectives.
+    All ranks enter the same phases in the same order. The block must not hold collective calls,
+    since a rank that fails in one leaves the others waiting there. The ranks exchange the text
+    of the errors, because not every exception can be sent. A run on one rank makes no MPI call.
+
+    Parameters
+    ----------
+    comm : mpi4py.MPI.Comm or None
+        Communicator of the solver, ``None`` for a serial run.
+    description : str
+        Name of the work in the error message of the other ranks.
+
+    Raises
+    ------
+    RuntimeError
+        If the block failed on another rank. A rank whose own block failed raises that error.
     """
     failure = None
     try:

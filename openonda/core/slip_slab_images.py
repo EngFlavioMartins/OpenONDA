@@ -1,22 +1,23 @@
-"""Slip-slab images of fields deposited on a Cartesian lattice.
+"""Images of particles and lattice fields across two free-slip planes normal to z.
 
-Free-slip planes at z_min and z_max reflect vorticity as an axial vector: an
-image across a plane keeps the spanwise component and reverses the in-plane
-ones, and two reflections translate by twice the slab width. A nodal scalar
-such as the eddy viscosity is even under every image. Grid diffusion and
-the vorticity transfer both need the field of every image, for slabs of any width
-down to a single lattice layer.
+A plane reflects vorticity as an axial vector: the image keeps the spanwise component and
+reverses the in-plane ones, and two reflections translate by twice the slab width. A nodal
+scalar such as the eddy viscosity is even under every image. The slab may be as thin as a
+single lattice layer.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+AXIAL_PARITY = np.array([-1.0, -1.0, 1.0])
+"""Signs of the strength components of an image across a slip plane."""
+
 
 def slab_image_lattice(
     origin_z: float, spacing: float, planes: tuple[float, float]
 ) -> tuple[int, int]:
-    """Lower-plane node index and image period of a slab on a z lattice.
+    """Return the index of the lower plane and the image period of a slab on a z lattice.
 
     Nodes sit at ``origin_z + k * spacing``. The planes must lie on nodes or
     half nodes, so every image maps nodes onto nodes. Returns ``(lower,
@@ -37,7 +38,7 @@ def slab_image_lattice(
 def _image_maps(
     nz: int, origin_z: float, spacing: float, planes: tuple[float, float]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Direct and reflected image maps between the ``nz`` nodes of a z lattice.
+    """Return the direct and the reflected image maps between the ``nz`` nodes of a z lattice.
 
     Entry (k, m) of the direct map is one when a translation by whole periods
     maps node m onto node k, and of the reflected map when an odd number of
@@ -89,7 +90,7 @@ def add_slab_images(
 def physical_slab_share(
     nz: int, origin_z: float, spacing: float, planes: tuple[float, float]
 ) -> np.ndarray:
-    """Share of each z node that belongs to the physical slab, shape (nz,).
+    """Return the share of each z node that belongs to the physical slab, shape (nz,).
 
     One between the planes, zero beyond them, and one half on a node-aligned
     plane, whose reflection maps the node onto itself and so counts it twice.
@@ -106,7 +107,7 @@ def physical_slab_share(
 def even_slab_field(
     values: np.ndarray, origin_z: float, spacing: float, planes: tuple[float, float]
 ) -> np.ndarray:
-    """Extend a span-even nodal scalar from the physical slab to every node.
+    """Return a nodal scalar of the physical slab extended to every node.
 
     ``values`` has shape (..., nz); only nodes between the planes are read.
     Every other node takes the value of the physical node that one of the
@@ -117,13 +118,8 @@ def even_slab_field(
     return _sum_images(direct + reflected, physical[..., None])[..., 0]
 
 
-# An image across a slip plane keeps the spanwise strength and reverses the
-# in-plane components; vorticity is an axial vector.
-AXIAL_PARITY = np.array([-1.0, -1.0, 1.0])
-
-
 def plane_tolerance(planes: tuple[float, float]) -> float:
-    """Distance past a slip plane at which round-off can leave a particle of the slab.
+    """Return the distance in m past a slip plane at which round-off can leave a particle.
 
     Single-precision storage moves a particle on a plane by at most half a unit in
     the last place, and the axial velocity of a time stage vanishes there only to round-off.
@@ -182,7 +178,7 @@ def fold_into_slab(
 def slab_period_images(
     position: np.ndarray, vortex_strength: np.ndarray, planes: tuple[float, float]
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Particles and their reflections across the lower plane: one image period.
+    """Return the particles and their reflections across the lower plane: one image period.
 
     The reflections lie in [z_min - width, z_min], which a z-periodic lattice of
     period 2 * width identifies with [z_max, z_max + width]. A field deposited
@@ -200,7 +196,7 @@ def slab_period_images(
 
 
 def slab_period_lattice(spacing: float, planes: tuple[float, float]) -> tuple[float, int]:
-    """Origin and node count of a z lattice spanning one image period.
+    """Return the origin and the node count of a z lattice that spans one image period.
 
     Nodes sit at ``z_min + (k + 1/2) * spacing`` for k = 0 .. count - 1, so the
     lower plane lies on a half node and a slab one spacing wide holds a
@@ -222,7 +218,7 @@ def slab_image_particles(
     planes: tuple[float, float],
     reach: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Every image of the particles whose centre lies within ``reach`` of the slab.
+    """Return every image of the particles whose centre lies within ``reach`` of the slab.
 
     The particles themselves are not included. Returns the image positions,
     strengths, and the index of the particle each image belongs to, so that

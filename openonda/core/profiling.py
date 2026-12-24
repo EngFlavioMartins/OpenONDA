@@ -1,16 +1,11 @@
-"""Wall-clock timing of solver sections, with optional MPI and memory reports.
+"""Wall-clock time and memory of the solver steps and their named sections.
 
-This module holds the only wall-clock reads of the solvers. A
-:class:`Stopwatch` measures a time that a log, a diagnostics record or a
-result reports whether or not profiling is enabled. The solvers time named
-sections of a time step with :meth:`Profiler.section`.
-GPU kernels run asynchronously, so a profiler given a ``synchronize``
-function (for example ``taichi.sync``) waits for the device before and after
-each timed section. With MPI, :meth:`Profiler.end_step` gathers the section
-times and the resident memory of every rank to rank 0, which appends one
-JSON line per step to ``output_path``. A disabled profiler still measures
-the wall-clock time of each step, without device synchronization, MPI
-communication or file output.
+A :class:`Stopwatch` measures a time that a log or a record reports whether or not profiling
+is enabled. A :class:`Profiler` times named sections of a time step. Kernels run on a GPU
+while the program goes on, so a profiler with a ``synchronize`` function (for example
+``taichi.sync``) waits for the device before and after each section. A disabled profiler
+measures the time of whole steps only, without device synchronization, MPI communication or
+file output.
 """
 
 from __future__ import annotations
@@ -71,6 +66,47 @@ def _statistics(values: Iterable[float]) -> dict[str, float]:
     if not samples:
         return {"min": 0.0, "mean": 0.0, "max": 0.0}
     return {"min": min(samples), "mean": sum(samples) / len(samples), "max": max(samples)}
+
+
+def _step_record(ranks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the record of one step from the measurements of every rank."""
+    step = _statistics(rank["step_seconds"] for rank in ranks)
+
+    def statistics(group: str, name: str) -> dict[str, float]:
+        return _statistics(rank[group].get(name, 0.0) for rank in ranks)
+
+    seconds = {
+        name: statistics("sections", name) for name in {n for r in ranks for n in r["sections"]}
+    }
+    sections: dict[str, dict[str, Any]] = {
+        name: {
+            "seconds": seconds[name],
+            "calls": statistics("calls", name),
+            "fraction_of_step": seconds[name]["max"] / step["max"] if step["max"] > 0.0 else 0.0,
+        }
+        for name in sorted(seconds, key=lambda name: (-seconds[name]["max"], name))
+    }
+    sections[_UNTIMED] = {
+        "seconds": _statistics(
+            max(0.0, rank["step_seconds"] - sum(rank["sections"].values())) for rank in ranks
+        )
+    }
+    memory: dict[str, Any] = {
+        name: statistics("memory", name) for name in sorted(ranks[0]["memory"])
+    }
+    memory["total_resident_end_bytes"] = float(
+        sum(rank["memory"]["resident_end_bytes"] for rank in ranks)
+    )
+    return {
+        "n_ranks": len(ranks),
+        "step_seconds": step,
+        "sections": sections,
+        "details": {
+            name: statistics("details", name)
+            for name in sorted({name for rank in ranks for name in rank["details"]})
+        },
+        "memory": memory,
+    }
 
 
 class Stopwatch:
@@ -159,11 +195,13 @@ class Profiler:
         return dict(self._step_sections)
 
     def _wait_for_device(self) -> None:
+        """Wait until the kernels started so far have finished."""
         if self._synchronize is not None:
             self._synchronize()
 
     @contextmanager
     def _timed_section(self, name: str) -> Iterator[None]:
+        """Time the block and record it under ``name``."""
         self._wait_for_device()
         start = clock.perf_counter()
         try:
@@ -283,43 +321,7 @@ class Profiler:
         else:
             ranks = [local]
 
-        step = _statistics(rank["step_seconds"] for rank in ranks)
-        names = sorted(
-            {name for rank in ranks for name in rank["sections"]},
-            key=lambda name: (-max(rank["sections"].get(name, 0.0) for rank in ranks), name),
-        )
-        sections = {}
-        for name in names:
-            seconds = _statistics(rank["sections"].get(name, 0.0) for rank in ranks)
-            sections[name] = {
-                "seconds": seconds,
-                "calls": _statistics(rank["calls"].get(name, 0) for rank in ranks),
-                "fraction_of_step": seconds["max"] / step["max"] if step["max"] > 0.0 else 0.0,
-            }
-        sections[_UNTIMED] = {
-            "seconds": _statistics(
-                max(0.0, rank["step_seconds"] - sum(rank["sections"].values())) for rank in ranks
-            )
-        }
-        detail_names = sorted({name for rank in ranks for name in rank["details"]})
-        memory = {
-            name: _statistics(rank["memory"][name] for rank in ranks)
-            for name in sorted(local["memory"])
-        }
-        memory["total_resident_end_bytes"] = float(
-            sum(rank["memory"]["resident_end_bytes"] for rank in ranks)
-        )
-        record = {
-            **self._step_metadata,
-            "n_ranks": len(ranks),
-            "step_seconds": step,
-            "sections": sections,
-            "details": {
-                name: _statistics(rank["details"].get(name, 0.0) for rank in ranks)
-                for name in detail_names
-            },
-            "memory": memory,
-        }
+        record = {**self._step_metadata, **_step_record(ranks)}
         if self.output_path is not None and not self._output_stopped:
             try:
                 append_jsonl(self.output_path, record)

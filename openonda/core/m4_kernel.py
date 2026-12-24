@@ -13,10 +13,9 @@ from ._numba import cacheable_njit as njit
 def m4_prime(distance: np.ndarray | float) -> np.ndarray:
     """Return the one-dimensional M4' weights at dimensionless distances.
 
-    The support is [-2, 2]. The weights form a partition of unity and reproduce
-    quadratic polynomials on a complete stencil, so remeshing is third-order
-    accurate; the negative lobes on (1, 2) keep it free of aliasing. Floating
-    inputs keep their precision.
+    The support is [-2, 2]. The weights of a complete stencil sum to one and reproduce
+    quadratic polynomials, so remeshing is third-order accurate and keeps the moments of a
+    field up to the second. Floating inputs keep their precision.
     """
     q = np.abs(np.asarray(distance))
     if not np.issubdtype(q.dtype, np.floating):

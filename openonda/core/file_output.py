@@ -1,13 +1,9 @@
-"""Durable text, JSON, NumPy archive, CSV and JSON-lines output shared by the solvers.
+"""Text, JSON, NumPy archive, CSV and JSON-lines files that survive an interrupted run.
 
-Whole files are replaced atomically: the content is written to a temporary
-file in the destination directory, synchronized to disk and renamed over the
-destination, so a reader never opens a partially written file. A failed write
-leaves the old file and no temporary. :func:`atomic_path` is the one
-implementation; the text, JSON, ``.npz``, HDF5 and VTK writers use it. Time series
-are appended one record at a time; a record that fails to write is truncated
-so the file keeps a valid prefix. After a restart, ``rewind_*`` keeps the
-records up to and including the restored time.
+Whole files are replaced atomically with :func:`atomic_path`, which every writer uses: a
+reader never opens a partially written file, and a failed write leaves the old one. Time
+series grow by one record at a time; a record that fails to write is cut off again. After a
+restart the ``rewind_*`` functions keep the records up to the restored time.
 """
 
 from __future__ import annotations
@@ -46,7 +42,8 @@ __all__ = [
     "write_text_once",
 ]
 
-_DEFAULT_RESERVE_BYTES = 1 << 30
+_RESERVE_BYTES = 1 << 30
+"""Disk space that an atomic write leaves free."""
 
 
 class InsufficientStorageError(OSError):
@@ -78,17 +75,14 @@ class InsufficientStorageError(OSError):
         )
 
 
-def require_free_space(
-    path: str | Path,
-    archive_bytes: int,
-) -> None:
-    """Raise :class:`InsufficientStorageError` unless an atomic temporary archive fits."""
+def require_free_space(path: str | Path, archive_bytes: int) -> None:
+    """Raise :class:`InsufficientStorageError` unless a file of this size fits next to the old."""
     destination = Path(path).resolve()
     probe = destination if destination.exists() else destination.parent
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     free = int(shutil.disk_usage(probe).free)
-    required = max(0, int(archive_bytes)) + _DEFAULT_RESERVE_BYTES
+    required = max(0, int(archive_bytes)) + _RESERVE_BYTES
     if free < required:
         raise InsufficientStorageError(destination, required, free)
 
@@ -165,6 +159,7 @@ def mpi_rank() -> int:
 
 
 def _read_text(path: Path) -> str | None:
+    """Return the content of a text file, ``None`` if it cannot be read."""
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):

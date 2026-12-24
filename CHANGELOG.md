@@ -218,6 +218,7 @@ listed at the top.
   and `previous_correction`; the records of a coupled run have the same names and values.
 - The log of a vorticity transfer lists each quantity once. The rows on mapped particles, active
   nodes and the wall taper repeated others or were always zero.
+- The JSON report of `openonda-verify-install` names the solvers `fvm`, `vpm` and `coupled`.
 
 ### Fixed
 

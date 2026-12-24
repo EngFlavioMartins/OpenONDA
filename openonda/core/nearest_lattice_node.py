@@ -19,11 +19,10 @@ from ._numba import cacheable_njit as njit
 
 __all__ = ["nearest_marked_node"]
 
-_NONE = np.int64(-1)
-
 
 @njit(cache=True)
-def _nearest_along_last_axis(marked, nearest_k):  # pragma: no cover - compiled
+def _nearest_along_last_axis(marked, nearest_k):
+    """Write to ``nearest_k`` the index k of the nearest marked node of each z line, or -1."""
     nx, ny, nz = marked.shape
     for i in range(nx):
         for j in range(ny):
@@ -43,7 +42,7 @@ def _nearest_along_last_axis(marked, nearest_k):  # pragma: no cover - compiled
 
 
 @njit(cache=True)
-def _lower_envelope(cost, count, vertex, boundary, argument):  # pragma: no cover - compiled
+def _lower_envelope(cost, count, vertex, boundary, argument):
     """Write to ``argument[q]`` the p that minimises ``(q - p)**2 + cost[p]``, or -1.
 
     A negative cost marks a p that offers no node.
@@ -85,7 +84,8 @@ def _lower_envelope(cost, count, vertex, boundary, argument):  # pragma: no cove
 
 
 @njit(cache=True)
-def _nearest_marked_node(marked, nearest_k, nearest_j, flat):  # pragma: no cover - compiled
+def _nearest_marked_node(marked, nearest_k, nearest_j, flat):
+    """Write to ``flat`` the flat index of the marked node nearest to each node, or -1."""
     nx, ny, nz = marked.shape
     _nearest_along_last_axis(marked, nearest_k)
 

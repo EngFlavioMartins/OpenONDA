@@ -1,10 +1,7 @@
-"""Output schedules shared by the FVM and VPM solvers.
+"""Schedules of samples, visualization frames, backups and log lines.
 
-A schedule selects accepted solver states for an output event: samples,
-visualization frames, backups or log lines. A schedule is never due at step
-0; the initial state is written by the initial output event. Schedules are
-immutable value objects that retain no event history; each solver owns
-exactly-once delivery and restart history trimming.
+A schedule selects states of a run. It is never due at step 0, since the initial state has
+its own output event. Schedules are immutable and keep no history.
 """
 
 from __future__ import annotations
@@ -21,22 +18,21 @@ __all__ = [
     "EveryTime",
     "FinalOnly",
     "Schedule",
-    "schedule_from_dict",
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class EverySteps:
-    """Select every positive integer number of accepted steps.
+    """Select every n-th step.
 
     Parameters
     ----------
     interval : int
-        Accepted-step spacing, at least one.
-    first_step : int or None
-        Optional first eligible accepted step.
-    start_time : float or None
-        Optional finite, non-negative physical-time floor in seconds.
+        Number of steps between two selected ones, at least one.
+    first_step : int or None, default=None
+        First step that can be selected.
+    start_time : float or None, default=None
+        Time in s before which no step is selected.
     """
 
     interval: int
@@ -64,15 +60,15 @@ class EverySteps:
             object.__setattr__(self, "start_time", float(self.start_time))
 
     def next_time_after(self, time: float) -> float | None:
-        """Return ``None``: step cadences do not constrain the time step."""
+        """Return ``None``: the step size does not depend on this schedule."""
         return None
 
     def describe(self) -> str:
-        """Return a compact human-readable cadence."""
+        """Return the schedule in words, for the log."""
         return f"every {self.interval} accepted step(s)"
 
     def to_dict(self) -> dict[str, object]:
-        """Return a JSON-safe representation for metadata and restart checks."""
+        """Return the schedule as JSON values, for the metadata and the restart check."""
         return {
             "type": "EverySteps",
             "interval": self.interval,
@@ -81,7 +77,7 @@ class EverySteps:
         }
 
     def is_due(self, step: int, time: float, time_step_size: float) -> bool:
-        """Return true when ``step`` reaches this schedule's cadence."""
+        """Return whether the state after ``step`` at ``time`` in s is selected."""
         return (
             step > 0
             and step % self.interval == 0
@@ -92,19 +88,17 @@ class EverySteps:
 
 @dataclass(frozen=True, slots=True)
 class EveryTime:
-    """Run when an accepted state lands on a physical-time cadence.
+    """Select the first state at or after each multiple of a time interval.
 
-    A due event is detected when the accepted state crosses a cadence boundary.
-    It does not interpolate fields; when a boundary falls between accepted
-    states, the first state after it is sampled exactly once. Step 0 is never
-    due, also when ``start_time`` is a multiple of ``interval``.
+    Fields are not interpolated in time. Step 0 is never selected, also when ``start_time``
+    is a multiple of ``interval``.
 
     Parameters
     ----------
     interval : float
-        Finite positive physical-time cadence in seconds.
+        Interval in s, positive.
     start_time : float, default=0.0
-        Finite non-negative cadence origin in seconds.
+        Time in s from which the intervals are counted.
     """
 
     interval: float
@@ -123,9 +117,9 @@ class EveryTime:
             object.__setattr__(self, name, float(value))
 
     def next_time_after(self, time: float) -> float:
-        """Return the next cadence time strictly after ``time``, in s.
+        """Return the next time of the schedule after ``time``, in s.
 
-        Solvers with adaptive time steps shorten the step to land on it.
+        Solvers with adaptive time steps shorten a step to end there.
         """
         epsilon = time_tolerance(time)
         if time + epsilon < self.start_time:
@@ -134,25 +128,23 @@ class EveryTime:
         return self._cadence_time(bucket + 1)
 
     def _cadence_time(self, index: int) -> float:
-        """Return ``start_time + index * interval`` rounded once from exact decimals.
+        """Return ``start_time + index * interval``, rounded once from exact decimals.
 
-        The decimal values of the configured floats are summed exactly, so
-        an interval of 0.1 s gives 0.3 rather than 0.30000000000000004 and
-        the written output times keep the digits of the configuration.
+        An interval of 0.1 s so gives 0.3 rather than 0.30000000000000004.
         """
         start = Decimal(repr(self.start_time))
         return float(start + index * Decimal(repr(self.interval)))
 
     def describe(self) -> str:
-        """Return a compact human-readable cadence."""
+        """Return the schedule in words, for the log."""
         return f"every {self.interval:g} s"
 
     def to_dict(self) -> dict[str, object]:
-        """Return a JSON-safe representation for metadata and restart checks."""
+        """Return the schedule as JSON values, for the metadata and the restart check."""
         return {"type": "EveryTime", "interval": self.interval, "start_time": self.start_time}
 
     def is_due(self, step: int, time: float, time_step_size: float) -> bool:
-        """Return true when the accepted step crosses a time boundary."""
+        """Return whether the step of this size that ended at ``time`` in s is selected."""
         epsilon = time_tolerance(time)
         if step <= 0 or time + epsilon < self.start_time:
             return False
@@ -164,42 +156,28 @@ class EveryTime:
 
 @dataclass(frozen=True, slots=True)
 class FinalOnly:
-    """Select exactly one explicit framework final-output event.
+    """Select the last state of a run only.
 
-    `is_due` is always false because final dispatch is an event-level decision,
-    not an accepted-step cadence.
-
-    Notes
-    -----
-    This parameterless value object retains no state. The solver owns
-    exactly-once final dispatch and restart history trimming.
+    :meth:`is_due` is always false, since the solver writes the last state as an output event
+    of its own.
     """
 
     def next_time_after(self, time: float) -> None:
-        """Return ``None``: a final event does not constrain the time step."""
+        """Return ``None``: the step size does not depend on this schedule."""
         return None
 
     def describe(self) -> str:
-        """Return a compact human-readable cadence."""
+        """Return the schedule in words, for the log."""
         return "final state only"
 
     def to_dict(self) -> dict[str, object]:
-        """Return a JSON-safe representation for metadata and restart checks."""
+        """Return the schedule as JSON values, for the metadata and the restart check."""
         return {"type": "FinalOnly"}
 
     def is_due(self, step: int, time: float, time_step_size: float) -> bool:
-        """Return false; the solver dispatches the final event explicitly."""
+        """Return ``False``: the solver writes the last state by itself."""
         return False
 
 
 Schedule = EverySteps | EveryTime | FinalOnly
-
-
-def schedule_from_dict(data: dict[str, object]) -> Schedule:
-    """Reconstruct a schedule from its :meth:`to_dict` representation."""
-    values = dict(data)
-    kind = values.pop("type", None)
-    classes = {"EverySteps": EverySteps, "EveryTime": EveryTime, "FinalOnly": FinalOnly}
-    if kind not in classes:
-        raise ValueError(f"Unknown output schedule type {kind!r}")
-    return classes[kind](**values)
+"""Any of the three schedules."""

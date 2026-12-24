@@ -1,18 +1,13 @@
-"""Prescribed deformation of a body, for deforming finite-volume meshes.
+"""Prescribed deformation of a body and of the FVM mesh around it.
 
-A deformation moves each material point of a body, labelled by its position
-``X`` in the body (mesh) coordinates of the placed mesh, to ``X + d(X, t)``.
-The rigid motion of :mod:`openonda.core.kinematics` then carries the deformed
-body as a whole. A swimming fish, for example, takes its undulation from a
-:class:`TravellingWaveDeformation` and its forward motion, if any, from a
-:class:`~openonda.core.kinematics.RigidMotion`.
+A deformation moves each material point of a body from its position ``X`` in the placed mesh
+to ``X + d(X, t)``. A rigid motion of :mod:`openonda.core.kinematics` then carries the deformed
+body as a whole: a swimming fish takes its undulation from a :class:`TravellingWaveDeformation`
+and its forward motion from a :class:`~openonda.core.kinematics.RigidMotion`.
 
-The deformation field is defined everywhere in space, not only on the body
-surface: :class:`~openonda.fvm.motion.mesh_motion.MeshDeformation` blends it
-to zero away from the body to move the cells around it.
-
-The motion objects are immutable; their fields describe them in the run
-metadata and the restart digest.
+The field is defined everywhere in space, not only on the body.
+:class:`~openonda.fvm.motion.mesh_motion.MeshDeformation` blends it to zero away from the body
+to move the cells around it. Deformations are immutable.
 """
 
 from __future__ import annotations
@@ -25,7 +20,7 @@ import math
 import numpy as np
 from numpy.typing import ArrayLike
 
-from openonda.core.kinematics import finite_vector
+from openonda.core.kinematics import check_numbers, check_vectors, finite_vector
 
 __all__ = [
     "DeformationMotion",
@@ -36,19 +31,8 @@ __all__ = [
 ]
 
 
-def _finite(
-    name: str, value: float, *, minimum: float | None = None, strict: bool = False
-) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"{name} must be finite")
-    if minimum is not None and (number <= minimum if strict else number < minimum):
-        relation = "greater than" if strict else "at least"
-        raise ValueError(f"{name} must be {relation} {minimum}")
-    return number
-
-
 def _points(points: ArrayLike) -> np.ndarray:
+    """Return points as a float64 array of shape ``(n, 3)``."""
     array = np.asarray(points, dtype=np.float64)
     if array.ndim != 2 or array.shape[1] != 3:
         raise ValueError("points must have shape (n, 3)")
@@ -139,37 +123,18 @@ class TravellingWaveDeformation(DeformationMotion):
 
     def __post_init__(self) -> None:
         name = "TravellingWaveDeformation"
-        object.__setattr__(
-            self, "length", _finite(f"{name}.length", self.length, minimum=0.0, strict=True)
-        )
-        coefficients = np.asarray(self.amplitude_coefficients, dtype=np.float64)
-        if coefficients.shape != (3,) or not np.all(np.isfinite(coefficients)):
-            raise ValueError(f"{name}.amplitude_coefficients must be three finite numbers")
-        object.__setattr__(self, "amplitude_coefficients", tuple(float(c) for c in coefficients))
-        object.__setattr__(
-            self,
-            "wavelength",
-            _finite(f"{name}.wavelength", self.wavelength, minimum=0.0, strict=True),
-        )
-        object.__setattr__(
-            self, "frequency", _finite(f"{name}.frequency", self.frequency, minimum=0.0)
-        )
-        object.__setattr__(self, "head", finite_vector(f"{name}.head", self.head))
-        axis = np.array(finite_vector(f"{name}.axis", self.axis, unit=True))
+        check_numbers(self, "length", "wavelength", "ramp_time", above=0.0)
+        check_numbers(self, "frequency", minimum=0.0)
+        check_numbers(self, "phase")
+        check_vectors(self, "amplitude_coefficients", "head")
+        check_vectors(self, "axis", unit=True)
+        axis = np.array(self.axis)
         lateral = np.array(finite_vector(f"{name}.lateral", self.lateral))
         lateral = lateral - (lateral @ axis) * axis
-        if np.linalg.norm(lateral) < 1.0e-12:
+        norm = np.linalg.norm(lateral)
+        if norm < 1.0e-12:
             raise ValueError(f"{name}.lateral must not be parallel to the axis")
-        object.__setattr__(self, "axis", tuple(float(c) for c in axis))
-        object.__setattr__(
-            self, "lateral", tuple(float(c) for c in lateral / np.linalg.norm(lateral))
-        )
-        object.__setattr__(self, "phase", _finite(f"{name}.phase", self.phase))
-        object.__setattr__(
-            self,
-            "ramp_time",
-            _finite(f"{name}.ramp_time", self.ramp_time, minimum=0.0, strict=True),
-        )
+        object.__setattr__(self, "lateral", tuple(float(c) for c in lateral / norm))
 
     def _shape(self, points: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         """Return the envelope ``A`` in m and the spatial phase of each point."""
@@ -235,20 +200,14 @@ class PulsatingDeformation(DeformationMotion):
     ramp_time: float = 0.0
 
     def __post_init__(self) -> None:
-        name = "PulsatingDeformation"
-        object.__setattr__(self, "amplitude", _finite(f"{name}.amplitude", self.amplitude))
-        object.__setattr__(
-            self, "frequency", _finite(f"{name}.frequency", self.frequency, minimum=0.0)
-        )
-        object.__setattr__(self, "centre", finite_vector(f"{name}.centre", self.centre))
+        check_numbers(self, "amplitude", "phase")
+        check_numbers(self, "frequency", "ramp_time", minimum=0.0)
+        check_vectors(self, "centre")
         if self.axis is not None:
-            object.__setattr__(self, "axis", finite_vector(f"{name}.axis", self.axis, unit=True))
-        object.__setattr__(self, "phase", _finite(f"{name}.phase", self.phase))
-        object.__setattr__(
-            self, "ramp_time", _finite(f"{name}.ramp_time", self.ramp_time, minimum=0.0)
-        )
+            check_vectors(self, "axis", unit=True)
 
     def _radial(self, points: ArrayLike) -> np.ndarray:
+        """Return the unit vector from the axis or the centre to each point."""
         arm = _points(points) - np.array(self.centre)
         if self.axis is not None:
             axis = np.array(self.axis)
@@ -280,7 +239,7 @@ class PulsatingDeformation(DeformationMotion):
         return self.radius_rate(time) * self._radial(points)
 
 
-def _smoothstep(value: np.ndarray) -> np.ndarray:
+def _quintic_step(value: np.ndarray) -> np.ndarray:
     """Return the quintic step from 0 at ``value <= 0`` to 1 at ``value >= 1``."""
     x = np.clip(value, 0.0, 1.0)
     return x**3 * (10.0 - 15.0 * x + 6.0 * x * x)
@@ -363,37 +322,15 @@ class FlappingWingDeformation(DeformationMotion):
     pitch_axis: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
-        name = "FlappingWingDeformation"
-        object.__setattr__(
-            self,
-            "frequency",
-            _finite(f"{name}.frequency", self.frequency, minimum=0.0, strict=True),
-        )
-        for field_name in ("flap_amplitude", "hinge_offset", "hinge_height", "flap_phase"):
-            object.__setattr__(
-                self, field_name, _finite(f"{name}.{field_name}", getattr(self, field_name))
-            )
-        for field_name in ("span", "root_width", "ramp_time"):
-            object.__setattr__(
-                self,
-                field_name,
-                _finite(
-                    f"{name}.{field_name}", getattr(self, field_name), minimum=0.0, strict=True
-                ),
-            )
-        fold = _finite(f"{name}.fold", self.fold, minimum=0.0)
-        if fold > 0.6:
-            raise ValueError(f"{name}.fold must not exceed 0.6 of the span")
-        object.__setattr__(self, "fold", fold)
-        start = _finite(f"{name}.fold_start", self.fold_start, minimum=0.0)
-        if start >= 1.0:
-            raise ValueError(f"{name}.fold_start must be below 1")
-        object.__setattr__(self, "fold_start", start)
-        for field_name in ("fold_phase", "twist_amplitude", "twist_phase"):
-            object.__setattr__(
-                self, field_name, _finite(f"{name}.{field_name}", getattr(self, field_name))
-            )
-        object.__setattr__(self, "pitch_axis", finite_vector(f"{name}.pitch_axis", self.pitch_axis))
+        check_numbers(self, "frequency", "span", "root_width", "ramp_time", above=0.0)
+        check_numbers(self, "flap_amplitude", "hinge_offset", "hinge_height", "flap_phase")
+        check_numbers(self, "fold_phase", "twist_amplitude", "twist_phase")
+        check_numbers(self, "fold", "fold_start", minimum=0.0)
+        check_vectors(self, "pitch_axis")
+        if self.fold > 0.6:
+            raise ValueError("FlappingWingDeformation.fold must not exceed 0.6 of the span")
+        if self.fold_start >= 1.0:
+            raise ValueError("FlappingWingDeformation.fold_start must be below 1")
 
     def _placed(self, points: np.ndarray, time: float) -> np.ndarray:
         """Return the points moved to ``time``."""
@@ -414,14 +351,14 @@ class FlappingWingDeformation(DeformationMotion):
             * self.fold
             * 0.5
             * (1.0 + math.cos(phase + self.fold_phase))
-            * _smoothstep((u - self.fold_start) / (1.0 - self.fold_start))
+            * _quintic_step((u - self.fold_start) / (1.0 - self.fold_start))
         )
         a = a - pull * np.where(a > 0.0, a, 0.0)
         angle = (
             ramp
             * self.flap_amplitude
             * math.sin(phase + self.flap_phase)
-            * _smoothstep(a / self.root_width)
+            * _quintic_step(a / self.root_width)
         )
         z_rel = z - self.hinge_height
         moved_a = a * np.cos(angle) - z_rel * np.sin(angle)

@@ -109,7 +109,8 @@ def test_energy_rate_continues_after_a_restart(solver, tmp_path):
     with h5py.File(tmp_path / "state.h5") as file:
         evaluation.restore_restart(file)
     repeated = evaluation.compute_flow_integrals(particles, 0.1)
-    assert repeated["kinetic_energy_rate"] == second["kinetic_energy_rate"]
+    # The order of a parallel sum, and with it the last digits, changes between evaluations.
+    assert repeated["kinetic_energy_rate"] == pytest.approx(second["kinetic_energy_rate"], rel=1e-4)
 
 
 def test_empty_field_and_empty_restart(solver, tmp_path):

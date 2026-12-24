@@ -34,6 +34,7 @@ _SHARED_KEYS = frozenset(
     ("case_name", "configuration", "openonda_version", "run_status", "schema_version", "solver")
 )
 _MAX_LISTED_ARRAY_SIZE = 64
+"""Largest number of values of an array that the metadata lists."""
 
 
 def _array_value(array: np.ndarray) -> dict[str, Any]:
@@ -79,6 +80,7 @@ def metadata_value(value: object) -> Any:
 
 
 def _metadata_value(value: object, active: set[int]) -> Any:
+    """Convert a value; ``active`` holds the ids of the containers being converted."""
     if value is None or isinstance(value, bool | int | str):
         return value
     if isinstance(value, float):

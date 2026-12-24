@@ -1,4 +1,4 @@
-"""Serializable velocity histories evaluated on native accepted clocks."""
+"""Velocity of a stream or a boundary as a function of time."""
 
 from __future__ import annotations
 
@@ -10,14 +10,18 @@ import numpy as np
 
 @dataclass(frozen=True)
 class VelocityRamp:
-    """Hold an initial velocity, then make a C2 transition to a final velocity.
+    """Hold an initial velocity, then go over smoothly to a final one.
 
-    Velocities use m/s and transition endpoints use seconds. The quintic
-    transition has zero first and second derivatives at both endpoints. It
-    serves boundary velocity, where the acceleration should also leave and
-    reach its end values smoothly. Body motion uses the sin^2 ramp of
-    :class:`~openonda.core.kinematics.SmoothRampMotion`, which keeps velocity
-    and acceleration continuous and has a closed-form displacement.
+    The quintic transition has zero first and second derivatives at both ends. Body motion
+    uses :class:`~openonda.core.kinematics.SmoothRampMotion`, whose displacement has a closed
+    form.
+
+    Parameters
+    ----------
+    initial, final : tuple[float, float, float]
+        Velocities in m/s before and after the transition.
+    start_time, end_time : float
+        Times in s at which the transition starts and ends.
     """
 
     initial: tuple[float, float, float]

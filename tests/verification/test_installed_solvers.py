@@ -6,14 +6,14 @@ from openonda import verify_install
 
 
 def test_fvm_step():
-    result = verify_install._verify_native_fvm()
+    result = verify_install._verify_fvm()
     assert result["n_linear_solves"] > 0
 
 
 def test_vpm_step_output_and_restart():
-    assert verify_install._verify_native_vpm()["restart_step"] == 2
+    assert verify_install._verify_vpm()["restart_step"] == 2
 
 
 def test_coupled_step_and_restart():
-    result = verify_install._verify_native_coupled()
+    result = verify_install._verify_coupled()
     assert (result["fvm_step"], result["vpm_step"]) == (4, 2)
