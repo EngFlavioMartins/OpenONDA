@@ -8,9 +8,12 @@ import numpy as np
 import pytest
 import pyvista as pv
 
+from openonda.fvm.io.mesh_storage import save_native_mesh
+from openonda.fvm.mesh.cache import REMESH_VARIABLE, StoredMeshMismatchError
 from openonda.fvm.mesh.cartesian.report import GenerationReport
 from openonda.fvm.mesh.cartesian.surface_regions import SurfaceRegions, merge_patches
 from openonda.fvm.mesh.cartesian.template import validate_first_boundary
+from openonda.fvm.mesh.construction import build_or_load_mesh
 from openonda.fvm.mesh.rectilinear import box_mesh_3d
 from openonda.fvm.mesh.topology import unpack_faces
 import openonda.fvm.mesher as msh
@@ -212,3 +215,26 @@ def test_build_can_stop_after_a_stage(ball):
     assert mesher.report is None
     with pytest.raises(ValueError, match="Unknown stage 'smoothing'"):
         mesher.build(stop_after="smoothing")
+
+
+def test_stored_mesh_is_used_for_the_same_input_only(tmp_path, ball, monkeypatch):
+    path = tmp_path / "mesh.npz"
+    built, stored = build_or_load_mesh(_mesher(ball), cache_path=path)
+    assert not stored
+    save_native_mesh(built, path)
+    loaded, stored = build_or_load_mesh(_mesher(ball), cache_path=path)
+    assert stored
+    np.testing.assert_array_equal(loaded["vertex_position"], built["vertex_position"])
+    np.testing.assert_array_equal(loaded["owners"], built["owners"])
+
+    finer = _mesher(ball, boundary_cell_size=0.2)
+    with pytest.raises(StoredMeshMismatchError, match=REMESH_VARIABLE):
+        build_or_load_mesh(finer, cache_path=path)
+    monkeypatch.setenv(REMESH_VARIABLE, "1")
+    rebuilt, stored = build_or_load_mesh(finer, cache_path=path)
+    assert not stored and rebuilt["n_cells"] > built["n_cells"]
+    monkeypatch.delenv(REMESH_VARIABLE)
+
+    path.write_bytes(b"not a mesh")
+    again, stored = build_or_load_mesh(_mesher(ball), cache_path=path)
+    assert not stored and again["n_cells"] == built["n_cells"]
