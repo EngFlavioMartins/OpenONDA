@@ -111,12 +111,13 @@ class PortableGaussianImageFields:
             raise AttributeError(name)
         return getattr(implementation, name)
 
-    def prepare(self, images: Sequence[tuple[int, bool]]) -> Diagnostics:
+    def prepare(self, images: Sequence[tuple[int, bool]]) -> None:
         """Prepare ``images``, in CUDA blocks when GPU memory is short."""
         self._images = tuple(images)
         while True:
             try:
-                return self._active.prepare(self._images)
+                self._active.prepare(self._images)
+                return
             except MemoryError as error:
                 backend = self._recover_memory(error)
             self._build_implementation(backend)
