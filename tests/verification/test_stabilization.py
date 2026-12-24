@@ -3,9 +3,11 @@
 import numpy as np
 import pytest
 
+from openonda import vpm
 from openonda.vpm.config.divergence_relaxation import DivergenceRelaxationConfig
 from openonda.vpm.config.filament_refinement import FilamentRefinementConfig
 from openonda.vpm.config.stabilization import StabilizationConfig
+from openonda.vpm.numerics.fourier_integrals import gaussian_fourier_integrals
 from openonda.vpm.numerics.moments import impulse_scales, particle_moments, restore_moments
 from openonda.vpm.stabilization.divergence_relaxation import (
     DivergenceRelaxationError,
@@ -188,3 +190,71 @@ def test_outflow_fringe_damps_by_its_attenuation():
 def test_invalid_settings_are_rejected(setting):
     with pytest.raises(ValueError):
         StabilizationConfig(**setting)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"core_radius": 0.95 * CORE_RADIUS},  # grows until the remesh adds no energy
+        {"projection_trigger": 1.0e-3},  # relaxes the divergence after the remesh
+    ],
+    ids=["old core radius", "growing core radius", "projected"],
+)
+def test_conservative_filter_remeshes_a_distorted_ring(tmp_path, options):
+    position, strength, core_radius, volume = vortex_ring(noise=0.05)
+    count = len(position)
+    step = 1.0e-6  # s, too short for the flow to change the ring
+    case = vpm.VPMCase(
+        name="filtered",
+        directory=tmp_path,
+        numerics=vpm.Numerics(
+            compute_device="cpu",
+            max_n_particles=2 * count,
+            time_step_size=step,
+            induction=vpm.DirectInduction(),
+            viscous=vpm.ViscousConfig.cs(kinematic_viscosity=0.0, particle_spacing=SPACING),
+            stabilization=StabilizationConfig.conservative_filter(
+                coefficient=0.0,
+                interval_steps=1,
+                start_step=1,
+                grid_spacing=SPACING,
+                divergence_trigger=1.0e-3,
+                **options,
+            ),
+        ),
+        run=vpm.RunPlan(end_time=step, initial_output=False),
+        logging=vpm.LoggingConfig(console=False),
+    )
+    with vpm.VPMSolver(case) as solver:
+        solver.add_vortex_particles(
+            position=position,
+            velocity=np.zeros_like(position),
+            vortex_strength=strength,
+            core_radius=core_radius,
+            particle_volume=volume,
+            kinematic_viscosity=np.zeros(count),
+        )
+        solver.advance()
+        particles = solver.particles
+        remeshed = tuple(
+            values.astype(np.float64)
+            for values in (
+                particles.position_cpu(),
+                particles.vortex_strength_cpu(),
+                particles.core_radius_cpu(),
+            )
+        )
+    assert len(remeshed[0]) != count
+    assert np.ptp(remeshed[2]) == 0.0
+    assert (remeshed[2][0] > 1.01 * CORE_RADIUS) == ("core_radius" in options)
+    assert_same_moments((position, strength, core_radius), remeshed, rel=1.0e-5)
+    before, after = (
+        gaussian_fourier_integrals(
+            *cloud, np.full(len(cloud[0]), SPACING**3), np.zeros(len(cloud[0])), free_space=True
+        )
+        for cloud in ((position, strength, core_radius), remeshed)
+    )
+    for name in ("total_kinetic_energy", "total_enstrophy"):
+        ratio = getattr(after, name) / getattr(before, name)
+        assert 0.95 < ratio < 1.0 + 1.0e-6
