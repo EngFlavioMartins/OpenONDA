@@ -8,6 +8,7 @@ import pytest
 import pyvista as pv
 
 from openonda import flow_render as render
+from openonda import gallery
 from openonda.video import collection_files
 
 FVM_BOX = (0.0, 4.0, 0.0, 4.0, 0.0, 4.0)
@@ -201,7 +202,7 @@ def test_command_line_overrides_the_scene():
 def test_one_frame_has_the_body_the_discs_and_the_text(tmp_path):
     scene = _scene(wall_clearance=0.0)
     try:
-        plotter = render.new_plotter(scene.size)
+        plotter = gallery.new_plotter(scene.size, "ssaa")
     except RuntimeError as error:  # no OpenGL context on this machine
         pytest.skip(f"no off-screen rendering: {error}")
     cloud = render.disc_cloud(_fvm_grid(), _particles(), scene)

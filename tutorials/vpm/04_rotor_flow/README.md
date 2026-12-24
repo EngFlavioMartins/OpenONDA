@@ -2,7 +2,7 @@
 
 ## Problem
 
-The NTNU "Blind Test" model turbine at its design point, with the blades as lifting surfaces (VLM) and the wake as vortex particles. Rotor, operating point, wake lattice, LES, spin-up, run length and wake samples are those of the [coupled rotor](../../coupled_fvm_vpm/06_rotor_flow/README.md), where the FVM resolves the blades in a turning box, so the two wakes can be compared directly.
+The NTNU "Blind Test" model turbine at its design point, with the blades as lifting surfaces (VLM) and the wake as vortex particles. The mean power and thrust are compared with the measurement of Bartl et al. (2018), and the wake is sampled along their traverses.
 
 <p align="center">
   <img src="media/rotor_flow.gif" alt="Three-bladed rotor and vortex-particle wake with thrust and power coefficients" width="800">
@@ -20,11 +20,11 @@ The NTNU "Blind Test" model turbine at its design point, with the blades as lift
 
 ## Geometry and mesh
 
-[geometry/blade.py](geometry/blade.py) builds the blade surface `geometry/blade.json`, 32 strips × 6 chordwise panels, from the chord and twist of the Blind Test tables in `reference_data/`, with the sections stacked on their quarter chord as in the coupled rotor ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The lifting surface is flat across the chord, so the camber of the S826 enters through its thin-airfoil zero-lift angle, $\alpha_{L0}=-6.6°$, computed from the camber line of `reference_data/s826_coordinates.csv`: each section is turned by that angle about its quarter chord. The surface starts at the first airfoil row, $r=0.055$ m; inboard the root is a cylinder that carries no lift. The particles fill $[-0.6, 7.6]\times[-1.2,1.2]^2$ m, to about 7 D downstream, with an outflow fringe over 1.5 D.
+[geometry/blade.py](geometry/blade.py) builds the blade surface `geometry/blade.json`, 32 strips × 6 chordwise panels, from the chord and twist of the Blind Test tables in `reference_data/`, with the sections stacked on their quarter chord ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The lifting surface is flat across the chord, so the camber of the S826 enters through its thin-airfoil zero-lift angle, $\alpha_{L0}=-6.6°$, computed from the camber line of `reference_data/s826_coordinates.csv`: each section is turned by that angle about its quarter chord. The surface starts at the first airfoil row, $r=0.055$ m; inboard the root is a cylinder that carries no lift. The particles fill $[-0.6, 7.6]\times[-1.2,1.2]^2$ m, to about 7 D downstream, with an outflow fringe over 1.5 D.
 
 ## Boundary and initial conditions
 
-The rotor starts with no wake in a uniform stream and spins up over three revolutions, as the coupled rotor, so the induction builds with the speed.
+The rotor starts with no wake in a uniform stream and spins up over three revolutions, so the induction builds with the speed.
 
 ## Models and numerics
 
@@ -42,11 +42,11 @@ python -m postprocessing.validate
 paraview --state=postprocessing/paraview_state.py
 ```
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups. `python setup.py --end-time 0.1` runs a short test. `python -m postprocessing.render_rotor_wake_animation` renders `media/rotor_flow.gif`.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups. `python setup.py --end-time 0.01 --compute-device cpu` runs a short test on the CPU. `python -m postprocessing.render_rotor_wake_animation` renders `media/rotor_flow.gif`.
 
 ## Results
 
-The blade loads are in `samples/rotor/vlm_forces.csv` at every step. The wake is sampled as in the coupled rotor from 0.9 s: traverses `wake_x<N>D_<line>.csv` at 1, 3, 5 and 6 D (horizontal, vertical and both diagonals), planes `wake_plane_x<N>D` and the streamwise lines through the tip and the mid blade. `python -m postprocessing.validate` averages $C_P$ and $C_T$ over the whole revolutions after 0.95 s and prints them against the measurement, its free-stream band and, when its analysis is there, the coupled rotor. The ParaView state shows the blades and the particle wake beside the thrust and power histories. The values of this case are added once the run is complete.
+The blade loads are in `samples/rotor/vlm_forces.csv` at every step. The wake is sampled from 0.9 s: traverses `wake_x<N>D_<line>.csv` at 1, 3, 5 and 6 D (horizontal, vertical and both diagonals), planes `wake_plane_x<N>D` and the streamwise lines through the tip and the mid blade. `python -m postprocessing.validate` averages $C_P$ and $C_T$ over the whole revolutions after 0.95 s and prints them beside the measurement and its range in free stream; the table is `analysis/validation_coefficients.csv`. The ParaView state shows the blades and the particle wake beside the thrust and power histories.
 
 ## Limits
 
@@ -57,4 +57,6 @@ The blade loads are in `samples/rotor/vlm_forces.csv` at every step. The wake is
 ## References
 
 - Sætran et al. (2017), the Blind Test 5 invitation, Zenodo [doi:10.5281/zenodo.1218555](https://doi.org/10.5281/zenodo.1218555): blade chord and twist (Table C.1) and S826 coordinates, in `reference_data/`.
-- Bartl et al. (2018): measured $C_P=0.468$ and $C_T=0.893$ (`reference_data/published_values.csv`, `bartl2018_table2_operating_point.csv`) and the wake traverses at 6 D (`bartl2018_wake_x6D_*.csv`). In free stream these correspond to $C_P=0.36$–0.45 and $C_T=0.76$–0.87; the coupled rotor's README gives the three corrections.
+- Bartl et al. (2018), *Wind Energ. Sci.* 3, 329–343, [doi:10.5194/wes-3-329-2018](https://doi.org/10.5194/wes-3-329-2018): measured $C_P=0.468$ and $C_T=0.893$ (`reference_data/published_values.csv`, `bartl2018_table2_operating_point.csv`) and the wake traverses at 6 D (`bartl2018_wake_x6D_*.csv`). In free stream these correspond to $C_P=0.36$–0.45 and $C_T=0.76$–0.87.
+- Three estimates give that range: Glauert (1935), *Airplane Propellers*, in Durand (ed.), *Aerodynamic Theory* 4; the actuator disc in a closed channel of Barnsley and Wellicome (1990), as given by Bahaj et al. (2007), *Renewable Energy* 32, 407–426; and the actuator-line LES of this rotor by Sarlak et al. (2016), *Renewable Energy* 93, 340–352, [doi:10.1016/j.renene.2016.01.101](https://doi.org/10.1016/j.renene.2016.01.101).
+- [reference_data/README.md](reference_data/README.md) describes the files.

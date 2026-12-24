@@ -21,7 +21,7 @@ Four counter-rotating, two-bladed rotors generate interacting wakes in axial cli
 
 ## Geometry and mesh
 
-`geometry/generate_blade.py` writes the blade surfaces `geometry/blade_cw.json` and `geometry/blade_ccw.json`, each with 4 chordwise and 12 spanwise panels ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The rotor centres leave 6 cm between neighbouring tips, and the rotation directions alternate. The particles live in $x,y\in[-0.6,0.6]$ m and $z\in[-1.6,0.25]$ m; the wake leaves through a 0.4 m outflow fringe on the lower face, about $9R$ below the rotors.
+`setup.py` writes the blade surfaces of [geometry/blade.py](geometry/blade.py) to `geometry/blade_cw.json` and `geometry/blade_ccw.json`, each with 4 chordwise and 12 spanwise panels ([VLM surfaces](../../../docs/theory/vpm.md#vlm-surfaces-and-wakes)). The rotor centres leave 6 cm between neighbouring tips, and the rotation directions alternate. The particles live in $x,y\in[-0.6,0.6]$ m and $z\in[-1.6,0.25]$ m; the wake leaves through a 0.4 m outflow fringe on the lower face, about $9R$ below the rotors.
 
 ## Boundary and initial conditions
 
@@ -47,7 +47,7 @@ From this directory; the particles run on a GPU.
 paraview --state=postprocessing/paraview_state.py
 ```
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes saved backups; `python setup.py` also continues automatically. `python -m postprocessing.render_quadcopter_animation` renders `media/quadcopter_flow.gif`.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes saved backups; `python setup.py --end-time 0.002 --compute-device cpu` runs a short test on the CPU. `python -m postprocessing.render_quadcopter_animation` renders `media/quadcopter_flow.gif`.
 
 ## Results
 

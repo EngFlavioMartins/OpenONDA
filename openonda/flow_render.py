@@ -29,6 +29,7 @@ from matplotlib.ticker import FormatStrFormatter
 import numpy as np
 from PIL import Image
 
+from . import gallery
 from .video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
@@ -57,21 +58,7 @@ OVERRIDES = (
     "disc_scale",
     "peak_opacity",
 )  # Scene values set by --<name>
-TEXT_STYLE = {
-    "font.family": "DejaVu Serif",
-    "mathtext.fontset": "dejavuserif",
-    "text.color": "white",
-    "axes.labelcolor": "white",
-    "axes.edgecolor": "white",
-    "axes.linewidth": 1.5,
-    "xtick.color": "white",
-    "ytick.color": "white",
-    "xtick.direction": "out",
-    "ytick.direction": "out",
-    "xtick.top": False,
-    "ytick.right": False,
-    "legend.frameon": False,
-}
+TEXT_STYLE = {**gallery.GALLERY_STYLE, "xtick.major.width": 0.8, "ytick.major.width": 0.8}
 MAGNITUDE_COLORMAP = LinearSegmentedColormap.from_list(
     "vorticity_magnitude", ["#031a3c", "#0d58b7", "#3791ed", "#73c0ff", "#e4f3ff"], N=256
 )
@@ -424,25 +411,6 @@ def keep_clear_of_wall(
     return DiscCloud(cloud.positions[kept], cloud.values[kept], cloud.sizes[kept], factor)
 
 
-def new_plotter(size: tuple[int, int]) -> pv.Plotter:
-    """Return an off-screen plotter of a size in px, with a black background.
-
-    Raises RuntimeError without an OpenGL context: VTK would crash at the first frame.
-    """
-    import pyvista as pv
-
-    plotter = pv.Plotter(off_screen=True, window_size=list(size), lighting="light kit")
-    plotter.set_background("black")
-    plotter.enable_anti_aliasing("ssaa")
-    window = plotter.render_window
-    window.Initialize()
-    window.MakeCurrent()
-    if not window.IsCurrent():
-        plotter.close()
-        raise RuntimeError("no OpenGL context for rendering; install EGL (libegl1) or use xvfb-run")
-    return plotter
-
-
 def render_scene(
     plotter: pv.Plotter, cloud: DiscCloud, body: pv.PolyData, scene: Scene, azimuth: float
 ) -> np.ndarray:
@@ -460,13 +428,7 @@ def render_scene(
             specular_power=25.0,
             ambient=0.15,
         )
-    plotter.camera.position = view["position"]
-    plotter.camera.focal_point = view["focal_point"]
-    plotter.camera.up = view["view_up"]
-    plotter.camera.view_angle = view["view_angle"]
-    plotter.reset_camera_clipping_range()
-    plotter.render()
-    return plotter.screenshot(return_img=True)
+    return gallery.take_image(plotter, view)
 
 
 def read_forces(path: str | Path) -> dict[str, np.ndarray]:
@@ -506,28 +468,21 @@ def compose(
     scene : Scene
         Scene of the case.
     """
-    width, height = scene.size
     text = PRESENTATION_TEXT_SCALE
     curves = [forces[force.column] / force.divisor for force in scene.forces]
     periods = forces["time"] / scene.period
     now = forces["time"] <= time + 1.0e-9 * max(1.0, abs(time))
     window = _force_window(curves, periods, scene.force_start)
-    with plt.rc_context({**TEXT_STYLE, "font.size": 22 * text}):
-        figure = plt.figure(figsize=(width / height * 5.0, 5.0), dpi=height / 5.0)
-        figure.patch.set_facecolor("black")
-        axes = figure.add_axes((0.0, 0.0, 1.0, 1.0))
-        axes.imshow(image, interpolation="antialiased")
-        axes.set_axis_off()
+
+    def annotate(figure: Figure) -> None:
         figure.text(0.03, 0.93, scene.title, fontsize=30 * text, va="top")
         figure.text(
             0.03, 0.865, rf"$t/T$ = {time / scene.period:.2f}", fontsize=24 * text, va="top"
         )
         _scale_bar(figure, scene, text)
         _force_inset(figure, scene, periods, now, curves, window, text)
-        figure.canvas.draw()
-        frame = Image.fromarray(np.asarray(figure.canvas.buffer_rgba())[..., :3].copy())
-        plt.close(figure)
-    return frame
+
+    return gallery.compose(image, scene.size, annotate, {**TEXT_STYLE, "font.size": 22 * text})
 
 
 def _scale_bar(figure: Figure, scene: Scene, text: float) -> None:
@@ -647,7 +602,7 @@ def render_frames(run: Run, indices: Iterable[int], *, overwrite: bool = False) 
     scene = run.scene
     forces = read_forces(run.samples / "forces_history.csv")
     run.frames.mkdir(parents=True, exist_ok=True)
-    plotter = new_plotter(scene.size)
+    plotter = gallery.new_plotter(scene.size, "ssaa")
     count = len(run.states)
     paths = []
     for index in indices:

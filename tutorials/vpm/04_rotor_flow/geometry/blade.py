@@ -1,106 +1,129 @@
 #!/usr/bin/env python3
-"""Lifting surface of one blade of the NTNU "Blind Test" model turbine, for the VLM.
+"""Lifting surface of one blade of the NTNU "Blind Test" model turbine.
 
-The planform is the one of the coupled rotor (``tutorials/coupled_fvm_vpm/06_rotor_flow``):
-chord and twist of Table C.1 of the Blind Test 5 invitation (Saetran et al. 2017, Zenodo 1218555,
-``reference_data/ntnu_bt_blade_geometry.csv``), sections stacked on their quarter chord, x along the
-rotor axis downstream, blade 0 along +y, the rotor turning about -x. The VLM surface is flat in
-the chordwise direction, so the camber of the NREL S826 (``reference_data/s826_coordinates.csv``)
-enters as its thin-airfoil zero-lift angle: every section is turned about its quarter chord by
-alpha_L0 = -6.6 deg, which gives a flat plate the lift of the cambered section at small incidence.
+    python -m geometry.blade    writes geometry/blade.json
 
-The blade starts at the first airfoil row of the table, r = 0.055 m (inboard of it the root is a
-cylinder that carries no lift), and ends at the tip, R = 0.447 m, with the chord and twist of the
-last row. The span is split into strips of nearly one particle spacing.
+Chord and twist come from ``reference_data/ntnu_bt_blade_geometry.csv``. The sections are stacked on
+their quarter chord along +y, with x along the rotor axis downstream; the rotor turns about -x. The
+surface runs from the first airfoil row of the table to the tip, because the root inboard of it is a
+cylinder that carries no lift.
 
-Run from the case directory: python -m geometry.blade   (writes geometry/blade.json)
+The surface is flat along the chord. The camber of the NREL S826 enters as its zero-lift angle of
+-6.6 deg: every section is turned by it about the quarter chord, which gives the flat section the
+lift of the cambered one at small incidence.
 """
+
+from __future__ import annotations
 
 import csv
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from scipy.interpolate import CubicSpline
 
 GEOMETRY_DIR = Path(__file__).resolve().parent
 REFERENCE_DIR = GEOMETRY_DIR.parent / "reference_data"
-GEOMETRY_FILE = REFERENCE_DIR / "ntnu_bt_blade_geometry.csv"
+PLANFORM_FILE = REFERENCE_DIR / "ntnu_bt_blade_geometry.csv"
 AIRFOIL_FILE = REFERENCE_DIR / "s826_coordinates.csv"
 OUTPUT_FILE = GEOMETRY_DIR / "blade.json"
 
 ROOT_RADIUS = 0.055  # m, first airfoil row of the table
-TIP_RADIUS = 0.447  # m, D = 0.894 m
-STACKING_CHORD_FRACTION = 0.25
-SPANWISE_STRIPS = 32  # 12.3 mm each, about one particle spacing (12 mm)
+TIP_RADIUS = 0.447  # m
+STACKING_FRACTION = 0.25  # of the chord, from the leading edge
+SPANWISE_STRIPS = 32  # of 12.3 mm, about one particle spacing
 CHORDWISE_PANELS = 6
+CAMBER_POINTS = 20001  # of the integral over the camber line
 
 
-def read_planform(path=GEOMETRY_FILE):
-    """Radius, chord and twist (deg) of the airfoil rows of the table."""
-    with open(path, newline="") as handle:
-        rows = [row for row in csv.DictReader(handle) if row["section"] != "cylinder"]
-    return tuple(np.array([float(row[key]) for row in rows]) for key in ("r_m", "chord_m", "twist_deg"))
+def read_planform(path: Path = PLANFORM_FILE) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return radius (m), chord (m) and twist (deg) of the airfoil rows of the table."""
+    with path.open(newline="") as stream:
+        rows = [row for row in csv.DictReader(stream) if row["section"] != "cylinder"]
+    radius, chord, twist = (
+        np.array([float(row[key]) for row in rows]) for key in ("r_m", "chord_m", "twist_deg")
+    )
+    return radius, chord, twist
 
 
-def zero_lift_angle(path=AIRFOIL_FILE):
-    """Thin-airfoil zero-lift angle of the S826 camber line, rad (negative: positive camber)."""
-    with open(path, newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    angle = np.linspace(0.0, np.pi, 20001)
+def zero_lift_angle(path: Path = AIRFOIL_FILE) -> float:
+    """Return the zero-lift angle in rad of the camber line of a section, by thin-airfoil theory."""
+    with path.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    angle = np.linspace(0.0, np.pi, CAMBER_POINTS)
     x = 0.5 * (1.0 - np.cos(angle))
-    camber = 0.0
-    for name in ("upper", "lower"):
-        points = np.array([(float(r["x_over_c"]), float(r["y_over_c"])) for r in rows if r["surface"] == name])
-        b = np.arccos(np.clip(1.0 - 2.0 * points[:, 0], -1.0, 1.0))
-        b, keep = np.unique(b, return_index=True)
-        camber = camber + 0.5 * CubicSpline(b, points[keep, 1])(angle)
+    camber = np.zeros_like(x)
+    for surface in ("upper", "lower"):
+        points = np.array(
+            [
+                (float(row["x_over_c"]), float(row["y_over_c"]))
+                for row in rows
+                if row["surface"] == surface
+            ]
+        )
+        station = np.arccos(np.clip(1.0 - 2.0 * points[:, 0], -1.0, 1.0))
+        station, first = np.unique(station, return_index=True)
+        camber += 0.5 * CubicSpline(station, points[first, 1])(angle)
     slope = np.gradient(camber, x)
-    inner = slice(1, -1)  # dz/dx is singular at both ends, the integrand is not
-    return float(-np.trapezoid(slope[inner] * (np.cos(angle[inner]) - 1.0), angle[inner]) / np.pi)
+    inner = slice(1, -1)  # the slope is singular at both ends, the integrand is not
+    integrand = slope[inner] * (np.cos(angle[inner]) - 1.0)
+    return float(-np.trapezoid(integrand, angle[inner]) / np.pi)
 
 
-def edges(radius, chord, twist):
-    """Leading and trailing edge of the flat section at ``radius`` (blade 0, before rotation)."""
-    tangent = np.array([np.sin(twist), 0.0, np.cos(twist)])  # leading to trailing edge
+def section_edges(radius: float, chord: float, twist: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return the leading and trailing edge in m of the flat section at a radius in m.
+
+    ``twist`` is the angle in rad between the chord and the rotor plane.
+    """
+    direction = np.array([np.sin(twist), 0.0, np.cos(twist)])  # from leading to trailing edge
     centre = np.array([0.0, radius, 0.0])
-    return (centre - STACKING_CHORD_FRACTION * chord * tangent,
-            centre + (1.0 - STACKING_CHORD_FRACTION) * chord * tangent)
+    leading = centre - STACKING_FRACTION * chord * direction
+    trailing = centre + (1.0 - STACKING_FRACTION) * chord * direction
+    return leading, trailing
 
 
-def blade_surface():
+def blade_surface() -> dict[str, Any]:
+    """Return the surface of one blade as the solver reads it from JSON."""
     table_radius, table_chord, table_twist = read_planform()
     alpha_zero = zero_lift_angle()
     radii = np.linspace(ROOT_RADIUS, TIP_RADIUS, SPANWISE_STRIPS + 1)
     chord = np.interp(radii, table_radius, table_chord)
-    # The twist is measured from the rotor plane; the incidence is the inflow angle minus it, so
-    # the camber (alpha_L0 < 0) adds to the incidence as a twist smaller by |alpha_L0|
+    # The incidence is the inflow angle minus the twist, so the camber takes from the twist
     twist = np.radians(np.interp(radii, table_radius, table_twist)) + alpha_zero
-    stations = [edges(r, c, t) for r, c, t in zip(radii, chord, twist)]
+    stations = [section_edges(*section) for section in zip(radii, chord, twist, strict=True)]
     segments = []
-    for index in range(SPANWISE_STRIPS):
-        (a, d), (b, c) = stations[index], stations[index + 1]
-        segments.append({
-            "uid": f"ntnu_bt_blade_segment_{index}",
-            "vertex_position": {"a": a.tolist(), "b": b.tolist(), "c": c.tolist(), "d": d.tolist()},
-            "n_chordwise_panels": CHORDWISE_PANELS,
-            "n_spanwise_panels": 1,
-        })
+    for index, ((a, d), (b, c)) in enumerate(zip(stations[:-1], stations[1:], strict=True)):
+        corners = {"a": a.tolist(), "b": b.tolist(), "c": c.tolist(), "d": d.tolist()}
+        segments.append(
+            {
+                "uid": f"ntnu_bt_blade_segment_{index}",
+                "vertex_position": corners,
+                "n_chordwise_panels": CHORDWISE_PANELS,
+                "n_spanwise_panels": 1,
+            }
+        )
     area = float(np.trapezoid(chord, radii))
-    # Reference values of one blade; moments refer to the rotor centre
-    refs = {"area": area, "chord": area / (TIP_RADIUS - ROOT_RADIUS),
-            "span": TIP_RADIUS - ROOT_RADIUS, "geometry_centre": [0.0, 0.0, 0.0],
-            "reference_point": [0.0, 0.0, 0.0]}
-    return {"uid": "ntnu_bt_blade", "alpha_zero_lift_degrees": np.degrees(alpha_zero),
-            "wings": [{"uid": "ntnu_bt_blade_0", "symmetry": 0, "segments": segments}],
-            "refs": refs}
+    return {
+        "uid": "ntnu_bt_blade",
+        "alpha_zero_lift_degrees": np.degrees(alpha_zero),
+        "wings": [{"uid": "ntnu_bt_blade_0", "symmetry": 0, "segments": segments}],
+        "refs": {
+            "area": area,
+            "chord": area / (TIP_RADIUS - ROOT_RADIUS),
+            "span": TIP_RADIUS - ROOT_RADIUS,
+            "geometry_centre": [0.0, 0.0, 0.0],
+            "reference_point": [0.0, 0.0, 0.0],
+        },
+    }
 
 
-def main():
+def main() -> None:
+    """Write the surface."""
     surface = blade_surface()
     OUTPUT_FILE.write_text(json.dumps(surface, indent=1) + "\n", encoding="utf-8")
-    print(f"{OUTPUT_FILE}: {SPANWISE_STRIPS} strips x {CHORDWISE_PANELS} chordwise panels, "
-          f"r = {ROOT_RADIUS}-{TIP_RADIUS} m, S826 zero-lift angle {surface['alpha_zero_lift_degrees']:.2f} deg")
+    angle = surface["alpha_zero_lift_degrees"]
+    print(f"  Saved: {OUTPUT_FILE}, {SPANWISE_STRIPS} strips, S826 zero-lift angle {angle:.2f} deg")
 
 
 if __name__ == "__main__":

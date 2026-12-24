@@ -26,7 +26,7 @@ Your own plots can share the tutorial style: call `openonda.plotting.set_publica
 
 `docs/assets/presentation/` holds full-HD (1920 × 1080) H.264 versions of the tutorial animations for slides. They show the scenes of the README GIFs, framed for 16:9, with text sized for a 1080p slide. The vorticity is drawn as unlit discs with a soft edge, blended from the farthest to the nearest: transparent below a cut, opaque from a second value and linear in between, so that weak vorticity does not veil the vortex tubes (`openonda.video.vorticity_discs`).
 
-Each case's animation script writes its video with the `presentation` argument, from the case folder:
+Each case's animation script writes its GIF without an argument and its video with the argument `presentation`, from the case folder; `--output` names another file. The scripts of the particle cases share `openonda/gallery.py`, which draws the particles, the vorticity scale and the curves; the script of a case adds its camera and bodies.
 
 ```bash
 python -m postprocessing.render_cube_flow_animation presentation

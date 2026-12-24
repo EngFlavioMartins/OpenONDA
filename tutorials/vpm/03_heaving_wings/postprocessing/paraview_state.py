@@ -16,6 +16,20 @@ sys.path.insert(0, str(STATE.parents[3]))
 from paraview_case import Chart, Scene, Series, build
 
 RUN = "in_phase"  # folder of solution/
+WING_FORCE = 0.5 * 1000.0 * 1.0**2 * 0.25  # N, dynamic pressure of the water on one wing
+
+
+def wing_curve(label: str, wing: str, column: str, folder: str = "") -> Series:
+    """Return the force coefficient of one wing; ``folder`` leads to the samples of another run."""
+    return Series(
+        label,
+        f"{folder}vlm_surface_forces.csv",
+        column,
+        scale=1.0 / WING_FORCE,
+        match=(wing,),
+        match_column="surface",
+    )
+
 
 build(
     STATE,
@@ -25,52 +39,17 @@ build(
             "Thrust",
             "Thrust coefficient, C_T",
             [
-                Series(
-                    "Fore wing",
-                    "vlm_surface_forces.csv",
-                    "force_x",
-                    scale=0.008,
-                    match=("fore_wing",),
-                    match_column="surface",
-                ),
-                Series(
-                    "Hind wing",
-                    "vlm_surface_forces.csv",
-                    "force_x",
-                    scale=0.008,
-                    match=("hind_wing",),
-                    match_column="surface",
-                ),
-                Series(
-                    "Single wing",
-                    "../single/vlm_surface_forces.csv",
-                    "force_x",
-                    scale=0.008,
-                    match=("fore_wing",),
-                    match_column="surface",
-                ),
+                wing_curve("Fore wing", "fore_wing", "force_x"),
+                wing_curve("Hind wing", "hind_wing", "force_x"),
+                wing_curve("Single wing", "fore_wing", "force_x", "../single/"),
             ],
         ),
         Chart(
             "Lift",
             "Lift coefficient, C_L",
             [
-                Series(
-                    "Fore wing",
-                    "vlm_surface_forces.csv",
-                    "force_z",
-                    scale=0.008,
-                    match=("fore_wing",),
-                    match_column="surface",
-                ),
-                Series(
-                    "Hind wing",
-                    "vlm_surface_forces.csv",
-                    "force_z",
-                    scale=0.008,
-                    match=("hind_wing",),
-                    match_column="surface",
-                ),
+                wing_curve("Fore wing", "fore_wing", "force_z"),
+                wing_curve("Hind wing", "hind_wing", "force_z"),
             ],
         ),
     ],

@@ -5,6 +5,7 @@ the most recent run unless ``RUN`` or the environment variable OPENONDA_RUN name
 The layout comes from ``tutorials/paraview_case.py``.
 """
 
+import math
 from pathlib import Path
 import sys
 
@@ -16,6 +17,8 @@ sys.path.insert(0, str(STATE.parents[3]))
 from paraview_case import Chart, Scene, Series, build
 
 RUN = None  # folder of solution/
+FREESTREAM_SPEED = 10.0  # m/s
+DISK_FORCE = 0.5 * 1.2 * FREESTREAM_SPEED**2 * math.pi * 0.447**2  # N, air on the rotor disk
 
 build(
     STATE,
@@ -25,7 +28,7 @@ build(
             "Thrust",
             "Thrust coefficient, C_T",
             [
-                Series("VLM-VPM", "vlm_forces.csv", "force_x", scale=0.026549847338377806),
+                Series("VLM-VPM", "vlm_forces.csv", "force_x", scale=1.0 / DISK_FORCE),
             ],
         ),
         Chart(
@@ -33,7 +36,10 @@ build(
             "Power coefficient, C_P",
             [
                 Series(
-                    "VLM-VPM", "vlm_forces.csv", "rotational_power", scale=0.0026549847338377805
+                    "VLM-VPM",
+                    "vlm_forces.csv",
+                    "rotational_power",
+                    scale=1.0 / (DISK_FORCE * FREESTREAM_SPEED),
                 ),
             ],
         ),

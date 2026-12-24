@@ -1,92 +1,101 @@
-"""Closed-tunnel blockage corrections of the measured rotor coefficients to free stream.
+#!/usr/bin/env python3
+"""Free-stream power and thrust coefficients that belong to the wind-tunnel measurement.
 
-The measurements of Bartl et al. (2018) were taken in the closed NTNU tunnel, 2.71 m x 1.81 m, where
-the rotor fills B = 12.8 % of the section; they are not corrected. The coupled run is in free stream.
-Two corrections give the equivalent free-stream speed U_F of the tunnel speed U_T and bound the
-reference:
+    python -m postprocessing.blockage_correction    prints the three estimates
 
-- Glauert (1935): U_F / U_T = 1 + B C_T / (4 sqrt(1 - C_T)), from the propeller result with the
-  thrust reversed. It over-corrects as C_T approaches 1.
-- Barnsley and Wellicome (1990) in the form of Bahaj, Molland, Chaplin and Batten (2007, Renew.
-  Energy 32, 407-426): an actuator disc in a closed channel. Continuity, the thrust on the disc and
-  the axial momentum of the channel fix the disc, wake and bypass speeds u1, u3, u4 (over U_T); the
-  free-stream disc with the same thrust and disc speed has U_F / U_T = u1 + C_T / (4 u1).
+Bartl et al. (2018) measured in a closed tunnel of which the rotor fills 12.8 %, and give the
+coefficients without a correction. The simulated rotor is in free stream. A correction gives the
+free-stream speed U_F at which the rotor of the tunnel speed U_T would have the same thrust; then
+C_P falls by (U_T / U_F)^3 and C_T by (U_T / U_F)^2. The estimates bound the reference:
 
-Both give C_P,F = C_P,T (U_T/U_F)^3 and C_T,F = C_T,T (U_T/U_F)^2.
-
-A third estimate scales the measurement with the blockage effect that Sarlak, Mikkelsen, Sarmast
-and Sorensen (2016, Renew. Energy 93, 340-352, doi:10.1016/j.renene.2016.01.101) found for this
-rotor with an actuator-line LES between symmetry walls: at lambda = 6, C_P 0.54 and C_T 0.83 at
-B = 0.2, and C_P 0.50 and C_T 0.80 at B = 0.02 (their Figs 13 and 14, digitised to +-0.01). Interpolated
-linearly in B to 0.128, their effect is 4.6 % on C_P and 2.2 % on C_T, far below the two disc
-corrections (14-22 % and 10-15 %). Their B = 0.2 case misses the measurement by +0.07 in C_P and
--0.05 in C_T, so only the ratio is used, and it carries the +-0.01 of the digitisation.
-
-``python -m postprocessing.blockage_correction`` prints both for the published operating point.
+- Glauert (1935): the propeller result with the thrust reversed. It corrects too much as C_T
+  approaches 1.
+- Barnsley and Wellicome (1990), as given by Bahaj et al. (2007): an actuator disc in a closed
+  channel.
+- Sarlak et al. (2016): actuator-line LES of this rotor between symmetry walls. Their C_T at the
+  larger blockage is 0.05 below the measurement and their C_P 0.07 above it, so only the ratio
+  between the two blockages is used.
 """
+
+from __future__ import annotations
+
 import math
 
 from scipy.optimize import fsolve
 
-TUNNEL_AREA = 2.71 * 1.81  # m^2, as Bartl et al. (2018) give it
 ROTOR_AREA = math.pi * 0.447**2  # m^2
-
-
-def glauert(thrust_coefficient, blockage):
-    """U_F / U_T of Glauert's correction."""
-    return 1.0 + blockage * thrust_coefficient / (4.0 * math.sqrt(1.0 - thrust_coefficient))
-
-
-def barnsley_wellicome(thrust_coefficient, blockage):
-    """U_F / U_T of the closed-channel actuator disc, and the speeds (u1, u3, u4) over U_T."""
-    def residual(speeds):
-        u1, u3, u4 = speeds
-        core = blockage * u1 / u3  # wake area over the tunnel section
-        return [
-            blockage * u1 + (1.0 - core) * u4 - 1.0,  # continuity
-            u4**2 - u3**2 - thrust_coefficient,  # thrust on the disc
-            (u4**2 - 1.0) / 2.0 - blockage * thrust_coefficient / 2.0
-            - (blockage * u1 * u3 + (1.0 - core) * u4**2 - 1.0),  # axial momentum of the channel
-        ]
-    speeds, _, converged, message = fsolve(residual, [0.6, 0.3, 1.1], full_output=True)
-    if converged != 1:
-        raise RuntimeError(f"Barnsley-Wellicome correction did not converge: {message}")
-    u1 = speeds[0]
-    return u1 + thrust_coefficient / (4.0 * u1), tuple(float(s) for s in speeds)
-
-
-# Sarlak et al. (2016), lambda = 6: (blockage, C_P, C_T), digitised from Figs 13 and 14 (+-0.01)
+TUNNEL_AREA = 2.71 * 1.81  # m^2
+BLOCKAGE = ROTOR_AREA / TUNNEL_AREA  # 0.128
+MEASURED_POWER, MEASURED_THRUST = 0.468, 0.893  # C_P and C_T at a tip-speed ratio of 6
+# Blockage, C_P and C_T of Sarlak et al. (2016) at that ratio, digitised to +-0.01
 SARLAK_2016 = ((0.02, 0.50, 0.80), (0.2, 0.54, 0.83))
 
 
-def sarlak_ratios(blockage):
-    """Free-stream over tunnel C_P and C_T from the LES of Sarlak et al. (2016), interpolated
-    linearly in the blockage between their B = 0.02 and 0.2 and taken to B = 0.02 as free stream."""
-    (b0, cp0, ct0), (b1, cp1, ct1) = SARLAK_2016
-    weight = (blockage - b0) / (b1 - b0)
-    return cp0 / (cp0 + weight * (cp1 - cp0)), ct0 / (ct0 + weight * (ct1 - ct0))
+def glauert(thrust_coefficient: float, blockage: float) -> float:
+    """Return U_F / U_T of Glauert's correction."""
+    return 1.0 + blockage * thrust_coefficient / (4.0 * math.sqrt(1.0 - thrust_coefficient))
 
 
-def corrected(power_coefficient, thrust_coefficient, blockage=ROTOR_AREA / TUNNEL_AREA):
-    """Free-stream C_P and C_T for each correction: {name: (C_P, C_T, U_F/U_T or None)}."""
-    ratios = {
-        "Glauert": glauert(thrust_coefficient, blockage),
-        "Barnsley-Wellicome": barnsley_wellicome(thrust_coefficient, blockage)[0],
-    }
-    result = {
-        name: (power_coefficient / ratio**3, thrust_coefficient / ratio**2, ratio)
-        for name, ratio in ratios.items()
-    }
+def channel_disc(thrust_coefficient: float, blockage: float) -> tuple[float, float, float]:
+    """Return the speeds at the disc, in its wake and beside it over U_T, in a closed channel."""
+
+    def residual(speeds: tuple[float, float, float]) -> list[float]:
+        disc, wake, bypass = speeds
+        wake_area = blockage * disc / wake  # over that of the channel
+        continuity = blockage * disc + (1.0 - wake_area) * bypass - 1.0
+        thrust = bypass**2 - wake**2 - thrust_coefficient
+        pressure_force = 0.5 * (bypass**2 - 1.0) - 0.5 * blockage * thrust_coefficient
+        momentum = blockage * disc * wake + (1.0 - wake_area) * bypass**2 - 1.0
+        return [continuity, thrust, pressure_force - momentum]
+
+    speeds, _, status, message = fsolve(residual, [0.6, 0.3, 1.1], full_output=True)
+    if status != 1:
+        raise RuntimeError(f"the actuator disc in the channel did not converge: {message}")
+    disc, wake, bypass = (float(speed) for speed in speeds)
+    return disc, wake, bypass
+
+
+def barnsley_wellicome(thrust_coefficient: float, blockage: float) -> float:
+    """Return U_F / U_T: the free-stream disc has the thrust and disc speed of the channel."""
+    disc = channel_disc(thrust_coefficient, blockage)[0]
+    return disc + thrust_coefficient / (4.0 * disc)
+
+
+def sarlak_ratios(blockage: float) -> tuple[float, float]:
+    """Return C_P and C_T in free stream over those at a blockage.
+
+    The values are linear in the blockage between the two of the reference; the smaller one stands
+    for the free stream.
+    """
+    (low, power_low, thrust_low), (high, power_high, thrust_high) = SARLAK_2016
+    weight = (blockage - low) / (high - low)
+    power = power_low + weight * (power_high - power_low)
+    thrust = thrust_low + weight * (thrust_high - thrust_low)
+    return power_low / power, thrust_low / thrust
+
+
+def free_stream_estimates(
+    power_coefficient: float = MEASURED_POWER,
+    thrust_coefficient: float = MEASURED_THRUST,
+    blockage: float = BLOCKAGE,
+) -> dict[str, tuple[float, float]]:
+    """Return C_P and C_T in free stream by the name of the estimate."""
+    estimates = {}
+    for name, correction in (("Glauert", glauert), ("Barnsley-Wellicome", barnsley_wellicome)):
+        speed_ratio = correction(thrust_coefficient, blockage)
+        estimates[name] = (
+            power_coefficient / speed_ratio**3,
+            thrust_coefficient / speed_ratio**2,
+        )
     power_ratio, thrust_ratio = sarlak_ratios(blockage)
-    result["Sarlak et al. (2016) LES"] = (power_coefficient * power_ratio, thrust_coefficient * thrust_ratio, None)
-    return result
+    estimates["Sarlak et al. (2016)"] = (
+        power_coefficient * power_ratio,
+        thrust_coefficient * thrust_ratio,
+    )
+    return estimates
 
 
 if __name__ == "__main__":
-    blockage = ROTOR_AREA / TUNNEL_AREA
-    print(f"blockage {blockage:.4f}")
-    for name, (cp, ct, ratio) in corrected(0.468, 0.893).items():
-        speed = "" if ratio is None else f"U_F/U_T {ratio:.4f}, "
-        print(f"{name}: {speed}C_P {cp:.3f}, C_T {ct:.3f}")
-    print("bypass speed of the channel disc u4/U_T: "
-          f"{barnsley_wellicome(0.893, blockage)[1][2]:.3f}")
+    print(f"blockage {BLOCKAGE:.4f}")
+    for name, (power, thrust) in free_stream_estimates().items():
+        print(f"{name}: C_P {power:.3f}, C_T {thrust:.3f}")

@@ -217,6 +217,61 @@ class Aircraft:
         )
 
 
+def trapezoidal_wing(
+    uid: str,
+    *,
+    root_chord: float,
+    tip_chord: float,
+    half_span: float,
+    n_chordwise_panels: int,
+    n_spanwise_panels: int,
+    sweep_degrees: float = 0.0,
+    angle_of_attack_degrees: float = 0.0,
+) -> Aircraft:
+    """Return a flat wing of two halves mirrored in the plane y = 0.
+
+    The leading edge of the root is at the origin and the chord runs towards +x.
+
+    Parameters
+    ----------
+    uid : str
+        Identifier of the surface.
+    root_chord, tip_chord : float
+        Chord in m at y = 0 and at the tips.
+    half_span : float
+        Distance in m from the root to a tip.
+    n_chordwise_panels, n_spanwise_panels : int
+        Number of panels along the chord and along one half.
+    sweep_degrees : float, default=0.0
+        Sweep of the leading edge.
+    angle_of_attack_degrees : float, default=0.0
+        Turn about the leading edge of the root, positive with the nose up.
+
+    Returns
+    -------
+    Aircraft
+        Surface with its reference values.
+    """
+    angle = np.radians(angle_of_attack_degrees)
+    tip_offset = half_span * np.tan(np.radians(sweep_degrees))
+
+    def corner(x: float, y: float) -> np.ndarray:
+        return np.array([x * np.cos(angle), y, 0.0 - x * np.sin(angle)])
+
+    corners = {
+        "a": corner(0.0, 0.0),
+        "b": corner(tip_offset, half_span),
+        "c": corner(tip_offset + tip_chord, half_span),
+        "d": corner(root_chord, 0.0),
+    }
+    wing = Wing(uid="main_wing", symmetry=2)
+    wing.add_segment(WingSegment("segment_0", corners, n_chordwise_panels, n_spanwise_panels))
+    aircraft = Aircraft(uid=uid)
+    aircraft.add_wing(wing)
+    aircraft.compute_default_refs()
+    return aircraft
+
+
 def surface_to_dict(aircraft: Aircraft) -> dict[str, Any]:
     """Return the geometry and the reference values as a JSON mapping."""
     refs = aircraft.refs

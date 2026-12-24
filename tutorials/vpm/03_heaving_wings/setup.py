@@ -1,150 +1,161 @@
 #!/usr/bin/env python3
-"""Two flapping wings in tandem: wake recapture by the hind wing (VLM--VPM).
+"""Two flapping wings in tandem, with lifting surfaces and a particle wake.
 
-Two rectangular wings of aspect ratio 4, one behind the other, heave and pitch with the
-kinematics of Lagopoulos, Weymouth & Ganapathisubramani (2023, Flow 3, E1): heave amplitude one
-chord, pitch about the quarter chord 90 degrees ahead of the heave, Strouhal number 0.4 and an
-effective incidence of 20 degrees at mid-stroke, 2 chords between the trailing edge of the fore
-wing and the leading edge of the hind wing. The phase between the two wings sets how the hind
-wing meets the wake of the fore wing: weaving between its vortices or striking them
-(Muscutt, Weymouth & Ganapathisubramani 2017, J. Fluid Mech.).
+Two rectangular wings of aspect ratio 4, one behind the other, heave and pitch with the kinematics
+of Lagopoulos, Weymouth and Ganapathisubramani (2023): heave amplitude one chord, pitch about the
+quarter chord 90 degrees ahead of the heave, Strouhal number 0.4, effective incidence 20 degrees
+at mid-stroke, and a gap of two chords between the wings. The phase between the wings sets whether
+the hind wing passes between the vortices of the fore wing or strikes them (Muscutt, Weymouth and
+Ganapathisubramani 2017).
 
-Cases (one per run):
+Cases, one per run:
     single       the fore wing alone, the reference
-    in_phase     the hind wing in phase with the fore wing (phase 0: the largest gain of the hind wing)
-    anti_phase   the hind wing half a cycle behind (phase pi: the smallest)
+    in_phase     no phase between the wings: the largest gain of the hind wing
+    anti_phase   the hind wing half a cycle behind: the smallest gain
 
 Usage:
     python setup.py in_phase
-    python setup.py single --end-time 2.5
+    python setup.py single --end-time 0.1 --compute-device cpu
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 
 import openonda.vpm as vpm
-
-from geometry.generate_surface import create_delta_wing, save_surface
+from openonda.vpm.vlm.geometry import save_surface, trapezoidal_wing
 
 CASE_DIR = Path(__file__).resolve().parent
-CASES = {"single": None, "in_phase": 0.0, "anti_phase": np.pi}
+SURFACE_FILE = CASE_DIR / "geometry" / "wing_surface.json"
+CASES = {"single": None, "in_phase": 0.0, "anti_phase": np.pi}  # rad, lag of the hind wing
 
-# Wings: rectangular, chord c, span 4 c, flat (the NACA 0016 of the reference is thin-wing here)
+# Wings: flat, because the lifting surface has no thickness (NACA 0016 in the reference)
 CHORD = 0.25  # m
 HALF_SPAN = 2.0 * CHORD  # m, aspect ratio 4
 CHORDWISE_PANELS = 8
-SPANWISE_PANELS = 18  # per half wing, clustered towards the tip
+SPANWISE_PANELS = 18  # per half span, clustered towards the tip
 GAP = 2.0 * CHORD  # m, trailing edge of the fore wing to leading edge of the hind wing
 PITCH_PIVOT = 0.25 * CHORD  # m behind the leading edge
 
-# Flow: Re_c = U c / nu = 8500, as the reference
+# Flow
 FREESTREAM_SPEED = 1.0  # m/s, towards -x
-REYNOLDS_NUMBER = 8500.0
+REYNOLDS_NUMBER = 8500.0  # U c / nu
 KINEMATIC_VISCOSITY = FREESTREAM_SPEED * CHORD / REYNOLDS_NUMBER  # m^2/s
-DENSITY = 1000.0  # kg/m^3, water as the reference
+DENSITY = 1000.0  # kg/m^3, water
 
-# Kinematics of the reference: h = h0 sin(wt), theta = theta0 sin(wt + 90 deg)
+# Kinematics: heave h = h0 sin(w t), pitch theta = theta0 sin(w t + 90 deg)
 HEAVE_AMPLITUDE = CHORD  # m
 STROUHAL_NUMBER = 0.4  # 2 f h0 / U
 FREQUENCY = STROUHAL_NUMBER * FREESTREAM_SPEED / (2.0 * HEAVE_AMPLITUDE)  # Hz, 0.8
-ANGULAR_FREQUENCY = 2.0 * np.pi * FREQUENCY
+ANGULAR_FREQUENCY = 2.0 * np.pi * FREQUENCY  # rad/s
 EFFECTIVE_INCIDENCE = np.radians(20.0)  # at mid-stroke
-PITCH_AMPLITUDE = np.arctan(HEAVE_AMPLITUDE * ANGULAR_FREQUENCY / FREESTREAM_SPEED) - EFFECTIVE_INCIDENCE  # 31.5 deg
+HEAVE_INCIDENCE = np.arctan(HEAVE_AMPLITUDE * ANGULAR_FREQUENCY / FREESTREAM_SPEED)  # at mid-stroke
+PITCH_AMPLITUDE = HEAVE_INCIDENCE - EFFECTIVE_INCIDENCE  # rad, 31.5 deg
 
-# Wake: grid-based diffusion with the spectral-cusp LES
+# Time and wake
 PARTICLE_SPACING = 0.02  # m, c / 12.5
-TIME_STEP_SIZE = 0.0125  # s, 100 per cycle; the wake row stays below one spacing at peak heave speed
+TIME_STEP_SIZE = 0.0125  # s, 100 per cycle; a wake row stays below one spacing at mid-stroke
 CYCLES = 12
 END_TIME = CYCLES / FREQUENCY  # s, 15
-STATISTICS_CYCLES = 6  # the last six cycles
+VORTICITY_FLOOR = 0.01 * FREESTREAM_SPEED / CHORD  # 1/s, weaker diffused particles are removed
 PARTICLE_LIMIT = 4_000_000
-# Domain: 24 chords of wake behind the hind wing, then an outflow fringe over 6 chords
+# 24 chords of wake behind the hind wing, then a fringe of 6 chords that absorbs it
 DOMAIN = (-7.5, 1.5, -1.0, 1.0, -0.9, 0.9)  # m
 OUTFLOW_FRINGE = 1.5  # m
 
+# Output
 FRAME_INTERVAL = 0.025  # s, 50 per cycle, for a smooth video
 PLANE_INTERVAL = 0.025  # s
 INTEGRALS_INTERVAL = 0.125  # s
-BACKUP_INTERVAL = 1.25  # s, every cycle
-WAKE_PLANES = (1, 4, 8)  # chords behind the trailing edge of the hind wing
+BACKUP_INTERVAL = 1.25  # s, one cycle
+WAKE_PLANES = (1, 4, 8)  # chords behind the trailing edge of the last wing
+
+Motion = Callable[[float], np.ndarray]
 
 
-def heave_velocity(phase: float):
+def heave_velocity(phase: float) -> Motion:
+    """Return the heave velocity in m/s of a wing with a phase in rad, as a function of time."""
+    speed = HEAVE_AMPLITUDE * ANGULAR_FREQUENCY
+
     def velocity(time: float) -> np.ndarray:
-        return np.array([0.0, 0.0, HEAVE_AMPLITUDE * ANGULAR_FREQUENCY * np.cos(ANGULAR_FREQUENCY * time + phase)])
+        return np.array([0.0, 0.0, speed * np.cos(ANGULAR_FREQUENCY * time + phase)])
 
     return velocity
 
 
-def pitch_velocity(phase: float):
-    # theta = theta0 sin(wt + phase + pi/2) about -y (the wings are turned 180 degrees about z):
-    # the nose turns down while the wing rises, so the pitch takes back part of the heave incidence
+def pitch_velocity(phase: float) -> Motion:
+    """Return the pitch velocity in rad/s of a wing with a phase in rad, as a function of time.
+
+    The nose turns down while the wing rises, which takes back part of the incidence that the
+    heave gives. The wings are turned by 180 degrees about z, so the pitch axis is -y.
+    """
+    amplitude = PITCH_AMPLITUDE * ANGULAR_FREQUENCY
+
     def angular_velocity(time: float) -> np.ndarray:
-        rate = -PITCH_AMPLITUDE * ANGULAR_FREQUENCY * np.sin(ANGULAR_FREQUENCY * time + phase)
-        return np.array([0.0, -rate, 0.0])
+        return np.array([0.0, amplitude * np.sin(ANGULAR_FREQUENCY * time + phase), 0.0])
 
     return angular_velocity
 
 
-def write_surface() -> Path:
-    surface_file = CASE_DIR / "geometry" / "wing_surface.json"
-    save_surface(
-        create_delta_wing(
-            root_chord=CHORD, tip_chord=CHORD, half_span=HALF_SPAN, sweep_angle_degrees=0.0,
-            angle_of_attack_degrees=0.0, n_chordwise_panels=CHORDWISE_PANELS,
-            n_spanwise_panels=SPANWISE_PANELS,
+def lifting_surface(name: str, position: float, phase: float, group: int) -> vpm.VLMSurface:
+    """Return one wing whose leading edge is at x = ``position`` (m) before it is turned.
+
+    ``group`` is the number that the particles of its wake carry.
+    """
+    return vpm.VLMSurface(
+        str(SURFACE_FILE),
+        name=name,
+        kinematics=vpm.ManeuverMotion(
+            velocity_function=heave_velocity(phase),
+            angular_velocity_function=pitch_velocity(phase),
+            rotation_centre=(position + PITCH_PIVOT, 0.0, 0.0),
         ),
-        str(surface_file),
+        translation=(position, 0.0, 0.0),
+        rotation_degrees=(0.0, 0.0, 180.0),
+        rotation_centre=(PITCH_PIVOT, 0.0, 0.0),
+        group_id=group,
     )
-    return surface_file
 
 
-def build_case(case: str, end_time: float = END_TIME, compute_device: str = "auto") -> vpm.VPMCase:
-    surface_file = write_surface()
-    # The hind wing's pivot at x = 0; the fore wing one chord plus the gap upstream (+x)
-    wings = [("fore_wing", CHORD + GAP, 0.0)]
-    if CASES[case] is not None:
-        wings.append(("hind_wing", 0.0, -CASES[case]))
-    vlm_setup = vpm.VLMConfig(
-        surfaces=tuple(
-            vpm.VLMSurface(
-                str(surface_file),
-                name=name,
-                kinematics=vpm.ManeuverMotion(
-                    velocity_function=heave_velocity(phase),
-                    angular_velocity_function=pitch_velocity(phase),
-                    rotation_centre=(x + PITCH_PIVOT, 0.0, 0.0),
-                ),
-                translation=(x, 0.0, 0.0),
-                rotation_degrees=(0.0, 0.0, 180.0),
-                rotation_centre=(PITCH_PIVOT, 0.0, 0.0),
-                group_id=index,
-            )
-            for index, (name, x, phase) in enumerate(wings)
-        ),
-        mesh=vpm.VLMMeshConfig.geometric(ratio=3.0, region="end"),
-        kinematic_viscosity=KINEMATIC_VISCOSITY,
-        density=DENSITY,
-    )
-    # Trailing edge of the hind wing (or of the fore wing alone) at rest
-    trailing_edge = 2.0 * PITCH_PIVOT - CHORD + (0.0 if len(wings) == 2 else CHORD + GAP)
-    planes = tuple(
+def wake_planes(trailing_edge: float) -> list[vpm.SurfaceSampler]:
+    """Return the sampled planes behind a trailing edge at x = ``trailing_edge`` (m)."""
+    return [
         vpm.SurfaceSampler(
             point=[trailing_edge - distance * CHORD, 0.0, 0.0],
             normal=[1, 0, 0],
-            bounds=[DOMAIN[2], DOMAIN[3], DOMAIN[4], DOMAIN[5]],
+            bounds=list(DOMAIN[2:]),
             spacing=0.5 * PARTICLE_SPACING,
             file_name=f"wake_{distance}c",
             include_derivatives=True,
             schedule=vpm.EveryTime(PLANE_INTERVAL),
         )
         for distance in WAKE_PLANES
+    ]
+
+
+def build_case(case: str, end_time: float = END_TIME, compute_device: str = "auto") -> vpm.VPMCase:
+    """Return one of ``CASES`` up to a time in s."""
+    wing = trapezoidal_wing(
+        "delta_wing",
+        root_chord=CHORD,
+        tip_chord=CHORD,
+        half_span=HALF_SPAN,
+        n_chordwise_panels=CHORDWISE_PANELS,
+        n_spanwise_panels=SPANWISE_PANELS,
     )
-    h = PARTICLE_SPACING
+    save_surface(wing, SURFACE_FILE)
+
+    # The hind wing is at the origin and the fore wing one chord and the gap upstream, at +x
+    surfaces = [lifting_surface("fore_wing", CHORD + GAP, 0.0, 0)]
+    trailing_edge = 2.0 * PITCH_PIVOT - CHORD + (CHORD + GAP)
+    if CASES[case] is not None:
+        surfaces.append(lifting_surface("hind_wing", 0.0, -CASES[case], 1))
+        trailing_edge = 2.0 * PITCH_PIVOT - CHORD
+    flow_integrals = vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL))
     return vpm.VPMCase(
         name="heaving_wings",
         directory=CASE_DIR,
@@ -152,19 +163,23 @@ def build_case(case: str, end_time: float = END_TIME, compute_device: str = "aut
         numerics=vpm.Numerics(
             time_step_size=TIME_STEP_SIZE,
             compute_device=compute_device,
-            vlm=vlm_setup,
+            vlm=vpm.VLMConfig(
+                surfaces=tuple(surfaces),
+                mesh=vpm.VLMMeshConfig.geometric(ratio=3.0, region="end"),
+                kinematic_viscosity=KINEMATIC_VISCOSITY,
+                density=DENSITY,
+            ),
             freestream_velocity=[-FREESTREAM_SPEED, 0.0, 0.0],
             integrator=vpm.RK2(),
             induction=vpm.FMMInduction(),
             viscous=vpm.ViscousConfig.gbd(
-                particle_spacing=h,
+                particle_spacing=PARTICLE_SPACING,
                 padding=5.0,
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
                 threshold_mode="absolute",
-                threshold=0.01 * FREESTREAM_SPEED / CHORD * h**3,
+                threshold=VORTICITY_FLOOR * PARTICLE_SPACING**3,
                 solenoidal_projection=True,
             ),
-            # Eddy viscosity of the Kraichnan cusp on the diffusion lattice
             turbulence=vpm.TurbulenceConfig.spectral_cusp(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
                 DOMAIN, outflow_fringe_depth=(OUTFLOW_FRINGE, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -174,18 +189,19 @@ def build_case(case: str, end_time: float = END_TIME, compute_device: str = "aut
         ),
         run=vpm.RunPlan(end_time=end_time, state_limit_action="stop"),
         output=vpm.Output(schedule=vpm.EveryTime(FRAME_INTERVAL)),
-        samplers=vpm.Samplers(
-            samples=(vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL)), *planes),
-        ),
+        samplers=vpm.Samplers(samples=(flow_integrals, *wake_planes(trailing_edge))),
         backup=vpm.Backup(schedule=vpm.EveryTime(BACKUP_INTERVAL)),
     )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    """Run one case."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("case", choices=tuple(CASES), nargs="?", default="in_phase")
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end of the run [s]")
-    parser.add_argument("--compute-device", default="auto", help="particle device: auto, cuda, vulkan, metal or cpu")
+    parser.add_argument("--compute-device", default="auto", help="auto, cuda, vulkan, metal or cpu")
     arguments = parser.parse_args()
     vpm.VPMSolver(build_case(arguments.case, arguments.end_time, arguments.compute_device)).run()
 
