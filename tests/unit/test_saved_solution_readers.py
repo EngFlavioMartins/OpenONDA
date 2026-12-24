@@ -1,10 +1,13 @@
 """Matching of saved times, window averages and checks of the saved load histories."""
 
+import json
+
 import h5py
 import numpy as np
 import pandas as pd
 import pytest
 
+from openonda.core.vtk_output import write_collection, write_surface_frame
 from openonda.saved_times import match_saved_times
 from openonda.validation import profile_error, time_mean
 from openonda.vpm.io.ensemble import (
@@ -16,10 +19,15 @@ from openonda.vpm.io.ensemble import (
 from openonda.vpm.io.postprocess import (
     accepted_history,
     backup_frames,
+    coupled_frames,
     impulse_history,
     loading_window,
+    particle_state,
     profile_mean,
     saved_frame,
+    surface_mean,
+    surface_series,
+    vlm_surface,
 )
 
 
@@ -75,6 +83,57 @@ def test_backup_frames_follow_the_clock(tmp_path):
             solver = archive.create_group("solver")
             solver.attrs["step"], solver.attrs["time"] = step, 0.1 * step
     assert [time for time, _ in backup_frames(tmp_path)] == [0.1, 0.2]
+
+
+def _write_backup(path, step, position, corners):
+    with h5py.File(path, "w") as archive:
+        solver = archive.create_group("solver")
+        solver.attrs["step"], solver.attrs["time"] = step, 0.1 * step
+        solver.attrs["n_particles_total"] = len(position)
+        particles = archive.create_group("particles")
+        capacity = np.zeros((2, 3))  # unused places after the particles
+        particles["position"] = np.vstack((position, capacity))
+        particles["vortex_strength"] = np.vstack((2.0 * position, capacity))
+        particles["core_radius"] = np.concatenate((np.full(len(position), 0.1), [0.0, 0.0]))
+        solver["vlm/panel_corner_position"] = corners
+        solver["vlm/circulation"] = np.arange(len(corners), dtype=float)
+
+
+def test_backups_hold_particles_and_lifting_surfaces(tmp_path):
+    backups = tmp_path / "vpm"
+    backups.mkdir()
+    position = np.arange(9.0).reshape(3, 3)
+    corners = np.arange(24.0).reshape(2, 4, 3)
+    for step in (1, 2, 3):
+        _write_backup(backups / f"vpm_{step:06d}.h5", step, position, corners)
+    (tmp_path / "vpm_metadata.json").write_text(json.dumps({"state": {"step": 2, "time": 0.2}}))
+    frames = coupled_frames(tmp_path)
+    assert [time for time, _ in frames] == [0.1, 0.2]
+    state = particle_state(frames[-1][1])
+    assert (state["step"], state["time"]) == (2, 0.2)
+    np.testing.assert_array_equal(state["position"], position)
+    np.testing.assert_array_equal(state["vlm"]["panel_corner_position"], corners)
+    np.testing.assert_array_equal(vlm_surface(frames[-1][1])[1], [0.0, 1.0])
+
+
+def test_sampled_surfaces_are_read_and_averaged(tmp_path):
+    y, z = (grid.ravel() for grid in np.meshgrid([0.0, 1.0, 2.0], [0.0, 1.0], indexing="ij"))
+    points = np.column_stack((np.zeros(6), y, z))
+    frames = []
+    for time in (0.0, 1.0, 3.0):
+        velocity = np.full((6, 3), (time, 0.0, -2.0 * time))
+        path = tmp_path / f"plane_{time:.0f}.vts"
+        write_surface_frame(path, list(points.T), (3, 2), {"velocity": velocity}, {})
+        frames.append((time, path))
+    collection = write_collection(
+        tmp_path / "plane.pvd", [(time, path.name) for time, path in frames]
+    )
+    times, read_points, velocity = surface_series(collection)
+    assert times.tolist() == [0.0, 1.0, 3.0]
+    assert sorted(map(tuple, read_points)) == sorted(map(tuple, points))
+    np.testing.assert_array_equal(velocity[2], np.full((6, 3), (3.0, 0.0, -6.0)))
+    _, mean = surface_mean(frames, 0.0, 2.0, field="velocity")
+    assert mean == pytest.approx(np.full((6, 3), (1.0, 0.0, -2.0)))
 
 
 def _load_histories(times, panels=2):
