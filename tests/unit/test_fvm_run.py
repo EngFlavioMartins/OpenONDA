@@ -152,8 +152,7 @@ def _case(directory, **changes) -> fvm.FVMCase:
             boundary.outlet("outlet"),
             *(boundary.wall(name) for name in ("ymin", "ymax", "zmin", "zmax")),
         ),
-        logging=fvm.LoggingConfig(console=False),
-        **settings,
+        **({"logging": fvm.LoggingConfig(console=False)} | settings),
     )
 
 
@@ -177,6 +176,52 @@ def test_run_ends_at_the_end_time_and_continues_from_its_backup(tmp_path):
     continued.run()
     assert (continued.step, continued.time) == (5, 0.09)
     assert _status(tmp_path) == "completed"
+
+
+def test_table_of_the_case_continues_without_double_times(tmp_path):
+    def advance(end_time):
+        case = _case(tmp_path, run=fvm.RunPlan(end_time=end_time))
+        with fvm.FVMSolver(case) as solver:
+            solver.start_from("latest")
+            holds_time = solver.restore_history("mean_speed.csv")
+            while solver.time < end_time - 1.0e-9:
+                solver.advance()
+                mean = solver.evaluate(
+                    lambda cells: float(np.average(cells.velocity[:, 0], weights=cells.cell_volume))
+                )
+                solver.write_csv(
+                    "mean_speed.csv", [(solver.time, mean)], columns=("time", "speed"), append=True
+                )
+            return holds_time
+
+    assert advance(0.04) is False
+    table = tmp_path / "solution" / "mean_speed.csv"
+    rows = table.read_text()
+    table.write_text(rows + "0.06,9.0\n")  # a row after the last backup
+    assert advance(0.08) is True
+    history = np.genfromtxt(table, delimiter=",", names=True)
+    assert history["time"] == pytest.approx([0.02, 0.04, 0.06, 0.08])
+    assert table.read_text().startswith(rows)
+    assert np.all((history["speed"] > 0.5) & (history["speed"] < 1.1))
+
+
+def test_detailed_timing_records_the_sections_of_every_step(tmp_path):
+    logging = fvm.LoggingConfig(console=False, mode="debug", detailed_timing=True)
+    solver = fvm.FVMSolver(_case(tmp_path, logging=logging))
+    solver.run()
+    lines = (tmp_path / "solution" / "performance.jsonl").read_text().splitlines()
+    records = [json.loads(line) for line in lines]
+    assert len(records) == solver.step == 3
+    for record in records:
+        seconds = [section["seconds"]["max"] for section in record["sections"].values()]
+        assert record["n_ranks"] == 1
+        assert sum(seconds) == pytest.approx(record["step_seconds"]["max"], rel=1.0e-6)
+        assert record["memory"]["total_resident_end_bytes"] > 0.0
+    log = (tmp_path / "solution" / "fvm.log").read_text()
+    assert log.count("PERFORMANCE PROFILE") == 3
+    timed = {name for record in records for name in record["sections"]}
+    # The report at the end leaves out the remainder that no section times.
+    assert log.count("Share of step time") == len(timed) - 1
 
 
 def test_failed_step_is_reported_and_recorded(tmp_path):
