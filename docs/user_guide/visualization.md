@@ -15,7 +15,7 @@ The state loads the fields of `solution/` and, where the loads matter, plots the
 | Velocity $\mathbf{u}$, m/s | Flow direction, wake deficit, near-wall profiles |
 | Kinematic pressure $q=p/\rho$, m²/s² | Multiply by $\rho$ for pressure in Pa |
 | Vorticity $\boldsymbol{\omega}$, 1/s | Local rotation; signed components show its sense |
-| Particle strength $\boldsymbol{\Gamma}$, m³/s | Vorticity integrated over a particle volume, not a pointwise value |
+| Particle strength $\boldsymbol{\alpha}_p$, m³/s | Vorticity integrated over a particle volume, not a pointwise value |
 | $C_D$, $C_L$ | Force divided by $\tfrac12\rho U^2A$ with the case's reference area $A$ |
 
 When comparing runs, keep the colour limits, physical times, normalization and averaging windows the same. Use a sequential colour map for magnitudes and a diverging map centred on zero for signed fields. A smooth-looking wake does not prove accuracy: compare forces, profiles or vortex trajectories while refining the resolution and time step.

@@ -21,13 +21,13 @@ $$
 + \nu\nabla^2\boldsymbol{\omega},
 $$
 
-and the velocity follows from the vorticity through the Biot–Savart law. A particle at $\mathbf{x}_p$ carries the vector strength $\boldsymbol{\Gamma}_p=\boldsymbol{\omega}_pV_p$: the vorticity integrated over its volume $V_p$. A radial kernel of core radius $\sigma_p$ spreads it in space, which keeps the induced velocity finite.
+and the velocity follows from the vorticity through the Biot–Savart law. A particle at $\mathbf{x}_p$ carries the vector strength $\boldsymbol{\alpha}_p=\boldsymbol{\omega}_pV_p$: the vorticity integrated over its volume $V_p$. A radial kernel of core radius $\sigma_p$ spreads it in space, which keeps the induced velocity finite.
 
 | Quantity | Symbol | Unit |
 | --- | --- | --- |
 | `position` | $\mathbf{x}$ | m |
 | `velocity`, `freestream_velocity` | $\mathbf{u}$ | m/s |
-| `vortex_strength` | $\boldsymbol{\Gamma}_p=\boldsymbol{\omega}_pV_p$ | m³/s |
+| `vortex_strength` | $\boldsymbol{\alpha}_p=\boldsymbol{\omega}_pV_p$ | m³/s |
 | `vorticity` | $\boldsymbol{\omega}$ | 1/s |
 | `particle_volume` | $V_p$ | m³ |
 | `core_radius` | $\sigma$ | m |
@@ -43,7 +43,7 @@ A filament or ring circulation (m²/s) and its physical core radius belong to th
 | --- | --- |
 | `particle_kernel` | `gaussian` (default), `high_order_gaussian`, `super_gaussian`, `winckelmans` (algebraic). |
 | `induction` | `DirectInduction()`: exact sum over all pairs, for small or reference cases. `TreecodeInduction(theta=0.4, multipole_order=3)`: hierarchical far field for Gaussian and Winckelmans kernels; a smaller `theta` is more accurate. `FMMInduction()`: fast multipole method, every kernel. `SlipSlabInduction(base, z_min, z_max)`: free-slip span planes, see [planar flow](#planar-flow). |
-| `stretching_scheme` | `transposed` (default) uses $J^T\boldsymbol{\Gamma}$ and conserves total strength; `direct` uses $J\boldsymbol{\Gamma}$; `mixed` uses the symmetric part $S\boldsymbol{\Gamma}$. |
+| `stretching_scheme` | `transposed` (default) uses $J^T\boldsymbol{\alpha}$ and conserves total strength; `direct` uses $J\boldsymbol{\alpha}$; `mixed` uses the symmetric part $S\boldsymbol{\alpha}$. |
 | `integrator` | `RK2()`, `SSPRK3()` or `RK4()`, advancing positions and strengths together. |
 | `compute_device`, `precision` | `auto`, `cpu`, `cuda`, `vulkan` or `metal`; `f32` or `f64`. |
 
@@ -88,7 +88,7 @@ Particles drift apart and stretch, so a long run gradually loses resolution. `St
 Deleting a shed vortex abruptly at the domain face changes the circulation left behind, which induces a spurious alternating velocity at the body. Outflow fringes instead damp strengths smoothly over a depth $L$ inside a face,
 
 $$
-\frac{d\boldsymbol{\Gamma}}{dt}=-\lambda(s)\boldsymbol{\Gamma},\qquad
+\frac{d\boldsymbol{\alpha}}{dt}=-\lambda(s)\boldsymbol{\alpha},\qquad
 \lambda=\frac{2A\lVert\mathbf{U}_\infty\rVert}{L}s^3(10-15s+6s^2),
 $$
 
@@ -125,7 +125,7 @@ numerics = vpm.Numerics(
 )
 ```
 
-Place the particles on $z=0$ with volume $h^3$ and spanwise strength $\Gamma_z=\omega_zh^3$. Then:
+Place the particles on $z=0$ with volume $h^3$ and spanwise strength $\alpha_z=\omega_zh^3$. Then:
 
 - repeat the planes in `domain_bounds` and in any keep box, and keep z-face fringe depths at zero;
 - make the slab width a multiple of half the spacing of any grid in use (diffusion, regularization), so the planes fall on nodes or half nodes;
@@ -144,11 +144,11 @@ The images repeat with the period $P=2(z_\mathrm{max}-z_\mathrm{min})$, once for
 
 Before a field is computed, `K` and `r_c` are raised until the bounds on what parts 2 and 3 leave out, relative to `velocity_scale` and `gradient_scale`, are below `tail_tolerance`. The bounds cover the truncation; the interpolation error of the mesh follows from its settings.
 
-**Correction beyond the cutoff.** The velocity factor of a Gaussian of width $\tau$ differs from Biot–Savart by $T(r)/r^3$ with $T=\left[\mathrm{erfc}(r/\tau)+2(r/\tau)e^{-(r/\tau)^2}/\sqrt\pi\right]/4\pi$. A core $\sigma\le\tau$ differs less, so one source of strength $\boldsymbol\Gamma$ leaves at most
+**Correction beyond the cutoff.** The velocity factor of a Gaussian of width $\tau$ differs from Biot–Savart by $T(r)/r^3$ with $T=\left[\mathrm{erfc}(r/\tau)+2(r/\tau)e^{-(r/\tau)^2}/\sqrt\pi\right]/4\pi$. A core $\sigma\le\tau$ differs less, so one source of strength $\boldsymbol\alpha$ leaves at most
 
 $$
-|\delta\mathbf{u}|\le\frac{|\boldsymbol\Gamma|\,T(r_c)}{r_c^2},\qquad
-\lVert\delta\nabla\mathbf{u}\rVert_F\le\sqrt2\,|\boldsymbol\Gamma|\left[\frac{2T(r_c)}{r_c^3}+\frac{e^{-(r_c/\tau)^2}}{\pi^{3/2}\tau^3}\right].
+|\delta\mathbf{u}|\le\frac{|\boldsymbol\alpha|\,T(r_c)}{r_c^2},\qquad
+\lVert\delta\nabla\mathbf{u}\rVert_F\le\sqrt2\,|\boldsymbol\alpha|\left[\frac{2T(r_c)}{r_c^3}+\frac{e^{-(r_c/\tau)^2}}{\pi^{3/2}\tau^3}\right].
 $$
 
 A kernel that is not Gaussian is split into its Gaussian partner and a residual, whose deviation from Biot–Savart is bounded by the envelope in the kernel definition and added. The pairs are found with rounded cell indices, so a pair closer than $r_c$ by up to $1032\,\epsilon G$ can be missed, with $\epsilon=2^{-52}$ and $G$ the largest coordinate, image shift or cutoff. This allowance covers the rounded image shift ($2\epsilon G$), the box exclusion ($32\epsilon G$) and the cell quotients of sources and targets ($8\epsilon G$ and $64\epsilon G$); the bound is evaluated at the reduced distance.
@@ -160,7 +160,7 @@ $$
 |R|\le\frac{P^3}{384}\int_Z^\infty|f''''|\,dt.
 $$
 
-The derivatives of $1/4\pi r$ of order five and six are at most $5!/4\pi r^6$ and, for the trace-free gradient in the Frobenius norm, $\sqrt2\,6!/4\pi r^7$. With $S=\sum_p\lVert\boldsymbol\Gamma_p\rVert_1$, each side of each family therefore leaves at most
+The derivatives of $1/4\pi r$ of order five and six are at most $5!/4\pi r^6$ and, for the trace-free gradient in the Frobenius norm, $\sqrt2\,6!/4\pi r^7$. With $S=\sum_p\lVert\boldsymbol\alpha_p\rVert_1$, each side of each family therefore leaves at most
 
 $$
 |\delta\mathbf{u}|\le\frac{S P^3}{64\pi Z^5},\qquad
