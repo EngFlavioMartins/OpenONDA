@@ -129,7 +129,8 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tutorials/vpm/06*" = ["ALL"]
-"tutorials/coupled_fvm_vpm/*" = ["ALL"]
+# States saved by ParaView
+"tutorials/coupled_fvm_vpm/0[123]*/postprocessing/paraview_state.py" = ["ALL"]
 "scripts/*" = ["T201"]
 
 [tool.ruff.lint.isort]
@@ -138,7 +139,7 @@ force-sort-within-sections = true
 known-local-folder = ["geometry", "initial_conditions", "paraview_case", "postprocessing", "setup"]
 
 [tool.ruff.format]
-exclude = ["tutorials/vpm/06*/**", "tutorials/coupled_fvm_vpm/**"]
+exclude = ["tutorials/vpm/06*/**", "tutorials/coupled_fvm_vpm/0[123]*/postprocessing/paraview_state.py"]
 quote-style = "double"
 indent-style = "space"
 line-ending = "auto"
