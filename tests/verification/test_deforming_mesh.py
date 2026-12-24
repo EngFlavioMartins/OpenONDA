@@ -9,6 +9,7 @@ deforming zone only, equals that of the whole moved mesh.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 
 import numpy as np
@@ -95,6 +96,33 @@ def test_uniform_stream_on_deforming_meshes(tmp_path):
             _advance(solver, 10)
             velocity = solver.velocity[: solver.mesh_data["n_cells"]]
             assert np.abs(velocity - [SPEED, 0.0, 0.0]).max() < 1.0e-9, name
+
+
+def test_continued_run_equals_the_uninterrupted_run(tmp_path):
+    def run(name, end_time):
+        rigid = fvm.HeavingMotion(0.05, 1.0, direction=(1.0, 0.0, 0.0))
+        case = _case(tmp_path / name, rigid=rigid)
+        walls = tuple(
+            fvm.BoundaryConfig.wall("ymin") if patch.name == "ymin" else patch
+            for patch in case.boundaries
+        )
+        case = replace(case, boundaries=walls, run=fvm.RunPlan(end_time=end_time))
+        with fvm.FVMSolver(case) as solver:
+            solver.run()
+            return (
+                solver.step,
+                solver.mesh_data["vertex_position"].copy(),
+                solver.geo_data["cell_volume"].copy(),
+                solver.velocity.copy(),
+                solver.kinematic_pressure.copy(),
+            )
+
+    whole = run("whole", 0.1)
+    run("parts", 0.05)
+    parts = run("parts", 0.1)
+    assert np.ptp(whole[3][:, 0]) > 0.5 * SPEED  # the wall slows the stream
+    for expected, continued in zip(whole, parts, strict=True):
+        np.testing.assert_allclose(continued, expected, rtol=0.0, atol=1.0e-11)
 
 
 def test_zone_geometry_equals_whole_mesh_geometry(tmp_path):
