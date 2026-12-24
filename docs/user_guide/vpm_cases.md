@@ -55,7 +55,9 @@ case = vpm.VPMCase(
     initial_conditions=(GaussianColumn(),),
     run=vpm.RunPlan(end_time=0.02),
     output=vpm.Output(schedule=vpm.EverySteps(10)),
-    samplers=vpm.Samplers(samples=(vpm.FlowIntegralsSampler(schedule=vpm.EverySteps(10)),)),
+    samplers=vpm.Samplers(
+        samples=(vpm.FlowIntegralsSampler(schedule=vpm.EverySteps(10)),),
+    ),
     backup=vpm.Backup(schedule=vpm.EverySteps(10)),
 )
 vpm.VPMSolver(case).run()

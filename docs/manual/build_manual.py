@@ -63,7 +63,7 @@ MATH_SYMBOLS = {
 
 
 def typeset_symbols(text: str) -> str:
-    """Write inline code holding script letters as math, and superscript minus signs as math."""
+    """Write inline code holding script letters, and superscripts the font lacks, as math."""
 
     def code(match: re.Match[str]) -> str:
         body = match.group(1)
@@ -72,10 +72,10 @@ def typeset_symbols(text: str) -> str:
         for symbol, latex in MATH_SYMBOLS.items():
             body = body.replace(symbol, latex)
         body = re.sub(r"_([A-Za-z]{2,})", r"_{\\mathrm{\1}}", body)
-        return f"${body}$"
+        return f"${body.strip()}$"
 
     text = re.sub(r"`([^`\n]+)`", code, text)
-    return text.replace("\u207b\u00b9", "$^{-1}$")
+    return text.replace("\u207b\u00b9", "$^{-1}$").replace("\u2075", "$^{5}$")
 
 
 def slug(text: str) -> str:
@@ -138,6 +138,7 @@ def main() -> None:
                 "--toc",
                 "--toc-depth=2",
                 "--highlight-style=tango",
+                f"--lua-filter={DOCS / 'manual' / 'breakable_code.lua'}",
                 f"--include-in-header={DOCS / 'manual' / 'header.tex'}",
                 f"--include-in-header={logos}",
                 f"--include-before-body={DOCS / 'manual' / 'title.tex'}",

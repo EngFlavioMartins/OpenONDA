@@ -80,7 +80,8 @@ Read forces and profiles together with `solution/coupler_diagnostics.jsonl`, whi
 Several bodies, each in its own FVM domain, share one particle set and one coupling clock: pass a sequence of FVM cases and a sequence of `CouplerConfig`, one per domain:
 
 ```python
-with coupler.CoupledSolver((UPSTREAM, DOWNSTREAM), VPM_CASE, (config_a, config_b)) as solver:
+fvm_cases, configs = (UPSTREAM, DOWNSTREAM), (config_a, config_b)
+with coupler.CoupledSolver(fvm_cases, VPM_CASE, configs) as solver:
     solver.run()
 ```
 
