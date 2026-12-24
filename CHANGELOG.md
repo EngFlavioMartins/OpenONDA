@@ -101,6 +101,8 @@ listed at the top.
 
 ### Changed
 
+- `openonda.vpm.vlm.openvsp.load_degengeom_csv` is marked experimental: it has not been tried on a
+  file that OpenVSP exported.
 - The coupler rebuilds the transfer lattice of a deforming wall each coupling interval with the
   near-wall distance only, and reads the wall triangles of the mesh without a Python loop. For a
   wing of 130,000 wall faces the rebuild takes under a minute instead of eleven.

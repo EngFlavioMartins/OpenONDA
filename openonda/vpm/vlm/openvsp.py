@@ -2,7 +2,8 @@
 
 The VLM solver works on the Aircraft, Wing and WingSegment primitives. The CSV
 is read without the OpenVSP Python API, so a surface can be imported where
-OpenVSP is not installed.
+OpenVSP is not installed. The reader is experimental: its tests use small tables
+in the DegenGeom layout, not files that OpenVSP exported.
 """
 
 from __future__ import annotations
@@ -51,6 +52,9 @@ def load_degengeom_csv(csv_file: str | Path) -> Aircraft:
     Each surface becomes one wing without symmetry. Its VSP cross sections give
     the chordwise panels, and every spanwise cell between two cross sections is
     one segment of one spanwise panel.
+
+    Experimental: compare the span, chord and twist of the imported surface with
+    those in OpenVSP before a run.
 
     Parameters
     ----------
