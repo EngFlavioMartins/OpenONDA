@@ -10,7 +10,4 @@ if [ -n "$(find -L solution samples -mindepth 1 -maxdepth 1 2> /dev/null)" ]; th
     exit 1
 fi
 
-# The single wing first, then the tandem pair in phase and half a cycle apart
-for case in single in_phase anti_phase; do
-    python setup.py "$case"
-done
+./allcontinue.sh

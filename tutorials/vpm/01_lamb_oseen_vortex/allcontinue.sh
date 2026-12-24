@@ -3,9 +3,9 @@ set -e
 
 cd "$(dirname "$0")"
 
-python -m rwm_ensemble dipole --number-of-realizations 28
-python -m rwm_ensemble merging --number-of-realizations 14
+# Every command starts its run, or continues it from the latest backup.
 for pair in dipole merging; do
+    python -m rwm_ensemble $pair
     python setup.py $pair cs
     python setup.py $pair dvh
     python setup.py $pair gbd --turbulence cusp
@@ -16,8 +16,10 @@ for pair in dipole merging; do
         python setup.py $pair gbd --turbulence cusp --spacing-ratio $ratio
     done
 done
-# Ensemble mean of the RWM realizations, then the vortex centres, radii and plane fields in samples/
+# Mean of the random walks, then the vortex centres, radii and orientation of the other runs
 python -m postprocessing.postprocess --aggregate-rwm
 python -m postprocessing.postprocess --extract-fields
+# Beside the exact translation and the merger experiment
+python -m postprocessing.reference_comparison
 # Image count, conservation and effective viscosity of every run
 python -m postprocessing.planar_summary

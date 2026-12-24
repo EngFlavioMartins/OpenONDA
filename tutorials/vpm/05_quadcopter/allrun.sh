@@ -10,4 +10,4 @@ if [ -n "$(find -L solution samples -mindepth 1 -maxdepth 1 2> /dev/null)" ]; th
     exit 1
 fi
 
-python setup.py
+./allcontinue.sh

@@ -10,6 +10,9 @@ listed at the top.
 - `fvm.mesher.plane_mesh`: a rectilinear mesh of one cell across the span whose patches the case
   names itself; `graded_nodes` gives its stretched coordinates and `write_stl` the STL file of a
   body that a script builds. The structured FVM tutorials use them; their meshes are unchanged.
+- The vortex pairs of `tutorials/vpm/01_lamb_oseen_vortex` write their comparison with the exact
+  dipole translation (`translation.csv`) and with the measured merger (`merger.csv`,
+  `samples/experiment/`). `setup.py` takes `--end-time` and `--compute-device`.
 - `openonda.signals.upward_crossings`: the periods of a lift history or another sampled signal.
 - Deforming walls in the FVM solver: `fvm.MeshMotion(..., deformation=fvm.MeshDeformation(...))`
   with travelling-wave, pulsating and user-function deformations, on serial, partitioned and

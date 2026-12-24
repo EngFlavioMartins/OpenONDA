@@ -1,57 +1,40 @@
-"""Run independent random walks of one Lamb--Oseen initial field."""
+"""Run independent random walks of one initial vortex pair; they differ in their seed only."""
 
 import argparse
 
-from setup import (
-    MERGING_SAMPLE_INTERVAL_STEPS,
-    RWM_ENSEMBLE_SIZE,
-    SAMPLE_INTERVAL_TIME,
-    TIME_STEP_SIZE,
-    case_label,
-    run_case,
-)
+from setup import PHYSICS_CIRCULATIONS, SAMPLE_INTERVAL_STEPS, case_label, run_case
+
+REALIZATIONS = {"dipole": 28, "merging": 14}
+FIRST_RANDOM_SEED = 42000
 
 
-def field_interval_steps(case: str) -> int:
-    return (
-        MERGING_SAMPLE_INTERVAL_STEPS
-        if case == "merging"
-        else round(SAMPLE_INTERVAL_TIME / TIME_STEP_SIZE)
-    )
-
-
-def run_ensemble(
-    case: str,
-    number_of_realizations: int = RWM_ENSEMBLE_SIZE,
-    first_random_seed: int = 42000,
-    *,
-    first_realization: int = 0,
-) -> None:
-    """Advance independent random walks of the same initial vortex field."""
-    for realization in range(first_realization, number_of_realizations):
-        random_seed = first_random_seed + realization
-        name = f"{case}_{case_label('rwm')}_{realization:03d}"
-        print(
-            f"[RWM] {case} | realization {realization + 1}/{number_of_realizations} | seed={random_seed}",
-            flush=True,
-        )
+def run_ensemble(case: str, realizations: int, first_random_seed: int) -> None:
+    """Run the realizations one after the other, with a backup at every field output."""
+    for index in range(realizations):
+        seed = first_random_seed + index
+        print(f"[RWM] {case}: realization {index + 1} of {realizations}, seed {seed}", flush=True)
         run_case(
             case,
             "rwm",
-            name=name,
-            random_seed=random_seed,
+            name=f"{case}_{case_label('rwm')}_{index:03d}",
+            random_seed=seed,
             surfaces=False,
-            backup_steps=field_interval_steps(case),
+            backup_steps=SAMPLE_INTERVAL_STEPS[case],
         )
 
 
 def main() -> None:
+    """Read the command line and run the ensemble."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("dipole", "merging"))
-    parser.add_argument("--number-of-realizations", type=int, default=RWM_ENSEMBLE_SIZE)
-    parser.add_argument("--first-random-seed", type=int, default=42000)
+    parser.add_argument("case", choices=tuple(PHYSICS_CIRCULATIONS))
+    parser.add_argument(
+        "--number-of-realizations", type=int, help="default: 28 for the dipole, 14 for the merger"
+    )
+    parser.add_argument("--first-random-seed", type=int, default=FIRST_RANDOM_SEED)
     args = parser.parse_args()
-    run_ensemble(args.case, args.number_of_realizations, args.first_random_seed)
+    run_ensemble(
+        args.case, args.number_of_realizations or REALIZATIONS[args.case], args.first_random_seed
+    )
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 ## Problem
 
-Two infinite, straight vortices form a planar pair: a counter-rotating dipole translates under its own induction, while a co-rotating pair orbits, diffuses and merges. Each pair is run with four viscous diffusion schemes: core spreading (CS), random walk (RWM), Diffused Vortex Hydrodynamics (DVH) and grid-based diffusion (GBD). The merger is compared with the experiment of Cerretelli and Williamson (2003).
+Two infinite, straight vortices form a planar pair: a counter-rotating dipole translates under its own induction, while a co-rotating pair orbits, diffuses and merges. Each pair is run with four viscous diffusion schemes: core spreading (CS), random walk (RWM), Diffused Vortex Hydrodynamics (DVH) and grid-based diffusion (GBD). The distance that the dipole travels is compared with that of two exact Lamb–Oseen vortices, the merger with the experiment of Cerretelli and Williamson (2003).
 
 <p align="center">
   <img src="media/vortex_merging.gif" alt="Two co-rotating Lamb–Oseen vortices merging" width="600">
@@ -31,7 +31,7 @@ The layer lies between two free-slip planes at $z=\pm h/2$. The images of the la
 
 ## Models and numerics
 
-All schemes use RK2 transport and transposed stretching. CS and RWM use direct induction; DVH and GBD use the FMM ([diffusion models](../../../docs/theory/vpm.md#diffusion-and-les)). GBD projects its lattice vorticity onto a divergence-free field. It runs with the spectral-cusp LES, as every other GBD case, and without a closure (`--turbulence dns`); at $Re_\Gamma=530$ the vortices are resolved, so the closure should leave them unchanged, which the two GBD runs check.
+All schemes use RK2 transport and transposed stretching. CS and RWM use direct induction; DVH and GBD use the FMM ([diffusion models](../../../docs/theory/vpm.md#diffusion-and-les)). GBD projects its lattice vorticity onto a divergence-free field. It runs with the spectral-cusp LES, as every other GBD case, and without a closure (`--turbulence dns`); at $Re_\Gamma=530$ the vortices are resolved, so the closure should leave them unchanged; the two GBD runs show whether it does.
 
 RWM uses 28 (`dipole`) and 14 (`merging`) independent realizations. Its Brownian scatter is sampling noise: the post-processing averages signed velocity and vorticity across seeds at each time, then extracts centres, radii and separation from the ensemble-mean field. Its intervals are the 95 % ensemble uncertainty; they measure neither particle spread nor physical turbulence ([RWM methodology](reference_data/rwm_statistical_methodology.md)).
 
@@ -44,13 +44,22 @@ From this directory:
 paraview --state=postprocessing/paraview_state.py
 ```
 
-The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message.
+The particles run on a GPU (CUDA, Vulkan or Metal) with `compute_device="auto"`, which never falls back to the CPU; without a GPU the run stops with a message. `python setup.py dipole cs --compute-device cpu` uses the CPU.
 
-`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups. Both end with the post-processing (`python -m postprocessing.postprocess --aggregate-rwm`, then `--extract-fields`, and `python -m postprocessing.planar_summary`): the RWM ensemble mean, then the vortex centres, radii and plane fields in `samples/`, and the conservation summary. For one case, use `python setup.py dipole cs`; the flows are `dipole` and `merging`, and the methods `cs`, `rwm`, `dvh`, `gbd`. `--spacing-ratio` sets $h/a_{c,0}$ and `--turbulence` the GBD closure; both are in the case name, as in `merging_gbd_cusp_h060`. A single RWM run is one realization; `python -m rwm_ensemble dipole --number-of-realizations 16` runs an ensemble.
+`./allrun.sh` stops if `solution/` or `samples/` already holds a run; delete it with `./allclean.sh --all`. `./allcontinue.sh` resumes the saved backups. Both end with the post-processing:
+
+| Command | Result in `samples/` |
+| --- | --- |
+| `python -m postprocessing.postprocess --aggregate-rwm` | mean field of the random walks, its vortex features and their intervals |
+| `python -m postprocessing.postprocess --extract-fields` | vortex centres, separation, radii and orientation of the other runs |
+| `python -m postprocessing.reference_comparison` | travelled distance beside the theory, merger beside the experiment |
+| `python -m postprocessing.planar_summary` | images, conservation and effective viscosity of every run |
+
+For one case, use `python setup.py dipole cs`; the flows are `dipole` and `merging`, and the methods `cs`, `rwm`, `dvh`, `gbd`. `--spacing-ratio` sets $h/a_{c,0}$ and `--turbulence` the GBD closure; both are in the case name, as in `merging_gbd_cusp_h060`. A single RWM run is one realization; `python -m rwm_ensemble dipole --number-of-realizations 16` runs an ensemble.
 
 ## Results
 
-The ParaView state shows the vorticity of the four methods side by side for the dipole and the merger. Fields and integrals are in `samples/<case>/`; checkpoints are in `solution/<case>/`. The velocity and vorticity profiles are in the `<case>_zq.pvd` plane fields, the kinetic energy, enstrophy and circulation per unit length in `planar_history.csv`, and the vortex centres, separation, orientation and core radii in `field_diagnostics.csv`; `rwm_convergence.csv` holds the ensemble convergence of the RWM mean.
+The ParaView state shows the particles of one run, by default the merger with GBD and the LES, beside its separation, with the measured one, and its enstrophy; the environment variable `OPENONDA_RUN` names another run. Fields and integrals are in `samples/<case>/`; checkpoints are in `solution/<case>/`. The velocity and vorticity profiles are in the `<case>_zq.pvd` plane fields, the kinetic energy, enstrophy and circulation per unit length in `planar_history.csv`, and the vortex centres, separation, orientation and core radii in `field_diagnostics.csv`. `translation.csv` holds the distance that a dipole travels and the exact one; `merger.csv` the turned angle, squared core radius and separation of a merging pair, as the measured curves in `samples/experiment/`. `rwm_convergence.csv` holds the ensemble convergence of the RWM mean.
 
 `planar_summary.csv` compares all runs: the images summed, the drift of circulation and linear impulse, the vorticity divergence error, and the effective viscosity over $\nu$ from two exact relations of the planar flow:
 

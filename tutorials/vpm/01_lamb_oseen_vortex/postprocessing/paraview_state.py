@@ -1,4 +1,4 @@
-"""ParaView state of the Lamb-Oseen vortices: the particles, their energy and enstrophy.
+"""ParaView state of the Lamb-Oseen vortices: the particles, their separation and enstrophy.
 
 Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``. It shows
 the run ``RUN``, or the one that the environment variable OPENONDA_RUN names.
@@ -22,17 +22,22 @@ build(
     Scene(slice_normal=None),
     [
         Chart(
-            "Kinetic energy",
-            "Kinetic energy",
+            "Separation of the vortices",
+            "Separation, b / b0",
             [
-                Series("E", "flow_integrals.csv", "total_kinetic_energy"),
+                Series("Simulation", "merger.csv", "separation_ratio"),
+                Series(
+                    "Cerretelli and Williamson (2003)",
+                    "../experiment/separation_ratio.csv",
+                    "separation_ratio",
+                ),
             ],
         ),
         Chart(
-            "Enstrophy",
-            "Enstrophy",
+            "Enstrophy per unit length",
+            "Enstrophy (m^2/s^2)",
             [
-                Series("Enstrophy", "flow_integrals.csv", "total_enstrophy"),
+                Series("Simulation", "planar_history.csv", "plane_enstrophy"),
             ],
         ),
     ],
