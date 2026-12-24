@@ -24,7 +24,7 @@ Your own plots can share the tutorial style: call `openonda.plotting.set_publica
 
 ## Presentation videos
 
-`docs/assets/presentation/` holds full-HD (1920 × 1080) H.264 versions of the tutorial animations for slides. They show the scenes of the README GIFs, framed for 16:9, with text sized for a 1080p slide. The vorticity is drawn as unlit discs with a soft edge, blended from the farthest to the nearest: transparent below a cut, opaque from a second value and linear in between, so that weak vorticity does not veil the vortex tubes (`openonda.video.vorticity_discs`).
+`docs/assets/presentation/` holds full-HD (1920 × 1080) H.264 versions of six tutorial animations for slides. They show the scenes of the README GIFs, framed for 16:9, with text sized for a 1080p slide. The vorticity is drawn as unlit discs with a soft edge, blended from the farthest to the nearest: transparent below a cut, opaque from a second value and linear in between, so that weak vorticity does not veil the vortex tubes (`openonda.video.vorticity_discs`).
 
 Each case's animation script writes its GIF without an argument and its video with the argument `presentation`, from the case folder; `--output` names another file. The scripts of the particle cases share `openonda/gallery.py`, which draws the particles, the vorticity scale and the curves; the script of a case adds its camera and bodies.
 
@@ -40,13 +40,10 @@ The script keeps one PNG per saved state in `solution/presentation_frames/` and 
 | `cube_flow.mp4` | [Coupled cube](../../tutorials/coupled_fvm_vpm/02_cube_flow/README.md) | `postprocessing/render_cube_flow_animation.py` |
 | `wing_flow.mp4` | [Coupled NACA 4412 wing](../../tutorials/coupled_fvm_vpm/03_naca4412_flow/README.md) | `postprocessing/render_wing_flow_animation.py` |
 | `flat_plate_wake.mp4` | [Flat plate](../../tutorials/vpm/02_flat_plate/README.md) | `postprocessing/render_flat_plate_animation.py` |
-| `heaving_wings.mp4` | [Two heaving wings](../../tutorials/vpm/03_heaving_wings/README.md) | `postprocessing/render_heaving_wings_animation.py` |
 | `rotor_flow.mp4` | [Wind turbine](../../tutorials/vpm/04_rotor_flow/README.md) | `postprocessing/render_rotor_wake_animation.py` |
 | `quadcopter_flow.mp4` | [Quadcopter in climb](../../tutorials/vpm/05_quadcopter/README.md) | `postprocessing/render_quadcopter_animation.py` |
-| `revolving_wing.mp4` | [Revolving wing](../../tutorials/coupled_fvm_vpm/06_revolving_wing/README.md) | `postprocessing/render_wing_animation.py` |
-| `swimming_fish.mp4` | [Swimming fish](../../tutorials/coupled_fvm_vpm/07_swimming_fish/README.md) | `postprocessing/render_fish_animation.py` |
-| `flapping_bat.mp4` | [Flapping bat](../../tutorials/coupled_fvm_vpm/08_flapping_bat/README.md) | `postprocessing/render_bat_animation.py` |
-| `mesosaur_swimmer.mp4` | [Mesosaur swimmer](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) | `postprocessing/render_mesosaur_animation.py` |
+
+The scripts of the [heaving wings](../../tutorials/vpm/03_heaving_wings/README.md), the [oscillating cylinder](../../tutorials/coupled_fvm_vpm/04_oscillating_cylinder/README.md), the [revolving wing](../../tutorials/coupled_fvm_vpm/06_revolving_wing/README.md), the [swimming fish](../../tutorials/coupled_fvm_vpm/07_swimming_fish/README.md), the [flapping bat](../../tutorials/coupled_fvm_vpm/08_flapping_bat/README.md) and the [mesosaur swimmer](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) write their videos to the same folder. The repository does not include these.
 
 The coupled cases write their FVM and particle fields once per coupling interval ceiling (`FIELD_INTERVAL` in `setup.py`): the cube 980 states, 16 s at 60 frames per second, and the wing 601 states, 10 s.
 

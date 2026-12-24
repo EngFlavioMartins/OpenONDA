@@ -82,6 +82,8 @@ listed at the top.
 
 ### Removed
 
+- Four presentation videos that no script of the repository makes: the cube panorama, the wing
+  story, the vortex ring and the delta wing.
 - The particle eddy-viscosity LES models (Smagorinsky and sigma) of the vortex
   particle method. The VPM runs without a subgrid model or with the spectral cusp LES.
   A backup written with a particle LES cannot be resumed; its unused LES settings
