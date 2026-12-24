@@ -19,7 +19,6 @@ import numpy as np
 import pandas as pd
 
 from openonda import gallery
-from openonda.video import PRESENTATION_DIR
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -141,12 +140,15 @@ def main() -> None:
         draw_performance(figure, time, coefficients, period, layout)
 
     frames = gallery.render_frames(layout, view, gallery.read_states(files), draw, annotate)
-    if layout.video:
-        output = arguments.output or PRESENTATION_DIR / f"{NAME}.mp4"
-        gallery.write_video(frames, output, SOLUTION_DIR / "presentation_frames")
-    else:
-        output = arguments.output or CASE_DIR / "media" / f"{NAME}.gif"
-        gallery.write_gif(list(frames), output, 1.0 / arguments.fps, hold=1.0)
+    gallery.write_animation(
+        frames,
+        layout,
+        arguments,
+        NAME,
+        media=CASE_DIR / "media",
+        frame_folder=SOLUTION_DIR / "presentation_frames",
+        hold=1.0,
+    )
 
 
 if __name__ == "__main__":

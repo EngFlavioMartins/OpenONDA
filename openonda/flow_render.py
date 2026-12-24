@@ -30,6 +30,7 @@ import numpy as np
 from PIL import Image
 
 from . import gallery
+from .signals import read_history
 from .video import (
     PRESENTATION_DIR,
     PRESENTATION_SIZE,
@@ -431,16 +432,6 @@ def render_scene(
     return gallery.take_image(plotter, view)
 
 
-def read_forces(path: str | Path) -> dict[str, np.ndarray]:
-    """Return the columns of a force history; of rows with equal times the last one counts."""
-    data = np.atleast_1d(
-        np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
-    )
-    _, keep = np.unique(data["time"][::-1], return_index=True)
-    data = data[len(data) - 1 - keep]
-    return {name: np.asarray(data[name]) for name in data.dtype.names if name != "patch"}
-
-
 def _force_window(
     curves: Sequence[np.ndarray], periods: np.ndarray, start: float
 ) -> tuple[float, float, float, float]:
@@ -463,8 +454,8 @@ def compose(
         RGB image from :func:`render_scene`.
     time : float
         Time in s of the state.
-    forces : dict of str to numpy.ndarray
-        Force history from :func:`read_forces`.
+    forces : numpy.ndarray
+        Force history from :func:`openonda.signals.read_history`.
     scene : Scene
         Scene of the case.
     """
@@ -600,7 +591,7 @@ def render_frames(run: Run, indices: Iterable[int], *, overwrite: bool = False) 
     Frames that exist are kept unless ``overwrite`` is set.
     """
     scene = run.scene
-    forces = read_forces(run.samples / "forces_history.csv")
+    forces = read_history(run.samples / "forces_history.csv")
     run.frames.mkdir(parents=True, exist_ok=True)
     plotter = gallery.new_plotter(scene.size, "ssaa")
     count = len(run.states)

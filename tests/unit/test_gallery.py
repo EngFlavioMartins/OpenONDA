@@ -76,3 +76,42 @@ def test_the_last_frame_of_a_gif_may_stay_longer(tmp_path):
             gif.seek(number)
             durations.append(gif.info["duration"])
     assert durations == [50, 50, 1000]
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_a_coupled_frame_leaves_out_the_particles_in_the_box(video):
+    layout = gallery.video_format(LAYOUT.inset) if video else LAYOUT
+    view = gallery.oblique_view((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 10.0, view_up=(0.0, 1.0, 0.0))
+    look = gallery.ParticleLook(disc_radius=0.5, cut=0.1, opaque=0.5, point_size=20.0)
+    flow = pv.ImageData(dimensions=(3, 3, 3), origin=(-1.0, -1.0, -1.0)).cast_to_unstructured_grid()
+    flow.cell_data["vorticity"] = np.zeros((flow.n_cells, 3))
+    particles = pv.PolyData([(0.0, 0.0, 0.5), (2.0, 0.0, 0.0)])
+    particles["vorticity"] = np.array([(0.0, 0.0, 1.0), (0.0, 0.0, 1.0)])
+
+    def draw(plotter, _time, data):
+        gallery.add_coupled_vorticity(
+            plotter, layout, view, *data, (-1.0, 1.0, -1.0, 1.0, -1.0, 1.0), 1.0, look
+        )
+
+    try:
+        frames = gallery.render_frames(
+            layout, view, [(0.0, (flow, particles))], draw, lambda figure, time: None
+        )
+        frame = np.asarray(next(iter(frames))).max(axis=-1)
+    except RuntimeError as error:
+        pytest.skip(str(error))
+    height, width = frame.shape
+    middle = frame[height // 2 - 2 : height // 2 + 3]
+    assert middle[:, width // 2 - 2 : width // 2 + 3].max() < 60
+    right = width // 2 + round(2.0 * height / (2.0 * 10.0 * np.tan(np.radians(15.0))))
+    assert middle[:, right - 2 : right + 3].max() > 150
+
+
+def test_the_command_line_chooses_the_file(tmp_path):
+    frames = [Image.new("RGB", (8, 6), (40 * number, 0, 0)) for number in range(3)]
+    arguments = gallery.animation_arguments("").parse_args([])
+    gallery.write_animation(
+        frames, LAYOUT, arguments, "wake", media=tmp_path, frame_folder=tmp_path / "frames"
+    )
+    assert Image.open(tmp_path / "wake.gif").n_frames == 3
+    assert not (tmp_path / "frames").exists()

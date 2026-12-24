@@ -115,6 +115,47 @@ def write_stl(path: str | Path, triangles: np.ndarray, name: str = "body", digit
     return write_text_once(path, "\n".join(lines) + "\n")
 
 
+def write_moved_stl(
+    source: str | Path,
+    path: str | Path,
+    *,
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    shift: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> Path:
+    """Write a scaled and shifted copy of an ASCII STL file.
+
+    The facet normals are copied, so the scale has to keep their directions, as a stretch
+    of a cylinder along its axis does. MPI ranks share the file as in :func:`write_stl`.
+
+    Parameters
+    ----------
+    source : str or pathlib.Path
+        ASCII STL file to read.
+    path : str or pathlib.Path
+        STL file to write.
+    scale : tuple of float
+        Factor of each coordinate, applied before the shift.
+    shift : tuple of float
+        Distance in m added to each coordinate.
+
+    Returns
+    -------
+    pathlib.Path
+        The path of the written file.
+    """
+    lines = []
+    for line in Path(source).read_text(encoding="ascii").splitlines():
+        fields = line.split()
+        if fields and fields[0] == "vertex":
+            corner = (
+                float(value) * factor + distance
+                for value, factor, distance in zip(fields[1:], scale, shift, strict=True)
+            )
+            line = "      vertex " + " ".join(f"{value:.12e}" for value in corner)
+        lines.append(line)
+    return write_text_once(path, "\n".join(lines) + "\n")
+
+
 def _validate_triangles(triangles: np.ndarray, path: Path) -> None:
     """Check that the triangles are finite, not degenerate and enclose a volume."""
     if len(triangles) < 4:
@@ -198,4 +239,4 @@ class TriangulatedSurface:
         )
 
 
-__all__ = ["SurfaceBounds", "TriangulatedSurface", "write_stl"]
+__all__ = ["SurfaceBounds", "TriangulatedSurface", "write_moved_stl", "write_stl"]

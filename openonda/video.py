@@ -198,6 +198,12 @@ def collection_files(path: str | Path) -> list[tuple[float, Path]]:
     return sorted((time, path.parent / name) for time, name in read_collection(path))
 
 
+def outside_box(points: np.ndarray, bounds: Sequence[float]) -> np.ndarray:
+    """Return which points lie outside a box ``(xmin, xmax, ymin, ymax, zmin, zmax)``."""
+    points, bounds = np.asarray(points), np.asarray(bounds, dtype=float)
+    return np.any((points < bounds[::2]) | (points > bounds[1::2]), axis=1)
+
+
 def vorticity_points(
     fvm_data: pv.DataSet, particle_data: pv.DataSet, fvm_bounds: Sequence[float]
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -216,8 +222,7 @@ def vorticity_points(
         Positions in m and vorticity magnitudes in 1/s.
     """
     particles = np.asarray(particle_data.points)
-    bounds = np.asarray(fvm_bounds, dtype=float)
-    outside = np.any((particles < bounds[::2]) | (particles > bounds[1::2]), axis=1)
+    outside = outside_box(particles, fvm_bounds)
     points = np.vstack([np.asarray(fvm_data.cell_centers().points), particles[outside]])
     vorticity = np.concatenate(
         [

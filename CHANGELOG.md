@@ -11,14 +11,24 @@ listed at the top.
   names itself; `graded_nodes` gives its stretched coordinates and `write_stl` the STL file of a
   body that a script builds. The structured FVM tutorials use them; their meshes are unchanged.
 - `openonda.gallery`: the frames, vorticity scale, curves, GIFs and videos of the tutorial
-  animations. The particle tutorials 02 to 05 use it; their pictures are unchanged, and
-  `--output` now names the video too.
+  animations. The particle tutorials 02 to 05 and the coupled tutorials 01 to 04 use it; their
+  pictures are unchanged, and `--output` now names the video too.
 - `openonda.vpm.vlm.geometry.trapezoidal_wing`: the surface of a flat, tapered and swept wing.
 - `--end-time` and `--compute-device` in every particle tutorial, for a short test on a CPU.
 - The vortex pairs of `tutorials/vpm/01_lamb_oseen_vortex` write their comparison with the exact
   dipole translation (`translation.csv`) and with the measured merger (`merger.csv`,
   `samples/experiment/`). `setup.py` takes `--end-time` and `--compute-device`.
-- `openonda.signals.upward_crossings`: the periods of a lift history or another sampled signal.
+- `openonda.signals`: `read_history` reads a sampled history, with one row per time after a
+  restart, and `upward_crossings` gives the periods of a lift history or another signal.
+- `openonda.coupler.postprocess`: the interface mismatch, the transfer errors and the wall time of a
+  coupled run from its records, as the validation scripts print them.
+- `openonda.vibration`: amplitude, lift phase and energy balance over the cycles of a body on a
+  spring.
+- `fvm.mesher.write_moved_stl` writes a scaled and shifted copy of an STL file, and
+  `fvm.mesher.implicit_surface` the closed surface on which a field is zero.
+- `FVMSolver.set_initial_velocity` also takes a function of the cell centres.
+- `openonda.core.file_output.write_file_once`: a file that the MPI ranks of a run share, written by
+  the first one.
 - Deforming walls in the FVM solver: `fvm.MeshMotion(..., deformation=fvm.MeshDeformation(...))`
   with travelling-wave, pulsating and user-function deformations, on serial, partitioned and
   cyclic meshes, with restarts.
@@ -61,6 +71,7 @@ listed at the top.
   `--coupling-iterations`, the residual that ends them as `--coupling-tolerance` and the
   downstream end of the particle domain as `--wake-end`; its reference takes `--domain-scale`.
   `python -m postprocessing.validate` gives the loads and errors of every run of its study.
+- `--help` in every script of the coupled tutorials 01 to 03 and their reference flows.
 - A case whose `mesh` is the path of its own stored mesh no longer writes that mesh again.
 - `fvm.check_mesh_motion(case)` and `openonda check-motion <case>` apply the prescribed motion
   and deformation of a case to its mesh over a cycle without solving the flow, and report the
@@ -78,6 +89,9 @@ listed at the top.
 - `FVMSolver.state`, `FVMSolver.topology`, `FVMSolver.geometry` and `FVMSolver.state_revision`.
   Read the fields as `velocity`, `kinematic_pressure` and `volumetric_face_flux`, the connectivity
   as `mesh_data` and the geometry as `geo_data`.
+- The scripts of the cube reference that repeated the grid study: every run of the study updates
+  `solution/grid_study.md` with `fvm.update_grid_study`. The options `--frames` of the cube
+  animation and the single picture of the wing animation are gone too.
 - `FVMSolver.gather_velocity_field_into` and `gather_velocity_gradient_field_into`; use
   `gather_velocity_field` and `gather_velocity_gradient_field`.
 - The entry `tapered_vortex_strength_l1` of `transfer` in `coupler_diagnostics.jsonl`. It was
@@ -230,10 +244,16 @@ listed at the top.
   and `previous_correction`; the records of a coupled run have the same names and values.
 - The log of a vorticity transfer lists each quantity once. The rows on mapped particles, active
   nodes and the wall taper repeated others or were always zero.
+- The reference flows of the coupled cylinder, cube and wing read the geometry of the coupled
+  case; it is stored once.
 - The JSON report of `openonda-verify-install` names the solvers `fvm`, `vpm` and `coupled`.
 
 ### Fixed
 
+- The animation of the coupled oscillating cylinder follows the present FVM domain and span. It moved
+  the particles by the displacement of the cylinder, although they are saved in the inertial frame.
+- The GIFs of the coupled cylinders show the flow without a GPU too, where the picture held the
+  body and the box only; the time axis of the cylinder GIF ends with its last state.
 - The solenoidal projection starts on macOS, which has no `os.sched_getaffinity`.
 - On a turning FVM box the coupler reports the boundary mismatch and the iteration residual under
   the side of the box where they occur, and the largest mismatch in body axes. The side names

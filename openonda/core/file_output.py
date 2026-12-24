@@ -8,7 +8,7 @@ restart the ``rewind_*`` functions keep the records up to the restored time.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import csv
 import errno
@@ -36,6 +36,7 @@ __all__ = [
     "require_free_space",
     "rewind_csv",
     "rewind_jsonl",
+    "write_file_once",
     "write_json_atomic",
     "write_npz_atomic",
     "write_text_atomic",
@@ -166,6 +167,49 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def _wait_until(ready: Callable[[], bool], destination: Path, timeout: float) -> Path:
+    """Wait on a rank other than 0 until rank 0 has written ``destination``."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ready():
+            return destination
+        time.sleep(0.5)
+    raise RuntimeError(f"{destination} was not written by rank 0 within {timeout:g} s")
+
+
+def write_file_once(
+    path: str | Path, write: Callable[[Path], object], *, timeout: float = 300.0
+) -> Path:
+    """Write a file that every MPI rank of a run asks for, from the first rank only.
+
+    An existing file is left as it is, so ``write`` runs only when it is missing. Rank 0 writes
+    atomically; the other ranks wait until the file is there.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Destination file. Missing parent directories are created.
+    write : callable
+        ``write(path)`` writes the whole file to the path it is given, which has the suffix of
+        the destination.
+    timeout : float, default=300.0
+        Seconds the other ranks wait for rank 0, in s.
+
+    Returns
+    -------
+    pathlib.Path
+        The destination path.
+    """
+    destination = Path(path)
+    if destination.is_file():
+        return destination
+    if mpi_rank() != 0:
+        return _wait_until(destination.is_file, destination, timeout)
+    with atomic_path(destination) as temporary:
+        write(temporary)
+    return destination
+
+
 def write_text_once(
     path: str | Path, text: str, *, keep_existing: bool = False, timeout: float = 300.0
 ) -> Path:
@@ -192,18 +236,16 @@ def write_text_once(
         The destination path.
     """
     destination = Path(path)
-    existing = _read_text(destination)
-    if existing is not None and (existing == text or keep_existing):
+
+    def is_written() -> bool:
+        existing = _read_text(destination)
+        return existing is not None and (keep_existing or existing == text)
+
+    if is_written():
         return destination
-    if mpi_rank() == 0:
-        return write_text_atomic(destination, text)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        current = _read_text(destination)
-        if current is not None and (current == text or keep_existing):
-            return destination
-        time.sleep(0.5)
-    raise RuntimeError(f"{destination} was not written by rank 0 within {timeout:g} s")
+    if mpi_rank() != 0:
+        return _wait_until(is_written, destination, timeout)
+    return write_text_atomic(destination, text)
 
 
 def npz_size_bound(arrays: Mapping[str, object]) -> int:

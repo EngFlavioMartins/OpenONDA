@@ -321,11 +321,17 @@ class FVMSolver(CouplerInterfaceMixin):
             self.velocity, owner_flux, self.boundaries, self.mesh_data, self.geo_data
         )
 
-    def set_initial_velocity(self, values: np.ndarray) -> None:
+    def set_initial_velocity(self, values: np.ndarray | Callable[[np.ndarray], np.ndarray]) -> None:
         """Set the velocity of the cells before the first step.
 
-        This is :meth:`set_initial_state` with the present pressure.
+        Parameters
+        ----------
+        values : numpy.ndarray or callable
+            Velocity in m/s as for :meth:`set_initial_state`, or a function that returns it
+            for the cell centres in m, shape ``(n_cells, 3)``.
         """
+        if callable(values):
+            values = values(self.geo_data["cell_centre"][: self.mesh_data["n_cells"]])
         self.set_initial_state(values)
 
     def set_initial_state(

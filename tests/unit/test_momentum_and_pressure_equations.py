@@ -284,8 +284,7 @@ def _open_box(name: str) -> fvm.BoundaryConfig:
 
 def test_time_step_leaves_a_flux_without_divergence(tmp_path):
     with _solver(tmp_path, _open_box) as solver:
-        centres = solver.geo_data["cell_centre"][: solver.mesh_data["n_cells"]]
-        solver.set_initial_velocity(MEAN + 0.3 * np.sin(5.0 * centres[:, [1, 2, 0]]))
+        solver.set_initial_velocity(lambda x: MEAN + 0.3 * np.sin(5.0 * x[:, [1, 2, 0]]))
         solver.advance()
         flux = np.asarray(solver.volumetric_face_flux)
         assert np.abs(_divergence(solver, flux)).max() < 1e-6 * np.abs(flux).max()

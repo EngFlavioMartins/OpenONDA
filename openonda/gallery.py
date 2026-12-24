@@ -19,10 +19,13 @@ import numpy as np
 from PIL import Image
 
 from .video import (
+    PRESENTATION_DIR,
     PRESENTATION_SIZE,
     PRESENTATION_TEXT_SCALE,
     collection_files,
+    outside_box,
     vorticity_discs,
+    vorticity_points,
     write_presentation_video,
 )
 
@@ -89,6 +92,8 @@ class FrameFormat:
         particles are small spheres.
     height : float
         Height of the figure in in.
+    depth_peeling : bool
+        True to blend the translucent surfaces of the scene in their order from the camera.
     """
 
     inset: tuple[float, float, float, float]
@@ -99,6 +104,7 @@ class FrameFormat:
     render_scale: int = 2
     video: bool = False
     height: float = 5.0
+    depth_peeling: bool = False
 
 
 def video_format(
@@ -301,6 +307,53 @@ def add_vorticity(
     )
 
 
+def add_coupled_vorticity(
+    plotter: pv.Plotter,
+    layout: FrameFormat,
+    view: dict[str, Any],
+    flow: pv.DataSet,
+    particles: pv.DataSet,
+    box: Sequence[float],
+    maximum: float,
+    look: ParticleLook,
+    *,
+    hidden: Sequence[float] | None = None,
+) -> None:
+    """Add the vorticity of an FVM domain and of the particles around it, with one scale.
+
+    The video shows the FVM cells and the particles outside the FVM domain as discs. The GIF
+    shows the plane z = 0 of the FVM and the particles as spheres.
+
+    Parameters
+    ----------
+    plotter, layout, view, maximum, look
+        As for :func:`add_vorticity`.
+    flow, particles : pyvista.DataSet
+        FVM and particle frame of one state, with the field ``vorticity`` in 1/s.
+    box : sequence of float
+        FVM domain ``(xmin, xmax, ymin, ymax, zmin, zmax)`` in m.
+    hidden : sequence of float, optional
+        Box in m whose particles the GIF leaves out, so that the plane shows; ``box`` by default.
+    """
+    if layout.video:
+        points, vorticity = vorticity_points(flow, particles, box)
+        add_vorticity(plotter, layout, view, points, vorticity, maximum, look)
+        return
+    plane = flow.slice(normal="z", origin=(0.0, 0.0, 0.0)).cell_data_to_point_data()
+    plane["vorticity magnitude"] = np.linalg.norm(np.asarray(plane["vorticity"]), axis=1)
+    add_field(plotter, plane, maximum, look.opacity)
+    shown = outside_box(particles.points, box if hidden is None else hidden)
+    add_vorticity(
+        plotter,
+        layout,
+        view,
+        np.asarray(particles.points)[shown],
+        np.asarray(particles["vorticity"])[shown],
+        maximum,
+        look,
+    )
+
+
 def add_groups(
     plotter: pv.Plotter,
     layout: FrameFormat,
@@ -431,6 +484,10 @@ def render_frames(
     """
     window = [layout.render_scale * pixels for pixels in layout.size]
     plotter = new_plotter(window, "fxaa" if layout.video else None)
+    if layout.depth_peeling:
+        # Peeling on a multisampled window leaves the translucent surfaces out on some renderers.
+        plotter.render_window.SetMultiSamples(0)
+        plotter.enable_depth_peeling()
     style = {**GALLERY_STYLE, "font.size": layout.font_size * layout.text}
     try:
         for time, data in states:
@@ -609,6 +666,42 @@ def write_video(
         frame.save(files[-1])
     write_presentation_video(files, path, frames_per_second, frame_dir=folder)
     print(f"  Saved: {path} and {len(files)} frames in {folder}")
+
+
+def write_animation(
+    frames: Iterable[Image.Image],
+    layout: FrameFormat,
+    arguments: argparse.Namespace,
+    name: str,
+    *,
+    media: str | Path,
+    frame_folder: str | Path,
+    hold: float | None = None,
+) -> None:
+    """Write the GIF or the video that the command line asks for.
+
+    Parameters
+    ----------
+    frames : iterable of PIL.Image.Image
+        Frames from :func:`render_frames`.
+    layout : FrameFormat
+        Format of the frames.
+    arguments : argparse.Namespace
+        Arguments parsed by :func:`animation_arguments`.
+    name : str
+        Name of the file without its suffix, when the arguments name no file.
+    media : str or pathlib.Path
+        Folder of the GIF. The video goes to ``docs/assets/presentation/``.
+    frame_folder : str or pathlib.Path
+        Folder in which the frames of the video stay.
+    hold : float, optional
+        Time in s of the last frame of the GIF, by default as long as the others.
+    """
+    if layout.video:
+        write_video(frames, arguments.output or PRESENTATION_DIR / f"{name}.mp4", frame_folder)
+    else:
+        path = arguments.output or Path(media) / f"{name}.gif"
+        write_gif(list(frames), path, 1.0 / arguments.fps, hold)
 
 
 def animation_arguments(description: str, fps: float | None = 20.0) -> argparse.ArgumentParser:

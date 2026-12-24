@@ -22,12 +22,17 @@ from openonda.fvm.mesh.cartesian.surface_search import (
     nearest_patch_edge,
     walk_memory,
 )
+from openonda.fvm.mesh.implicit_surface import implicit_surface
 from openonda.fvm.mesh.surface_classification import (
     SurfaceIndex,
     search_memory,
     triangles_in_box,
 )
-from openonda.fvm.mesh.triangulated_surface import TriangulatedSurface, write_stl
+from openonda.fvm.mesh.triangulated_surface import (
+    TriangulatedSurface,
+    write_moved_stl,
+    write_stl,
+)
 
 
 def _triangles(surface):
@@ -53,6 +58,29 @@ def test_a_written_stl_file_gives_the_same_triangles(tmp_path):
     modified = path.stat().st_mtime_ns
     write_stl(path, TORUS, "torus", digits=17)
     assert path.stat().st_mtime_ns == modified
+
+
+def test_a_moved_stl_file_is_scaled_and_then_shifted(tmp_path):
+    source = write_stl(tmp_path / "cube.stl", CUBE)
+    path = write_moved_stl(
+        source, tmp_path / "moved.stl", scale=(1.0, 1.0, 3.0), shift=(5.0, -0.25, 0.0)
+    )
+    np.testing.assert_allclose(
+        TriangulatedSurface.from_stl(path).triangles, CUBE * (1.0, 1.0, 3.0) + (5.0, -0.25, 0.0)
+    )
+
+
+def test_an_implicit_sphere_is_closed_and_keeps_its_volume():
+    surface = implicit_surface(
+        lambda points: np.linalg.norm(points - (0.1, 0.0, 0.0), axis=1) - 0.5,
+        (-0.6, -0.7, -0.7),
+        (0.8, 0.7, 0.7),
+        0.05,
+    )
+    assert surface.n_open_edges == 0
+    assert surface.volume == pytest.approx(np.pi / 6.0, rel=0.01)
+    outward = np.einsum("ij,ij->i", surface.points - (0.1, 0.0, 0.0), surface["Normals"])
+    assert outward.min() > 0.0
 
 
 @pytest.mark.parametrize("triangles", [SPHERE, TORUS, CUBE], ids=["sphere", "torus", "cube"])

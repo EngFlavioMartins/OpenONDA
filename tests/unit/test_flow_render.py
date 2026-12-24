@@ -177,20 +177,6 @@ def test_discs_beyond_the_clearance_fade_in():
     assert np.allclose(kept.fade, [0.5, 1.0])
 
 
-def test_a_forces_file_with_one_row_reads(tmp_path):
-    path = tmp_path / "forces_history.csv"
-    path.write_text("time,patch,drag_coefficient\n0.0,a,1.0\n")
-    assert render.read_forces(path)["time"].tolist() == [0.0]
-
-
-def test_forces_keep_the_later_row_of_a_repeated_time(tmp_path):
-    path = tmp_path / "forces_history.csv"
-    path.write_text("time,patch,drag_coefficient\n0.0,a,1.0\n0.1,a,2.0\n0.1,a,3.0\n")
-    forces = render.read_forces(path)
-    assert forces["time"].tolist() == [0.0, 0.1]
-    assert forces["drag_coefficient"].tolist() == [1.0, 3.0]
-
-
 def test_command_line_overrides_the_scene():
     arguments = render._arguments(
         ["frames", "--index", "3", "--maximum", "7", "--size", "64", "36"]
