@@ -17,7 +17,7 @@ A fish-like body is held in a uniform stream at $\mathrm{Re}=300$ while its midl
 
 ## Physics and numerical model
 
-The wall points follow the travelling wave exactly; the mesh points within 0.03 m of the body move with it, and farther out the deformation fades with a quintic weight over 0.5 m, so the box and its coupling faces stay rigid ([deforming walls](../../../docs/theory/fvm.md#deforming-walls)). The FVM mesh flux is the volume each face sweeps, with the coefficients of the second-order backward scheme, and the wall takes the velocity of the deforming surface. The amplitude grows from zero over the first tail beat to avoid an impulsive start.
+The wall points follow the travelling wave exactly; the mesh points within 0.03 m of the body move with it, and farther out the deformation fades with a quintic weight over 0.3 m, so the box and its coupling faces stay rigid ([deforming walls](../../../docs/theory/fvm.md#deforming-walls)). The FVM mesh flux is the volume each face sweeps, with the coefficients of the second-order backward scheme, and the wall takes the velocity of the deforming surface. The amplitude grows from zero over the first tail beat to avoid an impulsive start.
 
 The particles see the deformed body as a solid that moves with the wave. The outer boundary data of the FVM carry the flow the moving wall induces in the box: the source and vortex sheets of the wall velocity over the wall triangles ([coupling with deforming walls](../../../docs/theory/coupling.md#deforming-walls)). The flow is laminar at this Reynolds number: neither solver uses a turbulence model, and the particles use grid-based diffusion with the solenoidal projection of the diffusion lattice.
 
@@ -42,10 +42,6 @@ Run commands from this directory.
 `./allrun.sh` runs from $t=0$ into `solution/` and `samples/`. `python setup.py --strouhal 0.8` runs another Strouhal number into `solution/st_0.8/`, so St* of this body follows from a few runs around 1.08. `python setup.py --end-time 0.05 --compute-device cpu --cores 1` runs a short check on the CPU; the particle solver otherwise takes the GPU. A second `python setup.py` resumes the latest accepted coupled backup.
 
 ## Results
-
-| File | Content |
-| --- | --- |
-| `reference_data/borazjani_sotiropoulos_2008.csv` | The published values with their conditions, source and how they were read |
 
 A run writes `samples/forces_history.csv`, the pressure and viscous forces on the body and, in the `power` column, the power the fluid does on the deforming wall, 80 times per tail beat; `samples/vpm_transverse_x1.5L.csv`, particle velocity and vorticity on a lateral line one body length behind the tail; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields and the deformed wall (`solution/walls/`) are written 40 times per tail beat over the last six tail beats, with a coupled backup every tail beat.
 

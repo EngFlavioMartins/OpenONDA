@@ -13,19 +13,16 @@ from pathlib import Path
 
 from openonda.flow_render import Force, Scene, main
 
+from setup import BOX_BOUNDS, CELL_SIZE, STROUHAL_NUMBER, tail_beat_period
+
 CASE_DIR = Path(__file__).resolve().parents[1]
-BOX_BOUNDS = (-0.95, 1.6, -0.65, 0.65, -0.65, 0.65)  # m, the FVM box of setup.py
-CELL_SIZE = 1.0 / 48.0  # m, the particle spacing of setup.py
-TAIL_AMPLITUDE = 0.1  # m, the tail beat amplitude of setup.py
-STROUHAL_NUMBER = 1.1  # St = 2 f A_tail / U of setup.py
-PERIOD = 2.0 * TAIL_AMPLITUDE / STROUHAL_NUMBER  # s, one tail beat at U = 1 m/s
 
 SCENE = Scene(
     name="mesosaur_swimmer",
     title="Mesosaur swimmer, Re = 300",
     fvm_bounds=BOX_BOUNDS,
     spacing=CELL_SIZE,
-    period=PERIOD,
+    period=tail_beat_period(STROUHAL_NUMBER),
     view={
         "toward_camera": (0.35, -1.0, 0.5),
         "focal_point": (1.0, 0.0, 0.0),

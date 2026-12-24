@@ -13,14 +13,10 @@ from pathlib import Path
 
 from openonda.flow_render import Force, Scene, main
 
+from setup import BOX_BOUNDS, CELL_SIZE, PERIOD, WING_AREA
+
 CASE_DIR = Path(__file__).resolve().parents[1]
-BOX_BOUNDS = (-2.7, 3.3, -4.5, 4.5, -2.4, 2.4)  # m, the FVM box of setup.py
-CELL_SIZE = 1.0 / 16.0  # m, the particle spacing of setup.py
-STROUHAL_NUMBER = 0.25  # St = f H / U of setup.py
-TIP_EXCURSION = 1.04  # m, H of setup.py
-PERIOD = TIP_EXCURSION / STROUHAL_NUMBER  # s, one wing beat at U = 1 m/s
-WING_AREA = 2.66  # m^2, the reference area of the forces
-DYNAMIC_PRESSURE_AREA = 0.5 * WING_AREA  # rho U^2 A / 2 at rho = U = 1
+FORCE_SCALE = 0.5 * WING_AREA  # N, rho U^2 A / 2 at rho = U = 1
 
 SCENE = Scene(
     name="flapping_bat",
@@ -42,8 +38,8 @@ SCENE = Scene(
     opaque=1.5,  # 1/s
     body_colour="#a58461",
     forces=(
-        Force("total_force_z", r"$C_L$", "#9bd75a", DYNAMIC_PRESSURE_AREA),
-        Force("total_force_x", r"$C_D$", "#ffb347", DYNAMIC_PRESSURE_AREA),
+        Force("total_force_z", r"$C_L$", "#9bd75a", FORCE_SCALE),
+        Force("total_force_x", r"$C_D$", "#ffb347", FORCE_SCALE),
     ),
 )
 

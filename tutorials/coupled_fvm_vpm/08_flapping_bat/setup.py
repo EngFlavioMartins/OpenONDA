@@ -9,19 +9,19 @@ the wing-beat Strouhal number of the reference wing.
 """
 
 import argparse
+import functools
 import math
-import os
-import time
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
+from openonda.core.file_output import write_file_once
 import openonda.coupler as coupler
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
-from geometry import bat_body
+
+from geometry.bat_body import ROOT_OFFSET, SEMI_SPAN, body_surface
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -30,8 +30,11 @@ CHORD = 1.0  # m, root chord
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s, from the head to the tail
 DENSITY = 1.0  # kg/m^3
 REYNOLDS_NUMBER = 1000.0  # U c / nu
+KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
 STROUHAL_NUMBER = 0.25  # St = f H / U with the peak-to-peak tip excursion H
 TIP_EXCURSION = 1.04  # m, H: the peak-to-peak vertical travel of the wing tip
+FREQUENCY = STROUHAL_NUMBER * FREESTREAM_VELOCITY[0] / TIP_EXCURSION  # Hz
+PERIOD = 1.0 / FREQUENCY  # s, one wing beat
 WING_AREA = 2.66  # m^2, the planform area of both free wings, the reference area of the forces
 
 # Wing kinematics
@@ -75,35 +78,34 @@ FRAMES_FROM_PERIOD = 2  # frames of the last four wing beats only
 BACKUP_PERIODS = 1
 
 
-def wing_beat_frequency(strouhal_number):
-    """Wing-beat frequency in Hz of a Strouhal number based on the tip excursion."""
-    return strouhal_number * FREESTREAM_VELOCITY[0] / TIP_EXCURSION
+def body_mesh():
+    """Return the mesher of the box round the flyer at rest."""
+    surface = write_file_once(
+        CASE_DIR / "geometry/bat_body.stl", lambda path: body_surface(spacing=0.008).save(path)
+    )
+    return msh.CartesianMesher(
+        domain=msh.BoxDomain(
+            bounds=BOX_BOUNDS, patches=msh.BoxPatches.coupled("numericalBoundary")
+        ),
+        surfaces=(msh.STLSurface(surface, patch="bat"),),
+        max_cell_size=CELL_SIZE,
+        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
+        cell_size_anchor=WALL_CELL_SIZE,
+        patch_refinements=(msh.PatchRefinement("bat", WALL_CELL_SIZE),),
+        refinements=(msh.BoxRefinement("wings", NEAR_BOUNDS, NEAR_CELL_SIZE),),
+    )
 
 
-def body_surface():
-    """Write the body STL once, from the first MPI rank, and return its path."""
-    path = CASE_DIR / "geometry/bat_body.stl"
-    if int(os.environ.get("PMI_RANK", os.environ.get("OMPI_COMM_WORLD_RANK", "0"))) == 0:
-        if not path.exists():
-            bat_body.write_stl(path, bat_body.surface(0.008))
-    deadline = time.monotonic() + 600.0
-    while not path.exists():
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"{path} was not written by rank 0 within 600 s")
-        time.sleep(0.5)
-    return path
-
-
-def wing_deformation(frequency, period):
-    """Return the prescribed wing motion at a wing-beat frequency in Hz."""
+def wing_motion():
+    """Return the prescribed flapping, folding and twisting of the wings."""
     return fvm.FlappingWingDeformation(
-        frequency=frequency,
+        frequency=FREQUENCY,
         flap_amplitude=FLAP_AMPLITUDE,
-        hinge_offset=bat_body.ROOT_OFFSET,
+        hinge_offset=ROOT_OFFSET,
         hinge_height=0.0,
-        span=bat_body.SEMI_SPAN,
+        span=SEMI_SPAN,
         root_width=ROOT_WIDTH,
-        ramp_time=RAMP_PERIODS * period,
+        ramp_time=RAMP_PERIODS * PERIOD,
         fold=FOLD,
         fold_start=FOLD_START,
         twist_amplitude=TWIST_AMPLITUDE,
@@ -112,58 +114,45 @@ def wing_deformation(frequency, period):
     )
 
 
-def peak_wall_speed(kinematics, frequency):
-    """Return the largest wall speed in m/s over a wing beat, from a sample of the body surface."""
-    points = np.asarray(bat_body.surface(0.03).points)
-    times = (RAMP_PERIODS + np.linspace(0.0, 1.0, 49)) / frequency
-    return max(float(np.linalg.norm(kinematics.velocity(points, t), axis=1).max()) for t in times)
+def peak_wall_speed():
+    """Return the largest wall speed in m/s over a wing beat, from a coarse body surface."""
+    motion, points = wing_motion(), np.asarray(body_surface(spacing=0.03).points)
+    times = (RAMP_PERIODS + np.linspace(0.0, 1.0, 49)) / FREQUENCY
+    return max(np.linalg.norm(motion.velocity(points, t), axis=1).max() for t in times)
 
 
-def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTION_SCHEME):
-    """Return the FVM case, the particle case and the coupling settings."""
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
-    frequency = wing_beat_frequency(STROUHAL_NUMBER)
-    period = 1.0 / frequency
-    if end_time is None:
-        end_time = END_PERIODS * period
-    kinematics = wing_deformation(frequency, period)
+@functools.cache
+def time_steps():
+    """Return the FVM steps in a coupling interval and the intervals in a wing beat.
 
-    # The fastest wall point sets the FVM step; a wall point may move a quarter of the
-    # interface spacing per coupling interval.
-    wall_speed = peak_wall_speed(kinematics, frequency)
+    The Courant number of the fastest wall point sets the FVM step, and its travel the interval.
+    """
+    wall_speed = float(peak_wall_speed())
     fvm_time_step = WALL_COURANT_NUMBER * WALL_CELL_SIZE / (wall_speed + FREESTREAM_VELOCITY[0])
     substeps = max(1, math.floor(TRAVEL_FRACTION * CELL_SIZE / (wall_speed * fvm_time_step)))
-    intervals_per_period = math.ceil(period / (substeps * fvm_time_step))
-    coupling_time_step_size = period / intervals_per_period
-    fvm_time_step = coupling_time_step_size / substeps
-    fourier_number = kinematic_viscosity * coupling_time_step_size / CELL_SIZE**2
-    diffusion_stages = math.floor(12.0 * fourier_number) + 1
+    return substeps, math.ceil(PERIOD / (substeps * fvm_time_step))
 
-    def every_period_fraction(count):
-        return max(1, round(intervals_per_period / count)) * coupling_time_step_size
 
-    frames_from = FRAMES_FROM_PERIOD * period
+def output_interval(outputs_per_period):
+    """Return the time in s between outputs, a whole number of coupling intervals."""
+    _, intervals = time_steps()
+    return max(1, round(intervals / outputs_per_period)) * (PERIOD / intervals)
 
-    mesh = msh.CartesianMesher(
-        domain=msh.BoxDomain(
-            bounds=BOX_BOUNDS, patches=msh.BoxPatches.coupled("numericalBoundary")
-        ),
-        surfaces=(msh.STLSurface(body_surface(), patch="bat"),),
-        max_cell_size=CELL_SIZE,
-        # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
-        cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("bat", WALL_CELL_SIZE),),
-        refinements=(msh.BoxRefinement("wings", NEAR_BOUNDS, NEAR_CELL_SIZE),),
-    )
 
-    flow = fvm.FVMCase(
+def flow_case(options):
+    """Return the FVM case of the flow round the flyer."""
+    substeps, intervals = time_steps()
+    interval = PERIOD / intervals
+    return fvm.FVMCase(
         name="coupled_flapping_bat",
         directory=CASE_DIR,
         numerics=fvm.Numerics(
-            time_step_size=fvm_time_step,
-            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
+            time_step_size=interval / substeps,
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
             schemes=fvm.DiscretizationConfig(
-                convection_scheme=convection_scheme, gradient_scheme="gauss", time_scheme="backward"
+                convection_scheme=options.convection_scheme,
+                gradient_scheme="gauss",
+                time_scheme="backward",
             ),
             linear=fvm.LinearSolverConfig(
                 pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
@@ -177,9 +166,9 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
-        run=fvm.RunPlan(end_time=end_time),
+        run=fvm.RunPlan(end_time=options.end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD), frames_from),
+            schedule=fvm.EveryTime(output_interval(FRAMES_PER_PERIOD), FRAMES_FROM_PERIOD * PERIOD),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -191,13 +180,13 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
                     reference_velocity=FREESTREAM_VELOCITY[0],
                     reference_area=WING_AREA,
                     reference_length=CHORD,
-                    moment_centre=[0.3, 0.0, 0.0],
-                    schedule=fvm.EveryTime(every_period_fraction(FORCES_PER_PERIOD)),
+                    moment_centre=(0.3, 0.0, 0.0),
+                    schedule=fvm.EveryTime(output_interval(FORCES_PER_PERIOD)),
                 ),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
-        mesh=mesh,
+        mesh=body_mesh(),
         boundaries=(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
@@ -211,21 +200,27 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
         mesh_motion=fvm.MeshMotion(
             fvm.StaticMotion(),
             deformation=fvm.MeshDeformation(
-                kinematics,
+                wing_motion(),
                 patches=("bat",),
                 rigid_distance=RIGID_DISTANCE,
                 blend_distance=BLEND_DISTANCE,
             ),
         ),
-        cores=FVM_CORES,
+        cores=options.cores,
     )
 
-    particles = vpm.VPMCase(
+
+def particle_case(options):
+    """Return the particle case of the wake."""
+    interval = PERIOD / time_steps()[1]
+    fourier_number = KINEMATIC_VISCOSITY * interval / CELL_SIZE**2
+    diffusion_stages = math.floor(12.0 * fourier_number) + 1
+    return vpm.VPMCase(
         name="coupled_flapping_bat",
         directory=CASE_DIR,
         numerics=vpm.Numerics(
-            time_step_size=coupling_time_step_size,
-            compute_device=compute_device,
+            time_step_size=interval,
+            compute_device=options.compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=vpm.RK2(),
             induction=vpm.FMMInduction(),
@@ -233,7 +228,7 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=CELL_SIZE,
                 padding=max(5.0, diffusion_stages + 1.0),
-                kinematic_viscosity=kinematic_viscosity,
+                kinematic_viscosity=KINEMATIC_VISCOSITY,
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * CELL_SIZE**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
@@ -248,9 +243,9 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
             domain_bounds=VPM_DOMAIN,
             max_n_particles=PARTICLE_LIMIT,
         ),
-        run=vpm.RunPlan(end_time=end_time),
+        run=vpm.RunPlan(end_time=options.end_time),
         output=vpm.Output(
-            schedule=vpm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD), frames_from)
+            schedule=vpm.EveryTime(output_interval(FRAMES_PER_PERIOD), FRAMES_FROM_PERIOD * PERIOD)
         ),
         samplers=vpm.Samplers(
             (
@@ -261,7 +256,7 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
                     spacing=0.5 * CELL_SIZE,
                     include_derivatives=True,
                     file_name="vpm_transverse_x3c",
-                    schedule=vpm.EveryTime(every_period_fraction(FORCES_PER_PERIOD)),
+                    schedule=vpm.EveryTime(output_interval(FORCES_PER_PERIOD)),
                 ),
                 # Particle invariants after every coupling interval
                 vpm.FlowIntegralsSampler(),
@@ -270,27 +265,28 @@ def build_case(end_time=None, compute_device="auto", convection_scheme=CONVECTIO
         logging=vpm.LoggingConfig(console=False),
     )
 
-    coupling = coupler.CouplerConfig(
+
+def coupling_settings():
+    """Return how the particles and the FVM box exchange vorticity and boundary data."""
+    return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
-        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_PERIODS * period)),
+        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_PERIODS * PERIOD)),
     )
-    return flow, particles, coupling, substeps
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--end-time", type=float, default=None, help=f"end time [s]; default {END_PERIODS} periods"
+def parse_options(arguments=None):
+    """Return the options of the command line."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    parser.add_argument("--end-time", type=float, default=END_PERIODS * PERIOD, help="end time [s]")
     parser.add_argument(
         "--convection-scheme",
         default=CONVECTION_SCHEME,
         choices=("linear_upwind", "lust", "limited_linear"),
-        help="convection scheme of the momentum equation",
+        help="momentum convection scheme",
     )
-    parser.add_argument(
-        "--cores", type=int, default=None, help=f"MPI ranks of the FVM; default {FVM_CORES}"
-    )
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
         "--skip-motion-check",
         action="store_true",
@@ -302,14 +298,27 @@ if __name__ == "__main__":
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
-    arguments = parser.parse_args()
-    flow, particles, coupling, fvm_substeps = build_case(
-        arguments.end_time, arguments.compute_device, arguments.convection_scheme
-    )
-    if arguments.cores is not None:
-        flow = replace(flow, cores=arguments.cores)
-    if not arguments.skip_motion_check:
-        travel_limit = TRAVEL_FRACTION * CELL_SIZE / fvm_substeps
+    return parser.parse_args(arguments)
+
+
+def build_case(options=None):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    ``options`` are those of :func:`parse_options`, by default without any argument.
+    """
+    options = options or parse_options([])
+    return flow_case(options), particle_case(options), coupling_settings()
+
+
+def main():
+    options = parse_options()
+    flow, particles, coupling = build_case(options)
+    if not options.skip_motion_check:
+        travel_limit = TRAVEL_FRACTION * CELL_SIZE / time_steps()[0]
         fvm.check_mesh_motion(flow, travel_limit=travel_limit).raise_if_failed()
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")
+
+
+if __name__ == "__main__":
+    main()

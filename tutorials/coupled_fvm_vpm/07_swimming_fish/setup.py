@@ -10,16 +10,14 @@ streamwise force on the body vanishes.
 
 import argparse
 import math
-import os
-import time
-from dataclasses import replace
 from pathlib import Path
 
 import openonda.coupler as coupler
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
-from geometry.fish_body import surface_triangles, write_stl
+
+from geometry.fish_body import write_fish_stl
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -28,6 +26,7 @@ BODY_LENGTH = 1.0  # m
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s, from snout to tail
 DENSITY = 1.0  # kg/m^3
 REYNOLDS_NUMBER = 300.0  # U L / nu
+KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * BODY_LENGTH / REYNOLDS_NUMBER  # m^2/s
 
 # Geometry: snout at x = -L/2, tail at x = +L/2
 BODY_HEAD = (-0.5, 0.0, 0.0)  # m
@@ -35,7 +34,8 @@ BODY_WIDTH = 0.12  # m, largest full width, along y
 BODY_HEIGHT = 0.20  # m, largest full height, along z
 
 # Carangiform kinematics: h(xi, t) = L a(xi) sin(2 pi (xi L / lambda - f t)), xi = (x - x_head) / L
-AMPLITUDE_COEFFICIENTS = (0.02, -0.08, 0.16)  # a(xi) = a0 + a1 xi + a2 xi^2, tail amplitude 0.1 L
+AMPLITUDE_COEFFICIENTS = (0.02, -0.08, 0.16)  # a(xi) = a0 + a1 xi + a2 xi^2
+TAIL_AMPLITUDE = BODY_LENGTH * sum(AMPLITUDE_COEFFICIENTS)  # m, 0.1 L
 WAVELENGTH = 0.95  # m, lambda / L = 0.95
 STROUHAL_NUMBER = 1.08  # St = 2 f A_tail / U; self-propulsion at Re 300 in the reference
 RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from zero
@@ -72,81 +72,91 @@ BACKUP_PERIODS = 1
 
 
 def tail_beat_frequency(strouhal_number):
-    """Tail-beat frequency in Hz of a Strouhal number based on the tail excursion 2 A_tail."""
-    tail_amplitude = BODY_LENGTH * sum(AMPLITUDE_COEFFICIENTS)
-    return strouhal_number * FREESTREAM_VELOCITY[0] / (2.0 * tail_amplitude)
+    """Return the tail-beat frequency in Hz at a Strouhal number St = 2 f A_tail / U."""
+    return strouhal_number * FREESTREAM_VELOCITY[0] / (2.0 * TAIL_AMPLITUDE)
 
 
-def body_surface():
-    """Write the body STL once, from the first MPI rank, and return its path."""
-    path = CASE_DIR / "geometry/fish_body.stl"
-    if int(os.environ.get("PMI_RANK", os.environ.get("OMPI_COMM_WORLD_RANK", "0"))) == 0:
-        if not path.exists():
-            write_stl(path, surface_triangles(BODY_LENGTH, BODY_WIDTH, BODY_HEIGHT, BODY_HEAD))
-    deadline = time.monotonic() + 300.0
-    while not path.exists():
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"{path} was not written by rank 0 within 300 s")
-        time.sleep(0.5)
-    return path
+def tail_beat_period(strouhal_number):
+    """Return the tail-beat period in s."""
+    return 1.0 / tail_beat_frequency(strouhal_number)
 
 
-def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="auto"):
-    """Return the FVM case, the particle case and the coupling settings.
+def intervals_per_period(strouhal_number):
+    """Return the whole number of coupling intervals in a tail beat.
 
-    A Strouhal number other than STROUHAL_NUMBER writes to ``st_<St>/``.
+    The fastest wall point, the tail, sets the FVM step by its Courant number on the wall cell.
     """
-    kinematic_viscosity = FREESTREAM_VELOCITY[0] * BODY_LENGTH / REYNOLDS_NUMBER  # m^2/s
-    frequency = tail_beat_frequency(strouhal_number)
-    period = 1.0 / frequency
-    if end_time is None:
-        end_time = END_PERIODS * period
-    variant = None if strouhal_number == STROUHAL_NUMBER else f"st_{strouhal_number:g}"
-
-    # The fastest wall point, the tail, sets the FVM step.
-    tail_speed = 2.0 * math.pi * frequency * BODY_LENGTH * sum(AMPLITUDE_COEFFICIENTS)
+    tail_speed = 2.0 * math.pi * tail_beat_frequency(strouhal_number) * TAIL_AMPLITUDE
     fvm_time_step = WALL_COURANT_NUMBER * WALL_CELL_SIZE / (tail_speed + FREESTREAM_VELOCITY[0])
-    # Whole FVM steps per coupling interval and whole intervals per period.
-    intervals_per_period = math.ceil(period / (FVM_SUBSTEPS * fvm_time_step))
-    coupling_time_step_size = period / intervals_per_period
-    fvm_time_step = coupling_time_step_size / FVM_SUBSTEPS
-    fourier_number = kinematic_viscosity * coupling_time_step_size / CELL_SIZE**2
-    diffusion_stages = math.floor(12.0 * fourier_number) + 1
+    return math.ceil(tail_beat_period(strouhal_number) / (FVM_SUBSTEPS * fvm_time_step))
 
-    def every_period_fraction(count):
-        return max(1, round(intervals_per_period / count)) * coupling_time_step_size
 
-    frames_from = FRAMES_FROM_PERIOD * period
+def coupling_interval(strouhal_number):
+    """Return the length in s of a coupling interval, which is also the particle step."""
+    return tail_beat_period(strouhal_number) / intervals_per_period(strouhal_number)
 
-    mesh = msh.CartesianMesher(
+
+def output_interval(strouhal_number, outputs_per_period):
+    """Return the time in s between outputs, a whole number of coupling intervals."""
+    intervals = max(1, round(intervals_per_period(strouhal_number) / outputs_per_period))
+    return intervals * coupling_interval(strouhal_number)
+
+
+def frame_times(strouhal_number):
+    """Return the time between the saved fields and the time of the first one, in s."""
+    return (
+        output_interval(strouhal_number, FRAMES_PER_PERIOD),
+        FRAMES_FROM_PERIOD * tail_beat_period(strouhal_number),
+    )
+
+
+def run_folder(strouhal_number):
+    """Return the folder of a run in solution/ and samples/, None for the default run."""
+    return None if strouhal_number == STROUHAL_NUMBER else f"st_{strouhal_number:g}"
+
+
+def fish_mesh():
+    """Return the mesher of the box round the body at rest."""
+    surface = write_fish_stl(
+        CASE_DIR / "geometry/fish_body.stl", BODY_LENGTH, BODY_WIDTH, BODY_HEIGHT, BODY_HEAD
+    )
+    return msh.CartesianMesher(
         domain=msh.BoxDomain(
             bounds=BOX_BOUNDS, patches=msh.BoxPatches.coupled("numericalBoundary")
         ),
-        surfaces=(msh.STLSurface(body_surface(), patch="fish"),),
+        surfaces=(msh.STLSurface(surface, patch="fish"),),
         max_cell_size=CELL_SIZE,
         # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
         cell_size_anchor=WALL_CELL_SIZE,
         patch_refinements=(msh.PatchRefinement("fish", WALL_CELL_SIZE),),
         refinements=(msh.BoxRefinement("wake", WAKE_BOUNDS, WAKE_CELL_SIZE),),
     )
-    kinematics = fvm.TravellingWaveDeformation(
+
+
+def travelling_wave(strouhal_number):
+    """Return the lateral motion of the midline."""
+    return fvm.TravellingWaveDeformation(
         BODY_LENGTH,
         AMPLITUDE_COEFFICIENTS,
         WAVELENGTH,
-        frequency,
-        ramp_time=RAMP_PERIODS * period,
+        tail_beat_frequency(strouhal_number),
+        ramp_time=RAMP_PERIODS * tail_beat_period(strouhal_number),
         head=BODY_HEAD,
         axis=(1.0, 0.0, 0.0),
         lateral=(0.0, 1.0, 0.0),
     )
 
-    flow = fvm.FVMCase(
+
+def flow_case(options):
+    """Return the FVM case of the flow round the swimming body."""
+    interval = coupling_interval(options.strouhal)
+    return fvm.FVMCase(
         name="coupled_swimming_fish",
         directory=CASE_DIR,
-        variant=variant,
+        variant=run_folder(options.strouhal),
         numerics=fvm.Numerics(
-            time_step_size=fvm_time_step,
-            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=kinematic_viscosity),
+            time_step_size=interval / FVM_SUBSTEPS,
+            transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
             schemes=fvm.DiscretizationConfig(
                 convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
             ),
@@ -162,9 +172,9 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
             execution=fvm.ComputeConfig(operator_backend="numba"),
         ),
         initial_conditions=fvm.InitialFields(velocity=FREESTREAM_VELOCITY),
-        run=fvm.RunPlan(end_time=end_time),
+        run=fvm.RunPlan(end_time=options.end_time),
         output=fvm.Output(
-            schedule=fvm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD), frames_from),
+            schedule=fvm.EveryTime(*frame_times(options.strouhal)),
             compression="lz4",
             ghost_layers=0,
         ),
@@ -176,13 +186,13 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
                     reference_velocity=FREESTREAM_VELOCITY[0],
                     reference_area=BODY_LENGTH**2,
                     reference_length=BODY_LENGTH,
-                    moment_centre=[0.0, 0.0, 0.0],
-                    schedule=fvm.EveryTime(every_period_fraction(FORCES_PER_PERIOD)),
+                    moment_centre=(0.0, 0.0, 0.0),
+                    schedule=fvm.EveryTime(output_interval(options.strouhal, FORCES_PER_PERIOD)),
                 ),
             )
         ),
         logging=fvm.LoggingConfig(console=False),
-        mesh=mesh,
+        mesh=fish_mesh(),
         boundaries=(
             # Particles supply the normal velocity and the normal derivative of tangential velocity
             fvm.BoundaryConfig(
@@ -196,22 +206,28 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
         mesh_motion=fvm.MeshMotion(
             fvm.StaticMotion(),
             deformation=fvm.MeshDeformation(
-                kinematics,
+                travelling_wave(options.strouhal),
                 patches=("fish",),
                 rigid_distance=RIGID_DISTANCE,
                 blend_distance=BLEND_DISTANCE,
             ),
         ),
-        cores=FVM_CORES,
+        cores=options.cores,
     )
 
-    particles = vpm.VPMCase(
+
+def particle_case(options):
+    """Return the particle case of the wake."""
+    interval = coupling_interval(options.strouhal)
+    fourier_number = KINEMATIC_VISCOSITY * interval / CELL_SIZE**2
+    diffusion_stages = math.floor(12.0 * fourier_number) + 1
+    return vpm.VPMCase(
         name="coupled_swimming_fish",
         directory=CASE_DIR,
-        variant=variant,
+        variant=run_folder(options.strouhal),
         numerics=vpm.Numerics(
-            time_step_size=coupling_time_step_size,
-            compute_device=compute_device,
+            time_step_size=interval,
+            compute_device=options.compute_device,
             freestream_velocity=FREESTREAM_VELOCITY,
             integrator=vpm.RK2(),
             induction=vpm.FMMInduction(),
@@ -219,7 +235,7 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
             viscous=vpm.ViscousConfig.gbd(
                 particle_spacing=CELL_SIZE,
                 padding=max(5.0, diffusion_stages + 1.0),
-                kinematic_viscosity=kinematic_viscosity,
+                kinematic_viscosity=KINEMATIC_VISCOSITY,
                 threshold_mode="absolute",
                 threshold=VORTICITY_FLOOR * CELL_SIZE**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
@@ -234,10 +250,8 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
             domain_bounds=VPM_DOMAIN,
             max_n_particles=PARTICLE_LIMIT,
         ),
-        run=vpm.RunPlan(end_time=end_time),
-        output=vpm.Output(
-            schedule=vpm.EveryTime(every_period_fraction(FRAMES_PER_PERIOD), frames_from)
-        ),
+        run=vpm.RunPlan(end_time=options.end_time),
+        output=vpm.Output(schedule=vpm.EveryTime(*frame_times(options.strouhal))),
         samplers=vpm.Samplers(
             (
                 # Wake profile across the stream one body length behind the tail
@@ -247,7 +261,7 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
                     spacing=0.5 * CELL_SIZE,
                     include_derivatives=True,
                     file_name="vpm_transverse_x1.5L",
-                    schedule=vpm.EveryTime(every_period_fraction(FORCES_PER_PERIOD)),
+                    schedule=vpm.EveryTime(output_interval(options.strouhal, FORCES_PER_PERIOD)),
                 ),
                 # Particle invariants after every coupling interval
                 vpm.FlowIntegralsSampler(),
@@ -256,15 +270,22 @@ def build_case(strouhal_number=STROUHAL_NUMBER, end_time=None, compute_device="a
         logging=vpm.LoggingConfig(console=False),
     )
 
-    coupling = coupler.CouplerConfig(
+
+def coupling_settings(options):
+    """Return how the particles and the FVM box exchange vorticity and boundary data."""
+    return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
-        backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_PERIODS * period)),
+        backup=coupler.Backup(
+            schedule=coupler.EveryTime(BACKUP_PERIODS * tail_beat_period(options.strouhal))
+        ),
     )
-    return flow, particles, coupling
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def parse_options(arguments=None):
+    """Return the options of the command line."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--strouhal",
         type=float,
@@ -272,11 +293,9 @@ if __name__ == "__main__":
         help="St = 2 f A_tail / U; another value writes to solution/st_<St>/",
     )
     parser.add_argument(
-        "--end-time", type=float, default=None, help=f"end time [s]; default {END_PERIODS} periods"
+        "--end-time", type=float, help=f"end time [s]; {END_PERIODS} periods without this option"
     )
-    parser.add_argument(
-        "--cores", type=int, default=None, help=f"MPI ranks of the FVM; default {FVM_CORES}"
-    )
+    parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
         "--skip-motion-check",
         action="store_true",
@@ -288,14 +307,30 @@ if __name__ == "__main__":
         choices=("auto", "cpu", "cuda", "vulkan"),
         help="particle solver device; auto takes the GPU when there is one",
     )
-    arguments = parser.parse_args()
-    flow, particles, coupling = build_case(
-        arguments.strouhal, arguments.end_time, arguments.compute_device
-    )
-    if arguments.cores is not None:
-        flow = replace(flow, cores=arguments.cores)
-    if not arguments.skip_motion_check:
-        # The tail may travel a quarter of the interface spacing per coupling interval.
+    options = parser.parse_args(arguments)
+    if options.end_time is None:
+        options.end_time = END_PERIODS * tail_beat_period(options.strouhal)
+    return options
+
+
+def build_case(options=None):
+    """Return the FVM case, the particle case and the coupling settings.
+
+    ``options`` are those of :func:`parse_options`, by default without any argument.
+    """
+    options = options or parse_options([])
+    return flow_case(options), particle_case(options), coupling_settings(options)
+
+
+def main():
+    options = parse_options()
+    flow, particles, coupling = build_case(options)
+    if not options.skip_motion_check:
+        # The tail may travel a quarter of the interface spacing per coupling interval
         fvm.check_mesh_motion(flow, travel_limit=0.25 * CELL_SIZE / FVM_SUBSTEPS).raise_if_failed()
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")
+
+
+if __name__ == "__main__":
+    main()
