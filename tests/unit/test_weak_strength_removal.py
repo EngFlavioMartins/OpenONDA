@@ -3,7 +3,7 @@
 import numpy as np
 
 from openonda.core.grid_connectivity import connected_grid_components
-from openonda.coupler.transfer_lattice import redistribute_removed_strength, remove_weak_strengths
+from openonda.coupler.weak_strengths import redistribute_removed_strength, remove_weak_strengths
 
 
 def test_removed_strength_moves_to_kept_nodes_of_its_fluid_region():

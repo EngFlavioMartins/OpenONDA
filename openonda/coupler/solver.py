@@ -58,7 +58,8 @@ from .reporting import (
     log_time_stepping,
 )
 from .solid import empty_solid_projection
-from .vorticity_transfer import ParticleSetBalance, TransferResult, VorticityTransfer
+from .transfer_result import ParticleSetBalance, TransferResult
+from .vorticity_transfer import VorticityTransfer
 
 logger = logging.getLogger("openonda.coupler")
 
@@ -243,9 +244,7 @@ class CoupledSolver:
         # Coupling steps of the last frames and of the last backup
         self._frame_step: int | None = None
         self._backup_step: int | None = None
-        self._particle_set_balance = ParticleSetBalance(
-            self.config, self.config.transfer_diagnostic_interval_steps
-        )
+        self._particle_set_balance = ParticleSetBalance(self.config)
 
         self._resources = ExitStack()
         self.domains: tuple[CoupledDomain, ...] = ()
@@ -642,8 +641,6 @@ class CoupledSolver:
             is_adaptive=True,
         )
         self.vpm_time_step_size = interval
-        for domain in self.domains:
-            domain.vorticity_transfer.coupling_time_step_size = interval
         if self.is_root:
             self.vpm_solver.time_step_size = interval
         self._interval_end = self.time + interval if event is None else event
@@ -707,9 +704,6 @@ class CoupledSolver:
                 frame.mean_mesh_velocity(time) if at_interval_end else frame.mesh_velocity(time)
             )
             domain.freestream_velocity = self.absolute_freestream_velocity - mesh_velocity
-            domain.vorticity_transfer.config = replace(
-                domain.config, freestream_velocity=tuple(domain.freestream_velocity.tolist())
-            )
         frame = self.domains[0].frame
         if frame.follows_mesh and (varies or frame.moving):
             self.freestream_velocity = self.domains[0].freestream_velocity

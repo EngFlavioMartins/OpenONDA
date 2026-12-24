@@ -28,7 +28,7 @@ from .reporting import PhaseSeconds
 if TYPE_CHECKING:
     from .domain import CoupledDomain
     from .solver import CoupledSolver
-    from .vorticity_transfer import TransferResult
+    from .transfer_result import TransferResult
 
 logger = logging.getLogger("openonda.coupler")
 

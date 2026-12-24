@@ -111,7 +111,7 @@ In the order of the operation:
 | Transfer-lattice particles | none | none |
 | Blending weight | `η(x)` | `blending_weight` |
 | Remeshed strengths | `Γ^VPM_j` | none |
-| FVM target strength (Stokes integral) | `Γ^FVM_j` | argument `fvm_target_strength_at_node` of `transfer_on_lattice` |
+| FVM target strength (Stokes integral) | `Γ^FVM_j` | `FVMTargetStrength.evaluate`; argument `fvm_strength` of `transfer_on_lattice` |
 | Reconstructed FVM velocity; interpolation stencil; stencil cell | `ũ^FVM`; `𝒮(x)`; `i` | none |
 | No-slip extension | `s(ξ)` | none |
 | Node strengths, blended | `Γ_j = Γ^VPM_j + η (Γ^FVM_j − Γ^VPM_j)` | `blend_lattice_strength` |
@@ -177,9 +177,16 @@ Constants: `TRANSFER_INSET_SPACINGS = 8.75`, `BLEND_START_SPACINGS = 2`,
 
 | Module | Contents |
 | --- | --- |
-| `coupler/transfer_lattice.py` | `TransferLattice`, `build_transfer_lattice`, `blending_weight(positions, transfer_region_bounds, blend_start_depth, blend_end_depth)`, `scatter_m4_prime_to_lattice`, `blend_lattice_strength`, `remove_weak_strengths`, `redistribute_removed_strength`, `VortexMoments`, `vortex_moments`, `correct_vortex_moments` (moment correction), `vortex_moment_residual`, `transfer_on_lattice` (the FVM target strengths come from its argument `fvm_target_strength_at_node`) → `LatticeTransferResult` |
+| `coupler/transfer_lattice.py` | `BlendingProfile(start_depth, end_depth, band_weight, band_depth)`, `blending_weight(positions, region_bounds, profile)`, `build_transfer_lattice` → `TransferLattice`, `scatter_m4_prime_to_lattice` |
+| `coupler/lattice_transfer.py` | `transfer_on_lattice` → `LatticeTransferResult`, `blend_lattice_strength` |
+| `coupler/fvm_target.py` | `FVMTargetStrength` (Stokes integral over the lattice cubes) |
+| `coupler/fvm_budget.py` | `fvm_budget` → `FVMBudget`, `check_fvm_budget` |
+| `coupler/weak_strengths.py` | `remove_weak_strengths`, `redistribute_removed_strength`, `remove_weak_node_strengths` |
+| `coupler/vortex_moments.py` | `VortexMoments`, `vortex_moments`, `correct_vortex_moments` (moment correction) |
 | `core/m4_kernel.py` | `m4_prime`, `m4_prime_scalar`, `m4_prime_ti`, `m4_axis_weights` |
-| `coupler/vorticity_transfer.py` | `VorticityTransfer`, `transfer_vorticity_to_particles`, `remeshing_extension_length`, `TransferResult` |
+| `coupler/vorticity_transfer.py` | `VorticityTransfer`, `remeshing_extension_length` |
+| `coupler/particle_transfer.py` | `transfer_vorticity_to_particles` |
+| `coupler/transfer_result.py` | `TransferResult`, `ParticleSetBalance` |
 | `coupler/coupling_iteration.py` | `solve_interval` → `IntervalSolution`, `first_estimate`, `coupling_tolerances`, `boundary_residuals` |
 | `coupler/interpolation.py` | `FVMVelocityInterpolator`, `InterpolationStencil` |
 | `coupler/boundary.py` | `BoundaryData`, `BoundaryFaces`, `evaluate_boundary_data`, `correct_net_flux`, `boundary_flux_tolerance`, `reference_speed` |
@@ -191,10 +198,10 @@ Constants: `TRANSFER_INSET_SPACINGS = 8.75`, `BLEND_START_SPACINGS = 2`,
 | `coupler/domain_separation.py` | `remeshing_regions_overlap`, `lattice_phase` |
 | `coupler/solver.py` | `CoupledSolver.coupling_time(step)`, `vpm_time_step_size`, `absolute_freestream(time)` |
 
-Lattice fields: `transfer_region_bounds`, `remeshing_region_bounds`,
-`remeshing_extension_length` (`L_remesh`), `blending_weight` (`η` per node),
-`wall_crossing_links` (lattice links that cross the wall; the diffusion-flux mask
-is their complement). Strength thresholds: `strength_threshold = h³ τ_transfer` in
-the replacement region and `surface_strength_threshold`, the absolute GBD strength
-threshold, at the transfer surface.
+Lattice fields: `transfer_region_bounds`, `remeshing_region_bounds`, `blending_weight`
+(`η` per node), `in_fluid`, `in_solid`, `in_shell` (solid nodes less than `h` from the wall),
+`near_wall`, `wall_crossing_links` (lattice links that cross the wall; the diffusion-flux
+mask is their complement). Strength thresholds: `replacement_threshold = h³ τ_transfer √(U Δt/h)`
+in the replacement region and `surface_threshold`, the absolute GBD strength threshold,
+at the transfer surface.
 The VPM GBD diagnostic is `last_gbd_moment_correction`, an attribute of `physics.lattice`.

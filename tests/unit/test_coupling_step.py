@@ -5,12 +5,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from openonda.core.lattice_box import LatticeBox
 from openonda.core.schedules import EveryTime
 from openonda.coupler import reporting
 from openonda.coupler.frame import MeshFrame, box_corners
+from openonda.coupler.particle_transfer import _rows_near_lattice
 from openonda.coupler.records import domain_records, json_value
 from openonda.coupler.solver import CoupledSolver
-from openonda.coupler.vorticity_transfer import _rows_near_lattice
 
 
 class _Clock(CoupledSolver):
@@ -32,7 +33,6 @@ class _Clock(CoupledSolver):
                 ),
                 maximum_fvm_time_step_size=None,
                 nominal_fvm_substeps_per_vpm_step=substeps,
-                vorticity_transfer=SimpleNamespace(),
             ),
         )
         self._schedules = schedules
@@ -56,7 +56,6 @@ def test_interval_is_the_smallest_of_its_limits(changes, expected):
     clock = _Clock(**changes)
     assert clock._select_coupling_interval() == pytest.approx(expected)
     assert clock.vpm_solver.time_step_size == clock.vpm_time_step_size
-    assert clock.domains[0].vorticity_transfer.coupling_time_step_size == clock.vpm_time_step_size
     assert clock.coupling_time(1) == clock._interval_end
 
 
@@ -168,7 +167,7 @@ def test_particles_near_the_lattice_are_found_at_the_mesh_pose(follows_mesh):
     motion = SimpleNamespace(kinematics=kinematics, pose=pose)
     frame = MeshFrame(SimpleNamespace(mesh_motion=motion), follows_mesh=follows_mesh)
     frame.rotates, frame.translates = True, not follows_mesh
-    lattice = SimpleNamespace(particle_spacing=0.1, origin=np.full(3, -1.0), shape=(21, 21, 21))
+    lattice = SimpleNamespace(box=LatticeBox(np.full(3, -1.0), 0.1, (21, 21, 21)))
     corners = frame.from_body(0.99 * box_corners(np.array([-1.0, 1.0] * 3)))
     offset = 0.0 if follows_mesh else 5.0
     assert corners[:, 0].max() == pytest.approx(offset + 0.99 * np.sqrt(2.0))

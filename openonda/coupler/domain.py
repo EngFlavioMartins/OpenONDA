@@ -34,7 +34,8 @@ from .geometry import SolidBoundary, TriangulatedWall
 from .reporting import PhaseSeconds, format_coupler_log
 from .sheet_velocity import sheet_velocity
 from .solid import PlacedSolidBoundary
-from .vorticity_transfer import TransferResult, VorticityTransfer, remeshing_extension_length
+from .transfer_result import TransferResult
+from .vorticity_transfer import VorticityTransfer
 
 if TYPE_CHECKING:
     from openonda.core.kinematics import RigidPose
@@ -240,20 +241,16 @@ class CoupledDomain:
     def create_transfer(self) -> None:
         """Create the vorticity transfer and read the FVM cells and walls (collective)."""
         coupler = self.coupler
-        self.vorticity_transfer = VorticityTransfer(self)
+        speed = self.config.maximum_freestream_speed
         if self.frame.moving:
-            # The remeshing region holds the largest drift relative to the mesh in one interval.
-            interval = coupler.maximum_coupling_time_step_size
-            relative_speed = self.frame.maximum_relative_speed(
+            speed = self.frame.maximum_relative_speed(
                 coupler.absolute_freestream,
                 self.fvm_solver.time,
                 coupler.end_time,
-                interval,
+                coupler.maximum_coupling_time_step_size,
                 self.fvm_domain_bounds,
             )
-            self.vorticity_transfer.remeshing_extension_length = remeshing_extension_length(
-                [relative_speed, 0.0, 0.0], interval, coupler.vpm_particle_spacing
-            )
+        self.vorticity_transfer = VorticityTransfer(self, maximum_speed=speed)
         self.vorticity_transfer.read_mesh(self.fvm_solver)
 
     def build_transfer(self, lattice_anchor: np.ndarray | None) -> None:
@@ -264,7 +261,6 @@ class CoupledDomain:
         self.setup_wall_revisions = transfer.wall_revisions
         if self.deforming:
             self._check_rigid_outer_boundary()
-            transfer.solid_velocity = self._solid_velocity
 
     def read_outer_boundary(self) -> None:
         """Read the faces of the outer boundary and report their cells (collective)."""
@@ -371,8 +367,7 @@ class CoupledDomain:
         at its end. The map moves body points next to the walls from the current
         time to ``time_end``; the travel is in m.
         """
-        transfer = self.vorticity_transfer
-        triangles = np.asarray(transfer.wall_triangles, dtype=np.float64).reshape(-1, 3)
+        triangles = self.vorticity_transfer.wall_triangles.reshape(-1, 3)
         motion, time = self.fvm_solver.mesh_motion, self.fvm_solver.time
 
         def advance(points: np.ndarray) -> np.ndarray:
@@ -559,10 +554,14 @@ class CoupledDomain:
                     data = (
                         BoundaryData.empty() if self.boundary_data is None else self.boundary_data
                     )
-                    transfer = self.vorticity_transfer
-                    transfer.reference_speed = reference_speed(self, data.velocity)
-                    self.last_transfer_result = transfer.transfer(
-                        self.vpm_solver, velocity=velocity, velocity_gradient=gradient
+                    self.last_transfer_result = self.vorticity_transfer.transfer(
+                        self.vpm_solver,
+                        velocity,
+                        gradient,
+                        interval=self.coupler.vpm_time_step_size,
+                        freestream_speed=float(np.linalg.norm(self.freestream_velocity)),
+                        reference_speed=reference_speed(self, data.velocity),
+                        solid_velocity=self._solid_velocity if self.deforming else None,
                     )
         return self.last_transfer_result
 

@@ -68,6 +68,8 @@ listed at the top.
   as `mesh_data` and the geometry as `geo_data`.
 - `FVMSolver.gather_velocity_field_into` and `gather_velocity_gradient_field_into`; use
   `gather_velocity_field` and `gather_velocity_gradient_field`.
+- The entry `tapered_vortex_strength_l1` of `transfer` in `coupler_diagnostics.jsonl`. It was
+  always zero.
 
 ### Changed
 
@@ -214,6 +216,8 @@ listed at the top.
   `KeyError` in partitioned runs too, instead of an empty field.
 - `CoupledDomain` holds its boundary data as `boundary_data` and its corrections as `correction`
   and `previous_correction`; the records of a coupled run have the same names and values.
+- The log of a vorticity transfer lists each quantity once. The rows on mapped particles, active
+  nodes and the wall taper repeated others or were always zero.
 
 ### Fixed
 
