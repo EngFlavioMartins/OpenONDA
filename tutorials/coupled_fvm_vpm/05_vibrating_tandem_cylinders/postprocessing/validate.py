@@ -23,7 +23,7 @@ MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L)
 DAMPING_RATIO = 0.007  # b / (2 sqrt(k m))
 
 
-def published_amplitude(reduced_velocity):
+def published_amplitude(reduced_velocity: float) -> float | None:
     """Return the published amplitude in D at a reduced velocity, or None."""
     name = "A_y" if reduced_velocity == 6.0 else f"A_y,U_r={reduced_velocity:g}"
     with open(CASE_DIR / "reference_data/published_values.csv", newline="") as handle:
@@ -31,7 +31,7 @@ def published_amplitude(reduced_velocity):
     return values.get(name)
 
 
-def print_amplitudes(amplitudes, reduced_velocity):
+def print_amplitudes(amplitudes: np.ndarray, reduced_velocity: float) -> None:
     """Print the mean amplitude of the cycles beside the published one."""
     amplitude, reference = np.mean(amplitudes), published_amplitude(reduced_velocity)
     if reference is None:
@@ -42,7 +42,9 @@ def print_amplitudes(amplitudes, reduced_velocity):
     print(f"{'A_max':12s} {np.max(amplitudes):8.4f}   (context)")
 
 
-def print_loads(upstream, downstream, edges, natural_period):
+def print_loads(
+    upstream: np.ndarray, downstream: np.ndarray, edges: np.ndarray, natural_period: float
+) -> None:
     """Print the frequency and the loads of both cylinders over the cycles."""
     up, down = (
         forces[(forces["time"] >= edges[0]) & (forces["time"] <= edges[-1])]
@@ -58,7 +60,9 @@ def print_loads(upstream, downstream, edges, natural_period):
         print(f"{name:12s} {value:8.4f}   (context)")
 
 
-def print_load_check(motion, forces, edges, natural_period):
+def print_load_check(
+    motion: np.ndarray, forces: np.ndarray, edges: np.ndarray, natural_period: float
+) -> None:
     """Print the phase of the lift and the energy balance of the cycles."""
     time = motion["time"]
     inside = (time >= edges[0]) & (time <= edges[-1])
@@ -81,7 +85,7 @@ def print_load_check(motion, forces, edges, natural_period):
     )
 
 
-def main():
+def main() -> None:
     """Print the response of the run named on the command line."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter

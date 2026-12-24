@@ -26,7 +26,7 @@ MASS_RATIO = 2.0  # 4 m / (rho pi D^2 L)
 DAMPING_RATIO = 0.0  # b / (2 sqrt(k m))
 
 
-def published():
+def published() -> dict[str, tuple[float, str]]:
     """Return the value and the source of each quantity in published_values.csv."""
     with open(CASE_DIR / "reference_data/published_values.csv", newline="") as handle:
         return {
@@ -34,7 +34,7 @@ def published():
         }
 
 
-def response(motion, forces, edges):
+def response(motion: np.ndarray, forces: np.ndarray, edges: np.ndarray) -> dict[str, float]:
     """Return the amplitudes, the frequency and the loads over the cycles between ``edges``."""
     y = motion["displacement_y"] / DIAMETER
     moving = (motion["time"] >= edges[0]) & (motion["time"] <= edges[-1])
@@ -48,7 +48,7 @@ def response(motion, forces, edges):
     }
 
 
-def print_comparison(computed):
+def print_comparison(computed: dict[str, float]) -> None:
     """Print the computed quantities beside the published ones."""
     reference_values = published()
     print(f"{'quantity':10s} {'coupled':>9s} {'published':>12s} {'difference':>11s}  source")
@@ -61,7 +61,7 @@ def print_comparison(computed):
             print(f"{name:10s} {value:9.4f} {'':>12s} {'(context)':>11s}")
 
 
-def print_load_check(motion, forces, edges):
+def print_load_check(motion: np.ndarray, forces: np.ndarray, edges: np.ndarray) -> None:
     """Print the phase of the lift and the energy balance of the cycles.
 
     Without damping a periodic response needs a lift in phase or in antiphase with the motion.
@@ -86,7 +86,7 @@ def print_load_check(motion, forces, edges):
     )
 
 
-def main():
+def main() -> None:
     """Print the response of the run named on the command line."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter

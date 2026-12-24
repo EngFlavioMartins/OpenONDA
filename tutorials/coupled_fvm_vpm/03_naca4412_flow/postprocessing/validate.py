@@ -39,7 +39,7 @@ RATIO_BOUNDS = (0.97, 1.03)  # acceptance: near-wall circulation ratio of the wa
 STATISTICS = {"CD": "mean drag", "CL": "mean lift", "CD_rms": "drag rms", "CL_rms": "lift rms"}
 
 
-def statistics(forces, start, end):
+def statistics(forces: np.ndarray, start: float, end: float) -> dict[str, float]:
     """Return the mean and the rms fluctuation of drag and lift between two times."""
     forces = forces[(forces["time"] >= start) & (forces["time"] <= end)]
     time, drag, lift = (forces[f] for f in ("time", "drag_coefficient", "lift_coefficient"))
@@ -52,7 +52,7 @@ def statistics(forces, start, end):
     }
 
 
-def compare_forces():
+def compare_forces() -> dict[str, float]:
     """Print the force statistics of both runs and return them with their errors."""
     coupled = read_forces(CASE_DIR / "samples/forces_history.csv")
     reference = read_forces(REFERENCE_DIR / "samples/forces_history.csv")
@@ -88,7 +88,7 @@ def compare_forces():
     return summary
 
 
-def compare_interface():
+def compare_interface() -> dict[str, float]:
     """Print the interface measures and the cost of the coupled run and return them."""
     records = read_records(CASE_DIR / "solution/coupler_diagnostics.jsonl")
     if not records:

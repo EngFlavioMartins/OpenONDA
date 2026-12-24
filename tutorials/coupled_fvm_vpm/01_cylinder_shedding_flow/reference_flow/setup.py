@@ -51,7 +51,7 @@ FIELD_START = 30.0  # s, developed shedding
 BACKUP_INTERVAL = 1.0  # s
 
 
-def initial_velocity(position):
+def initial_velocity(position: np.ndarray) -> np.ndarray:
     """Return the freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder."""
     x = position[:, 0] - DISTURBANCE_CENTRE
     y = position[:, 1]
@@ -64,7 +64,7 @@ def initial_velocity(position):
     return velocity
 
 
-def parse_options():
+def parse_options() -> argparse.Namespace:
     """Return the parameters of one reference; allrun.sh lists those of the study."""
     parser = argparse.ArgumentParser(description=__doc__)
     add = parser.add_argument
@@ -93,7 +93,9 @@ def parse_options():
     return parser.parse_args()
 
 
-def cylinder_mesh(cell_size, fine_box_margin, domain_scale):
+def cylinder_mesh(
+    cell_size: float, fine_box_margin: float, domain_scale: float
+) -> msh.ExtrudedCartesianMesher:
     """Return the mesher of a slab around the long cylinder, cut to one periodic cell."""
     margin = fine_box_margin * DIAMETER
     fine_box = (-margin, margin + 2.0 * DIAMETER, -margin, margin)
@@ -126,7 +128,13 @@ def cylinder_mesh(cell_size, fine_box_margin, domain_scale):
     )
 
 
-def profile(start, end, n_points, name, schedule):
+def profile(
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
+    n_points: int,
+    name: str,
+    schedule: fvm.EveryTime,
+) -> fvm.LineSampler:
     """Return a sampler of velocity and vorticity along a line."""
     return fvm.LineSampler(
         start,
@@ -139,14 +147,14 @@ def profile(start, end, n_points, name, schedule):
     )
 
 
-def build_case(options) -> fvm.FVMCase:
+def build_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the cylinder flow, written under ``solution/<name>``."""
     kinematic_viscosity = FREESTREAM_VELOCITY[0] * DIAMETER / options.reynolds_number  # m^2/s
     time_step = options.cell_size / CELL_SIZE * TIME_STEP
 
     # Output times are whole steps, because a fixed step is shortened to land on any other time.
     # All steps of the study have at most 3 decimals, and so have their multiples.
-    def on_steps(interval):
+    def on_steps(interval: float) -> float:
         return round(max(1, round(interval / time_step)) * time_step, 3)
 
     profiles = fvm.EveryTime(on_steps(PROFILE_INTERVAL))
@@ -208,7 +216,7 @@ def build_case(options) -> fvm.FVMCase:
     )
 
 
-def main():
+def main() -> None:
     with fvm.FVMSolver(build_case(parse_options())) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup
         solver.set_initial_velocity(initial_velocity)

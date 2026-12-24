@@ -7,6 +7,7 @@ set of an implicit field.
 """
 
 import numpy as np
+import pyvista as pv
 from scipy.interpolate import PchipInterpolator
 
 import openonda.fvm.mesher as msh
@@ -36,14 +37,14 @@ NOSE_FRACTION = 0.03  # of the body length, over which the snout closes in an el
 TAIL_FRACTION = 0.02  # of the body length, over which the tail tip closes
 
 
-def closing(xi):
+def closing(xi: np.ndarray) -> np.ndarray:
     """Return the factor that rounds the snout and the tail tip, 1 along the rest of the body."""
     nose = np.clip(xi / NOSE_FRACTION, 0.0, 1.0)
     tail = np.clip((1.0 - xi) / TAIL_FRACTION, 0.0, 1.0)
     return np.sqrt(1.0 - (1.0 - nose) ** 2) * np.sqrt(1.0 - (1.0 - tail) ** 2)
 
 
-def field(points, length, head):
+def field(points: np.ndarray, length: float, head: tuple[float, float, float]) -> np.ndarray:
     """Return the implicit value of the body at ``points``, negative inside, about in m."""
     xi = (points[:, 0] - head[0]) / length
     inside = (xi > 0.0) & (xi < 1.0)
@@ -57,7 +58,7 @@ def field(points, length, head):
     return np.where(inside, value, np.maximum(value, 0.0) + outside + 1e-6)
 
 
-def body_surface(length, head, spacing):
+def body_surface(length: float, head: tuple[float, float, float], spacing: float) -> pv.PolyData:
     """Return the closed body surface, contoured on a grid of the given spacing in m."""
     low = np.array(head) + np.array([-0.02, -0.12, -0.12]) * length
     high = np.array(head) + np.array([1.02, 0.12, 0.12]) * length

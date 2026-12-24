@@ -71,17 +71,17 @@ FRAMES_FROM_PERIOD = 6  # frames of the last six tail beats only
 BACKUP_PERIODS = 1
 
 
-def tail_beat_frequency(strouhal_number):
+def tail_beat_frequency(strouhal_number: float) -> float:
     """Return the tail-beat frequency in Hz at a Strouhal number St = 2 f A_tail / U."""
     return strouhal_number * FREESTREAM_VELOCITY[0] / (2.0 * TAIL_AMPLITUDE)
 
 
-def tail_beat_period(strouhal_number):
+def tail_beat_period(strouhal_number: float) -> float:
     """Return the tail-beat period in s."""
     return 1.0 / tail_beat_frequency(strouhal_number)
 
 
-def intervals_per_period(strouhal_number):
+def intervals_per_period(strouhal_number: float) -> int:
     """Return the whole number of coupling intervals in a tail beat.
 
     The fastest wall point, the tail, sets the FVM step by its Courant number on the wall cell.
@@ -91,18 +91,18 @@ def intervals_per_period(strouhal_number):
     return math.ceil(tail_beat_period(strouhal_number) / (FVM_SUBSTEPS * fvm_time_step))
 
 
-def coupling_interval(strouhal_number):
+def coupling_interval(strouhal_number: float) -> float:
     """Return the length in s of a coupling interval, which is also the particle step."""
     return tail_beat_period(strouhal_number) / intervals_per_period(strouhal_number)
 
 
-def output_interval(strouhal_number, outputs_per_period):
+def output_interval(strouhal_number: float, outputs_per_period: int) -> float:
     """Return the time in s between outputs, a whole number of coupling intervals."""
     intervals = max(1, round(intervals_per_period(strouhal_number) / outputs_per_period))
     return intervals * coupling_interval(strouhal_number)
 
 
-def frame_times(strouhal_number):
+def frame_times(strouhal_number: float) -> tuple[float, float]:
     """Return the time between the saved fields and the time of the first one, in s."""
     return (
         output_interval(strouhal_number, FRAMES_PER_PERIOD),
@@ -110,12 +110,12 @@ def frame_times(strouhal_number):
     )
 
 
-def run_folder(strouhal_number):
+def run_folder(strouhal_number: float) -> str | None:
     """Return the folder of a run in solution/ and samples/, None for the default run."""
     return None if strouhal_number == STROUHAL_NUMBER else f"st_{strouhal_number:g}"
 
 
-def fish_mesh():
+def fish_mesh() -> msh.CartesianMesher:
     """Return the mesher of the box round the body at rest."""
     surface = write_fish_stl(
         CASE_DIR / "geometry/fish_body.stl", BODY_LENGTH, BODY_WIDTH, BODY_HEIGHT, BODY_HEAD
@@ -133,7 +133,7 @@ def fish_mesh():
     )
 
 
-def travelling_wave(strouhal_number):
+def travelling_wave(strouhal_number: float) -> fvm.TravellingWaveDeformation:
     """Return the lateral motion of the midline."""
     return fvm.TravellingWaveDeformation(
         BODY_LENGTH,
@@ -147,7 +147,7 @@ def travelling_wave(strouhal_number):
     )
 
 
-def flow_case(options):
+def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the flow round the swimming body."""
     interval = coupling_interval(options.strouhal)
     return fvm.FVMCase(
@@ -216,7 +216,7 @@ def flow_case(options):
     )
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case of the wake."""
     interval = coupling_interval(options.strouhal)
     fourier_number = KINEMATIC_VISCOSITY * interval / CELL_SIZE**2
@@ -271,7 +271,7 @@ def particle_case(options):
     )
 
 
-def coupling_settings(options):
+def coupling_settings(options: argparse.Namespace) -> coupler.CouplerConfig:
     """Return how the particles and the FVM box exchange vorticity and boundary data."""
     return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
@@ -281,7 +281,7 @@ def coupling_settings(options):
     )
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the options of the command line."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -313,7 +313,9 @@ def parse_options(arguments=None):
     return options
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[fvm.FVMCase, vpm.VPMCase, coupler.CouplerConfig]:
     """Return the FVM case, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -322,7 +324,7 @@ def build_case(options=None):
     return flow_case(options), particle_case(options), coupling_settings(options)
 
 
-def main():
+def main() -> None:
     options = parse_options()
     flow, particles, coupling = build_case(options)
     if not options.skip_motion_check:

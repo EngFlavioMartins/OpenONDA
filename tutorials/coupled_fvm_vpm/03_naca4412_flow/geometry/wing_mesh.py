@@ -12,7 +12,7 @@ TRAILING_EDGE = (0.39, 0.52, -0.13, 0.0)
 TIP_CORNER = (0.38, 0.47, -0.11, -0.02)
 
 
-def on_lattice(bounds, spacing):
+def on_lattice(bounds: tuple[float, ...], spacing: float) -> tuple[float, ...]:
     """Move the bounds of a box outward onto the lattice of a spacing."""
     return tuple(
         round((math.ceil if upper else math.floor)(round(bound / spacing, 6)) * spacing, 10)
@@ -20,7 +20,7 @@ def on_lattice(bounds, spacing):
     )
 
 
-def edge_refinements(cell_size, span):
+def edge_refinements(cell_size: float, span: float) -> tuple[msh.BoxRefinement, ...]:
     """Return the boxes at the wing edges with cells of a quarter of ``cell_size`` in m."""
     tip = 0.5 * span
     whole_span = (-tip - cell_size, tip + cell_size)

@@ -30,7 +30,7 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 WINDOW_PERIODS = 6
 
 
-def published_values():
+def published_values() -> dict[str, float]:
     """Return the published values at the Reynolds number of the case by their names."""
     with open(CASE_DIR / "reference_data/borazjani_sotiropoulos_2008.csv", newline="") as handle:
         return {
@@ -40,7 +40,7 @@ def published_values():
         }
 
 
-def main():
+def main() -> None:
     """Print the mean loads of a run beside the published values."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -66,7 +66,7 @@ def main():
         return
     window = forces[(beats >= first - 1.0e-9) & (beats <= last + 1.0e-9)]
 
-    def mean(values):
+    def mean(values: np.ndarray) -> float:
         return np.trapezoid(values, window["time"]) / (window["time"][-1] - window["time"][0])
 
     speed = FREESTREAM_VELOCITY[0]

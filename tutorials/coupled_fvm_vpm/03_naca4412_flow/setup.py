@@ -91,7 +91,7 @@ STARTING_VORTEX_PLANES = (4.0, 8.0)  # m, cross-flow planes of the starting-vort
 STARTING_VORTEX_SPACING = 0.04  # m
 
 
-def wing_mesh(cell_size):
+def wing_mesh(cell_size: float) -> msh.CartesianMesher:
     """Return the mesher of the box around the wing."""
     write_wing_stl(WING_STL, NACA_CODE, CHORD, SPAN, N_SECTION_POINTS, ANGLE_OF_ATTACK)
     return msh.CartesianMesher(
@@ -108,12 +108,16 @@ def wing_mesh(cell_size):
     )
 
 
-def flow_samplers(cell_size):
+def flow_samplers(
+    cell_size: float,
+) -> tuple[fvm.ForceSampler | fvm.LineSampler | fvm.SurfaceSampler, ...]:
     """Return the samplers of the loads, the wake profiles and the slices in the FVM box."""
     box = on_lattice(FVM_DOMAIN_BOUNDS, cell_size)
     x = WAKE_STATIONS[0]
 
-    def line(start, end, name):
+    def line(
+        start: tuple[float, float, float], end: tuple[float, float, float], name: str
+    ) -> fvm.LineSampler:
         return fvm.LineSampler(
             start,
             end,
@@ -124,7 +128,12 @@ def flow_samplers(cell_size):
             schedule=fvm.EveryTime(PROFILE_INTERVAL),
         )
 
-    def plane(point, normal, bounds, name):
+    def plane(
+        point: tuple[float, float, float],
+        normal: tuple[float, float, float],
+        bounds: tuple[float, float, float, float],
+        name: str,
+    ) -> fvm.SurfaceSampler:
         return fvm.SurfaceSampler(
             point,
             normal,
@@ -156,7 +165,7 @@ def flow_samplers(cell_size):
     )
 
 
-def flow_case(options):
+def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case: the wing, its tips and the near wake."""
     return fvm.FVMCase(
         name="coupled_naca4412_flow",
@@ -205,11 +214,13 @@ def flow_case(options):
     )
 
 
-def particle_samplers(cell_size):
+def particle_samplers(cell_size: float) -> tuple[vpm.LineSampler | vpm.SurfaceSampler, ...]:
     """Return the samplers of the wake profiles and the slices in the particle domain."""
     y_min, y_max, z_min, z_max = VPM_SLICE_CROSS
 
-    def line(start, end, name):
+    def line(
+        start: tuple[float, float, float], end: tuple[float, float, float], name: str
+    ) -> vpm.LineSampler:
         return vpm.LineSampler(
             start,
             end,
@@ -219,7 +230,14 @@ def particle_samplers(cell_size):
             schedule=vpm.EveryTime(PROFILE_INTERVAL),
         )
 
-    def plane(point, normal, bounds, name, spacing, start_time):
+    def plane(
+        point: tuple[float, float, float],
+        normal: tuple[float, float, float],
+        bounds: tuple[float, float, float, float],
+        name: str,
+        spacing: float,
+        start_time: float,
+    ) -> vpm.SurfaceSampler:
         return vpm.SurfaceSampler(
             point,
             normal,
@@ -231,7 +249,7 @@ def particle_samplers(cell_size):
             initial=start_time == 0.0,
         )
 
-    def cross_plane(x, spacing, start_time):
+    def cross_plane(x: float, spacing: float, start_time: float) -> vpm.SurfaceSampler:
         name = f"vpm_slice_x{x:g}"
         point, normal = (x, 0.0, 0.0), (1.0, 0.0, 0.0)
         return plane(point, normal, VPM_SLICE_CROSS, name, spacing, start_time)
@@ -250,7 +268,7 @@ def particle_samplers(cell_size):
     )
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case: the trailing vortices and the outer wake."""
     spacing = options.cell_size
     domain = on_lattice(VPM_DOMAIN, spacing)
@@ -287,7 +305,7 @@ def particle_case(options):
     )
 
 
-def coupling_settings():
+def coupling_settings() -> coupler.CouplerConfig:
     """Return the tolerances of the coupling iterations and the backups."""
     return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
@@ -298,7 +316,7 @@ def coupling_settings():
     )
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the options of the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
@@ -318,7 +336,9 @@ def parse_options(arguments=None):
     return parser.parse_args(arguments)
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[fvm.FVMCase, vpm.VPMCase, coupler.CouplerConfig]:
     """Return the FVM case, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -327,7 +347,7 @@ def build_case(options=None):
     return flow_case(options), particle_case(options), coupling_settings()
 
 
-def main():
+def main() -> None:
     with coupler.CoupledSolver(*build_case(parse_options())) as solver:
         solver.run(start_from="latest")
 

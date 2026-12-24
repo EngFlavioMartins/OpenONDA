@@ -27,7 +27,7 @@ PEAK_RANGE = (0.5, 1.5)  # chords of travel, round the end of the acceleration
 STATIONS = (0.5, 0.9, 1.0, 1.1, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0)  # chords of travel
 
 
-def lift_history(samples):
+def lift_history(samples: Path) -> tuple[np.ndarray, np.ndarray]:
     """Return the travel in chords and the lift coefficient of a run."""
     forces = read_history(samples / "forces_history.csv")
     motion = read_history(samples / "motion_history.csv")
@@ -38,7 +38,7 @@ def lift_history(samples):
     return travel, forces["total_force_z"] / (0.5 * 3.0)  # rho = U = c = 1, b = 3
 
 
-def print_stations(travel, lift, reference):
+def print_stations(travel: np.ndarray, lift: np.ndarray, reference: np.ndarray | None) -> None:
     """Print the lift at STATIONS, beside the published one where ``reference`` is given."""
     print(f"{'travel':>6s} {'coupled':>8s}", end="")
     print("" if reference is None else f" {'Chen CFD':>9s} {'difference':>11s}")
@@ -53,14 +53,14 @@ def print_stations(travel, lift, reference):
         print(line)
 
 
-def print_peak(name, travel, lift, end):
+def print_peak(name: str, travel: np.ndarray, lift: np.ndarray, end: float) -> None:
     """Print the largest lift near the end of the acceleration."""
     near = (travel > PEAK_RANGE[0]) & (travel < min(PEAK_RANGE[1], end))
     peak = np.argmax(np.where(near, lift, -np.inf))
     print(f"peak at the end of the ramp, {name}: {lift[peak]:.3f} at {travel[peak]:.2f} c")
 
 
-def print_steady_lift(travel, lift, reference):
+def print_steady_lift(travel: np.ndarray, lift: np.ndarray, reference: np.ndarray) -> None:
     """Compare the lift at constant speed with the published simulation and experiment."""
     band = read_reference("chen_2020_fig7c_experiment.csv")
     end = min(travel[-1], reference["travel"][-1])
@@ -83,12 +83,12 @@ def print_steady_lift(travel, lift, reference):
     )
 
 
-def read_reference(name):
+def read_reference(name: str) -> np.ndarray:
     """Return a table of reference_data/."""
     return np.genfromtxt(REFERENCE / name, delimiter=",", names=True)
 
 
-def main():
+def main() -> None:
     """Print the lift of the run that the command line describes."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter

@@ -74,7 +74,7 @@ BACKUP_INTERVAL = 1.0  # s
 TRANSFER_DIAGNOSTIC_INTERVAL = 2.4  # s
 
 
-def initial_velocity(position, freestream):
+def initial_velocity(position: np.ndarray, freestream: tuple[float, ...]) -> np.ndarray:
     """Return the freestream plus the curl of psi = A (1 - r^2/R^2)^4 behind the cylinder.
 
     The amplitude scales with the freestream, so that a ramped start has the same relative vortex.
@@ -91,7 +91,7 @@ def initial_velocity(position, freestream):
     return velocity
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the parameters of the sensitivity study; the defaults are the baseline case."""
     parser = argparse.ArgumentParser(description=__doc__)
     add = parser.add_argument
@@ -201,28 +201,30 @@ def parse_options(arguments=None):
     return options
 
 
-def case_directory(options):
+def case_directory(options: argparse.Namespace) -> Path:
     """Return the folder that receives solution/ and samples/ of the run."""
     return CASE_DIR / "solution/study" / options.name if options.name else CASE_DIR
 
 
-def kinematic_viscosity(options):
+def kinematic_viscosity(options: argparse.Namespace) -> float:
     """Return the viscosity in m^2/s."""
     return FREESTREAM_VELOCITY[0] * DIAMETER / options.reynolds_number
 
 
-def coupling_interval(options):
+def coupling_interval(options: argparse.Namespace) -> float:
     """Return the particle time step in s."""
     return options.fvm_substeps * options.fvm_time_step
 
 
-def on_coupling_times(time, options):
+def on_coupling_times(time: float, options: argparse.Namespace) -> float:
     """Return a time in s rounded to a whole number of coupling intervals, at least one."""
     interval = coupling_interval(options)
     return max(1, round(time / interval)) * interval
 
 
-def every(interval, options, start=None):
+def every(
+    interval: float, options: argparse.Namespace, start: float | None = None
+) -> fvm.EveryTime:
     """Return the output schedule of an interval and a start time in s, on coupling times."""
     if start is None:
         return fvm.EveryTime(on_coupling_times(interval, options))
@@ -231,25 +233,25 @@ def every(interval, options, start=None):
     )
 
 
-def span_planes(options):
+def span_planes(options: argparse.Namespace) -> tuple[float, float]:
     """Return the lower and upper end of the span in m: one cell and one particle layer thick."""
     return -0.5 * options.particle_spacing, 0.5 * options.particle_spacing
 
 
-def start_velocity(options):
+def start_velocity(options: argparse.Namespace) -> tuple[float, ...]:
     """Return the freestream at t = 0 in m/s."""
     if options.inflow_ramp <= 0.0:
         return FREESTREAM_VELOCITY
     return tuple(INFLOW_RAMP_START * u for u in FREESTREAM_VELOCITY)
 
 
-def outer_boundary(options):
+def outer_boundary(options: argparse.Namespace) -> tuple[float, float, float, float]:
     """Return the x and y bounds of the FVM domain in m."""
     side = options.box_side * DIAMETER
     return (-options.box_margin * DIAMETER, options.box_downstream * DIAMETER, -side, side)
 
 
-def cylinder_mesh(options):
+def cylinder_mesh(options: argparse.Namespace) -> msh.ExtrudedCartesianMesher:
     """Return the mesher of a slab through the long cylinder, cut to one periodic cell."""
     cell_size = options.cell_size
     patches = msh.BoxPatches(
@@ -285,7 +287,7 @@ def cylinder_mesh(options):
     )
 
 
-def flow_case(options):
+def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case: the cylinder and its near wake."""
     samplers = (
         # Drag and lift coefficients per unit span
@@ -350,7 +352,7 @@ def flow_case(options):
     )
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case: the outer wake as one particle layer between slip planes."""
     spacing = options.particle_spacing
     viscosity = kinematic_viscosity(options)
@@ -405,7 +407,7 @@ def particle_case(options):
     )
 
 
-def coupling_settings(options):
+def coupling_settings(options: argparse.Namespace) -> coupler.CouplerConfig:
     """Return the transfer region, the iterations, the inflow ramp and the backups."""
     cell_size = options.interface_cell_size
     blended = options.band_blending > 0.0
@@ -450,7 +452,9 @@ def coupling_settings(options):
     )
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[fvm.FVMCase, vpm.VPMCase, coupler.CouplerConfig]:
     """Return the FVM case, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -459,7 +463,7 @@ def build_case(options=None):
     return flow_case(options), particle_case(options), coupling_settings(options)
 
 
-def main():
+def main() -> None:
     options = parse_options()
     freestream = start_velocity(options)
     with coupler.CoupledSolver(*build_case(options)) as solver:

@@ -123,7 +123,7 @@ KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2
 DISPLACED_MASS = DENSITY * math.pi * DIAMETER**2 / 4.0  # kg per m of span
 
 
-def layer_count(span, cell_size):
+def layer_count(span: float, cell_size: float) -> int:
     """Return the number of cells across ``span``, which has to be a whole number of them."""
     n_layers = round(span / cell_size)
     if n_layers < 1 or abs(n_layers * cell_size - span) > 1.0e-9 * span:
@@ -131,7 +131,7 @@ def layer_count(span, cell_size):
     return n_layers
 
 
-def spanwise_modes(span):
+def spanwise_modes(span: float) -> tuple[int, ...]:
     """Return the mode numbers m of the seeds cos(pi m s), s = (z - z_min) / span.
 
     Their wavelength is 2 span / m, and every m keeps zero slope at both slip planes.
@@ -141,7 +141,7 @@ def spanwise_modes(span):
     return tuple(max(1, round(2.0 * span / (length * DIAMETER))) for length in MODE_WAVELENGTHS)
 
 
-def initial_velocity(position, span):
+def initial_velocity(position: np.ndarray, span: float) -> np.ndarray:
     """Return the starting stream plus the curl of psi = A g(z) (1 - r^2/R^2)^4 behind the cylinder.
 
     g(z) = 1 + a1 cos(pi m1 s) + a2 cos(pi m2 s), s = (z - z_min) / span, has zero slope at
@@ -163,14 +163,14 @@ def initial_velocity(position, span):
     return velocity
 
 
-def wall_resolution(span):
+def wall_resolution(span: float) -> tuple[float, float]:
     """Return the default wall layer and near-wake cell size of ``span``, both in D."""
     if span == SPAN:
         return 0.0, CELL_SIZE / DIAMETER
     return FULL_SPAN_WALL_LAYER, FULL_SPAN_NEAR_WAKE_CELL
 
 
-def output_names(options):
+def output_names(options: argparse.Namespace) -> tuple[str | None, str | None]:
     """Return the folder of the run below solution/ and the name of its stored mesh.
 
     Both are None for the defaults of the test span; every other setting adds a part.
@@ -193,7 +193,7 @@ def output_names(options):
     return "/".join(parts) or None, mesh_name
 
 
-def cylinder_surface(span):
+def cylinder_surface(span: float) -> Path:
     """Return the STL file of the cylinder, stretched along its axis where the span needs it.
 
     It reaches past both span planes: every wall vertex of the extruded mesh lies on it.
@@ -208,7 +208,7 @@ def cylinder_surface(span):
     )
 
 
-def fvm_box():
+def fvm_box() -> tuple[float, float, float, float]:
     """Return the x and y bounds in m of the FVM box around the cylinder at rest."""
     return (
         -BOX_UPSTREAM * DIAMETER,
@@ -218,7 +218,9 @@ def fvm_box():
     )
 
 
-def cylinder_mesh(span, wall_layer, near_wake_cell):
+def cylinder_mesh(
+    span: float, wall_layer: float, near_wake_cell: float
+) -> msh.ExtrudedCartesianMesher:
     """Return the mesher: an octree slab around the cylinder, its section extruded over the span.
 
     ``wall_layer`` in D is the distance over which the wall cells are kept, and 0 leaves a shell
@@ -265,7 +267,7 @@ def cylinder_mesh(span, wall_layer, near_wake_cell):
     )
 
 
-def elastic_mount(options):
+def elastic_mount(options: argparse.Namespace) -> fvm.MeshMotion:
     """Return the spring that carries the cylinder with its FVM box, across the stream only."""
     mass = MASS_RATIO * DISPLACED_MASS * options.span  # kg
     # Natural frequency in vacuum, sqrt(k/m) / (2 pi)
@@ -286,14 +288,14 @@ def elastic_mount(options):
     )
 
 
-def field_schedule(options, every_time):
+def field_schedule(options: argparse.Namespace, every_time: type[fvm.EveryTime]) -> fvm.EveryTime:
     """Return when the fields are saved, as an ``EveryTime`` of either solver."""
     if options.span == SPAN:
         return every_time(FIELD_INTERVAL)
     return every_time(FULL_SPAN_FIELD_INTERVAL, start_time=FULL_SPAN_FIELD_START)
 
 
-def flow_case(options):
+def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the flow around the cylinder, on the mesh that moves with it."""
     variant, mesh_name = output_names(options)
     return fvm.FVMCase(
@@ -360,7 +362,7 @@ def flow_case(options):
     )
 
 
-def wake_samplers(span):
+def wake_samplers(span: float) -> tuple[vpm.LineSampler | vpm.FlowIntegralsSampler, ...]:
     """Return the lines through the wake and the integrals over the particles."""
     profiles = vpm.EveryTime(PROFILE_INTERVAL)
     distances = (2.0, 4.0)  # D behind the rest position of the axis, fixed in the inertial frame
@@ -395,7 +397,7 @@ def wake_samplers(span):
     )
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case of the outer wake, in the frame of the cylinder axis."""
     full = options.span != SPAN
     spacing = FULL_SPAN_CELL_SIZE if full else CELL_SIZE
@@ -448,7 +450,7 @@ def particle_case(options):
     )
 
 
-def coupling_settings(options):
+def coupling_settings(options: argparse.Namespace) -> coupler.CouplerConfig:
     """Return how the particles and the FVM box exchange vorticity and boundary data."""
     full = options.span != SPAN
     xmin, xmax, ymin, ymax = fvm_box()
@@ -479,7 +481,7 @@ def coupling_settings(options):
     )
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the options of the command line, with the defaults that depend on the span."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -578,7 +580,9 @@ def parse_options(arguments=None):
     return options
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[fvm.FVMCase, vpm.VPMCase, coupler.CouplerConfig]:
     """Return the FVM case, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -587,7 +591,7 @@ def build_case(options=None):
     return flow_case(options), particle_case(options), coupling_settings(options)
 
 
-def main():
+def main() -> None:
     options = parse_options()
     with coupler.CoupledSolver(*build_case(options)) as solver:
         # The startup vortex behind the cylinder; a restart replaces it with the backup

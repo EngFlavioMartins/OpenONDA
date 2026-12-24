@@ -7,6 +7,7 @@ legs. The union is smooth, and the surface is the zero level set of an implicit 
 """
 
 import numpy as np
+import pyvista as pv
 from scipy.interpolate import PchipInterpolator
 
 import openonda.fvm.mesher as msh
@@ -28,13 +29,15 @@ TORSO = {"centre": (0.30, 0.0, 0.0), "radii": (0.55, 0.17, 0.19)}
 HEAD = {"centre": (-0.28, 0.0, 0.03), "radii": (0.17, 0.10, 0.11)}
 
 
-def ellipsoid(points, centre, radii):
+def ellipsoid(
+    points: np.ndarray, centre: tuple[float, float, float], radii: tuple[float, float, float]
+) -> np.ndarray:
     """Return the scaled implicit value of an ellipsoid, negative inside, about in m."""
     scaled = (points - np.asarray(centre)) / np.asarray(radii)
     return (np.sqrt(np.sum(scaled * scaled, axis=1)) - 1.0) * min(radii)
 
 
-def wing(points):
+def wing(points: np.ndarray) -> np.ndarray:
     """Return the implicit value of the wing slab, negative inside, about in m."""
     x, y, z = points[:, 0], points[:, 1], points[:, 2]
     eta_raw = (np.abs(y) - ROOT_OFFSET) / SEMI_SPAN
@@ -52,18 +55,18 @@ def wing(points):
     return np.abs(z - camber) - profile + beyond + np.where(cap > 1e-6, 0.0, 1.0)
 
 
-def smooth_minimum(a, b):
+def smooth_minimum(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Return the smooth minimum of two implicit fields over the length BLEND."""
     weight = np.maximum(BLEND - np.abs(a - b), 0.0) / BLEND
     return np.minimum(a, b) - 0.25 * BLEND * weight * weight
 
 
-def field(points):
+def field(points: np.ndarray) -> np.ndarray:
     """Return the implicit value of the whole body at ``points``, negative inside."""
     body = smooth_minimum(ellipsoid(points, **TORSO), ellipsoid(points, **HEAD))
     return smooth_minimum(body, wing(points))
 
 
-def body_surface(spacing):
+def body_surface(spacing: float) -> pv.PolyData:
     """Return the closed body surface, contoured on a grid of the given spacing in m."""
     return msh.implicit_surface(field, (-0.5, -2.4, -0.5), (1.15, 2.4, 0.5), spacing)

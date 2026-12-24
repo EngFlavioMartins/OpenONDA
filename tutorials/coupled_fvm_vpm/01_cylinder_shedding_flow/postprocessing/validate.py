@@ -32,7 +32,7 @@ RAMPED_WINDOW = (60.0, 120.0)  # s, series L, whose ramped start settles later
 QUANTITIES = {"CD": "mean drag", "CL": "lift amplitude", "St": "Strouhal number"}
 
 
-def reference_name(run):
+def reference_name(run: str) -> str:
     """Return the reference of a run, from the Reynolds number, closure and cell size in its name."""
     reynolds_number = next((re for re in (100, 300) if run.endswith(f"_{re}")), 150)
     model = "dns" if run.startswith("dns") else "les"
@@ -40,7 +40,7 @@ def reference_name(run):
     return f"{model}_Re{reynolds_number}_h{cell_size}"
 
 
-def extremum(time, values, index):
+def extremum(time: np.ndarray, values: np.ndarray, index: int) -> float:
     """Return the vertex of the parabola through a sampled extremum and its two neighbours."""
     if index in (0, len(values) - 1):
         return values[index]
@@ -49,7 +49,7 @@ def extremum(time, values, index):
     return fit[2] - fit[1] ** 2 / (4.0 * fit[0])
 
 
-def statistics(forces, start, end):
+def statistics(forces: np.ndarray, start: float, end: float) -> dict[str, float]:
     """Return mean drag, lift amplitude and Strouhal number over the whole periods in a window.
 
     The periods lie between the times at which the lift rises through its mean.
@@ -70,7 +70,7 @@ def statistics(forces, start, end):
     }
 
 
-def unbounded(stats):
+def unbounded(stats: dict[str, float]) -> dict[str, float]:
     """Return reference statistics without the solid and wake blockage between the slip walls."""
     ratio = DIAMETER / REFERENCE_WIDTH
     speed_up = 1.0 + 0.25 * stats["CD"] * ratio + 0.82 * ratio**2
@@ -81,7 +81,7 @@ def unbounded(stats):
     }
 
 
-def compare(history):
+def compare(history: Path) -> list[str | float] | None:
     """Print the loads of one run and return its row of the table, None while a run is missing."""
     run = history.parents[1].name
     start, end = RAMPED_WINDOW if run.startswith("L") else WINDOW
@@ -104,7 +104,7 @@ def compare(history):
     return [run, name, start, end, *values]
 
 
-def main():
+def main() -> None:
     histories = sorted(STUDY_DIR.glob("*/samples/forces_history.csv"))
     rows = [row for row in map(compare, histories) if row is not None]
     if not rows:

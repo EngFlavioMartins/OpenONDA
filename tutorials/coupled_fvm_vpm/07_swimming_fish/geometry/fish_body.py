@@ -6,13 +6,14 @@ the maximum width and height, so the body has a round snout and a sharp tail.
 """
 
 import math
+from pathlib import Path
 
 import numpy as np
 
 from openonda.core.file_output import write_text_once
 
 
-def naca_thickness(xi, ratio):
+def naca_thickness(xi: np.ndarray, ratio: float) -> np.ndarray:
     """Return the half-thickness of a closed NACA four-digit section at the chord fraction xi.
 
     ``ratio`` is the largest thickness; both are fractions of the chord.
@@ -25,7 +26,14 @@ def naca_thickness(xi, ratio):
     )
 
 
-def surface_triangles(length, width, height, head, n_axial=96, n_round=48):
+def surface_triangles(
+    length: float,
+    width: float,
+    height: float,
+    head: tuple[float, float, float],
+    n_axial: int = 96,
+    n_round: int = 48,
+) -> np.ndarray:
     """Return the closed body surface in m as triangles, shape (n, 3, 3), normals outward.
 
     ``width`` and ``height`` are the largest full width (y) and height (z). Axial stations
@@ -54,7 +62,9 @@ def surface_triangles(length, width, height, head, n_axial=96, n_round=48):
     return np.array(triangles)
 
 
-def write_fish_stl(path, length, width, height, head):
+def write_fish_stl(
+    path: Path, length: float, width: float, height: float, head: tuple[float, float, float]
+) -> Path:
     """Write the body of :func:`surface_triangles` as an STL file and return its path."""
     lines = ["solid fish"]
     for triangle in surface_triangles(length, width, height, head):

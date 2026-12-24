@@ -50,7 +50,7 @@ STATISTICS = {
 }
 
 
-def statistics(forces, start, end):
+def statistics(forces: np.ndarray, start: float, end: float) -> dict[str, float]:
     """Return mean drag, rms side force and lift, and Strouhal number between two times."""
     forces = forces[(forces["time"] >= start) & (forces["time"] <= end)]
     time, side, lift = (
@@ -68,14 +68,14 @@ def statistics(forces, start, end):
     }
 
 
-def unbounded(stats):
+def unbounded(stats: dict[str, float]) -> dict[str, float]:
     """Return the reference statistics without blockage: forces scale with U^2, St with U."""
     blockage = CUBE_SIDE**2 / REFERENCE_WIDTH**2
     speed_up = np.sqrt(1.0 + WAKE_BLOCKAGE_FACTOR * stats["CD"] * blockage)
     return {key: value / (speed_up if key == "St" else speed_up**2) for key, value in stats.items()}
 
 
-def compare_forces():
+def compare_forces() -> dict[str, float]:
     """Print the force statistics of both runs and return them with their errors."""
     coupled = read_forces(CASE_DIR / "samples/forces_history.csv")
     reference = read_forces(REFERENCE_SAMPLES / "forces_history.csv")
@@ -108,7 +108,7 @@ def compare_forces():
     return summary
 
 
-def compare_interface():
+def compare_interface() -> dict[str, float]:
     """Print the interface measures and the cost of the coupled run and return them."""
     records = read_records(CASE_DIR / "solution/coupler_diagnostics.jsonl")
     if not records:

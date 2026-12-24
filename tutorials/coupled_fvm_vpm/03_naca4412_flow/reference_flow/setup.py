@@ -72,7 +72,7 @@ STARTING_VORTEX_PLANES = (4.0, 8.0)  # m, cross-flow planes of the starting-vort
 STARTING_VORTEX_SPACING = 0.04  # m
 
 
-def wing_mesh(cell_size):
+def wing_mesh(cell_size: float) -> msh.CartesianMesher:
     """Return the mesher of the outer domain, refined towards the wing."""
     write_wing_stl(WING_STL, NACA_CODE, CHORD, SPAN, N_SECTION_POINTS, ANGLE_OF_ATTACK)
     regions = {"nearBody": (NEAR_BODY, 1), "nearWake": (NEAR_WAKE, 2), "wake": (WAKE, 4)}
@@ -97,11 +97,15 @@ def wing_mesh(cell_size):
     )
 
 
-def flow_samplers(cell_size):
+def flow_samplers(
+    cell_size: float,
+) -> tuple[fvm.ForceSampler | fvm.LineSampler | fvm.SurfaceSampler, ...]:
     """Return the samplers of the loads, the wake profiles and the slices of the coupled case."""
     y_min, y_max, z_min, z_max = SLICE_CROSS
 
-    def line(start, end, name):
+    def line(
+        start: tuple[float, float, float], end: tuple[float, float, float], name: str
+    ) -> fvm.LineSampler:
         return fvm.LineSampler(
             start,
             end,
@@ -112,7 +116,14 @@ def flow_samplers(cell_size):
             schedule=fvm.EveryTime(PROFILE_INTERVAL),
         )
 
-    def plane(point, normal, bounds, name, spacing, start_time):
+    def plane(
+        point: tuple[float, float, float],
+        normal: tuple[float, float, float],
+        bounds: tuple[float, float, float, float],
+        name: str,
+        spacing: float,
+        start_time: float,
+    ) -> fvm.SurfaceSampler:
         return fvm.SurfaceSampler(
             point,
             normal,
@@ -125,7 +136,7 @@ def flow_samplers(cell_size):
             initial=start_time == 0.0,
         )
 
-    def cross_plane(x, spacing, start_time):
+    def cross_plane(x: float, spacing: float, start_time: float) -> fvm.SurfaceSampler:
         point, normal = (x, 0.0, 0.0), (1.0, 0.0, 0.0)
         return plane(point, normal, SLICE_CROSS, f"slice_x{x:g}", spacing, start_time)
 
@@ -152,7 +163,7 @@ def flow_samplers(cell_size):
     )
 
 
-def build_case(cell_size=CELL_SIZE, cores=CORES) -> fvm.FVMCase:
+def build_case(cell_size: float = CELL_SIZE, cores: int = CORES) -> fvm.FVMCase:
     """Return the FVM case of the wing in the large domain."""
     return fvm.FVMCase(
         name="reference_naca4412_flow",

@@ -78,7 +78,7 @@ FRAMES_FROM_PERIOD = 2  # frames of the last four wing beats only
 BACKUP_PERIODS = 1
 
 
-def body_mesh():
+def body_mesh() -> msh.CartesianMesher:
     """Return the mesher of the box round the flyer at rest."""
     surface = write_file_once(
         CASE_DIR / "geometry/bat_body.stl", lambda path: body_surface(spacing=0.008).save(path)
@@ -96,7 +96,7 @@ def body_mesh():
     )
 
 
-def wing_motion():
+def wing_motion() -> fvm.FlappingWingDeformation:
     """Return the prescribed flapping, folding and twisting of the wings."""
     return fvm.FlappingWingDeformation(
         frequency=FREQUENCY,
@@ -114,7 +114,7 @@ def wing_motion():
     )
 
 
-def peak_wall_speed():
+def peak_wall_speed() -> float:
     """Return the largest wall speed in m/s over a wing beat, from a coarse body surface."""
     motion, points = wing_motion(), np.asarray(body_surface(spacing=0.03).points)
     times = (RAMP_PERIODS + np.linspace(0.0, 1.0, 49)) / FREQUENCY
@@ -122,7 +122,7 @@ def peak_wall_speed():
 
 
 @functools.cache
-def time_steps():
+def time_steps() -> tuple[int, int]:
     """Return the FVM steps in a coupling interval and the intervals in a wing beat.
 
     The Courant number of the fastest wall point sets the FVM step, and its travel the interval.
@@ -133,13 +133,13 @@ def time_steps():
     return substeps, math.ceil(PERIOD / (substeps * fvm_time_step))
 
 
-def output_interval(outputs_per_period):
+def output_interval(outputs_per_period: int) -> float:
     """Return the time in s between outputs, a whole number of coupling intervals."""
     _, intervals = time_steps()
     return max(1, round(intervals / outputs_per_period)) * (PERIOD / intervals)
 
 
-def flow_case(options):
+def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the flow round the flyer."""
     substeps, intervals = time_steps()
     interval = PERIOD / intervals
@@ -210,7 +210,7 @@ def flow_case(options):
     )
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case of the wake."""
     interval = PERIOD / time_steps()[1]
     fourier_number = KINEMATIC_VISCOSITY * interval / CELL_SIZE**2
@@ -266,7 +266,7 @@ def particle_case(options):
     )
 
 
-def coupling_settings():
+def coupling_settings() -> coupler.CouplerConfig:
     """Return how the particles and the FVM box exchange vorticity and boundary data."""
     return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
@@ -274,7 +274,7 @@ def coupling_settings():
     )
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the options of the command line."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -301,7 +301,9 @@ def parse_options(arguments=None):
     return parser.parse_args(arguments)
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[fvm.FVMCase, vpm.VPMCase, coupler.CouplerConfig]:
     """Return the FVM case, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -310,7 +312,7 @@ def build_case(options=None):
     return flow_case(options), particle_case(options), coupling_settings()
 
 
-def main():
+def main() -> None:
     options = parse_options()
     flow, particles, coupling = build_case(options)
     if not options.skip_motion_check:

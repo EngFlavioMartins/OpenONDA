@@ -18,7 +18,7 @@ from openonda.fvm.mesh.construction import save_mesh
 from setup import CASE_DIR, FULL_SPAN, flow_case, parse_options
 
 
-def main():
+def main() -> None:
     """Extrude the section and store the mesh in mesh/."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter

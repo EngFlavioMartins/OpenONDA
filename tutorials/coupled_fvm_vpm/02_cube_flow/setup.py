@@ -74,7 +74,7 @@ CUBE_BOUNDS = (-0.5, 0.5, -0.5, 0.5, -0.5, 0.5)  # m
 PROFILE_LINES = {"centreline": 0.0, "offaxis_y075": OFFAXIS_Y}  # m, height of each line along x
 
 
-def initial_velocity(position):
+def initial_velocity(position: np.ndarray) -> np.ndarray:
     """Return the freestream plus the curl of A (1 - r^2/R^2)^4 along the disturbance axis."""
     offset = position - np.asarray(DISTURBANCE_CENTRE)
     support = np.maximum(1.0 - np.sum(offset**2, axis=1) / DISTURBANCE_RADIUS**2, 0.0)
@@ -83,7 +83,7 @@ def initial_velocity(position):
     return np.asarray(FREESTREAM_VELOCITY) + swirl[:, None] * np.cross(axis, offset)
 
 
-def cube_mesh():
+def cube_mesh() -> msh.CartesianMesher:
     """Return the mesher of the box around the cube."""
     return msh.CartesianMesher(
         domain=msh.BoxDomain(
@@ -98,7 +98,7 @@ def cube_mesh():
     )
 
 
-def flow_case(options):
+def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case: the cube and its near wake."""
     return fvm.FVMCase(
         name="coupled_cube_flow",
@@ -179,7 +179,7 @@ def flow_case(options):
     )
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case: the outer wake."""
     return vpm.VPMCase(
         name="coupled_cube_flow",
@@ -238,7 +238,7 @@ def particle_case(options):
     )
 
 
-def coupling_settings():
+def coupling_settings() -> coupler.CouplerConfig:
     """Return the tolerances of the coupling iterations, the blending and the backups."""
     return coupler.CouplerConfig(
         band_blending_weight=0.3,  # particles of the outer band follow the FVM wake with weight 0.3
@@ -252,7 +252,7 @@ def coupling_settings():
     )
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the options of the command line."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--end-time", type=float, default=END_TIME, help="end time [s]")
@@ -266,7 +266,9 @@ def parse_options(arguments=None):
     return parser.parse_args(arguments)
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[fvm.FVMCase, vpm.VPMCase, coupler.CouplerConfig]:
     """Return the FVM case, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -275,7 +277,7 @@ def build_case(options=None):
     return flow_case(options), particle_case(options), coupling_settings()
 
 
-def main():
+def main() -> None:
     with coupler.CoupledSolver(*build_case(parse_options())) as solver:
         # The startup vortex behind the cube; a restart replaces it with the backup
         solver.fvm_solver.set_initial_velocity(initial_velocity)

@@ -27,18 +27,18 @@ WINDOW_PERIODS = 4
 FORCE_SCALE = 0.5 * DENSITY * FREESTREAM_VELOCITY[0] ** 2 * WING_AREA  # N
 
 
-def published_values():
+def published_values() -> dict[str, float]:
     """Return the published values by their names."""
     with open(CASE_DIR / "reference_data/kumar_seo_mittal_2025.csv", newline="") as handle:
         return {row["quantity"]: float(row["value"]) for row in csv.DictReader(handle)}
 
 
-def is_downstroke(beats):
+def is_downstroke(beats: np.ndarray) -> np.ndarray:
     """Return where the wing moves down: the flap angle follows sin(2 pi t / T), up positive."""
     return np.cos(2.0 * np.pi * beats) < 0.0
 
 
-def strokes(beats):
+def strokes(beats: np.ndarray) -> list[tuple[int, int, bool]]:
     """Return the first and the last sample of each stroke and whether it is a downstroke."""
     down = is_downstroke(beats)
     changes = np.flatnonzero(np.diff(down)) + 1
@@ -46,7 +46,7 @@ def strokes(beats):
     return [(part[0], part[-1], down[part[0]]) for part in samples if len(part) > 1]
 
 
-def stroke_mean(beats, values, downstroke):
+def stroke_mean(beats: np.ndarray, values: np.ndarray, downstroke: bool) -> float:
     """Return the mean of ``values`` over the downstrokes or the upstrokes of a record."""
     parts = [slice(a, b + 1) for a, b, down in strokes(beats) if down == downstroke]
     integral = sum(np.trapezoid(values[part], beats[part]) for part in parts)
@@ -54,7 +54,14 @@ def stroke_mean(beats, values, downstroke):
     return integral / duration if parts else np.nan
 
 
-def plot_forces(beats, lift, drag, window, reference, path):
+def plot_forces(
+    beats: np.ndarray,
+    lift: np.ndarray,
+    drag: np.ndarray,
+    window: tuple[float, ...],
+    reference: dict[str, float],
+    path: Path,
+) -> None:
     """Draw both coefficients over the wing beats with the published means of the strokes.
 
     The downstrokes are shaded; dotted lines mark the averaging ``window``.
@@ -82,7 +89,7 @@ def plot_forces(beats, lift, drag, window, reference, path):
     save_validation_figure(fig, path)
 
 
-def print_means(label, means, reference, key):
+def print_means(label: str, means: list[float], reference: dict[str, float], key: str) -> None:
     """Print the mean lift and drag coefficients beside the published ones."""
     lift, drag = means
     print(
@@ -91,7 +98,7 @@ def print_means(label, means, reference, key):
     )
 
 
-def main():
+def main() -> None:
     """Print the mean coefficients of a run beside the published values."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter

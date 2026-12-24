@@ -123,7 +123,7 @@ KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * DIAMETER / REYNOLDS_NUMBER  # m^2
 DISPLACED_MASS = DENSITY * math.pi * DIAMETER**2 / 4.0  # kg per m of span
 
 
-def layer_count(span):
+def layer_count(span: float) -> int:
     """Return the number of cells across ``span``, which has to be a whole number of them."""
     n_layers = round(span / CELL_SIZE)
     if n_layers < 1 or abs(n_layers * CELL_SIZE - span) > 1.0e-9 * span:
@@ -131,7 +131,7 @@ def layer_count(span):
     return n_layers
 
 
-def spanwise_modes(span):
+def spanwise_modes(span: float) -> tuple[int, ...]:
     """Return the mode numbers m of the seeds cos(pi m s), s = (z - z_min) / span.
 
     Their wavelength is 2 span / m, and every m keeps zero slope at both slip planes.
@@ -141,7 +141,7 @@ def spanwise_modes(span):
     return tuple(max(1, round(2.0 * span / (length * DIAMETER))) for length in MODE_WAVELENGTHS)
 
 
-def initial_velocity(position, centre, span):
+def initial_velocity(position: np.ndarray, centre: tuple[float, float], span: float) -> np.ndarray:
     """Return the starting stream plus the curl of psi = A g(z) (1 - r^2/R^2)^4.
 
     The vortex lies behind the cylinder at ``centre``. g(z) = 1 + a1 cos(pi m1 s) + a2 cos(pi m2 s),
@@ -164,7 +164,7 @@ def initial_velocity(position, centre, span):
     return velocity
 
 
-def run_folder(options):
+def run_folder(options: argparse.Namespace) -> str:
     """Return the folder of the run below solution/, named after its span, wall layer and U_r."""
     parts = [f"span_{options.span / DIAMETER:g}D"] if options.span != SPAN else []
     if options.wall_layer:
@@ -172,7 +172,7 @@ def run_folder(options):
     return "/".join([*parts, f"ur_{options.reduced_velocity:g}"])
 
 
-def mesh_name(name, options):
+def mesh_name(name: str, options: argparse.Namespace) -> str | None:
     """Return the name of the stored mesh of a cylinder, or None for that of the test span."""
     parts = [f"span{options.span / DIAMETER:g}D"] if options.span != SPAN else []
     if options.wall_layer:
@@ -180,7 +180,7 @@ def mesh_name(name, options):
     return "_".join([name, *parts]) if parts else None
 
 
-def cylinder_surface(name, centre, span):
+def cylinder_surface(name: str, centre: tuple[float, float], span: float) -> Path:
     """Return the STL file of the cylinder at ``centre``, past both span planes.
 
     The stored cylinder is moved, and stretched along its axis where the span needs it: every
@@ -200,7 +200,7 @@ def cylinder_surface(name, centre, span):
     )
 
 
-def fvm_box(name, centre):
+def fvm_box(name: str, centre: tuple[float, float]) -> tuple[float, float, float, float]:
     """Return the x and y bounds in m of the FVM box around a cylinder at rest."""
     return (
         centre[0] - BOX_REACH[name][0] * DIAMETER,
@@ -210,7 +210,9 @@ def fvm_box(name, centre):
     )
 
 
-def cylinder_mesh(name, centre, span, wall_layer):
+def cylinder_mesh(
+    name: str, centre: tuple[float, float], span: float, wall_layer: float
+) -> msh.ExtrudedCartesianMesher:
     """Return the mesher: an octree slab around a cylinder, its section extruded over the span.
 
     ``wall_layer`` in D is the distance over which the wall cells are kept; 0 leaves a shell of
@@ -248,7 +250,7 @@ def cylinder_mesh(name, centre, span, wall_layer):
     )
 
 
-def elastic_mount(options):
+def elastic_mount(options: argparse.Namespace) -> fvm.MeshMotion:
     """Return the spring that carries the downstream cylinder with its box, across the stream."""
     mass = MASS_RATIO * DISPLACED_MASS * options.span  # kg
     natural_frequency = FREESTREAM_VELOCITY[0] / (options.reduced_velocity * DIAMETER)  # Hz
@@ -267,14 +269,16 @@ def elastic_mount(options):
     )
 
 
-def field_schedule(options, every_time):
+def field_schedule(options: argparse.Namespace, every_time: type[fvm.EveryTime]) -> fvm.EveryTime:
     """Return when the fields are saved, as an ``EveryTime`` of either solver."""
     if options.span == SPAN:
         return every_time(FIELD_INTERVAL)
     return every_time(FULL_SPAN_FIELD_INTERVAL, start_time=FULL_SPAN_FIELD_START)
 
 
-def flow_samplers(name, centre, options):
+def flow_samplers(
+    name: str, centre: tuple[float, float], options: argparse.Namespace
+) -> tuple[fvm.ForceSampler | fvm.SurfaceSampler | fvm.MotionSampler, ...]:
     """Return the forces, the mid-span slice and, of the moving cylinder, the motion."""
     samplers = (
         # Pressure and viscous forces and moments on the cylinder span
@@ -301,7 +305,7 @@ def flow_samplers(name, centre, options):
     return (*samplers, fvm.MotionSampler(schedule=fvm.EveryTime(FORCE_INTERVAL)))
 
 
-def flow_case(name, centre, options):
+def flow_case(name: str, centre: tuple[float, float], options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the cylinder ``name`` with its axis at ``centre``, x and y in m."""
     return fvm.FVMCase(
         name=name,
@@ -350,7 +354,7 @@ def flow_case(name, centre, options):
     )
 
 
-def coupling_settings(name, centre, span):
+def coupling_settings(name: str, centre: tuple[float, float], span: float) -> coupler.CouplerConfig:
     """Return how the particles and the FVM box of one cylinder exchange vorticity."""
     xmin, xmax, ymin, ymax = fvm_box(name, centre)
     inset = TRANSFER_INSET * CELL_SIZE
@@ -383,7 +387,7 @@ def coupling_settings(name, centre, span):
     )
 
 
-def wake_samplers(span):
+def wake_samplers(span: float) -> tuple[vpm.LineSampler | vpm.FlowIntegralsSampler, ...]:
     """Return the integrals over the particles and the lines 2 and 4 D behind each cylinder."""
     profiles = vpm.EveryTime(PROFILE_INTERVAL)
     places = [
@@ -424,7 +428,7 @@ def wake_samplers(span):
     return tuple(samplers)
 
 
-def particle_case(options):
+def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     """Return the particle case of the outer wake of both cylinders."""
     full = options.span != SPAN
     span_planes = (-0.5 * options.span, 0.5 * options.span)
@@ -476,7 +480,7 @@ def particle_case(options):
     )
 
 
-def parse_options(arguments=None):
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     """Return the options of the command line, with the defaults that depend on the span."""
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -528,7 +532,9 @@ def parse_options(arguments=None):
     return options
 
 
-def build_case(options=None):
+def build_case(
+    options: argparse.Namespace | None = None,
+) -> tuple[tuple[fvm.FVMCase, ...], vpm.VPMCase, tuple[coupler.CouplerConfig, ...]]:
     """Return the FVM cases of both cylinders, the particle case and the coupling settings.
 
     ``options`` are those of :func:`parse_options`, by default without any argument.
@@ -541,7 +547,7 @@ def build_case(options=None):
     )
 
 
-def main():
+def main() -> None:
     options = parse_options()
     with coupler.CoupledSolver(*build_case(options)) as solver:
         # The startup vortex behind each cylinder; a restart replaces it with the backup

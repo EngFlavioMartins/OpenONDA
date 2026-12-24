@@ -1,5 +1,7 @@
 """Closed NACA four-digit wing with flat end caps, written as an STL surface."""
 
+from pathlib import Path
+
 import numpy as np
 
 import openonda.fvm.mesher as msh
@@ -10,7 +12,7 @@ TRAILING_EDGE_CUT = 0.927
 TRAILING_EDGE_ARC_POINTS = 8  # outline points on the round trailing edge, its ends excluded
 
 
-def naca4_section(code, chord, n_points):
+def naca4_section(code: str, chord: float, n_points: int) -> tuple[np.ndarray, np.ndarray]:
     """Return the lower and upper surface points (x, y) from the leading to the trailing edge.
 
     The chord lies along x, centred on the origin. Cosine spacing clusters the
@@ -52,7 +54,7 @@ def naca4_section(code, chord, n_points):
     return chord * (lower - centre), chord * (upper - centre)
 
 
-def section_outline(code, chord, n_points, angle_of_attack):
+def section_outline(code: str, chord: float, n_points: int, angle_of_attack: float) -> np.ndarray:
     """Return the outline: lower surface, round trailing edge, upper surface back.
 
     It runs counter-clockwise and holds the leading edge once. The trailing edge is a half
@@ -71,7 +73,9 @@ def section_outline(code, chord, n_points, angle_of_attack):
     return np.vstack((lower, arc, upper[:0:-1])) @ rotation
 
 
-def write_wing_stl(path, code, chord, span, n_points, angle_of_attack):
+def write_wing_stl(
+    path: Path, code: str, chord: float, span: float, n_points: int, angle_of_attack: float
+) -> Path:
     """Write the section extruded along z over the span and closed by flat tip caps.
 
     Every edge is shared by exactly two triangles and every normal points out

@@ -55,7 +55,7 @@ SLICE_SPACING = 0.09  # m
 PROFILE_LINES = {"centreline": 0.0, "offaxis_y075": 0.75}  # m, height of each line along x
 
 
-def initial_velocity(position):
+def initial_velocity(position: np.ndarray) -> np.ndarray:
     """Return the freestream plus the curl of A (1 - r^2/R^2)^4 along the disturbance axis."""
     offset = position - np.asarray(DISTURBANCE_CENTRE)
     support = np.maximum(1.0 - np.sum(offset**2, axis=1) / DISTURBANCE_RADIUS**2, 0.0)
@@ -64,7 +64,7 @@ def initial_velocity(position):
     return np.asarray(FREESTREAM_VELOCITY) + swirl[:, None] * np.cross(axis, offset)
 
 
-def cube_mesh(h):
+def cube_mesh(h: float) -> msh.CartesianMesher:
     """Return the mesher of the outer domain, refined to ``h`` around the cube and h/8 on it."""
     return msh.CartesianMesher(
         domain=msh.BoxDomain(
@@ -84,7 +84,7 @@ def cube_mesh(h):
     )
 
 
-def flow_samplers():
+def flow_samplers() -> tuple[fvm.ForceSampler | fvm.LineSampler | fvm.SurfaceSampler, ...]:
     """Return the samplers of the forces, the lines along x and the mid-plane."""
     return (
         fvm.ForceSampler(
@@ -120,7 +120,9 @@ def flow_samplers():
     )
 
 
-def build_case(name, h, time_step=None, end_time=END_TIME) -> fvm.FVMCase:
+def build_case(
+    name: str, h: float, time_step: float | None = None, end_time: float = END_TIME
+) -> fvm.FVMCase:
     """Return the FVM case of one grid, written under ``solution/<name>``.
 
     A ``time_step`` in s is fixed; without one the Courant number sets the step.
@@ -171,7 +173,7 @@ def build_case(name, h, time_step=None, end_time=END_TIME) -> fvm.FVMCase:
     )
 
 
-def parse_options():
+def parse_options() -> argparse.Namespace:
     """Return the options of the command line."""
     # -h is the cell size, as in the names of the grids, so argparse must not use it for the help.
     parser = argparse.ArgumentParser(description=__doc__, add_help=False)
@@ -187,7 +189,7 @@ def parse_options():
     return parser.parse_args()
 
 
-def main():
+def main() -> None:
     options = parse_options()
     case = build_case(options.name, options.h, options.time_step, options.end_time)
     with fvm.FVMSolver(case) as solver:
