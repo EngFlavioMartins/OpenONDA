@@ -250,6 +250,8 @@ listed at the top.
 
 ### Fixed
 
+- A type checker reported errors in correct cases, because the hints of the particle samplers,
+  `FVMCase.mesh`, `BoundaryConfig.inlet` and `vpm.Numerics` refused values that the solvers accept.
 - `fvm.check_mesh_motion` and `openonda check-motion` returned the stored report after a change
   inside a Python function of the motion (`FunctionDeformation`, `ManeuverMotion`). Such a motion is
   now checked every time. The motion classes with parameters were not affected.
