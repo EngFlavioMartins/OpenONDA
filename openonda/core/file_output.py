@@ -211,13 +211,16 @@ def write_file_once(
 
 
 def write_text_once(
-    path: str | Path, text: str, *, keep_existing: bool = False, timeout: float = 300.0
+    path: str | Path,
+    text: str,
+    *,
+    is_equivalent: Callable[[str], bool] | None = None,
+    timeout: float = 300.0,
 ) -> Path:
     """Write a text file that every MPI rank of a run asks for, from the first rank only.
 
     Rank 0 writes ``text`` atomically unless the file already holds it; the other ranks wait
-    until it does. With ``keep_existing`` an existing file is left as it is, so a file that
-    differs only in round-off (an STL that feeds a mesh-cache hash) does not change.
+    until it does.
 
     Parameters
     ----------
@@ -225,8 +228,9 @@ def write_text_once(
         Destination file. Missing parent directories are created.
     text : str
         Complete file content.
-    keep_existing : bool, default=False
-        Keep an existing file instead of replacing it with ``text``.
+    is_equivalent : callable, optional
+        ``is_equivalent(existing)`` tells whether another content of the file serves as well as
+        ``text``; such a file stays as it is.
     timeout : float, default=300.0
         Seconds the other ranks wait for rank 0, in s.
 
@@ -239,7 +243,9 @@ def write_text_once(
 
     def is_written() -> bool:
         existing = _read_text(destination)
-        return existing is not None and (keep_existing or existing == text)
+        if existing is None or existing == text:
+            return existing is not None
+        return is_equivalent is not None and is_equivalent(existing)
 
     if is_written():
         return destination

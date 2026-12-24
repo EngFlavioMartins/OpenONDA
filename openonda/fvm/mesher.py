@@ -23,7 +23,7 @@ from .mesh.rectilinear import (
     graded_nodes,
     plane_mesh,
 )
-from .mesh.triangulated_surface import write_moved_stl, write_stl
+from .mesh.triangulated_surface import write_moved_stl, write_stl, write_stl_text
 
 __all__ = [
     "BoxDomain",
@@ -41,4 +41,5 @@ __all__ = [
     "plane_mesh",
     "write_moved_stl",
     "write_stl",
+    "write_stl_text",
 ]

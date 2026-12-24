@@ -254,6 +254,11 @@ listed at the top.
 
 ### Fixed
 
+- A stored mesh is no longer refused when a case folder moves to a computer with another processor.
+  The surface files that a case computes differed in their last digits there, which changed the key
+  of the mesh. `fvm.mesher.write_stl`, `write_moved_stl` and the new `write_stl_text` keep a file
+  that holds the same surface to round-off. A changed length of the fish body now replaces its
+  surface file, which stayed as it was.
 - A type checker reported errors in correct cases, because the hints of the particle samplers,
   `FVMCase.mesh`, `BoundaryConfig.inlet` and `vpm.Numerics` refused values that the solvers accept.
 - `fvm.check_mesh_motion` and `openonda check-motion` returned the stored report after a change

@@ -21,11 +21,13 @@ def test_replaces_different_text(tmp_path):
     assert path.read_text() == "new\n"
 
 
-def test_keep_existing_leaves_file(tmp_path):
+def test_an_equivalent_text_is_kept(tmp_path):
     path = tmp_path / "body.stl"
     path.write_text("old\n")
-    write_text_once(path, "new\n", keep_existing=True)
+    write_text_once(path, "new\n", is_equivalent=lambda existing: existing.startswith("old"))
     assert path.read_text() == "old\n"
+    write_text_once(path, "new\n", is_equivalent=lambda existing: False)
+    assert path.read_text() == "new\n"
 
 
 def test_same_text_is_not_rewritten(tmp_path):

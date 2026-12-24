@@ -15,6 +15,10 @@ from openonda.core.file_output import write_text_once
 # x_min, x_max, y_min, y_max, z_min, z_max
 SurfaceBounds: TypeAlias = tuple[float, float, float, float, float, float]
 
+# Largest distance between the corners of two files of one surface, as a part of the largest
+# coordinate: two units of the last digit that write_stl prints.
+_SAME_SURFACE_TOLERANCE = 2e-9
+
 
 def _ascii_triangles(data: bytes, path: Path) -> np.ndarray:
     """Return the triangle corners of an ASCII STL file, shape ``(n, 3, 3)``."""
@@ -76,11 +80,44 @@ def _doubled_area_vectors(triangles: np.ndarray) -> np.ndarray:
     return np.cross(triangles[:, 1] - corner, triangles[:, 2] - corner)
 
 
+def write_stl_text(path: str | Path, text: str) -> Path:
+    """Write the text of an ASCII STL file, unless the file already holds its surface.
+
+    The key of a stored mesh contains the bytes of its surface file, and the last digits of
+    computed corners depend on the processor. A file whose corners agree with those of ``text``
+    to round-off therefore stays as it is. MPI ranks share the file as in :func:`write_stl`.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        STL file.
+    text : str
+        Complete content of the file.
+
+    Returns
+    -------
+    pathlib.Path
+        The path of the file.
+    """
+    path = Path(path)
+    corners = _ascii_triangles(text.encode("ascii"), path)
+    tolerance = _SAME_SURFACE_TOLERANCE * np.abs(corners).max()
+
+    def holds_surface(existing: str) -> bool:
+        try:
+            stored = _ascii_triangles(existing.encode("utf-8"), path)
+        except ValueError:
+            return False
+        return stored.shape == corners.shape and bool(np.abs(stored - corners).max() <= tolerance)
+
+    return write_text_once(path, text, is_equivalent=holds_surface)
+
+
 def write_stl(path: str | Path, triangles: np.ndarray, name: str = "body", digits: int = 9) -> Path:
     """Write a triangulated surface as an ASCII STL file.
 
     Every MPI rank may call it: the first one writes the file, the others wait
-    for it. A file that already holds the surface is left as it is.
+    for it. A file that already holds the surface to round-off is left as it is.
 
     Parameters
     ----------
@@ -112,7 +149,7 @@ def write_stl(path: str | Path, triangles: np.ndarray, name: str = "body", digit
         lines += [f"      vertex {text(corner)}" for corner in triangle]
         lines += ["    endloop", "  endfacet"]
     lines.append(f"endsolid {name}")
-    return write_text_once(path, "\n".join(lines) + "\n")
+    return write_stl_text(path, "\n".join(lines) + "\n")
 
 
 def write_moved_stl(
@@ -153,7 +190,7 @@ def write_moved_stl(
             )
             line = "      vertex " + " ".join(f"{value:.12e}" for value in corner)
         lines.append(line)
-    return write_text_once(path, "\n".join(lines) + "\n")
+    return write_stl_text(path, "\n".join(lines) + "\n")
 
 
 def _validate_triangles(triangles: np.ndarray, path: Path) -> None:
@@ -239,4 +276,10 @@ class TriangulatedSurface:
         )
 
 
-__all__ = ["SurfaceBounds", "TriangulatedSurface", "write_moved_stl", "write_stl"]
+__all__ = [
+    "SurfaceBounds",
+    "TriangulatedSurface",
+    "write_moved_stl",
+    "write_stl",
+    "write_stl_text",
+]

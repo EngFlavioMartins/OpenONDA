@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from openonda.core.file_output import write_text_once
+import openonda.fvm.mesher as msh
 
 
 def naca_thickness(xi: np.ndarray, ratio: float) -> np.ndarray:
@@ -75,4 +75,4 @@ def write_fish_stl(
         lines += ["      vertex " + " ".join(f"{x:.12e}" for x in corner) for corner in triangle]
         lines += ["    endloop", "  endfacet"]
     lines.append("endsolid fish")
-    return write_text_once(path, "\n".join(lines) + "\n", keep_existing=True)
+    return msh.write_stl_text(path, "\n".join(lines) + "\n")

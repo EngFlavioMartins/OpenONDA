@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from openonda.core.file_output import write_text_once
+import openonda.fvm.mesher as msh
 
 
 def wing_corners(
@@ -47,4 +47,4 @@ def write_wing_stl(path: Path, *dimensions: float) -> Path:
                 lines += ["      vertex " + " ".join(f"{v:.12e}" for v in p) for p in triangle]
                 lines += ["    endloop", "  endfacet"]
     lines.append("endsolid wing")
-    return write_text_once(path, "\n".join(lines) + "\n")
+    return msh.write_stl_text(path, "\n".join(lines) + "\n")
