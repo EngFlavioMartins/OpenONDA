@@ -19,16 +19,20 @@ from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
 from ....kernels.registry import kernel_definition
-from ..gaussian_tail import prepare_tail_source, query_tail_bound, validate_source_values
-from ..gaussian_tail.error_bounds import ImageTailSeparationError, axis_bounds
+from ..gaussian_tail.error_bounds import (
+    FieldBound,
+    ImageTailSeparationError,
+    axis_bounds,
+    prepare_tail_source,
+    query_tail_bound,
+)
 from ..gaussian_tail.float_bounds import upper_bound
 from .error_bounds import finite_image_correction_bound, omitted_distance_lower
 from .parameters import GaussianMeshParameters
 from .runtime import Diagnostics, positive_integer
 
 if TYPE_CHECKING:
-    from ..gaussian_tail.error_bounds import PreparedTailSource, QueryTailBound
-    from .error_bounds import FiniteCorrectionTailBound
+    from ..gaussian_tail.error_bounds import PreparedTailSource
     from .execution import PortableGaussianImageFields
     from .fields import GaussianImageFields
     from .host_fields import GaussianHostImageFields
@@ -138,15 +142,6 @@ def _query_snapshot(targets: np.ndarray, maximum: int) -> np.ndarray:
     return result
 
 
-def _source_arrays(snapshot: "PreparedTailSource") -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the position, strength and core arrays stored in ``snapshot``."""
-    position, strength, radius = (
-        np.frombuffer(item.data_bytes, dtype=np.dtype(item.dtype)).reshape(item.shape)
-        for item in snapshot.source_data.arrays
-    )
-    return position, strength, radius
-
-
 class _Truncation(NamedTuple):
     """Image rows and core correction that meet the tolerance, and the bounds on the rest.
 
@@ -158,8 +153,8 @@ class _Truncation(NamedTuple):
     images: tuple[tuple[int, bool], ...]
     cutoff_growth: float
     cutoff: float
-    tail: "QueryTailBound"
-    correction: "FiniteCorrectionTailBound"
+    tail: FieldBound
+    correction: FieldBound
     omitted_radius: float
 
 
@@ -329,17 +324,8 @@ class GaussianSlabFieldSession:
         self, position: np.ndarray, strength: np.ndarray, radius: np.ndarray
     ) -> tuple["PreparedTailSource", bool]:
         """Return the snapshot of these sources and whether it is the stored one."""
-        if self._snapshot is not None:
-            try:
-                validate_source_values(
-                    self._snapshot, position, strength, radius, z_min=self.z_min, z_max=self.z_max
-                )
-            except ValueError:
-                # Another particle count fails the shape check before the values are compared. The
-                # new snapshot below checks every source.
-                pass
-            else:
-                return self._snapshot, True
+        if self._snapshot is not None and self._snapshot.holds(position, strength, radius):
+            return self._snapshot, True
         self._close_field()
         self._snapshot = None
         snapshot = prepare_tail_source(
@@ -410,23 +396,20 @@ class GaussianSlabFieldSession:
                 upper,
                 images=images,
                 tau=mesh.tau,
-                omitted_distance_lower=omitted_radius,
-                max_images=len(images),
+                omitted_distance=omitted_radius,
                 kernel_defect=envelope,
             )
-            velocity_error = float(upper_bound(tail.velocity_upper + correction.velocity_upper))
-            gradient_error = float(upper_bound(tail.gradient_upper + correction.gradient_upper))
+            velocity_error = float(upper_bound(tail.velocity + correction.velocity))
+            gradient_error = float(upper_bound(tail.gradient + correction.gradient))
             if velocity_error <= velocity_limit and gradient_error <= gradient_limit:
                 return _Truncation(
                     shells, images, cutoff_growth, cutoff, tail, correction, omitted_radius
                 )
             correction_share = max(
-                correction.velocity_upper / velocity_limit,
-                correction.gradient_upper / gradient_limit,
+                correction.velocity / velocity_limit,
+                correction.gradient / gradient_limit,
             )
-            tail_share = max(
-                tail.velocity_upper / velocity_limit, tail.gradient_upper / gradient_limit
-            )
+            tail_share = max(tail.velocity / velocity_limit, tail.gradient / gradient_limit)
             # A wider correction removes the near part of an algebraic core defect, which more
             # shells cannot. A Gaussian kernel never needs it.
             if (
@@ -463,7 +446,7 @@ class GaussianSlabFieldSession:
 
     def _build_field(
         self,
-        source: tuple[np.ndarray, np.ndarray, np.ndarray],
+        snapshot: "PreparedTailSource",
         query: np.ndarray,
         mesh: "ResolvedGaussianMesh",
         truncation: _Truncation,
@@ -474,7 +457,9 @@ class GaussianSlabFieldSession:
         try:
             with on_failure(self._uncertain_unless_wrapped):
                 return _new_field(
-                    *source,
+                    snapshot.position,
+                    snapshot.vortex_strength,
+                    snapshot.core_radius,
                     query,
                     zmin=self.z_min,
                     zmax=self.z_max,
@@ -535,17 +520,18 @@ class GaussianSlabFieldSession:
         partner = radius if ratio == 1.0 else np.asarray(radius, dtype=np.float64) * ratio
         snapshot, source_hit = self._source(position, strength, partner)
         source_finished = started.seconds
-        if not snapshot.source_count or not len(query):
+        if not len(snapshot.position) or not len(query):
             self._close_field()
             return (
                 np.zeros((len(query), 3), dtype=self.dtype),
                 np.zeros((len(query), 3, 3), dtype=self.dtype),
                 {"empty_field": True, "source_snapshot_hit": source_hit},
             )
-        source = _source_arrays(snapshot)
         lower, upper = axis_bounds(query)
         # The broadening ratio refers to the actual cores, not to the partner widths.
-        mesh = self.settings.mesh.resolve(source[2] if ratio == 1.0 else source[2] / ratio)
+        mesh = self.settings.mesh.resolve(
+            snapshot.core_radius if ratio == 1.0 else snapshot.core_radius / ratio
+        )
         truncation = self._truncation(snapshot, mesh, lower, upper, source_only)
         error_bound_finished = started.seconds
         close_seconds = build_seconds = prepare_seconds = 0.0
@@ -562,7 +548,7 @@ class GaussianSlabFieldSession:
                 self._close_field()
                 close_seconds = phase.seconds
                 phase = Stopwatch()
-                self._field = self._build_field(source, query, mesh, truncation, source_only)
+                self._field = self._build_field(snapshot, query, mesh, truncation, source_only)
                 build_seconds = phase.seconds
                 phase = Stopwatch()
                 self._field.prepare(truncation.images)
@@ -582,14 +568,11 @@ class GaussianSlabFieldSession:
             velocity,
             gradient,
             {
-                "source_sha256": snapshot.source_sha256,
                 "source_snapshot_hit": source_hit,
                 "field_reused": rebuild_reason is None,
                 "source_only_primary": source_only,
                 "field_rebuild_reason": rebuild_reason,
                 "query_count": len(query),
-                "query_lower": lower.tolist(),
-                "query_upper": upper.tolist(),
                 "source_snapshot_seconds": source_finished,
                 "tail_bound_seconds": error_bound_finished - source_finished,
                 "field_close_seconds": close_seconds,
@@ -597,16 +580,15 @@ class GaussianSlabFieldSession:
                 "field_prepare_seconds": prepare_seconds,
                 "finite_images": len(truncation.images),
                 "shell": truncation.shells,
-                "velocity_tail_bound": tail.velocity_upper,
-                "gradient_tail_bound": tail.gradient_upper,
-                "velocity_correction_bound": correction.velocity_upper,
-                "gradient_correction_bound": correction.gradient_upper,
+                "velocity_tail_bound": tail.velocity,
+                "gradient_tail_bound": tail.gradient,
+                "velocity_correction_bound": correction.velocity,
+                "gradient_correction_bound": correction.gradient,
                 "omitted_distance_lower": truncation.omitted_radius,
                 "correction_cutoff": truncation.cutoff,
                 "kernel": self.kernel,
                 "finite_evaluation": finite,
                 "seconds": started.seconds,
-                "error_bound_scope": "mathematical truncation only; not finite-grid/GPU error",
             },
         )
 
