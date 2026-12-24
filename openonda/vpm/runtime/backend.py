@@ -1,9 +1,7 @@
-"""
-Taichi runtime start-up for the package.
-========================================
-:func:`start_taichi` is the only caller of ``ti.init`` in OpenONDA. It starts
-the process-global Taichi runtime on the requested device, or joins a running
-runtime that is on that device, and raises otherwise.
+"""Start-up and release of the Taichi runtime.
+
+:func:`start_taichi` is the only caller of ``ti.init`` in the solvers. It starts the runtime
+of the process on the requested device, or joins a runtime that already runs on that device.
 """
 
 import contextlib
@@ -22,193 +20,117 @@ import taichi as ti
 from openonda.core.log_style import StepLog
 from openonda.runtime import worker_thread_count
 
-# Taichi owns one process-global runtime.  VPM solvers may share that runtime
-# only when they use the same device and precision.  A weak solver set
-# avoids keeping abandoned interactive solver objects alive, while ensuring
-# that closing one solver never silently tears down another live solver.
-# ``_BACKEND_CONFIGURATION`` is the (device, precision) of a runtime started
-# here; it is ``None`` when no runtime was started by this module.
+# A process has one Taichi runtime. Solvers share it if they use the same device and precision.
+# The references are weak, so a solver that is dropped without close() is not kept alive.
 _BACKEND_SOLVERS: weakref.WeakSet[object] = weakref.WeakSet()
+# Device and precision of the runtime started here; None if this module started none.
 _BACKEND_CONFIGURATION: tuple[str, str] | None = None
 _BACKEND_SOLVER_LOCK = threading.RLock()
 
+# Share of the memory of a discrete GPU, or of the host, that Taichi may take.
+_DEVICE_MEMORY_FRACTION = 0.5
 
-# -- Integrated-GPU detection -------------------------------------------
-# On integrated GPUs the Vulkan heap "size" is total system RAM, but the
-# actual usable "budget" is much smaller.  Taichi 1.7.x computes its
-# memory pool as  heap_size x device_memory_fraction,  which can vastly
-# exceed the budget, leaving nothing for ext-arr staging buffers.
-#
-# Size the Vulkan pool from its reported usable budget.
+# Pool on an integrated GPU, which shares the memory of the host [bytes]. It holds the
+# particles, the tree and a diffusion grid of about 500,000 particles.
+_INTEGRATED_GPU_POOL_BYTES = 1536 * (1 << 20)
 
-
-# Loop iterations of one dispatch on a backend without a driver watchdog.
+# Loop iterations of one dispatch on a device whose driver sets no time limit.
 _UNBOUNDED_DISPATCH = 1 << 30
+
+# Floating-point and integer type of each precision. Particle counts and field indices fit
+# in 32 bits at both.
+_PRECISION_TYPES = {"f32": (ti.f32, ti.i32), "f64": (ti.f64, ti.i32)}
 
 
 def _query_vulkan_budget() -> tuple[int, int] | None:
-    """Return (heap_size, heap_budget) in bytes for the first device-local heap.
-
-    Uses ``vulkaninfo`` (if available) to parse VK_EXT_memory_budget data.
-    Returns *None* when the information cannot be determined.
-    """
+    """Return size and free budget [bytes] of the first Vulkan heap, or None if unknown."""
+    # The query needs no window; with an unreachable DISPLAY vulkaninfo stops before the heaps.
+    environment = {name: value for name, value in os.environ.items() if name != "DISPLAY"}
     try:
-        # Memory probing needs no window surface. A stale DISPLAY (common in
-        # SSH, batch jobs and desktop sandboxes) makes vulkaninfo abort before
-        # reporting otherwise usable compute devices.
-        probe_environment = os.environ.copy()
-        probe_environment.pop("DISPLAY", None)
-        proc = subprocess.run(
-            ["vulkaninfo"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=probe_environment,
+        result = subprocess.run(
+            ["vulkaninfo"], capture_output=True, text=True, timeout=10, env=environment
         )
-        if proc.returncode != 0:
-            return None
-        # Match the first 'size = <bytes> ... budget = <bytes>'.
-        m = re.search(
-            r"memoryHeaps\[\d+\]:\s*\n"
-            r"\s*size\s*=\s*(\d+).*?\n"
-            r"\s*budget\s*=\s*(\d+)",
-            proc.stdout,
-        )
-        if m:
-            return int(m.group(1)), int(m.group(2))
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        pass
-    return None
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    heap = re.search(
+        r"memoryHeaps\[\d+\]:\s*\n\s*size\s*=\s*(\d+).*?\n\s*budget\s*=\s*(\d+)", result.stdout
+    )
+    return (int(heap.group(1)), int(heap.group(2))) if heap else None
 
 
-def _is_likely_integrated_gpu() -> bool:
-    """Heuristic: ``True`` when the primary GPU uses shared system memory."""
-    # Intel i915 / Xe drivers on Linux -> always integrated
-    for card in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
+def _has_intel_graphics() -> bool:
+    """Return whether a graphics card runs on a Linux driver of integrated Intel GPUs."""
+    for card in glob.glob("/sys/class/drm/card[0-9]*"):
         driver = os.path.join(card, "device", "driver")
-        if os.path.islink(driver):
-            name = os.path.basename(os.readlink(driver))
-            if name in ("i915", "xe"):
-                return True
+        if os.path.islink(driver) and os.path.basename(os.readlink(driver)) in {"i915", "xe"}:
+            return True
     return False
 
 
-# Target pool size (bytes) on integrated GPUs.  A production treecode run owns
-# considerably more than the particle container itself: the LBVH nodes, two
-# traversal stacks, RK scratch fields, target fields, and a fixed GBD/DVH grid
-# coexist, so a nominal 500k-particle coupled run needs more than 768 MiB even
-# when the Vulkan heap has several GiB available. Keep a fixed (rather than
-# heap-fraction) allocation for unified memory, but reserve enough for the
-# complete solver.  The runtime still caps this at 50% of the driver's current
-# budget below.
-_INTEGRATED_GPU_POOL_BYTES: int = 1536 * (1 << 20)  # 1.5 GiB
+def _gpu_memory_options(backend: str, minimum_pool_bytes: int, logger: StepLog) -> dict[str, float]:
+    """Return the memory options of ``ti.init`` for a CUDA or Vulkan device.
 
-
-def _safe_device_memory_for_init(
-    desired_fraction: float,
-    backend: str,
-    minimum_pool_bytes: int,
-    logger: StepLog,
-) -> dict[str, float]:
-    """Return ``ti.init()`` memory kwargs for a CUDA or Vulkan device.
-
-    On **discrete GPUs** (or when detection fails), the internal
-    *desired_fraction* is returned as ``device_memory_fraction``.
-
-    On **integrated GPUs / unified-memory architectures** the heap ``size``
-    equals total system RAM, so a fraction-based approach is misleading.
-    Instead we use Taichi's ``device_memory_GB`` parameter to set a small,
-    fixed-size pool.
-
-    ``minimum_pool_bytes`` sizes an integrated-GPU pool for a known fixed
-    workspace, subject to the driver's current memory budget.
+    A discrete GPU gives a share of its memory. The heap of an integrated GPU is the memory of
+    the host, of which the driver frees only a part, so it gets a pool of fixed size: at least
+    ``minimum_pool_bytes``, as far as the budget of the driver allows.
     """
+    discrete = {"device_memory_fraction": _DEVICE_MEMORY_FRACTION}
     if backend == "cuda":
-        return {"device_memory_fraction": desired_fraction}
+        return discrete
+    heap = _query_vulkan_budget()
+    # A discrete card beside integrated graphics can report such a heap too, but then
+    # more than 4 GiB are free.
+    shared_heap = heap is not None and 0 < heap[1] < min(0.8 * heap[0], 4 * (1 << 30))
+    if not shared_heap and not _has_intel_graphics():
+        return discrete
 
-    is_integrated = False
-    budget_info = _query_vulkan_budget()
-
-    if budget_info is not None:
-        heap_size, heap_budget = budget_info
-        # NVIDIA Optimus / hybrid laptops report an inflated device-local
-        # heap_size that combines VRAM + BAR regions (e.g. 11 GiB on a 6 GiB
-        # card).
-        if 0 < heap_budget < heap_size * 0.8 and heap_budget < 4 * (1 << 30):
-            is_integrated = True
-
-    if not is_integrated:
-        is_integrated = _is_likely_integrated_gpu()
-
-    if is_integrated:
-        pool = max(_INTEGRATED_GPU_POOL_BYTES, minimum_pool_bytes)
-        # Large fixed workspaces need more than the default pool, while leaving
-        # room in the device budget for external-array transfers.
-        if budget_info is not None:
-            _, heap_budget = budget_info
-            budget_share = 0.7 if minimum_pool_bytes > _INTEGRATED_GPU_POOL_BYTES else 0.5
-            pool = min(pool, int(heap_budget * budget_share))
-        pool_mb = pool / (1 << 20)
-        pool_gb = pool / (1 << 30)
-        budget_mb = budget_info[1] / (1 << 20) if budget_info else -1
-
-        logger.section(
-            f"backend {backend}",
-            ("memory pool", f"{pool_mb:.0f}", "MiB"),
-            ("device budget", f"{budget_mb:.0f}", "MiB"),
-            ("gpu type", "integrated"),
-        )
-        return {"device_memory_GB": pool_gb}
-
-    return {"device_memory_fraction": desired_fraction}
-
-
-_PRECISION_MAP: dict[str, tuple] = {
-    "f32": (ti.f32, ti.i32),
-    # Floating-point precision does not require 64-bit field indices.  Taichi
-    # fields and particle counts use i32; making every integer literal i64 in
-    # an f64 run produces thousands of implicit-index and atomic-cast warnings
-    # without extending any practical VPM allocation limit.
-    "f64": (ti.f64, ti.i32),
-}
+    pool = max(_INTEGRATED_GPU_POOL_BYTES, minimum_pool_bytes)
+    report = []
+    if heap is not None:
+        # The rest of the budget is for the arrays on their way to and from the device.
+        share = 0.7 if minimum_pool_bytes > _INTEGRATED_GPU_POOL_BYTES else 0.5
+        pool = min(pool, int(heap[1] * share))
+        report = [("device budget", f"{heap[1] / (1 << 20):.0f}", "MiB")]
+    logger.section(
+        f"backend {backend}",
+        ("memory pool", f"{pool / (1 << 20):.0f}", "MiB"),
+        *report,
+        ("gpu type", "integrated"),
+    )
+    return {"device_memory_GB": pool / (1 << 30)}
 
 
 def _has_nvidia_gpu() -> bool:
-    """True when ``nvidia-smi`` reports at least one working CUDA device."""
+    """Return whether ``nvidia-smi`` lists a working NVIDIA GPU."""
     try:
-        proc = subprocess.run(
+        result = subprocess.run(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        return proc.returncode == 0 and bool(proc.stdout.strip())
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError):
         return False
+    return result.returncode == 0 and bool(result.stdout.strip())
 
 
-def _resolve_gpu_backend() -> tuple:
-    """Return the GPU ``(ti_arch, name)`` that ``auto`` selects on this platform.
-
-    Resolution order:
-    * **macOS**             -> Metal  (only GPU API available on Apple hardware)
-    * **Linux / Windows**   -> CUDA   (when ``nvidia-smi`` reports a working device)
-    * **Linux / Windows**   -> Vulkan (AMD, Intel, and NVIDIA cards without the
-                                      CUDA toolkit)
-    """
+def _platform_gpu() -> tuple[object, str]:
+    """Return the GPU of this machine: Metal on macOS, else CUDA for NVIDIA, else Vulkan."""
     if platform.system() == "Darwin":
-        return (ti.metal, "metal")
+        return ti.metal, "metal"
     if _has_nvidia_gpu():
-        return (ti.cuda, "cuda")
-    return (ti.vulkan, "vulkan")
+        return ti.cuda, "cuda"
+    return ti.vulkan, "vulkan"
 
 
 def _select_backend(
     device: str,
     precision: str,
     supported_devices: set[str] | frozenset[str] | None,
-) -> tuple:
-    """Return the one ``(ti_arch, name)`` that ``device`` starts, or raise."""
+) -> tuple[object, str]:
+    """Return the Taichi architecture and the name of the backend that ``device`` starts."""
     system = platform.system()
     if device == "cpu":
         selected = (ti.cpu, "cpu")
@@ -232,7 +154,7 @@ def _select_backend(
                 "precision='f64' is not supported by the macOS GPU backend; "
                 "request CPU explicitly or use f32"
             )
-        selected = _resolve_gpu_backend()
+        selected = _platform_gpu()
     else:
         raise ValueError(f"Unknown compute_device {device!r}")
     if supported_devices is not None and selected[1] not in supported_devices:
@@ -244,33 +166,25 @@ def _select_backend(
 
 
 def reset_taichi_backend(*, solver: object | None = None) -> None:
-    """Fully reset the Taichi runtime, releasing all GPU memory.
+    """End the Taichi runtime and free the memory of the device.
 
-    Call this **after** the active :class:`VPMSolver` has been closed, or pass
-    that solver as ``solver`` from its cleanup path.  Resetting a runtime owned
-    by another live solver is rejected because every Taichi field, kernel, and
-    ndarray from that solver becomes invalid after ``ti.reset()``.
+    Every field and kernel of a solver is lost with the runtime, so a runtime that a live
+    solver uses is kept. Call this between two cases of one script, after closing the solver.
 
-    Typical usage in a script that runs several cases back-to-back::
+    Parameters
+    ----------
+    solver : VPMSolver, optional
+        Solver that gives the runtime back; the runtime ends with the last solver that holds
+        it. Without a solver the runtime ends now.
 
-        from openonda.vpm import VPMSolver
-        from openonda.vpm.runtime.backend import reset_taichi_backend
-
-        for case in cases:
-            reset_taichi_backend()         # free all GPU memory from previous run
-            solver = VPMSolver(case)
-            for _ in range(n_steps):
-                solver.advance()
-
-    This prevents the ``Failed to allocate ext arr buffer`` Taichi error that
-    occurs when accumulated GPU allocations leave no room for staging buffers.
+    Raises
+    ------
+    RuntimeError
+        If no solver is given while one still uses the runtime.
     """
     global _BACKEND_CONFIGURATION
     with _BACKEND_SOLVER_LOCK:
-        # Remove weak solver references held only by abandoned reference cycles before
-        # enforcing the live-solver safety check.  An explicit class-level
-        # reset should be useful for ordinary sequential scripts even when a
-        # previous interactive solver forgot to call ``close()``.
+        # Solvers that were dropped without close() may hang in reference cycles.
         gc.collect()
         if solver is None and _BACKEND_SOLVERS:
             raise RuntimeError(
@@ -282,30 +196,24 @@ def reset_taichi_backend(*, solver: object | None = None) -> None:
                 return
             _BACKEND_SOLVERS.discard(solver)
             if _BACKEND_SOLVERS:
-                # Other compatible solvers still use this process-global
-                # runtime.  Releasing this scope must not invalidate them.
                 return
         try:
             _reset_runtime()
-            # Force CPython to destroy C++ Taichi objects now (leaked fields,
-            # reference cycles, etc.) so the Vulkan device is fully cleaned up
-            # before the process exits or the next ti.init() runs.
+            # Taichi objects in reference cycles keep the device busy until they are collected.
             gc.collect()
         finally:
             _BACKEND_CONFIGURATION = None
 
 
 def _reset_runtime() -> None:
-    """Finish the queued device work and destroy the Taichi runtime."""
+    """Finish the queued work of the device and end the runtime."""
     if ti.lang.impl.get_runtime().prog is not None:
-        # Flush all pending GPU work before tearing down the runtime so the
-        # Vulkan driver can release resources immediately.
         ti.sync()
     ti.reset()
 
 
-def _probe_taichi_backend() -> None:
-    """Verify that the initialized backend can allocate and access a field."""
+def _check_field_access() -> None:
+    """Write and read one field, so that a device that cannot do this fails at the start."""
     probe = ti.field(dtype=ti.i32, shape=())
     probe[None] = 1
     if probe[None] != 1:
@@ -314,25 +222,18 @@ def _probe_taichi_backend() -> None:
 
 def _active_backend_name() -> str:
     """Return the device name of the running Taichi runtime."""
-    active_arch = ti.lang.impl.current_cfg().arch
-    for arch, name in (
-        (ti.cpu, "cpu"),
-        (ti.vulkan, "vulkan"),
-        (ti.cuda, "cuda"),
-        (ti.metal, "metal"),
-    ):
-        if active_arch == arch:
+    active = ti.lang.impl.current_cfg().arch
+    for name in ("cpu", "vulkan", "cuda", "metal"):
+        if active == getattr(ti, name):
             return name
-    raise RuntimeError(f"The running Taichi runtime uses the unsupported arch {active_arch}")
+    raise RuntimeError(f"The running Taichi runtime uses the unsupported arch {active}")
 
 
 def dispatch_size(watchdog_size: int) -> int:
-    """Return the largest number of loop iterations to give one device dispatch.
+    """Return the largest number of loop iterations for one dispatch to the device.
 
-    The Vulkan and Metal drivers of integrated GPUs reset a device whose dispatch
-    runs too long, so long loops go there in batches of ``watchdog_size``
-    iterations. CUDA and the CPU have no such limit, and one dispatch of the whole
-    loop spares them a launch and a wait per batch.
+    Vulkan and Metal drivers stop a dispatch that runs too long, so long loops go there in
+    parts of ``watchdog_size`` iterations. CUDA and the CPU take the whole loop at once.
     """
     if _active_backend_name() in {"vulkan", "metal"}:
         return int(watchdog_size)
@@ -357,33 +258,28 @@ def start_taichi(
 ) -> str:
     """Start the Taichi runtime on ``device``, or join the running one.
 
-    A running runtime is joined when it was started here on the requested
-    device (``auto`` joins it on any device) at the requested precision, or
-    when the caller asks for the CPU and a CPU runtime at that precision was
-    started elsewhere.  Every other request on a running runtime raises; the
-    device is never substituted.  Without a running runtime, ``auto`` resolves
-    to one GPU (Metal, CUDA or Vulkan), which is logged, and a failed start
-    raises.
+    A runtime started here is joined on the same device (on any device for ``auto``) at the
+    same precision. A runtime started elsewhere is joined only on the CPU. Anything else
+    raises: a run never moves to another device by itself.
 
     Parameters
     ----------
     solver : VPMSolver or None
-        Solver that holds the runtime until :func:`reset_taichi_backend` is
-        called with it; ``None`` for callers that do not hold it.
+        Solver that holds the runtime until :func:`reset_taichi_backend` is called with it.
     device : {"auto", "cpu", "vulkan", "cuda", "metal"}
-        Requested compute device.
+        Compute device; ``auto`` takes the GPU of the machine.
     precision : {"f32", "f64"}
         Default floating-point precision of the runtime.
     debug : bool, default=False
-        Enable the Taichi debug mode.
+        Check array bounds and other errors in the kernels, which is slow.
     random_seed : int, default=42
-        Seed of Taichi's RNG; ignored on Metal.
+        Seed of the random numbers in the kernels; Metal has none.
     supported_devices : set of str, optional
-        Devices qualified for the numerical method.
+        Devices on which the induction method runs; all without it.
     minimum_pool_bytes : int, default=0
-        Fixed workspace that an integrated-GPU memory pool must hold.
+        Memory that the solver needs on an integrated GPU.
     logger : StepLog or None, default=None
-        Log that receives the start-up notes.
+        Log for the device and its memory.
 
     Returns
     -------
@@ -393,16 +289,16 @@ def start_taichi(
     Raises
     ------
     RuntimeError
-        If the running runtime is not on the requested device or precision,
-        or if Taichi cannot start the requested device.
+        If a runtime with another device or precision is running, or if Taichi cannot start
+        the device.
     ValueError
-        If the request is invalid for this platform or numerical method.
+        If this platform or the induction method does not support the request.
     """
     global _BACKEND_CONFIGURATION
     logger = logger or StepLog.disabled()
     device = str(device).lower()
     precision = str(precision).lower()
-    if precision not in _PRECISION_MAP:
+    if precision not in _PRECISION_TYPES:
         raise ValueError(f"precision must be 'f32' or 'f64', got '{precision}'")
     with _BACKEND_SOLVER_LOCK:
         if ti.lang.impl.get_runtime().prog is None:
@@ -411,9 +307,7 @@ def start_taichi(
             _BACKEND_CONFIGURATION[1] != precision
             or device not in {"auto", _BACKEND_CONFIGURATION[0]}
         ):
-            # A solver abandoned without ``close()`` can be held in a
-            # reference cycle; collect it before deciding whether the runtime
-            # it started is still in use.
+            # A solver that was dropped without close() may hang in a reference cycle.
             gc.collect()
             if not _BACKEND_SOLVERS:
                 _reset_runtime()
@@ -437,7 +331,7 @@ def _join_runtime(
     supported_devices: set[str] | frozenset[str] | None,
     logger: StepLog,
 ) -> str:
-    """Return the device of the running runtime if ``device`` may use it, or raise."""
+    """Return the device of the running runtime if the request fits it, else raise."""
     active = _active_backend_name()
     running_precision = active_precision()
     started_here = _BACKEND_CONFIGURATION is not None and _BACKEND_CONFIGURATION[0] == active
@@ -477,12 +371,11 @@ def _initialize_runtime(
     minimum_pool_bytes: int,
     logger: StepLog,
 ) -> str:
-    """Start Taichi on the one backend that ``device`` selects, or raise."""
+    """Start Taichi on the backend that ``device`` selects and return its name."""
     arch, name = _select_backend(device, precision, supported_devices)
     if device == "auto":
         logger.event(f"compute device auto resolved to {name}")
-    device_memory_fraction = 0.5
-    default_fp, default_ip = _PRECISION_MAP[precision]
+    default_fp, default_ip = _PRECISION_TYPES[precision]
     init_kwargs = {
         "arch": arch,
         "default_fp": default_fp,
@@ -492,17 +385,13 @@ def _initialize_runtime(
         "offline_cache": False,
         "cpu_max_num_threads": worker_thread_count(),
     }
-    # Metal manages its own memory pool and accepts no random_seed or
-    # advanced_optimization.
+    # Metal sizes its own memory pool and takes no seed.
     if name == "cpu":
-        init_kwargs["device_memory_fraction"] = device_memory_fraction
+        init_kwargs["device_memory_fraction"] = _DEVICE_MEMORY_FRACTION
     elif name != "metal":
-        init_kwargs.update(
-            _safe_device_memory_for_init(device_memory_fraction, name, minimum_pool_bytes, logger)
-        )
+        init_kwargs.update(_gpu_memory_options(name, minimum_pool_bytes, logger))
     if name != "metal":
         init_kwargs["random_seed"] = random_seed
-        init_kwargs["advanced_optimization"] = True
 
     try:
         startup_output = StringIO()
@@ -519,7 +408,7 @@ def _initialize_runtime(
                 f"Taichi requested {name} but initialized {active_arch}; "
                 "refusing an implicit backend fallback"
             )
-        _probe_taichi_backend()
+        _check_field_access()
     except Exception as error:
         if ti.lang.impl.get_runtime().prog is not None:
             ti.reset()
