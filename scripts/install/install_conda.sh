@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Internal worker; install.sh keeps activation in the caller's shell.
+# Called by install.sh, which activates the environment in the shell of the caller.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ACTIVATION_FILE="${1:?Run source install.sh from the repository root.}"
 shift
 
-# Pin the bootstrap and its upstream SHA-256 together. The unversioned
-# Miniforge asset has no .sha256 companion, and "latest" can change mid-download.
+# The checksums belong to this version of Miniforge.
 MINIFORGE_VERSION=26.7.2-0
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64)
@@ -68,19 +67,16 @@ fi
 CONDA_ROOT="$("$CONDA_COMMAND" info --base)"
 echo 'Creating or updating OpenONDA...'
 "$CONDA_COMMAND" env update --name OpenONDA --file "$REPO_ROOT/scripts/environment/environment.yml"
-# Activation supplies compiler and MPI library settings as well as Python.
+# Activation also sets the variables of the compiler and of MPI.
 source "$CONDA_ROOT/etc/profile.d/conda.sh"
 conda activate OpenONDA
-# Conda replaces the previous environment's PATH entry in place. Existing
-# OpenFOAM/ParaView startup entries may therefore still precede it. Activate
-# this environment with its own tools first, without leaving duplicate entries
-# behind when Conda subsequently deactivates it.
+# Conda puts its folder where that of the last environment stood in PATH, so an OpenFOAM or
+# ParaView of the start-up files can come before it. The hook moves it to the front.
 mkdir -p "$CONDA_PREFIX/etc/conda/activate.d" "$CONDA_PREFIX/etc/conda/deactivate.d"
 cat > "$CONDA_PREFIX/etc/conda/activate.d/openonda.sh" <<'HOOK'
 export PATH="$("$CONDA_PREFIX/bin/python" -c 'import os; p=os.path.join(os.environ["CONDA_PREFIX"], "bin"); print(os.pathsep.join([p] + [v for v in os.environ["PATH"].split(os.pathsep) if v != p]))')"
-# GLVND searches system vendor directories by default, so merely installing
-# Conda's Mesa does not expose its software renderer on a bare Linux machine.
-# Keep system/custom drivers available and add the environment's Mesa vendor.
+# The OpenGL dispatcher looks for drivers in the system folders only. Add the software
+# renderer of the environment behind them, for machines without a graphics driver.
 if [[ -f "$CONDA_PREFIX/share/glvnd/egl_vendor.d/50_mesa.json" ]]; then
     if [[ "${_OPENONDA_EGL_DIRS_SAVED+x}" != x ]]; then
         export _OPENONDA_EGL_DIRS_SAVED="${__EGL_VENDOR_LIBRARY_DIRS+x}"

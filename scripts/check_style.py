@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
-"""Count style-guide violations in the tracked files and fail when a count rises.
+"""Count style-guide violations in the tracked files and fail when a count is too high.
 
-Each pattern of CONTRIBUTING.md ("Comments", "History") is a regular
-expression run with ``git grep`` over the tracked files. The highest count
-allowed for each pattern is stored in ``scripts/style_limits.json``. The check
-fails when a count is above its limit, so new code cannot add the patterns
-while the clean-up removes them. When a clean-up lowers a count, run
+Each pattern that CONTRIBUTING.md forbids is a regular expression run with ``git grep`` over the
+tracked files. ``scripts/style_limits.json`` holds the highest count allowed for each. After a
+clean-up, ``--update`` lowers the limits to the new counts; it never raises one.
 
-    python scripts/check_style.py --update
-
-to lower the stored limits to the new counts. Limits are never raised by
-``--update``; raise one by hand only with a reason in the commit message.
-
-Lines that match a pattern but are correct (an installer default path, a GPU
-model in a benchmark table) go in ``scripts/style_allow.txt`` as
-``path:text`` entries, where ``text`` is a substring of the matching line.
+Lines that match a pattern but are correct (an installer default path, a GPU model in a table)
+go in ``scripts/style_allow.txt`` as ``path:text``, with ``text`` a part of the matching line.
 """
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -31,8 +25,7 @@ ALLOW_FILE = ROOT / "scripts" / "style_allow.txt"
 ALL = ["openonda", "tutorials", "docs"]
 CODE = ["openonda", "tutorials"]
 
-# name: (git grep options, pattern, paths)
-PATTERNS = {
+PATTERNS: dict[str, tuple[str, str, list[str]]] = {
     "dates": (
         "-E",
         r"\b[0-9]{1,2} (Nov|Dec|Oct|Sep)\b|\b(Nov|Dec|Oct)[a-z]* 20[0-9]{2}\b",
@@ -63,9 +56,11 @@ PATTERNS = {
     "object_type": ("-E", r"^\s+\w+ : object", ["*.py"]),
     "broad_excepts": ("-E", r"except (Exception|BaseException)", ["openonda"]),
 }
+"""Options of ``git grep``, pattern and paths of each check."""
 
 
-def read_allow():
+def read_allow() -> list[tuple[str, str]]:
+    """Return the path and the text of every line that is allowed to match."""
     if not ALLOW_FILE.exists():
         return []
     entries = []
@@ -77,7 +72,8 @@ def read_allow():
     return entries
 
 
-def grep(options, pattern, paths):
+def grep(options: str, pattern: str, paths: list[str]) -> list[str]:
+    """Return the matching lines of the tracked files as ``path:line:text``."""
     result = subprocess.run(
         ["git", "grep", "-nI", options, pattern, "--", *paths],
         cwd=ROOT,
@@ -89,7 +85,7 @@ def grep(options, pattern, paths):
     return result.stdout.splitlines()
 
 
-def long_comment_blocks():
+def long_comment_blocks() -> list[str]:
     """Return runs of four or more comment lines in tutorial setup.py files."""
     files = subprocess.run(
         ["git", "ls-files", "tutorials/**/setup.py"],
@@ -110,7 +106,8 @@ def long_comment_blocks():
     return hits
 
 
-def counts(show):
+def counts(show: str | None) -> dict[str, int]:
+    """Return the number of hits of every check, and print those of the check ``show``."""
     allow = read_allow()
     result = {}
     for name, (options, pattern, paths) in PATTERNS.items():
@@ -129,7 +126,8 @@ def counts(show):
     return result
 
 
-def main():
+def main() -> None:
+    """Print the count and the limit of every check; exit with 1 if a count is above it."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--update", action="store_true", help="lower the stored limits")
     parser.add_argument("--show", metavar="NAME", help="print the hits of one pattern")

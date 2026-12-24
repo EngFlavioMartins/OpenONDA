@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "OpenONDA"
 dynamic = ["version"]
-description = "Native finite-volume and vortex-particle CFD solvers with hybrid coupling"
+description = "Finite-volume and vortex-particle CFD solvers with hybrid coupling"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
@@ -61,14 +61,13 @@ openonda = "openonda.cli:main"
 openonda-verify-install = "openonda.verify_install:main"
 
 [project.optional-dependencies]
-# Optional CUDA-12 Gaussian image fields include matched toolkit headers.
-# CPU/FMM installations do not require CuPy; the CUDA driver stays external.
+# Mirror images between slip planes on an NVIDIA GPU: CuPy with the headers of its CUDA 12.
 gaussian-mesh-cuda12 = [
     "cupy-cuda12x[ctk]>=14.2,<15; platform_system=='Linux'",
 ]
 
-# Collective FVM sparse solves. The Conda environment is the recommended way
-# to obtain mpi4py, PETSc, and petsc4py against one MPI implementation.
+# FVM runs on several MPI ranks. The Conda environment is the simplest way to get mpi4py and
+# petsc4py built against one MPI library.
 parallel = [
     "mpi4py>=4.0.0",
     "petsc4py>=3.21.0",
@@ -101,7 +100,7 @@ exclude = ["*.__pycache__*"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-"openonda" = ["py.typed", "_resources/*.ttf", "*/**/*.md", "*/**/*.json"]
+"openonda" = ["py.typed", "_resources/*.ttf", "**/*.md"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["**/__pycache__/*"]
@@ -114,14 +113,6 @@ testpaths = ["tests/unit", "tests/verification"]
 line-length = 100
 target-version = "py311"
 src = ["."]
-exclude = [
-    ".git",
-    "__pycache__",
-    "docs/*.md",
-    "build/",
-    "dist/",
-    ".eggs/",
-]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "C4", "SIM"]
@@ -133,7 +124,7 @@ ignore = [
     "N815",   # mixed-case variable in class: scientific conventions
     "N999",   # module name invalid: tutorial and script names
     "E402",   # module-level import not at top: conditional imports
-    "B008",   # function call in default argument: Taichi patterns
+    "B008",   # function call in default argument: frozen settings such as EverySteps(1)
 ]
 
 [tool.ruff.lint.per-file-ignores]

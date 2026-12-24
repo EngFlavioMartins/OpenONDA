@@ -80,4 +80,4 @@ about:
   documentation: https://github.com/EngFlavioMartins/OpenONDA/tree/main/docs
   license: GPL-3.0-or-later
   license_file: LICENSE
-  summary: Native finite-volume and vortex-particle CFD solvers with hybrid coupling
+  summary: Finite-volume and vortex-particle CFD solvers with hybrid coupling

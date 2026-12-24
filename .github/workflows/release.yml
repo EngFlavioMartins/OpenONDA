@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  sdist:
-    name: Source distribution
+  build:
+    name: Source distribution and wheel
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -18,45 +18,41 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install build twine
-      - run: python -m build --sdist
+      - run: python -m build
       - run: twine check dist/*
       - uses: actions/upload-artifact@v4
         with:
-          name: python-sdist
-          path: dist/*.tar.gz
+          name: python-dist
+          path: dist/*
 
-  wheels:
-    # The floating-point environment helper is compiled, so PyPI needs one
-    # manylinux/macOS wheel per platform. Each wheel is installed outside the
-    # checkout and solves a case before it can be published.
-    name: Wheel for ${{ matrix.os }}
+  check-wheel:
+    # The wheel is installed without a checkout and solves a case with every solver before it can
+    # be published.
+    name: Wheel on ${{ matrix.os }}
+    needs: build
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-14, macos-15-intel]
     steps:
-      - uses: actions/checkout@v5
-      - uses: pypa/cibuildwheel@v2.23.3
-        env:
-          CIBW_BUILD: cp311-*
-          CIBW_ARCHS_LINUX: x86_64
-          CIBW_ARCHS_MACOS: native
-          # Taichi's Linux wheels need glibc 2.27 or newer.
-          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-          CIBW_BEFORE_TEST_LINUX: dnf install -y libX11 mesa-libGLU
-          CIBW_TEST_COMMAND: >-
-            python -m pip check &&
-            python -I -m openonda.verify_install --require-site-packages
-      - run: pipx run twine check wheelhouse/*.whl
-      - uses: actions/upload-artifact@v4
+      - uses: actions/setup-python@v6
         with:
-          name: python-wheel-${{ matrix.os }}
-          path: wheelhouse/*.whl
+          python-version: "3.11"
+      - uses: actions/download-artifact@v5
+        with:
+          name: python-dist
+          path: dist/
+      # Taichi and VTK load X11 and OpenGL libraries of the system.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-6 libgl1 libglu1-mesa
+      - run: python -m pip install dist/*.whl
+      - run: python -m pip check
+      - run: python -I -m openonda.verify_install --require-site-packages
 
   publish-pypi:
     if: github.event_name == 'release'
-    needs: [sdist, wheels]
+    needs: [build, check-wheel]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -66,7 +62,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v5
         with:
-          pattern: python-*
+          name: python-dist
           path: dist/
-          merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1

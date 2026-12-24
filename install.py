@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 from pathlib import Path
 import shlex
 import subprocess
@@ -11,12 +12,13 @@ import sys
 import tempfile
 
 
-def main(arguments=None) -> int:
+def main(arguments: Sequence[str] | None = None) -> int:
+    """Install the package with pip, check its dependencies and run the installation check."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--gaussian-mesh-cuda12",
         action="store_true",
-        help="install the optional CUDA 12 Gaussian mesh backend and verify its GPU runtime",
+        help="also install CuPy for the images between slip planes on an NVIDIA GPU, and check it",
     )
     parser.add_argument(
         "--dev", action="store_true", help="also install the lint and packaging tools"
@@ -41,8 +43,8 @@ def main(arguments=None) -> int:
         verify.append("--with-gaussian-mesh")
     if args.with_environment:
         verify.append("--with-environment")
-    # Neither the current directory nor PYTHONPATH can make verification pass
-    # by accidentally importing the source checkout instead of the installation.
+    # An empty working folder and the isolated mode -I keep Python from importing the checkout
+    # in place of the installed package.
     with tempfile.TemporaryDirectory(prefix="openonda-install-") as directory:
         for command in (install, [sys.executable, "-m", "pip", "check"], verify):
             print(f"+ {shlex.join(command)}", flush=True)
