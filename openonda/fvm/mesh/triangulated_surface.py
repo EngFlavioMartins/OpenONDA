@@ -1,4 +1,4 @@
-"""Closed triangulated surfaces for the Cartesian mesher, read from STL files."""
+"""Closed triangulated surfaces for the Cartesian mesher and their STL files."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import struct
 from typing import Literal, TypeAlias
 
 import numpy as np
+
+from openonda.core.file_output import write_text_once
 
 # x_min, x_max, y_min, y_max, z_min, z_max
 SurfaceBounds: TypeAlias = tuple[float, float, float, float, float, float]
@@ -72,6 +74,45 @@ def _doubled_area_vectors(triangles: np.ndarray) -> np.ndarray:
     """Return the normal of each triangle with twice its area as length."""
     corner = triangles[:, 0]
     return np.cross(triangles[:, 1] - corner, triangles[:, 2] - corner)
+
+
+def write_stl(path: str | Path, triangles: np.ndarray, name: str = "body", digits: int = 9) -> Path:
+    """Write a triangulated surface as an ASCII STL file.
+
+    Every MPI rank may call it: the first one writes the file, the others wait
+    for it. A file that already holds the surface is left as it is.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        STL file.
+    triangles : numpy.ndarray, shape (n, 3, 3)
+        Corners in m of the triangles, counterclockwise seen from outside the body.
+    name : str, default="body"
+        Name of the solid in the file.
+    digits : int, default=9
+        Digits after the decimal point of the first digit.
+
+    Returns
+    -------
+    pathlib.Path
+        The path of the file.
+    """
+    triangles = np.asarray(triangles, dtype=np.float64)
+    normals = _doubled_area_vectors(triangles)
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals /= np.where(lengths > 0.0, lengths, 1.0)
+
+    def text(vector: np.ndarray) -> str:
+        return " ".join(f"{value:.{digits}e}" for value in vector)
+
+    lines = [f"solid {name}"]
+    for normal, triangle in zip(normals, triangles, strict=True):
+        lines += [f"  facet normal {text(normal)}", "    outer loop"]
+        lines += [f"      vertex {text(corner)}" for corner in triangle]
+        lines += ["    endloop", "  endfacet"]
+    lines.append(f"endsolid {name}")
+    return write_text_once(path, "\n".join(lines) + "\n")
 
 
 def _validate_triangles(triangles: np.ndarray, path: Path) -> None:
@@ -157,4 +198,4 @@ class TriangulatedSurface:
         )
 
 
-__all__ = ["SurfaceBounds", "TriangulatedSurface"]
+__all__ = ["SurfaceBounds", "TriangulatedSurface", "write_stl"]

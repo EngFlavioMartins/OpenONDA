@@ -8,7 +8,6 @@ Run with ``python setup.py``.
 
 from __future__ import annotations
 
-from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +15,7 @@ import numpy as np
 import openonda.fvm as fvm
 
 from geometry.mesh_step import backward_facing_step_mesh
-from postprocessing.reattachment import history_row, write_solution_tables
+from postprocessing.reattachment import FIELD_COLUMNS, HISTORY_COLUMNS, field_table, history_row
 
 # Case definition
 
@@ -41,7 +40,7 @@ OUTPUT_INTERVAL_TIME = 2.0  # save a snapshot every this many seconds
 GRADIENT_SCHEME = "gauss"
 
 
-def inlet_velocity():
+def inlet_velocity() -> np.ndarray:
     """Parabolic inlet profile with the requested bulk velocity."""
     n_inlet = N_HEIGHT // 2
     eta = (np.arange(n_inlet) + 0.5) / n_inlet
@@ -50,11 +49,10 @@ def inlet_velocity():
     return values
 
 
-def initial_velocity(geo_data, n_cells):
+def initial_velocity(cell_centre: np.ndarray) -> np.ndarray:
     """Divergence-compatible profile on each side of the expansion."""
-    centres = geo_data["cell_centre"][:n_cells]
-    x, y = centres[:, 0], centres[:, 1]
-    values = np.zeros((n_cells, 3))
+    x, y = cell_centre[:, 0], cell_centre[:, 1]
+    values = np.zeros_like(cell_centre)
 
     upstream = x < 0.0
     eta_up = np.clip((y[upstream] - STEP_HEIGHT) / STEP_HEIGHT, 0.0, 1.0)
@@ -69,8 +67,7 @@ def initial_velocity(geo_data, n_cells):
 def create_fvm_case(inlet_values: np.ndarray, kinematic_viscosity: float) -> fvm.FVMCase:
     """Build the FVM case of the backward-facing step."""
     snapshots = fvm.EveryTime(OUTPUT_INTERVAL_TIME)
-    mesh = partial(
-        backward_facing_step_mesh,
+    mesh = backward_facing_step_mesh(
         step_height=STEP_HEIGHT,
         upstream_length=UPSTREAM_LENGTH,
         downstream_length=DOWNSTREAM_LENGTH,
@@ -107,25 +104,20 @@ def create_fvm_case(inlet_values: np.ndarray, kinematic_viscosity: float) -> fvm
 def main() -> None:
     kinematic_viscosity = MEAN_VELOCITY * STEP_HEIGHT / REYNOLDS_NUMBER
     case = create_fvm_case(inlet_velocity(), kinematic_viscosity)
-    columns = (
-        "time",
-        "reattachment_position_over_height",
-        "min_near_wall_velocity",
-        "max_continuity_error",
-        "max_courant_number",
-    )
 
     with fvm.FVMSolver(case) as solver:
-        solver.set_initial_velocity(initial_velocity(solver.geo_data, solver.mesh_data["n_cells"]))
+        solver.set_initial_velocity(initial_velocity(solver.geo_data["cell_centre"]))
         restored = solver.start_from()
         recorded = solver.restore_history("reattachment_history.csv")
         if not restored:
             solver.save_backup()
             solver.write_vtk()
 
-        def record_history():
+        def record_history() -> None:
             row = solver.evaluate(history_row, STEP_HEIGHT)
-            solver.write_csv("reattachment_history.csv", [row], columns=columns, append=True)
+            solver.write_csv(
+                "reattachment_history.csv", [row], columns=HISTORY_COLUMNS, append=True
+            )
 
         if restored and not recorded and solver.step > 0:
             record_history()
@@ -133,7 +125,8 @@ def main() -> None:
             solver.advance()
             record_history()
 
-        solver.evaluate(write_solution_tables, solver.solution_dir, STEP_HEIGHT)
+        table = solver.evaluate(field_table, STEP_HEIGHT)
+        solver.write_csv("fields.csv", table, columns=FIELD_COLUMNS)
 
 
 if __name__ == "__main__":

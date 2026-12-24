@@ -9,7 +9,6 @@ Run with ``python setup.py``.
 
 from __future__ import annotations
 
-from functools import partial
 from pathlib import Path
 
 import openonda.fvm as fvm
@@ -51,15 +50,14 @@ def create_fvm_case(depth: float) -> fvm.FVMCase:
         reference_length=SIDE,
         moment_centre=[0.0, 0.0, 0.5 * depth],
     )
-    mesh = partial(
-        square_cylinder_mesh,
-        grid_spacing=SPACING,
+    mesh = square_cylinder_mesh(
         side_length=SIDE,
+        spacing=SPACING,
         x_bounds=X_BOUNDS,
         y_bounds=Y_BOUNDS,
         core_x=CORE_X,
         core_y=CORE_Y,
-        ratio=MESH_STRETCHING,
+        growth=MESH_STRETCHING,
     )
 
     return fvm.FVMCase(

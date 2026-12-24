@@ -21,5 +21,5 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install "ruff==0.17.8"
       - run: ruff check
-      - run: ruff format --check openonda tests scripts docs install.py
+      - run: ruff format --check .
       - run: python scripts/check_style.py

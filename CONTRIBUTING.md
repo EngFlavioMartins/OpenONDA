@@ -66,7 +66,7 @@ neither.
 
 ```bash
 ruff check                             # lint
-ruff format openonda tests scripts docs install.py
+ruff format .
 python scripts/check_style.py          # fails when a count rises above its limit
 python scripts/check_style.py --show dates
 python scripts/check_style.py --update # after a clean-up, lower the stored limits

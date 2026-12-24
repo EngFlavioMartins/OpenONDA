@@ -27,7 +27,7 @@ from openonda.fvm.mesh.surface_classification import (
     search_memory,
     triangles_in_box,
 )
-from openonda.fvm.mesh.triangulated_surface import TriangulatedSurface
+from openonda.fvm.mesh.triangulated_surface import TriangulatedSurface, write_stl
 
 
 def _triangles(surface):
@@ -41,6 +41,20 @@ CUBE = _triangles(pv.Cube())
 
 
 # The whole surface
+def test_a_written_stl_file_gives_the_same_triangles(tmp_path):
+    path = write_stl(tmp_path / "torus.stl", TORUS, "torus", digits=17)
+    np.testing.assert_array_equal(TriangulatedSurface.from_stl(path).triangles, TORUS)
+    # VTK reads the outward normals from the order of the corners.
+    normals = [
+        line.split()[2:] for line in path.read_text().splitlines() if line.startswith("  facet")
+    ]
+    expected = pv.read(path).face_normals
+    np.testing.assert_allclose(np.array(normals, dtype=float), expected, atol=2e-6)
+    modified = path.stat().st_mtime_ns
+    write_stl(path, TORUS, "torus", digits=17)
+    assert path.stat().st_mtime_ns == modified
+
+
 @pytest.mark.parametrize("triangles", [SPHERE, TORUS, CUBE], ids=["sphere", "torus", "cube"])
 def test_nearest_points_have_the_distance_of_vtk(triangles):
     points = np.random.default_rng(2).uniform(-1.0, 1.0, (400, 3))

@@ -15,7 +15,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 
 from geometry.generate_surface import create_airfoil_surface
-from postprocessing.surface_pressure import write_surface_cp
+from postprocessing.surface_pressure import COLUMNS, surface_pressure
 
 # Case definition
 
@@ -121,7 +121,8 @@ def main() -> None:
     case = create_fvm_case(velocity)
     with fvm.FVMSolver(case) as solver:
         solver.run()
-        solver.evaluate(write_surface_cp, solver.solution_dir, CHORD, FREESTREAM_VELOCITY)
+        pressure = solver.evaluate(surface_pressure, CHORD, FREESTREAM_VELOCITY)
+        solver.write_csv("surface_cp.csv", pressure, columns=COLUMNS)
 
 
 if __name__ == "__main__":

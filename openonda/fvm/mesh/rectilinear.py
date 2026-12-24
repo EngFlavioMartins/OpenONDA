@@ -1,13 +1,14 @@
 """Meshes of hexahedra on a rectilinear grid, optionally with a box-shaped body cut out.
 
 :func:`box_mesh_3d` has one patch per outer side; :func:`coupling_box_mesh`
-joins the sides into the patch that a coupled run drives. The cells inside the
-body are removed, so its wall is a patch of mesh faces.
+joins the sides into the patch that a coupled run drives; :func:`plane_mesh`
+is one cell deep and has the patches that the caller names. The cells inside
+the body are removed, so its wall is a patch of mesh faces.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -15,6 +16,7 @@ from .data import HEXAHEDRON_CODE, BoundaryPatchData, MeshData
 from .topology import unpaired_boundary_cells
 
 Bounds = tuple[float, float, float, float, float, float]
+PatchRule = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 # The sides at the start and the end of the x, y and z axes.
 OUTER_PATCH_NAMES = ("inlet", "outlet", "ymin", "ymax", "zmin", "zmax")
@@ -115,6 +117,71 @@ class _Grid:
             outside[k0:k1, j0:j1, i0:i1] = False
         return outside.ravel()
 
+    def fluid_faces(
+        self, axis: int, is_fluid: np.ndarray
+    ) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
+        """Return the faces normal to an axis inside the fluid and on its edge.
+
+        The first tuple holds the faces between two fluid cells with the cells
+        below and above them, the second the edge faces, seen from outside the
+        fluid, with their cells. Both follow the order of the grid planes.
+        """
+        n_planes = self.shape[axis] + 1
+        faces, above = self.faces(axis, range(n_planes))
+        if axis == 1:
+            # The first vertex is the lowest corner, as in the faces normal to x and z.
+            faces = np.roll(faces, 1, axis=1)
+        below = above - self.cell_stride[axis]
+        plane = np.repeat(np.arange(n_planes), len(faces) // n_planes)
+        fluid_below, fluid_above = plane > 0, plane < n_planes - 1
+        fluid_below[fluid_below] = is_fluid[below[fluid_below]]
+        fluid_above[fluid_above] = is_fluid[above[fluid_above]]
+        inside, edge = fluid_below & fluid_above, fluid_below ^ fluid_above
+        outward = np.where(fluid_below[:, np.newaxis], faces, faces[:, ::-1])
+        cells = np.where(fluid_below, below, above)
+        return (faces[inside], below[inside], above[inside]), (outward[edge], cells[edge])
+
+    def mesh(
+        self,
+        is_fluid: np.ndarray,
+        blocks: Sequence[np.ndarray],
+        owners: Sequence[np.ndarray],
+        neighbours: np.ndarray,
+        patches: list[BoundaryPatchData],
+    ) -> MeshData:
+        """Return the mesh of the fluid cells.
+
+        Parameters
+        ----------
+        is_fluid : numpy.ndarray
+            Whether each cell of the grid belongs to the mesh.
+        blocks, owners : sequence of numpy.ndarray
+            Vertices and grid cell of the interior faces and then of each patch.
+        neighbours : numpy.ndarray
+            Second grid cell of the interior faces.
+        patches : list of BoundaryPatchData
+            Patches in the order of their blocks.
+        """
+        cells = np.flatnonzero(is_fluid)
+        number = np.cumsum(is_fluid, dtype=np.int32) - 1
+        faces = np.ascontiguousarray(np.vstack(blocks), dtype=np.int32)
+        points = self.points()
+        lowest = np.stack(np.unravel_index(cells, tuple(self.shape), order="F"))
+        return {
+            "vertex_position": points,
+            "faces": faces,
+            "owners": number[np.concatenate(owners)],
+            "neighbours": number[neighbours],
+            "boundary": patches,
+            "n_cells": len(cells),
+            "n_faces": len(faces),
+            "n_interior_faces": len(neighbours),
+            "n_points": len(points),
+            "boundary_neighbour_cell": unpaired_boundary_cells(len(faces)),
+            "cell_vertex_indices": self.corners(lowest, _CELL_CORNERS).astype(np.int32),
+            "cell_type_code": np.full(len(cells), HEXAHEDRON_CODE, dtype=np.int32),
+        }
+
 
 def box_mesh_3d(
     xs: np.ndarray,
@@ -202,25 +269,114 @@ def box_mesh_3d(
         wall = [(faces[lower], below[lower]), (faces[upper][:, ::-1], above[upper])]
         add_patch(wall_patch_name, "wall", wall)
 
-    cells = np.flatnonzero(is_fluid)
-    number = np.cumsum(is_fluid, dtype=np.int32) - 1
-    all_faces = np.ascontiguousarray(np.vstack(blocks), dtype=np.int32)
+    return grid.mesh(is_fluid, blocks, owners, above[interior], patches)
+
+
+def graded_nodes(start: float, end: float, first_size: float, growth: float) -> np.ndarray:
+    """Return node coordinates from ``start`` to ``end`` whose spacing grows by a constant factor.
+
+    The last cell ends at ``end``; when it would be shorter than 0.3 times the
+    cell before it, the two are joined.
+
+    Parameters
+    ----------
+    start, end : float
+        First and last coordinate in m; ``end`` may lie below ``start``.
+    first_size : float
+        Size in m of the cell at ``start``.
+    growth : float
+        Size of a cell over that of the cell before it.
+
+    Raises
+    ------
+    ValueError
+        If ``first_size`` is not positive or ``growth`` is below 1.
+    """
+    if not first_size > 0.0 or not growth >= 1.0:
+        raise ValueError("Graded nodes need a positive first_size and a growth of at least 1")
+    direction = 1.0 if end >= start else -1.0
+    sizes = [0.0]
+    position, size = start, first_size
+    while (remaining := (end - position) * direction) > 1.0e-12:
+        step = min(size, remaining)
+        if step < remaining and remaining - step < 0.3 * step:
+            step = remaining
+        sizes.append(step)
+        position += direction * step
+        size *= growth
+    return start + direction * np.cumsum(sizes)
+
+
+def plane_mesh(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    depth: float,
+    patches: Mapping[str, str],
+    patch_of_face: PatchRule,
+    hole: tuple[float, float, float, float] | None = None,
+) -> MeshData:
+    """Return a mesh of one cell across the span for a plane flow, with patches of the caller.
+
+    The span planes at z = 0 and z = ``depth`` are the ``empty`` patches
+    ``front`` and ``back``.
+
+    Parameters
+    ----------
+    xs, ys : numpy.ndarray
+        Strictly increasing coordinates in m of the grid planes.
+    depth : float
+        Size in m of the cell across the span.
+    patches : Mapping[str, str]
+        Kind, ``"patch"`` or ``"wall"``, of each patch in the order of the mesh.
+    patch_of_face : callable
+        Function that gets the coordinates x and y in m of the centres of the
+        boundary faces and returns their patch names, for example with
+        :func:`numpy.select`. A face on a grid plane has exactly its coordinate.
+    hole : tuple of float, optional
+        Bounds ``(xmin, xmax, ymin, ymax)`` in m of a solid box, on grid
+        planes. It may touch the edge of the domain, as below a step.
+
+    Returns
+    -------
+    MeshData
+        Mesh with the eight vertices of each cell in VTK order.
+
+    Raises
+    ------
+    ValueError
+        If the coordinates do not increase, the box does not fit the grid
+        planes or a face gets a name that is not in ``patches``.
+    """
+    grid = _Grid((xs, ys, np.array([0.0, depth])))
+    is_fluid = grid.cells_outside(None if hole is None else (*hole, 0.0, depth), "hole")
+    families = [grid.fluid_faces(axis, is_fluid) for axis in range(3)]
+    quads, below, above = map(np.concatenate, zip(*(family[0] for family in families), strict=True))
+
+    edges, edge_cells = map(
+        np.concatenate, zip(*(family[1] for family in families[:2]), strict=True)
+    )
     points = grid.points()
-    lowest = np.stack(np.unravel_index(cells, tuple(grid.shape), order="F"))
-    return {
-        "vertex_position": points,
-        "faces": all_faces,
-        "owners": number[np.concatenate(owners)],
-        "neighbours": number[above[interior]],
-        "boundary": patches,
-        "n_cells": len(cells),
-        "n_faces": len(all_faces),
-        "n_interior_faces": len(blocks[0]),
-        "n_points": len(points),
-        "boundary_neighbour_cell": unpaired_boundary_cells(len(all_faces)),
-        "cell_vertex_indices": grid.corners(lowest, _CELL_CORNERS).astype(np.int32),
-        "cell_type_code": np.full(len(cells), HEXAHEDRON_CODE, dtype=np.int32),
-    }
+    x, y, _ = 0.5 * (points[edges[:, 0]] + points[edges[:, 2]]).T
+    names = np.asarray(patch_of_face(x, y))
+    if names.shape != x.shape or not np.isin(names, list(patches)).all():
+        raise ValueError(f"patch_of_face must return one of {list(patches)} for each face")
+    sides = [
+        (name, kind, edges[names == name], edge_cells[names == name])
+        for name, kind in patches.items()
+    ]
+    span_faces, span_cells = families[2][1]
+    n_cells = len(span_faces) // 2
+    sides.append(("front", "empty", span_faces[:n_cells], span_cells[:n_cells]))
+    sides.append(("back", "empty", span_faces[n_cells:], span_cells[n_cells:]))
+
+    blocks, owners = [quads], [below]
+    boundary: list[BoundaryPatchData] = []
+    for name, kind, faces, cells in sides:
+        start = sum(map(len, blocks))
+        boundary.append({"name": name, "start_face": start, "n_faces": len(faces), "type": kind})
+        blocks.append(faces)
+        owners.append(cells)
+    return grid.mesh(is_fluid, blocks, owners, above, boundary)
 
 
 def _uniform_nodes(low: float, high: float, spacing: float, axis: str) -> np.ndarray:

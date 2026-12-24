@@ -1,22 +1,16 @@
-"""Sample the airfoil pressure coefficient from the final FVM field."""
+"""Pressure coefficient on the airfoil at the end of the run."""
 
-from pathlib import Path
+import openonda.fvm as fvm
 
-from postprocessing.output_files import write_csv_table
+COLUMNS = ("position_x_over_chord", "position_y_over_chord", "pressure_coefficient")
 
 
-def write_surface_cp(fields, sol_dir, chord: float, freestream_velocity: float) -> None:
-    """Write the surface pressure coefficient to ``surface_cp.csv``."""
-    q = 0.5 * freestream_velocity**2  # kinematic pressure (rho folds out)
-    # The quarter chord is at x = 0: x/c is measured from the leading edge
-    rows = []
+def surface_pressure(
+    fields: fvm.AnalysisSnapshot, chord: float, freestream_velocity: float
+) -> list[tuple[float, ...]]:
+    """Return x/c from the leading edge, y/c and C_p of the wall faces, sorted along the chord."""
     patch = fields.boundaries["airfoil"]
-    for (x, y, _z), p_i in zip(patch.face_centre, patch.kinematic_pressure, strict=True):
-        rows.append((x / chord + 0.25, y / chord, p_i / q))
-    rows.sort()
-
-    write_csv_table(
-        Path(sol_dir) / "surface_cp.csv",
-        rows,
-        columns=("position_x_over_chord", "position_y_over_chord", "pressure_coefficient"),
-    )
+    x, y, _ = patch.face_centre.T
+    # The quarter chord is at the origin; the pressure is per unit density.
+    pressure_coefficient = patch.kinematic_pressure / (0.5 * freestream_velocity**2)
+    return sorted(zip(x / chord + 0.25, y / chord, pressure_coefficient, strict=True))

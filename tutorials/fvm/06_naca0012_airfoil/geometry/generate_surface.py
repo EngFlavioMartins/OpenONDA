@@ -1,79 +1,49 @@
-"""NACA 0012 surface geometry for the airfoil experiment."""
+"""Surface of a NACA 0012 airfoil section, extruded along the span."""
 
 from pathlib import Path
 
 import numpy as np
 
-from postprocessing.output_files import write_text
+import openonda.fvm.mesher as msh
+
+
+def section_outline(chord: float, n_chord: int, thickness_ratio: float) -> np.ndarray:
+    """Return the outline of the symmetric section in m, clockwise from the leading edge.
+
+    The quarter chord is at the origin. The ``n_chord`` intervals along the
+    chord are shorter near both edges.
+    """
+    x = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, n_chord + 1)))
+    y = (
+        5.0
+        * thickness_ratio
+        * (0.2969 * np.sqrt(x) - 0.1260 * x - 0.3516 * x**2 + 0.2843 * x**3 - 0.1036 * x**4)
+    )
+    upper = np.column_stack((x, y))
+    lower = np.column_stack((x, -y))[-2:0:-1]
+    return chord * np.concatenate((upper, lower)) - [0.25 * chord, 0.0]
 
 
 def create_airfoil_surface(
-    path: Path, chord: float, depth: float, chord_count: int, thickness_ratio: float
+    path: Path, chord: float, depth: float, n_chord: int, thickness_ratio: float
 ) -> Path:
-    """Write a closed, finite-span NACA 0012 surface."""
+    """Write the closed STL surface of the section over ``|z| <= depth / 2``, all in m."""
+    outline = section_outline(chord, n_chord, thickness_ratio)
+    following = np.roll(outline, -1, axis=0)
+    centre = np.broadcast_to([column.mean() for column in outline.T], outline.shape)
 
-    x_values = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, chord_count + 1)))
-    thickness_values = (
-        5.0
-        * thickness_ratio
-        * (
-            0.2969 * np.sqrt(x_values)
-            - 0.1260 * x_values
-            - 0.3516 * x_values**2
-            + 0.2843 * x_values**3
-            - 0.1036 * x_values**4
-        )
-    )
-    outline = np.concatenate(
-        (
-            np.column_stack((x_values, thickness_values)),
-            np.column_stack((x_values[-2:0:-1], -thickness_values[-2:0:-1])),
-        )
-    )
-    outline[:, 0] *= chord
-    outline[:, 0] -= 0.25 * chord
-    outline[:, 1] *= chord
+    def at(points: np.ndarray, side: int) -> np.ndarray:
+        return np.column_stack((points, np.full(len(points), side * depth / 2)))
 
-    vertices = np.vstack(
-        (
-            np.column_stack((outline[:, 0], outline[:, 1], np.full(len(outline), -depth / 2))),
-            np.column_stack((outline[:, 0], outline[:, 1], np.full(len(outline), depth / 2))),
-        )
+    # Two triangles of the side and one of each end cap per outline segment
+    triangles = np.stack(
+        [
+            [at(outline, -1), at(following, -1), at(following, 1)],
+            [at(outline, -1), at(following, 1), at(outline, 1)],
+            [at(centre, -1), at(following, -1), at(outline, -1)],
+            [at(centre, 1), at(outline, 1), at(following, 1)],
+        ]
     )
-    count = len(outline)
-    centre = np.asarray((outline[:, 0].mean(), outline[:, 1].mean()), dtype=float)
-    vertices = np.vstack(
-        (
-            vertices,
-            (centre[0], centre[1], -depth / 2),
-            (centre[0], centre[1], depth / 2),
-        )
+    return msh.write_stl(
+        path, triangles.transpose(2, 0, 1, 3).reshape(-1, 3, 3), "openonda_naca0012"
     )
-    negative_centre, positive_centre = len(vertices) - 2, len(vertices) - 1
-    faces: list[tuple[int, int, int]] = []
-    for index in range(count):
-        next_index = (index + 1) % count
-        faces.extend(
-            (
-                (index, next_index, count + next_index),
-                (index, count + next_index, count + index),
-                (negative_centre, next_index, index),
-                (positive_centre, count + index, count + next_index),
-            )
-        )
-
-    lines = ["solid openonda_naca0012"]
-    for face in faces:
-        triangle = vertices[np.asarray(face)]
-        normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
-        magnitude = float(np.linalg.norm(normal))
-        if magnitude > 0.0:
-            normal /= magnitude
-        lines.append(f"  facet normal {normal[0]:.9e} {normal[1]:.9e} {normal[2]:.9e}")
-        lines.append("    outer loop")
-        for vertex in triangle:
-            lines.append(f"      vertex {vertex[0]:.9e} {vertex[1]:.9e} {vertex[2]:.9e}")
-        lines.extend(("    endloop", "  endfacet"))
-    lines.append("endsolid openonda_naca0012")
-    write_text(path, "\n".join(lines) + "\n", encoding="ascii")
-    return path

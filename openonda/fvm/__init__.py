@@ -64,6 +64,7 @@ from .diagnostics.fields import (
     compute_continuity_error,
 )
 from .grid_study import analyse_grid_study, update_grid_study
+from .io.analysis import AnalysisSnapshot
 from .motion import (
     ElasticMount,
     MeshDeformation,
@@ -76,6 +77,7 @@ from .sampling import ForceSampler, LineSampler, MotionSampler, SurfaceSampler, 
 
 __all__ = [
     "AcceptanceLimitError",
+    "AnalysisSnapshot",
     "Backup",
     "BoundaryConfig",
     "CompositeMotion",

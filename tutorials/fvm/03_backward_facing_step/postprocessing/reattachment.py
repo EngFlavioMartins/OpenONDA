@@ -1,53 +1,62 @@
-"""Measure the step-flow reattachment length and export comparison tables."""
-
-from pathlib import Path
+"""Reattachment length behind the step and the fields at the end of the run."""
 
 import numpy as np
 
-from postprocessing.output_files import write_csv_table
+import openonda.fvm as fvm
+
+HISTORY_COLUMNS = (
+    "time",
+    "reattachment_position_over_height",
+    "min_near_wall_velocity",
+    "max_continuity_error",
+    "max_courant_number",
+)
+FIELD_COLUMNS = (
+    "position_x_over_height",
+    "position_y_over_height",
+    "velocity_x",
+    "velocity_y",
+    "kinematic_pressure",
+)
 
 
-def reattachment_location(fields, step_height):
-    """Estimate x/h where the first downstream cell row turns to positive u."""
-    centres = fields.cell_centre
-    downstream = centres[:, 0] > 0.0
-    y0 = np.min(centres[downstream, 1])
-    near_wall = downstream & np.isclose(centres[:, 1], y0, atol=1e-10)
-    order = np.argsort(centres[near_wall, 0])
-    x = centres[near_wall, 0][order]
-    u = fields.velocity[near_wall, 0][order]
+def reattachment(fields: fvm.AnalysisSnapshot, step_height: float) -> tuple[float, float]:
+    """Return x/h of the reattachment point and the lowest velocity in m/s beside the wall.
 
-    negative = np.flatnonzero(u < 0.0)
-    if not len(negative):
-        return np.nan, float(np.min(u))
-    last_negative = negative[-1]
-    if last_negative + 1 == len(u):
-        return np.nan, float(np.min(u))
-    x0, x1 = x[last_negative], x[last_negative + 1]
-    u0, u1 = u[last_negative], u[last_negative + 1]
-    x_re = x0 - u0 * (x1 - x0) / (u1 - u0)
-    return float(x_re / step_height), float(np.min(u))
+    The flow reattaches where the velocity u in the row of cells at the lower
+    wall turns positive for the last time, interpolated between two cells; NaN
+    when it does not change sign.
+    """
+    x, y = fields.cell_centre[:, 0], fields.cell_centre[:, 1]
+    downstream = x > 0.0
+    row = np.flatnonzero(downstream & np.isclose(y, y[downstream].min(), atol=1e-10))
+    row = row[np.argsort(x[row])]
+    x, u = x[row], fields.velocity[row, 0]
 
-
-def history_row(fields, step_height):
-    """Evaluate one accepted state, including a restored backup."""
-    position, velocity = reattachment_location(fields, step_height)
-    return [fields.time, position, velocity, fields.max_continuity_error, fields.max_courant_number]
+    reversed_cells = np.flatnonzero(u < 0.0)
+    if not len(reversed_cells) or reversed_cells[-1] + 1 == len(u):
+        return np.nan, float(u.min())
+    i = reversed_cells[-1]
+    position = x[i] - u[i] * (x[i + 1] - x[i]) / (u[i + 1] - u[i])
+    return float(position / step_height), float(u.min())
 
 
-def write_solution_tables(fields, solution_dir, step_height):
-    """Write the final velocity and pressure comparison fields."""
-    centres = fields.cell_centre
-    write_csv_table(
-        Path(solution_dir) / "fields.csv",
-        np.column_stack(
-            (centres[:, :2] / step_height, fields.velocity[:, :2], fields.kinematic_pressure)
-        ),
-        columns=(
-            "position_x_over_height",
-            "position_y_over_height",
-            "velocity_x",
-            "velocity_y",
-            "kinematic_pressure",
-        ),
+def history_row(fields: fvm.AnalysisSnapshot, step_height: float) -> list[float]:
+    """Return one row of ``reattachment_history.csv``."""
+    return [
+        fields.time,
+        *reattachment(fields, step_height),
+        fields.max_continuity_error,
+        fields.max_courant_number,
+    ]
+
+
+def field_table(fields: fvm.AnalysisSnapshot, step_height: float) -> np.ndarray:
+    """Return position, velocity and kinematic pressure of every cell, one per row."""
+    return np.column_stack(
+        (
+            fields.cell_centre[:, :2] / step_height,
+            fields.velocity[:, :2],
+            fields.kinematic_pressure,
+        )
     )

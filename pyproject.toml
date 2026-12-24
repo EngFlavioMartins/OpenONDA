@@ -128,13 +128,17 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tutorials/*" = ["ALL"]
+"tutorials/vpm/*" = ["ALL"]
+"tutorials/coupled_fvm_vpm/*" = ["ALL"]
 "scripts/*" = ["T201"]
 
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
+# Modules of the tutorial cases, imported from the case folder
+known-local-folder = ["geometry", "initial_conditions", "paraview_case", "postprocessing", "setup"]
 
 [tool.ruff.format]
+exclude = ["tutorials/vpm/**", "tutorials/coupled_fvm_vpm/**"]
 quote-style = "double"
 indent-style = "space"
 line-ending = "auto"

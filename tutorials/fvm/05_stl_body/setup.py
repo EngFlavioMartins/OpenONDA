@@ -13,7 +13,6 @@ from pathlib import Path
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 
-
 CASE_DIR = Path(__file__).resolve().parent
 OBJECT_STL = CASE_DIR / "geometry" / "object.stl"
 

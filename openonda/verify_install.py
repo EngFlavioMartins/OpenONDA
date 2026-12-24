@@ -24,6 +24,7 @@ import openonda
 from openonda import fvm
 from openonda.core.solution_layout import vpm_backup_files
 import openonda.coupler
+from openonda.fvm.mesh.cartesian.surface import box_triangles
 import openonda.fvm.mesher as msh
 import openonda.vpm
 
@@ -130,34 +131,14 @@ def _verify_gaussian_mesh() -> dict[str, object]:
             memory_pool.close()
 
 
-def _write_cube_stl(path: Path, half_width: float) -> None:
-    """Write the STL file of a cube about the origin, with outward normals."""
-    corners = half_width * np.array(
-        [[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], dtype=float
-    )
-    faces = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
-    lines = ["solid cube"]
-    for a, b, c, d in faces:
-        for triangle in ((a, b, c), (a, c, d)):
-            vertices = corners[list(triangle)]
-            normal = np.cross(vertices[1] - vertices[0], vertices[2] - vertices[0])
-            lines.append("facet normal " + " ".join(f"{value:g}" for value in normal))
-            lines.append("outer loop")
-            lines.extend(
-                "vertex " + " ".join(f"{value:g}" for value in vertex) for vertex in vertices
-            )
-            lines.extend(("endloop", "endfacet"))
-    lines.append("endsolid cube")
-    path.write_text("\n".join(lines) + "\n", encoding="ascii")
-
-
 def _verify_cartesian_mesher() -> dict[str, int]:
     """Cut the first mesh around a cube, which compiles the main functions of the mesher."""
     if numba.config.DISABLE_JIT:
         raise RuntimeError("Numba does not compile; unset NUMBA_DISABLE_JIT")
     with tempfile.TemporaryDirectory(prefix="openonda-mesher-") as directory:
-        _write_cube_stl(Path(directory) / "cube.stl", 0.5)
-        surface = msh.STLSurface(Path(directory) / "cube.stl", patch="body")
+        cube = box_triangles((-0.5, 0.5, -0.5, 0.5, -0.5, 0.5)).reshape(-1, 3, 3)
+        path = msh.write_stl(Path(directory) / "cube.stl", cube)
+        surface = msh.STLSurface(path, patch="body")
         mesh = msh.CartesianMesher(
             domain=msh.BoxDomain(
                 bounds=(-2.0, 2.0, -2.0, 2.0, -1.0, 1.0),

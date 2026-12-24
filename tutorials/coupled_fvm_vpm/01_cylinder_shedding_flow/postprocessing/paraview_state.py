@@ -323,10 +323,10 @@ SetActiveSource(vpmpvd)
 
 
 # Force history beside the flow (tutorials/paraview_case.py)
-import sys  # noqa: E402
+import sys
 
 sys.path.insert(0, str(CASE_DIR.parents[1]))
-from paraview_case import Chart, Series, add_charts  # noqa: E402
+from paraview_case import Chart, Series, add_charts
 
 add_charts(
     layout1,

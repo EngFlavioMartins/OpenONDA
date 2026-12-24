@@ -7,6 +7,10 @@ listed at the top.
 
 ### Added
 
+- `fvm.mesher.plane_mesh`: a rectilinear mesh of one cell across the span whose patches the case
+  names itself; `graded_nodes` gives its stretched coordinates and `write_stl` the STL file of a
+  body that a script builds. The structured FVM tutorials use them; their meshes are unchanged.
+- `openonda.signals.upward_crossings`: the periods of a lift history or another sampled signal.
 - Deforming walls in the FVM solver: `fvm.MeshMotion(..., deformation=fvm.MeshDeformation(...))`
   with travelling-wave, pulsating and user-function deformations, on serial, partitioned and
   cyclic meshes, with restarts.

@@ -1,20 +1,21 @@
-"""ParaView state of the vibrating tandem cylinders (FVM+VPM): both FVM boxes and the shared particle wake beside the drag and lift coefficients of each cylinder.
+"""ParaView state of the tandem cylinders: both FVM boxes and the wake, drag and lift of each.
 
-Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``. Set ``RUN`` below (or the environment variable OPENONDA_RUN) to pick a run; left at None it opens the most recent one.
+Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``. It shows
+the most recent run unless ``RUN`` or the environment variable OPENONDA_RUN names another.
 The layout comes from ``tutorials/paraview_case.py``.
 """
 
-import sys
 from pathlib import Path
+import sys
 
 try:
     STATE = Path(__file__).resolve()
 except NameError:  # pasted into the Python shell: run it from the case folder
     STATE = Path.cwd().resolve() / "postprocessing" / "paraview_state.py"
 sys.path.insert(0, str(STATE.parents[3]))
-from paraview_case import Chart, Scene, Series, build  # noqa: E402
+from paraview_case import Chart, Scene, Series, build
 
-RUN = None  # a folder of solution/, as named by the run
+RUN = None  # folder of solution/
 
 build(
     STATE,

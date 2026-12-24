@@ -27,7 +27,7 @@ The PIMPLE solver advances the laminar flow with one non-orthogonal corrector an
 
 ## Run
 
-From this directory. The mesh takes a few minutes and the run about 15 minutes on one CPU core.
+From this directory. The mesh takes under a minute and the run about 15 minutes on one CPU core.
 
 ```bash
 ./allrun.sh

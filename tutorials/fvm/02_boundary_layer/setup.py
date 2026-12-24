@@ -8,13 +8,17 @@ Run with ``python setup.py``.
 
 from __future__ import annotations
 
-from functools import partial
 from pathlib import Path
 
 import openonda.fvm as fvm
 
 from geometry.mesh_plate import flat_plate_mesh
-from postprocessing.profiles import write_profiles
+from postprocessing.profiles import (
+    FRICTION_COLUMNS,
+    PROFILE_COLUMNS,
+    skin_friction,
+    velocity_profiles,
+)
 
 # Case definition
 
@@ -50,15 +54,14 @@ def create_fvm_case(kinematic_viscosity: float) -> fvm.FVMCase:
         reference_velocity=FREESTREAM_VELOCITY,
         reference_length=PLATE_LENGTH,
     )
-    mesh = partial(
-        flat_plate_mesh,
-        x_up=UPSTREAM_LIMIT,
-        n_up=N_UPSTREAM,
+    mesh = flat_plate_mesh(
+        x_upstream=UPSTREAM_LIMIT,
         plate_length=PLATE_LENGTH,
         height=DOMAIN_HEIGHT,
+        n_upstream=N_UPSTREAM,
         n_plate=N_PLATE,
-        dy_wall=WALL_CELL_HEIGHT,
-        ratio=WALL_STRETCHING,
+        wall_cell_height=WALL_CELL_HEIGHT,
+        growth=WALL_STRETCHING,
     )
 
     return fvm.FVMCase(
@@ -94,13 +97,10 @@ def main() -> None:
     kinematic_viscosity = FREESTREAM_VELOCITY * PLATE_LENGTH / REYNOLDS_NUMBER
     with fvm.FVMSolver(create_fvm_case(kinematic_viscosity)) as solver:
         solver.run()
-        solver.evaluate(
-            write_profiles,
-            solver.solution_dir,
-            kinematic_viscosity,
-            FREESTREAM_VELOCITY,
-            STATIONS,
-        )
+        profiles = solver.evaluate(velocity_profiles, STATIONS)
+        friction = solver.evaluate(skin_friction, kinematic_viscosity, FREESTREAM_VELOCITY)
+        solver.write_csv("profiles.csv", profiles, columns=PROFILE_COLUMNS)
+        solver.write_csv("cf.csv", friction, columns=FRICTION_COLUMNS)
 
 
 if __name__ == "__main__":

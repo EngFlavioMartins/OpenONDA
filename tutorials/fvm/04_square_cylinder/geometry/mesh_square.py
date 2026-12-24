@@ -1,225 +1,76 @@
-#!/usr/bin/env python3
-"""Rectilinear quasi-2D mesh with a square hole for the cube_flow tutorial.
+"""Mesh of a square cylinder at the origin, one cell across the span.
 
-Builds a single-cell-thick hexahedral mesh (``empty`` front/back) directly in
-the face-based ``mesh_data`` dict the FVM solver consumes - no Gmsh
-required.  The square-section cylinder (side ``D``, centred at the origin) is
-carved out of the grid and its four sides form the body-fitted ``cube`` wall
-patch.  The grid is uniform (spacing ``grid_spacing``) in a core box around the body and
-near wake, and stretched geometrically towards the far-field boundaries.
-
-Domain follows the low-blockage layout used by Sohankar et al. (1998) and
-Sen, Mittal & Biswas (2011): lateral extent 20 D (5 % blockage), inlet 10 D
-upstream, outlet 25 D downstream.
-
-Patches: ``inlet`` (xmin), ``outlet`` (xmax), ``bottom``/``top`` (ymin/ymax,
-slip), ``cube`` (hole sides, wall), ``front``/``back`` (zmin/zmax, empty).
+The cells are square around the cylinder and in the near wake, and grow towards
+the outer boundary.
 """
-
-from __future__ import annotations
 
 import numpy as np
 
-
-def graded_coords(lo, core_lo, core_hi, hi, grid_spacing, ratio):
-    """1D node coordinates: uniform ``grid_spacing`` in [core_lo, core_hi], geometric
-    stretching (factor ``ratio``) out to ``lo`` and ``hi``."""
-    n_core = max(int(round((core_hi - core_lo) / grid_spacing)), 1)
-    core = np.linspace(core_lo, core_hi, n_core + 1)
-
-    def stretch(start, end, direction):
-        sizes = []
-        pos = start
-        size = grid_spacing
-        while (end - pos) * direction > 1e-12:
-            size *= ratio
-            remaining = (end - pos) * direction
-            size = min(size, remaining)
-            # Merge a sliver last cell into the previous one.
-            if remaining - size < 0.3 * size and remaining > size:
-                size = remaining
-            sizes.append(size)
-            pos += direction * size
-        return start + direction * np.cumsum(sizes)
-
-    left = stretch(core_lo, lo, -1.0)[::-1]
-    right = stretch(core_hi, hi, +1.0)
-    return np.concatenate([left, core, right])
+import openonda.fvm.mesher as msh
 
 
-def _index_of(coords, value):
-    """Index of ``value`` in a node-coordinate array (must be a grid line)."""
-    i = int(np.argmin(np.abs(coords - value)))
-    return i
-
-
-def rectilinear_box_with_hole(x, y, depth, hole):
-    """``mesh_data`` for a rectilinear grid with a rectangular hole.
-
-    Args:
-        x, y:  Node coordinate arrays (monotonically increasing).  The hole
-               edges must coincide with grid lines.
-        depth: Extrusion thickness in z (single cell).
-        hole:  ``(x0, x1, y0, y1)`` bounds of the solid rectangle.
-    """
-    x = np.asarray(x, dtype=np.float64)
-    y = np.asarray(y, dtype=np.float64)
-    z = np.array([0.0, depth])
-    nx, ny = len(x) - 1, len(y) - 1
-    npx, npy = nx + 1, ny + 1
-
-    hx0, hx1 = _index_of(x, hole[0]), _index_of(x, hole[1])
-    hy0, hy1 = _index_of(y, hole[2]), _index_of(y, hole[3])
-
-    def in_hole(i, j):
-        return hx0 <= i < hx1 and hy0 <= j < hy1
-
-    pid = lambda i, j, k: i + npx * (j + npy * k)  # noqa: E731
-
-    points = np.zeros((npx * npy * 2, 3))
-    for k in range(2):
-        for j in range(npy):
-            points[pid(0, j, k) : pid(0, j, k) + npx, 0] = x
-            points[pid(0, j, k) : pid(0, j, k) + npx, 1] = y[j]
-            points[pid(0, j, k) : pid(0, j, k) + npx, 2] = z[k]
-
-    # Contiguous ids for fluid (non-hole) cells.
-    cell_id = -np.ones((nx, ny), dtype=np.int64)
-    counter = 0
-    for j in range(ny):
-        for i in range(nx):
-            if not in_hole(i, j):
-                cell_id[i, j] = counter
-                counter += 1
-    n_cells = counter
-
-    interior_faces, interior_owners, interior_neighbours = [], [], []
-    patch_order = ("inlet", "outlet", "bottom", "top", "cube", "front", "back")
-    patches = {n: [] for n in patch_order}
-    patch_owners = {n: [] for n in patches}
-
-    # x-normal faces (base quad has +x normal)
-    for i in range(nx + 1):
-        for j in range(ny):
-            left = cell_id[i - 1, j] if i > 0 else -1
-            right = cell_id[i, j] if i < nx else -1
-            if left < 0 and right < 0:
-                continue
-            quad = [pid(i, j, 0), pid(i, j + 1, 0), pid(i, j + 1, 1), pid(i, j, 1)]
-            if left >= 0 and right >= 0:
-                interior_faces.append(quad)
-                interior_owners.append(left)
-                interior_neighbours.append(right)
-            elif right < 0:  # fluid on the left; outward normal +x
-                name = "outlet" if i == nx else "cube"
-                patches[name].append(quad)
-                patch_owners[name].append(left)
-            else:  # fluid on the right; outward normal -x
-                name = "inlet" if i == 0 else "cube"
-                patches[name].append(quad[::-1])
-                patch_owners[name].append(right)
-
-    # y-normal faces (base quad has +y normal)
-    for j in range(ny + 1):
-        for i in range(nx):
-            below = cell_id[i, j - 1] if j > 0 else -1
-            above = cell_id[i, j] if j < ny else -1
-            if below < 0 and above < 0:
-                continue
-            quad = [pid(i, j, 0), pid(i, j, 1), pid(i + 1, j, 1), pid(i + 1, j, 0)]
-            if below >= 0 and above >= 0:
-                interior_faces.append(quad)
-                interior_owners.append(below)
-                interior_neighbours.append(above)
-            elif above < 0:  # fluid below; outward normal +y
-                name = "top" if j == ny else "cube"
-                patches[name].append(quad)
-                patch_owners[name].append(below)
-            else:  # fluid above; outward normal -y
-                name = "bottom" if j == 0 else "cube"
-                patches[name].append(quad[::-1])
-                patch_owners[name].append(above)
-
-    # z-normal faces (front/back, empty), fluid cells only
-    for k, name in ((0, "front"), (1, "back")):
-        for j in range(ny):
-            for i in range(nx):
-                if cell_id[i, j] < 0:
-                    continue
-                quad = [pid(i, j, k), pid(i + 1, j, k), pid(i + 1, j + 1, k), pid(i, j + 1, k)]
-                patches[name].append(quad[::-1] if k == 0 else quad)
-                patch_owners[name].append(cell_id[i, j])
-
-    faces = list(interior_faces)
-    owners = list(interior_owners)
-    n_interior = len(interior_faces)
-
-    boundary = []
-    start = n_interior
-    for name in patch_order:
-        pf, po = patches[name], patch_owners[name]
-        if name in ("front", "back"):
-            ptype = "empty"
-        elif name == "cube":
-            ptype = "wall"
-        else:
-            ptype = "patch"
-        boundary.append({"name": name, "start_face": start, "n_faces": len(pf), "type": ptype})
-        faces.extend(pf)
-        owners.extend(po)
-        start += len(pf)
-
-    return {
-        "vertex_position": points,
-        "faces": [np.asarray(f, dtype=np.int32) for f in faces],
-        "owners": np.asarray(owners, dtype=np.int32),
-        "neighbours": np.asarray(interior_neighbours, dtype=np.int32),
-        "boundary": boundary,
-        "n_cells": n_cells,
-        "n_faces": len(faces),
-        "n_interior_faces": n_interior,
-        "n_points": points.shape[0],
-    }
+def nodes_with_core(
+    bounds: tuple[float, float], core: tuple[float, float], spacing: float, growth: float
+) -> np.ndarray:
+    """Return coordinates in m with a uniform ``spacing`` in ``core`` that grows outside it."""
+    n_core = max(round((core[1] - core[0]) / spacing), 1)
+    below = msh.graded_nodes(core[0], bounds[0], growth * spacing, growth)[:0:-1]
+    above = msh.graded_nodes(core[1], bounds[1], growth * spacing, growth)[1:]
+    return np.concatenate((below, np.linspace(*core, n_core + 1), above))
 
 
 def square_cylinder_mesh(
-    grid_spacing,
-    side_length,
-    x_bounds,
-    y_bounds,
-    core_x,
-    core_y,
-    ratio,
-):
-    """Standard cube_flow mesh: uniform ``grid_spacing`` around the square cylinder at the
-    origin and along the near wake, stretched to the far field.  All bounds are
- in units of ``side_length``. Returns ``(mesh_data, depth)``."""
-    x = graded_coords(
-        x_bounds[0] * side_length,
-        core_x[0] * side_length,
-        core_x[1] * side_length,
-        x_bounds[1] * side_length,
-        grid_spacing,
-        ratio,
+    side_length: float,
+    spacing: float,
+    x_bounds: tuple[float, float],
+    y_bounds: tuple[float, float],
+    core_x: tuple[float, float],
+    core_y: tuple[float, float],
+    growth: float,
+) -> msh.MeshData:
+    """Return the mesh around the cylinder, whose wall is the patch ``cube``.
+
+    Parameters
+    ----------
+    side_length : float
+        Side of the square in m.
+    spacing : float
+        Size in m of the square cells and of the cell across the span.
+    x_bounds, y_bounds : tuple of float
+        Outer boundary, in side lengths.
+    core_x, core_y : tuple of float
+        Region of the square cells, in side lengths.
+    growth : float
+        Size of a cell outside that region over that of the cell before it.
+    """
+    x_nodes, y_nodes = (
+        nodes_with_core(
+            tuple(side_length * value for value in bounds),
+            tuple(side_length * value for value in core),
+            spacing,
+            growth,
+        )
+        for bounds, core in ((x_bounds, core_x), (y_bounds, core_y))
     )
-    y = graded_coords(
-        y_bounds[0] * side_length,
-        core_y[0] * side_length,
-        core_y[1] * side_length,
-        y_bounds[1] * side_length,
-        grid_spacing,
-        ratio,
+
+    def patch_of_face(x, y):
+        return np.select(
+            [x == x_nodes[0], x == x_nodes[-1], y == y_nodes[0], y == y_nodes[-1]],
+            ["inlet", "outlet", "bottom", "top"],
+            default="cube",
+        )
+
+    return msh.plane_mesh(
+        x_nodes,
+        y_nodes,
+        depth=spacing,
+        patches={
+            "inlet": "patch",
+            "outlet": "patch",
+            "bottom": "patch",
+            "top": "patch",
+            "cube": "wall",
+        },
+        patch_of_face=patch_of_face,
+        hole=tuple(side_length * half for half in (-0.5, 0.5, -0.5, 0.5)),
     )
-    depth = grid_spacing
-    mesh = rectilinear_box_with_hole(
-        x,
-        y,
-        depth,
-        (
-            -0.5 * side_length,
-            0.5 * side_length,
-            -0.5 * side_length,
-            0.5 * side_length,
-        ),
-    )
-    return mesh, depth

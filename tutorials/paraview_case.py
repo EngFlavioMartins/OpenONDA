@@ -1,37 +1,46 @@
-"""Shared ParaView layout for the tutorial states: the flow in 3D beside its force histories.
+"""Shared ParaView layout of the tutorials: the flow in 3D beside its force histories.
 
-Each tutorial's ``postprocessing/paraview_state.py`` describes what to show and calls :func:`build`.
-Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``, or with
-``pvpython postprocessing/paraview_state.py --screenshot out.png`` to write one image.
+The file ``postprocessing/paraview_state.py`` of a tutorial says what to show and calls
+:func:`build`. Open it from the case folder with
+``paraview --state=postprocessing/paraview_state.py``, or write one image with
+``pvpython postprocessing/paraview_state.py --screenshot out.png``.
 
 The left view shows what the run wrote to ``solution/``: an FVM slice coloured by the
 vorticity magnitude, the strongest particles, lifting surfaces, moving walls and STL bodies.
-The charts on the right read CSV histories from ``samples/``. Each curve is drawn in full in
-light grey and in colour up to the current animation time, so the forces follow the flow.
+The charts on the right read CSV histories from ``samples/``. A curve is drawn up to the
+current animation time, so the forces follow the flow.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import sys
+from collections.abc import Callable
+import csv
 from dataclasses import dataclass, field
+import glob
+import inspect
+import json
+import math
+import os
 from pathlib import Path
+import sys
+from typing import Any
 
+import numpy as np
+from paraview import servermanager
 from paraview.simple import (
     Calculator,
     CellDatatoPointData,
     ColorBy,
     ConvertToPointCloud,
-    Delete,
     CreateLayout,
     CreateView,
+    Delete,
     GetAnimationScene,
     GetColorTransferFunction,
     GetScalarBar,
     MaskPoints,
-    PVDReader,
     ProgrammableSource,
+    PVDReader,
     SaveScreenshot,
     SetActiveView,
     Show,
@@ -39,17 +48,44 @@ from paraview.simple import (
     STLReader,
     Threshold,
 )
+from vtkmodules.util.numpy_support import vtk_to_numpy
 
-COLOURS = ((0.0, 0.45, 0.70), (0.84, 0.37, 0.0), (0.0, 0.62, 0.45), (0.80, 0.47, 0.65),
-           (0.34, 0.71, 0.91), (0.90, 0.62, 0.0))
-GREY = (0.78, 0.78, 0.78)
+Vector = tuple[float, float, float]
+# The value of a curve at each time.
+Curve = dict[float, float]
+
+COLOURS = (
+    (0.0, 0.45, 0.70),
+    (0.84, 0.37, 0.0),
+    (0.0, 0.62, 0.45),
+    (0.80, 0.47, 0.65),
+    (0.34, 0.71, 0.91),
+    (0.90, 0.62, 0.0),
+)
+SURFACE_COLOUR = (0.25, 0.45, 0.75)
+WALL_COLOUR = (0.6, 0.6, 0.6)
 
 
 @dataclass
 class Series:
-    """One curve: ``column`` of ``file`` (relative to the run's samples folder, glob allowed),
-    multiplied by ``scale``. ``match`` keeps rows whose ``match_column`` (``patch`` for FVM
-    forces, ``surface`` for VLM surfaces) is one of the given names, summed at each time."""
+    """One curve of a chart.
+
+    Attributes
+    ----------
+    label : str
+        Name in the legend.
+    file : str
+        CSV file relative to the samples folder of the run; may be a glob pattern.
+    column : str
+        Column of the file.
+    scale : float, default=1.0
+        Factor on the values.
+    match : tuple of str, default=()
+        Rows to use, by their name in ``match_column``; the values of one time
+        are added. Empty uses every row.
+    match_column : str, default="patch"
+        Column of the names: ``patch`` for FVM forces, ``surface`` for lifting surfaces.
+    """
 
     label: str
     file: str
@@ -61,42 +97,69 @@ class Series:
 
 @dataclass
 class Chart:
+    """One chart beside the flow; with ``clip_transient`` the start-up spike may leave the axis."""
+
     title: str
     y_label: str
     series: list[Series]
     x_label: str = "Time, t (s)"
-    clip_transient: bool = True  # value axis leaves out the start-up spike
+    clip_transient: bool = True
 
 
 @dataclass
 class Scene:
     """What the 3D view shows.
 
-    Vorticity levels come from a random sample of the points at the time shown, so a few
-    extreme values near walls or in single particles do not set them. Particles below
-    ``particle_fraction`` of the particles' ``colour_percentile`` are hidden (or below
-    ``vorticity_floor``, when given). The colour scale runs from zero to the
-    ``colour_percentile`` of everything coloured, unless ``vorticity_range`` fixes it.
-    ``slice_normal`` cuts the FVM field through the middle of its mesh, or through
-    ``slice_origin``; None leaves the FVM field out."""
+    The vorticity levels come from a random sample of the points at the time
+    shown, so a few extreme values at walls or in single particles do not set them.
+
+    Attributes
+    ----------
+    particle_fraction : float, default=0.02
+        Particles below this fraction of the ``colour_percentile`` of their
+        vorticity are hidden.
+    vorticity_floor : float, optional
+        Vorticity in 1/s below which particles are hidden, in place of the fraction.
+    colour_percentile : float, default=99.0
+        Percentile of the vorticity at the upper end of the colour scale.
+    vorticity_range : tuple of float, optional
+        Fixed colour scale in 1/s.
+    slice_normal : tuple of float, optional
+        Normal of the plane that cuts the FVM field; None leaves the field out.
+    slice_origin : tuple of float, optional
+        Point in m of that plane, by default the middle of the mesh.
+    stls : list of str
+        STL files of bodies, relative to the case folder.
+    camera_direction, camera_up : tuple of float
+        Viewing direction and upward direction of the camera.
+    particle_size : float, default=2.0
+        Size of a particle in pixels.
+    focus : tuple of float, optional
+        Centre of the view in m, by default that of the data.
+    zoom : float, default=1.0
+        Values above one move the camera closer.
+    """
 
     particle_fraction: float = 0.02
     vorticity_floor: float | None = None
     colour_percentile: float = 99.0
     vorticity_range: tuple[float, float] | None = None
-    slice_normal: tuple[float, float, float] | None = (0.0, 0.0, 1.0)
-    slice_origin: tuple[float, float, float] | None = None
+    slice_normal: Vector | None = (0.0, 0.0, 1.0)
+    slice_origin: Vector | None = None
     stls: list[str] = field(default_factory=list)
-    camera_direction: tuple[float, float, float] = (0.0, 0.0, -1.0)
-    camera_up: tuple[float, float, float] = (0.0, 1.0, 0.0)
+    camera_direction: Vector = (0.0, 0.0, -1.0)
+    camera_up: Vector = (0.0, 1.0, 0.0)
     particle_size: float = 2.0
-    focus: tuple[float, float, float] | None = None  # centre of the view, default the data
-    zoom: float = 1.0  # > 1 moves the camera closer
+    focus: Vector | None = None
+    zoom: float = 1.0
 
 
 def run_folder(case_dir: Path, run: str | None) -> tuple[Path, Path]:
-    """The solution and samples folders of one run: ``run`` if given, else ``solution/``
-    itself when it holds a .pvd file, else its most recently written run folder."""
+    """Return the solution and samples folders of a run.
+
+    Without a name it is ``solution/`` itself when that holds a ``.pvd`` file,
+    else its run folder with the newest one.
+    """
     solution = case_dir / "solution"
     if run:
         return solution / run, case_dir / "samples" / run
@@ -108,94 +171,106 @@ def run_folder(case_dir: Path, run: str | None) -> tuple[Path, Path]:
     if not candidates:
         return solution, case_dir / "samples"
     newest = max(candidates, key=lambda p: max(f.stat().st_mtime for f in p.rglob("*.pvd")))
-    relative = newest.relative_to(solution)
-    return newest, case_dir / "samples" / relative
+    return newest, case_dir / "samples" / newest.relative_to(solution)
 
 
-# The curves are read by plain Python here (for the axis ranges) and inside ParaView's
-# programmable source (for the table), so this code uses the standard library only.
-# ParaView replaces ``sum`` inside programmable sources, hence ``math.fsum``.
-_CURVES_CODE = r'''
-import csv, glob, math, os
-def read_curves(spec):
-    curves = {}
-    for s in spec["series"]:
-        values = {}
-        for path in sorted(glob.glob(os.path.join(spec["samples"], s["file"]))):
-            with open(path, newline="") as handle:
-                for row in csv.DictReader(handle):
-                    if s["match"] and row.get(s["match_column"]) not in s["match"]:
-                        continue
-                    try:
-                        t, v = float(row["time"]), float(row[s["column"]])
-                    except (KeyError, TypeError, ValueError):
-                        continue
-                    key = (path, row.get(s["match_column"]) if s["match"] else None)
-                    values.setdefault(round(t, 12), {})[key] = v
-        curves[s["label"]] = {t: s["scale"] * math.fsum(d.values()) for t, d in values.items()}
-    return curves
-'''
-_namespace: dict = {}
-exec(_CURVES_CODE, _namespace)  # noqa: S102
-read_curves = _namespace["read_curves"]
-
-_TABLE_SCRIPT = _CURVES_CODE + r'''
-import json
-from vtkmodules.vtkCommonCore import vtkDoubleArray
-from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
-info = self.GetOutputInformation(0)
-now = info.Get(sddp.UPDATE_TIME_STEP()) if info.Has(sddp.UPDATE_TIME_STEP()) else float("inf")
-curves = read_curves(json.loads(SPEC))
-times = sorted(set().union(*[c.keys() for c in curves.values()])) if curves else []
-time_array = vtkDoubleArray()
-time_array.SetName("time")
-for t in times:
-    time_array.InsertNextValue(t)
-output.AddColumn(time_array)
-for label, curve in curves.items():
-    shown = vtkDoubleArray()
-    shown.SetName(label)
-    for t in times:
-        v = curve.get(t, math.nan)
-        shown.InsertNextValue(v if t <= now + 1e-12 else math.nan)
-    output.AddColumn(shown)
-'''
-
-
-def _axis_ranges(curves, skip_fraction=0.1):
-    """Time span of all curves, and a value range that leaves out the start-up transient:
-    the first ``skip_fraction`` of the run, then the 1st to 99th percentile with a margin."""
-    times = sorted(set().union(*[c.keys() for c in curves.values()])) if curves else []
-    if len(times) < 2:
-        return None, None
-    start = times[0] + skip_fraction * (times[-1] - times[0])
-    values = sorted(v for c in curves.values() for t, v in c.items() if t >= start and v == v)
-    if not values:
-        return (times[0], times[-1]), None
-    low, high = values[int(0.01 * (len(values) - 1))], values[int(0.99 * (len(values) - 1))]
-    margin = 0.1 * (high - low) or 0.1 * abs(high) or 1.0
-    return (times[0], times[-1]), (low - margin, high + margin)
-
-
-_TIME_SCRIPT = r'''
-from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
-self.GetOutputInformation(0).Set(sddp.TIME_RANGE(), [0.0, 1.0e30], 2)
-'''
-
-
-def chart_view(chart: Chart, samples: Path):
-    """An XY chart of the series of ``chart``, read from the ``samples`` folder."""
-    spec = {
+def _curve_specification(chart: Chart, samples: Path) -> dict[str, Any]:
+    """Return the curves of a chart as JSON values for :func:`read_curves`."""
+    return {
         "samples": str(samples),
         "series": [
-            {"label": s.label, "file": s.file, "column": s.column, "scale": s.scale,
-             "match": list(s.match), "match_column": s.match_column}
+            {
+                "label": s.label,
+                "file": s.file,
+                "column": s.column,
+                "scale": s.scale,
+                "match": list(s.match),
+                "match_column": s.match_column,
+            }
             for s in chart.series
         ],
     }
+
+
+# ParaView runs a copy of this function inside its programmable source, where NumPy versions
+# replace ``sum``, ``min`` and ``max``: it uses the names of the standard library only.
+def read_curves(specification: dict) -> dict[str, dict[float, float]]:
+    """Read the curves of :func:`_curve_specification`, by label; rows without a number are left."""
+    curves = {}
+    for s in specification["series"]:
+        values = {}
+        for path in sorted(glob.glob(os.path.join(specification["samples"], s["file"]))):
+            with open(path, newline="") as stream:
+                for row in csv.DictReader(stream):
+                    if s["match"] and row.get(s["match_column"]) not in s["match"]:
+                        continue
+                    try:
+                        time, value = float(row["time"]), float(row[s["column"]])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    key = (path, row.get(s["match_column"]) if s["match"] else None)
+                    values.setdefault(round(time, 12), {})[key] = value
+        curves[s["label"]] = {t: s["scale"] * math.fsum(v.values()) for t, v in values.items()}
+    return curves
+
+
+# Table of a programmable source: the times of all curves and the values up to the time shown.
+_TABLE_SCRIPT = f"""
+import csv, glob, json, math, os
+from vtkmodules.vtkCommonCore import vtkDoubleArray
+from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
+
+{inspect.getsource(read_curves)}
+
+info = self.GetOutputInformation(0)
+now = info.Get(sddp.UPDATE_TIME_STEP()) if info.Has(sddp.UPDATE_TIME_STEP()) else float("inf")
+curves = read_curves(json.loads(SPECIFICATION))
+times = sorted(set().union(*curves.values()))
+columns = {{"time": times}}
+for label, curve in curves.items():
+    columns[label] = [curve.get(t, math.nan) if t <= now + 1e-12 else math.nan for t in times]
+for name, values in columns.items():
+    array = vtkDoubleArray()
+    array.SetName(name)
+    for value in values:
+        array.InsertNextValue(value)
+    output.AddColumn(array)
+"""
+_TIME_SCRIPT = """
+from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline as sddp
+self.GetOutputInformation(0).Set(sddp.TIME_RANGE(), [0.0, 1.0e30], 2)
+"""
+
+
+def _axis_ranges(
+    curves: dict[str, Curve], skip_fraction: float = 0.1
+) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
+    """Return the time span of the curves and a range of values without the start-up transient.
+
+    The range covers the 1st to the 99th percentile after the first
+    ``skip_fraction`` of the run, with a margin.
+    """
+    times = sorted(set().union(*curves.values()))
+    if len(times) < 2:
+        return None, None
+    span = (times[0], times[-1])
+    start = times[0] + skip_fraction * (times[-1] - times[0])
+    values = sorted(
+        v for curve in curves.values() for t, v in curve.items() if t >= start and not math.isnan(v)
+    )
+    if not values:
+        return span, None
+    low, high = (values[int(fraction * (len(values) - 1))] for fraction in (0.01, 0.99))
+    margin = 0.1 * (high - low) or 0.1 * abs(high) or 1.0
+    return span, (low - margin, high + margin)
+
+
+def chart_view(chart: Chart, samples: Path) -> Any:
+    """Return a ParaView chart of the curves, read from the ``samples`` folder."""
+    specification = _curve_specification(chart, samples)
     source = ProgrammableSource(registrationName=chart.title)
     source.OutputDataSetType = "vtkTable"
-    source.Script = f"SPEC = {json.dumps(json.dumps(spec))}\n" + _TABLE_SCRIPT
+    source.Script = f"SPECIFICATION = {json.dumps(specification)!r}\n{_TABLE_SCRIPT}"
     source.ScriptRequestInformation = _TIME_SCRIPT
     view = CreateView("XYChartView")
     view.ChartTitle = chart.title
@@ -206,13 +281,16 @@ def chart_view(chart: Chart, samples: Path):
     representation = Show(source, view, "XYChartRepresentation")
     representation.UseIndexForXAxis = 0
     representation.XArrayName = "time"
+    # These properties are flat lists: a label followed by its values, for each curve.
     labels = [s.label for s in chart.series]
+    colours, widths = [], []
+    for i, label in enumerate(labels):
+        colours += [label, *map(str, COLOURS[i % len(COLOURS)])]
+        widths += [label, "2"]
     representation.SeriesVisibility = labels
-    representation.SeriesColor = sum(
-        ([label, *map(str, COLOURS[i % len(COLOURS)])] for i, label in enumerate(labels)), []
-    )
-    representation.SeriesLineThickness = sum(([label, "2"] for label in labels), [])
-    time_range, value_range = _axis_ranges(read_curves(spec))
+    representation.SeriesColor = colours
+    representation.SeriesLineThickness = widths
+    time_range, value_range = _axis_ranges(read_curves(specification))
     if time_range:
         view.BottomAxisUseCustomRange = 1
         view.BottomAxisRangeMinimum, view.BottomAxisRangeMaximum = time_range
@@ -222,7 +300,8 @@ def chart_view(chart: Chart, samples: Path):
     return view
 
 
-def _magnitude(source, name):
+def _vorticity_magnitude(source: Any, name: str) -> Any:
+    """Return a filter that adds the vorticity magnitude to the points of ``source``."""
     calculator = Calculator(registrationName=f"{name} |vorticity|", Input=source)
     calculator.AttributeType = "Point Data"
     calculator.ResultArrayName = "vorticity_magnitude"
@@ -230,12 +309,8 @@ def _magnitude(source, name):
     return calculator
 
 
-def _sample(source, count=50_000):
-    """|vorticity| at up to ``count`` random points of ``source`` at the time shown."""
-    import numpy as np
-    from paraview import servermanager
-    from vtkmodules.util.numpy_support import vtk_to_numpy
-
+def _sample(source: Any, count: int = 50_000) -> np.ndarray:
+    """Return the vorticity magnitude at up to ``count`` random points at the time shown."""
     mask = MaskPoints(Input=source)
     mask.OnRatio = 1
     mask.MaximumNumberofPoints = count
@@ -248,50 +323,64 @@ def _sample(source, count=50_000):
     return vtk_to_numpy(array) if array is not None else np.zeros(0)
 
 
-def _layout(render, chart_views, name, layout=None):
-    if layout is None:
-        layout = CreateLayout(name=name)
-        layout.AssignView(0, render)
-    if chart_views:
-        layout.SplitHorizontal(0, 0.62)
-        cell = 2
-        for index, view in enumerate(chart_views):
-            if index < len(chart_views) - 1:
-                layout.SplitVertical(cell, 1.0 / (len(chart_views) - index))
-                layout.AssignView(2 * cell + 1, view)
-                cell = 2 * cell + 2
-            else:
-                layout.AssignView(cell, view)
-    return layout
+def _stack_charts(layout: Any, charts: list[Any]) -> None:
+    """Put chart views below each other to the right of the first view of a layout.
+
+    ParaView numbers the cells of a layout as a binary tree: the halves of
+    cell ``n`` are ``2 n + 1`` and ``2 n + 2``.
+    """
+    if not charts:
+        return
+    layout.SplitHorizontal(0, 0.62)
+    cell = 2
+    for index, view in enumerate(charts[:-1]):
+        layout.SplitVertical(cell, 1.0 / (len(charts) - index))
+        layout.AssignView(2 * cell + 1, view)
+        cell = 2 * cell + 2
+    layout.AssignView(cell, charts[-1])
 
 
-def _history_end(charts, samples) -> float | None:
-    ends = [max(c) for chart in charts for c in _curves(chart, samples).values() if c]
-    return max(ends) if ends else None
+def _history_end(charts: list[Chart], samples: Path) -> float | None:
+    """Return the last time in s of all curves, or None without any."""
+    ends = [
+        max(curve)
+        for chart in charts
+        for curve in read_curves(_curve_specification(chart, samples)).values()
+        if curve
+    ]
+    return max(ends, default=None)
 
 
-def _curves(chart, samples):
-    return read_curves({
-        "samples": str(samples),
-        "series": [
-            {"label": s.label, "file": s.file, "column": s.column, "scale": s.scale,
-             "match": list(s.match), "match_column": s.match_column}
-            for s in chart.series
-        ],
-    })
+def finish(
+    layout: Any,
+    render: Any,
+    refresh: Callable[[], None] | None = None,
+    size: tuple[int, int] = (1600, 700),
+    history_end: float | None = None,
+    scene: Scene | None = None,
+) -> None:
+    """Go to the first saved time, or with ``--last`` the last, frame the view and save an image.
 
-
-def finish(layout, render, refresh=None, size=(1600, 700), history_end=None, scene=None):
-    """Go to the first or (``--last``) the last saved time, set the colour and particle
-    ranges there, frame the view, and with ``--screenshot FILE`` save the layout."""
-    scene_time = GetAnimationScene()
-    scene_time.UpdateAnimationUsingDataTimeSteps()
-    times = list(scene_time.TimeKeeper.TimestepValues or [])
+    Parameters
+    ----------
+    layout, render : ParaView proxies
+        Layout and its 3D view.
+    refresh : callable, optional
+        Sets the colour and particle ranges at the time shown.
+    size : tuple of int, default=(1600, 700)
+        Size of the layout in pixels.
+    history_end : float, optional
+        Last time in s of the curves, which may lie beyond the last flow field.
+    scene : Scene, optional
+        Gives the focus and the zoom of the camera.
+    """
+    animation = GetAnimationScene()
+    animation.UpdateAnimationUsingDataTimeSteps()
+    times = list(animation.TimeKeeper.TimestepValues or [])
     if times:
-        # A run that saved few flow frames still shows its whole force history at the end.
         end = max(times[-1], history_end) if history_end is not None else times[-1]
-        scene_time.StartTime, scene_time.EndTime = times[0], end
-        scene_time.AnimationTime = end if "--last" in sys.argv else times[0]
+        animation.StartTime, animation.EndTime = times[0], end
+        animation.AnimationTime = end if "--last" in sys.argv else times[0]
     if refresh is not None:
         refresh()
     render.ResetCamera(False)
@@ -310,71 +399,84 @@ def finish(layout, render, refresh=None, size=(1600, 700), history_end=None, sce
         SaveScreenshot(target, layout, ImageResolution=list(size))
 
 
-def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
-    """Build the layout for the case whose ``postprocessing/paraview_state.py`` is ``case_file``."""
-    case_dir = Path(case_file).resolve().parents[1]
-    run = os.environ.get("OPENONDA_RUN", run)
-    solution, samples = run_folder(case_dir, run)
+class _Flow:
+    """The 3D view of a run: FVM slices, particles, surfaces and the levels of their colours."""
 
-    render = CreateView("RenderView")
-    render.OrientationAxesVisibility = 1
-    render.UseColorPaletteForBackground = 0
-    render.Background = [1.0, 1.0, 1.0]
-    lut = GetColorTransferFunction("vorticity_magnitude")
-    lut.ApplyPreset("Inferno", True)
-    lut.AutomaticRescaleRangeMode = "Never"
-    coloured, thresholds, cuts = [], [], []
+    def __init__(self, scene: Scene, solution: Path) -> None:
+        self.scene = scene
+        self.solution = solution
+        self.render = CreateView("RenderView")
+        self.render.OrientationAxesVisibility = 1
+        self.render.UseColorPaletteForBackground = 0
+        self.render.Background = [1.0, 1.0, 1.0]
+        self.colours = GetColorTransferFunction("vorticity_magnitude")
+        self.colours.ApplyPreset("Inferno", True)
+        self.colours.AutomaticRescaleRangeMode = "Never"
+        # Sources whose vorticity sets the colour scale
+        self.coloured: list[Any] = []
+        # Slices with the FVM field they cut, and particle filters with their particles
+        self.slices: list[tuple[Any, Any]] = []
+        self.thresholds: list[tuple[Any, Any]] = []
 
-    def colour(display):
+    def _colour_by_vorticity(self, display: Any) -> None:
         ColorBy(display, ("POINTS", "vorticity_magnitude"))
-        display.LookupTable = lut
+        display.LookupTable = self.colours
 
-    def plain(display, rgb):
+    def _show_plain(self, source: Any, colour: Vector) -> None:
+        display = Show(source, self.render)
         display.ColorArrayName = ["POINTS", ""]
-        display.AmbientColor = display.DiffuseColor = list(rgb)
+        display.AmbientColor = display.DiffuseColor = list(colour)
 
-    if scene.slice_normal is not None:
-        for pvd in sorted(solution.rglob("fvm.pvd")):
+    def show_fvm_slices(self) -> None:
+        """Show the plane of the scene through every FVM field."""
+        if self.scene.slice_normal is None:
+            return
+        for pvd in sorted(self.solution.rglob("fvm.pvd")):
             label = f"{pvd.parent.name} fvm"
             reader = PVDReader(registrationName=label, FileName=str(pvd))
             points = CellDatatoPointData(registrationName=f"{label} points", Input=reader)
-            magnitude = _magnitude(points, label)
+            magnitude = _vorticity_magnitude(points, label)
             cut = Slice(registrationName=f"{label} slice", Input=magnitude)
-            cut.SliceType.Normal = list(scene.slice_normal)
-            cuts.append((cut, reader))
-            colour(Show(cut, render))
-            coloured.append(cut)
+            cut.SliceType.Normal = list(self.scene.slice_normal)
+            self.slices.append((cut, reader))
+            self._colour_by_vorticity(Show(cut, self.render))
+            self.coloured.append(cut)
 
-    for pvd in sorted(solution.rglob("vpm.pvd")):
-        label = f"{pvd.parent.name} vpm"
-        reader = PVDReader(registrationName=label, FileName=str(pvd))
-        magnitude = _magnitude(reader, label)
-        # The particle files hold points only; Threshold needs cells to keep.
-        cloud = ConvertToPointCloud(registrationName=f"{label} cloud", Input=magnitude)
-        cloud.CellGenerationMode = "Vertex cells"
-        strong = Threshold(registrationName=f"{label} strong particles", Input=cloud)
-        strong.Scalars = ["POINTS", "vorticity_magnitude"]
-        strong.UpperThreshold = 1.0e30
-        thresholds.append((strong, cloud))
-        display = Show(strong, render)
-        display.SetRepresentationType("Points")
-        display.PointSize = scene.particle_size
-        display.RenderPointsAsSpheres = 1
-        colour(display)
-        coloured.append(cloud)
+    def show_particles(self) -> None:
+        """Show the particles above the vorticity level that :meth:`refresh` sets."""
+        for pvd in sorted(self.solution.rglob("vpm.pvd")):
+            label = f"{pvd.parent.name} vpm"
+            reader = PVDReader(registrationName=label, FileName=str(pvd))
+            magnitude = _vorticity_magnitude(reader, label)
+            # The particle files hold points only; Threshold needs cells to keep.
+            cloud = ConvertToPointCloud(registrationName=f"{label} cloud", Input=magnitude)
+            cloud.CellGenerationMode = "Vertex cells"
+            strong = Threshold(registrationName=f"{label} strong particles", Input=cloud)
+            strong.Scalars = ["POINTS", "vorticity_magnitude"]
+            strong.UpperThreshold = 1.0e30
+            self.thresholds.append((strong, cloud))
+            display = Show(strong, self.render)
+            display.SetRepresentationType("Points")
+            display.PointSize = self.scene.particle_size
+            display.RenderPointsAsSpheres = 1
+            self._colour_by_vorticity(display)
+            self.coloured.append(cloud)
 
-    for name, rgb in (("vlm.pvd", (0.25, 0.45, 0.75)), ("walls.pvd", (0.6, 0.6, 0.6))):
-        for pvd in sorted(solution.rglob(name)):
-            reader = PVDReader(registrationName=f"{pvd.parent.name} {name[:-4]}", FileName=str(pvd))
-            plain(Show(reader, render), rgb)
+    def show_surfaces(self, case_dir: Path) -> None:
+        """Show lifting surfaces, moving walls and the STL files of the scene."""
+        for name, colour in (("vlm.pvd", SURFACE_COLOUR), ("walls.pvd", WALL_COLOUR)):
+            for pvd in sorted(self.solution.rglob(name)):
+                label = f"{pvd.parent.name} {name[:-4]}"
+                reader = PVDReader(registrationName=label, FileName=str(pvd))
+                self._show_plain(reader, colour)
+        for path in (case_dir / stl for stl in self.scene.stls):
+            if path.exists():
+                reader = STLReader(registrationName=path.name, FileNames=[str(path)])
+                self._show_plain(reader, WALL_COLOUR)
 
-    for stl in scene.stls:
-        path = case_dir / stl
-        if path.exists():
-            plain(Show(STLReader(registrationName=path.name, FileNames=[str(path)]), render), (0.6, 0.6, 0.6))
-
-    if coloured:
-        bar = GetScalarBar(lut, render)
+    def show_colour_bar(self) -> None:
+        """Show the scale of the vorticity in the lower right corner."""
+        bar = GetScalarBar(self.colours, self.render)
         bar.Title = "Vorticity magnitude (1/s)"
         bar.ComponentTitle = ""
         bar.Orientation = "Horizontal"
@@ -385,46 +487,75 @@ def build(case_file, scene: Scene, charts: list[Chart], run: str | None = None):
         bar.ScalarBarThickness = 8
         bar.Visibility = 1
 
-    def refresh():
+    def refresh(self) -> None:
+        """Set the slice planes, the particle levels and the colour scale at the time shown."""
         time = GetAnimationScene().TimeKeeper.Time
-        for cut, reader in cuts:
-            if scene.slice_origin is not None:
-                cut.SliceType.Origin = list(scene.slice_origin)
+        for cut, reader in self.slices:
+            if self.scene.slice_origin is not None:
+                cut.SliceType.Origin = list(self.scene.slice_origin)
             else:
                 reader.UpdatePipeline(time)
-                b = reader.GetDataInformation().GetBounds()
-                cut.SliceType.Origin = [0.5 * (b[0] + b[1]), 0.5 * (b[2] + b[3]), 0.5 * (b[4] + b[5])]
-        import numpy as np
+                bounds = reader.GetDataInformation().GetBounds()
+                cut.SliceType.Origin = [0.5 * (bounds[i] + bounds[i + 1]) for i in (0, 2, 4)]
 
-        samples = {id(source): _sample(source) for source in coloured}
-        level = {
-            key: float(np.percentile(values, scene.colour_percentile)) if values.size else 0.0
-            for key, values in samples.items()
-        }
-        for strong, cloud in thresholds:
-            floor = scene.vorticity_floor
+        percentile = self.scene.colour_percentile
+        samples = {id(source): _sample(source) for source in self.coloured}
+        for strong, cloud in self.thresholds:
+            floor = self.scene.vorticity_floor
             if floor is None:
-                floor = scene.particle_fraction * level[id(cloud)]
+                values = samples[id(cloud)]
+                level = float(np.percentile(values, percentile)) if values.size else 0.0
+                floor = self.scene.particle_fraction * level
             strong.LowerThreshold = floor
-        if scene.vorticity_range:
-            lut.RescaleTransferFunction(*scene.vorticity_range)
-        elif coloured:
-            pooled = np.concatenate([v for v in samples.values() if v.size] or [np.zeros(1)])
-            top = float(np.percentile(pooled, scene.colour_percentile))
-            lut.RescaleTransferFunction(0.0, max(top, 1e-12))
+        if self.scene.vorticity_range:
+            self.colours.RescaleTransferFunction(*self.scene.vorticity_range)
+        elif self.coloured:
+            values = np.concatenate(list(samples.values()))
+            top = float(np.percentile(values, percentile)) if values.size else 0.0
+            self.colours.RescaleTransferFunction(0.0, max(top, 1e-12))
 
+
+def build(case_file: str | Path, scene: Scene, charts: list[Chart], run: str | None = None) -> Any:
+    """Build the layout of a case and return it.
+
+    Parameters
+    ----------
+    case_file : str or pathlib.Path
+        The file ``postprocessing/paraview_state.py`` of the case.
+    scene : Scene
+        Contents of the 3D view.
+    charts : list of Chart
+        Charts beside it, from top to bottom.
+    run : str, optional
+        Folder of ``solution/`` to show, by default the newest; the
+        environment variable ``OPENONDA_RUN`` takes its place.
+    """
+    case_dir = Path(case_file).resolve().parents[1]
+    solution, samples = run_folder(case_dir, os.environ.get("OPENONDA_RUN", run))
+
+    flow = _Flow(scene, solution)
+    flow.show_fvm_slices()
+    flow.show_particles()
+    flow.show_surfaces(case_dir)
+    if flow.coloured:
+        flow.show_colour_bar()
+    render = flow.render
     render.CameraFocalPoint = [0.0, 0.0, 0.0]
     render.CameraPosition = [-c for c in scene.camera_direction]
     render.CameraViewUp = list(scene.camera_up)
 
     chart_views = [chart_view(chart, samples) for chart in charts]
-    layout = _layout(render, chart_views, case_dir.name)
-    finish(layout, render, refresh, history_end=_history_end(charts, samples), scene=scene)
+    layout = CreateLayout(name=case_dir.name)
+    layout.AssignView(0, render)
+    _stack_charts(layout, chart_views)
+    finish(layout, render, flow.refresh, history_end=_history_end(charts, samples), scene=scene)
     return layout
 
 
-def add_charts(layout, render, charts: list[Chart], samples: Path) -> None:
-    """Put ``charts`` to the right of an existing single-view layout, stacked vertically,
-    and honour ``--last`` and ``--screenshot`` as :func:`build` does."""
-    _layout(render, [chart_view(chart, samples) for chart in charts], None, layout)
+def add_charts(layout: Any, render: Any, charts: list[Chart], samples: Path) -> None:
+    """Put charts to the right of a layout with a single view.
+
+    ``--last`` and ``--screenshot`` work as for :func:`build`.
+    """
+    _stack_charts(layout, [chart_view(chart, samples) for chart in charts])
     finish(layout, render, history_end=_history_end(charts, samples))

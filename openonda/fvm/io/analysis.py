@@ -186,7 +186,7 @@ def write_csv(
             path.parent.mkdir(parents=True, exist_ok=True)
             is_new = not append or not path.exists() or path.stat().st_size == 0
             with path.open("a" if append else "w", newline="") as stream:
-                writer = csv.writer(stream)
+                writer = csv.writer(stream, lineterminator="\n")
                 if is_new:
                     writer.writerow(columns)
                 writer.writerows(rows)

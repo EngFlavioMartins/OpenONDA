@@ -15,10 +15,14 @@ from .mesh.cartesian import (
     PatchRefinement,
     STLSurface,
 )
+from .mesh.data import MeshData
 from .mesh.rectilinear import (
     box_mesh_3d,
     coupling_box_mesh,
+    graded_nodes,
+    plane_mesh,
 )
+from .mesh.triangulated_surface import write_stl
 
 __all__ = [
     "BoxDomain",
@@ -26,8 +30,12 @@ __all__ = [
     "BoxRefinement",
     "CartesianMesher",
     "ExtrudedCartesianMesher",
+    "MeshData",
     "PatchRefinement",
     "STLSurface",
     "box_mesh_3d",
     "coupling_box_mesh",
+    "graded_nodes",
+    "plane_mesh",
+    "write_stl",
 ]

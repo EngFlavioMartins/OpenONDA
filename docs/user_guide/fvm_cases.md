@@ -49,6 +49,9 @@ with fvm.FVMSolver(case) as solver:
 | --- | --- |
 | `box_mesh_3d(xs, ys, zs, hole_box=...)` | Rectilinear mesh from node coordinates, optionally with a box-shaped wall hole. `empty_spanwise=True` with one spanwise cell gives a 2-D model. |
 | `coupling_box_mesh(...)` | Uniform box whose six sides form one coupling patch (FVM–VPM). |
+| `plane_mesh(xs, ys, depth, patches, patch_of_face, hole=...)` | Rectilinear mesh of one cell across the span whose patches you name, as in the [flat plate](../../tutorials/fvm/02_boundary_layer/README.md) and the [step](../../tutorials/fvm/03_backward_facing_step/README.md). |
+| `graded_nodes(start, end, first_size, growth)` | Node coordinates whose spacing grows by a constant factor, for the two builders above. |
+| `write_stl(path, triangles)` | STL file of a body that a script builds, for `STLSurface`. |
 | `CartesianMesher` | Octree mesh of a `BoxDomain` around closed `STLSurface` bodies, fitted to the surfaces. |
 | `ExtrudedCartesianMesher` | Planar section of a `CartesianMesher` mesh, extruded through given span `levels`: body-fitted 2-D meshes. |
 

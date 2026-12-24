@@ -12,7 +12,7 @@ try:
 except NameError:  # pasted into the Python shell: run it from the case folder
     STATE = Path.cwd().resolve() / "postprocessing" / "paraview_state.py"
 sys.path.insert(0, str(STATE.parents[3]))
-from paraview_case import Chart, Scene, Series, build  # noqa: E402
+from paraview_case import Chart, Scene, Series, build
 
 RUN = 'collision_les_cusp'  # a folder of solution/, as named by the run
 

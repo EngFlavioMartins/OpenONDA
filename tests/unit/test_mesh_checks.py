@@ -20,7 +20,7 @@ from openonda.fvm.mesh.validation import (
     validate_single_fluid_component,
     validate_topology,
 )
-from openonda.fvm.mesher import box_mesh_3d, coupling_box_mesh
+from openonda.fvm.mesher import box_mesh_3d, coupling_box_mesh, graded_nodes, plane_mesh
 
 AXIS = np.linspace(0.0, 1.0, 5)  # m
 HOLE = (0.25, 0.75, 0.25, 0.75, 0.25, 0.75)  # m
@@ -67,6 +67,47 @@ def test_box_mesh_rejects_input_without_a_mesh():
         _box(separate_outer=("top",))
     with pytest.raises(ValueError):
         _box(hole_box=(0.3, 0.75, 0.25, 0.75, 0.25, 0.75))
+
+
+def _step_patches(x, y):
+    return np.select([x == AXIS[0], x == AXIS[-1]], ["inlet", "outlet"], default="walls")
+
+
+def test_plane_mesh_of_a_step_names_the_patches_of_the_caller():
+    patches = {"inlet": "patch", "outlet": "patch", "walls": "wall"}
+    mesh = plane_mesh(AXIS, AXIS, 0.1, patches, _step_patches, hole=(0.0, 0.5, 0.0, 0.5))
+    assert [(p["name"], p["type"], p["n_faces"]) for p in mesh["boundary"]] == [
+        ("inlet", "patch", 2),
+        ("outlet", "patch", 4),
+        ("walls", "wall", 4 + 4 + 2),
+        ("front", "empty", 12),
+        ("back", "empty", 12),
+    ]
+    geometry = compute_mesh_geometry(mesh)
+    validate_topology(mesh)
+    assert validate_cell_area_closure(mesh, geometry)["max_normalized_area_closure_error"] < 1e-14
+    assert geometry["cell_volume"].sum() == pytest.approx(0.75 * 0.1, rel=1e-14)
+    # The area vectors of each side point out of the fluid.
+    start = mesh["n_interior_faces"]
+    area = geometry["face_area_vector"][start:]
+    owner = geometry["cell_centre"][mesh["owners"][start:]]
+    assert np.all(np.sum((geometry["face_centre"][start:] - owner) * area, axis=1) > 0.0)
+
+
+def test_plane_mesh_rejects_a_patch_that_is_not_listed():
+    with pytest.raises(ValueError, match="patch_of_face must return one of"):
+        plane_mesh(AXIS, AXIS, 0.1, {"inlet": "patch", "outlet": "patch"}, _step_patches)
+
+
+def test_graded_nodes_grow_and_join_a_short_last_cell():
+    nodes = graded_nodes(1.0, -1.0, 0.1, 1.5)
+    sizes = -np.diff(nodes)
+    assert (nodes[0], nodes[-1]) == (1.0, pytest.approx(-1.0, rel=1e-14))
+    assert sizes[:-1] == pytest.approx(0.1 * 1.5 ** np.arange(len(sizes) - 1), rel=1e-12)
+    # Cells of 0.1 and 0.2 leave 0.05, less than 0.3 times the last one.
+    assert graded_nodes(0.0, 0.35, 0.1, 2.0) == pytest.approx([0.0, 0.1, 0.35], rel=1e-14)
+    with pytest.raises(ValueError, match="growth of at least 1"):
+        graded_nodes(0.0, 1.0, 0.1, 0.5)
 
 
 def test_coupling_box_fills_the_domain_around_the_body():

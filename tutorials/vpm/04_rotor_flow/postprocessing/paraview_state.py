@@ -1,37 +1,40 @@
-"""ParaView state of the NTNU model turbine (VLM): the blades and the helical particle wake beside the thrust and power coefficients, with the coupled rotor's for comparison.
+"""ParaView state of the model turbine: the blades and their wake, thrust and power coefficients.
 
-Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``. Set ``RUN`` below (or the environment variable OPENONDA_RUN) to pick a run; left at None it opens the most recent one.
+Open it from the case folder with ``paraview --state=postprocessing/paraview_state.py``. It shows
+the most recent run unless ``RUN`` or the environment variable OPENONDA_RUN names another.
 The layout comes from ``tutorials/paraview_case.py``.
 """
 
-import sys
 from pathlib import Path
+import sys
 
 try:
     STATE = Path(__file__).resolve()
 except NameError:  # pasted into the Python shell: run it from the case folder
     STATE = Path.cwd().resolve() / "postprocessing" / "paraview_state.py"
 sys.path.insert(0, str(STATE.parents[3]))
-from paraview_case import Chart, Scene, Series, build  # noqa: E402
+from paraview_case import Chart, Scene, Series, build
 
-RUN = None  # a folder of solution/, as named by the run
+RUN = None  # folder of solution/
 
 build(
     STATE,
     Scene(slice_normal=None, camera_direction=(-1.0, 1.0, -0.8), camera_up=(0.0, 0.0, 1.0)),
     [
         Chart(
-            'Thrust',
-            'Thrust coefficient, C_T',
+            "Thrust",
+            "Thrust coefficient, C_T",
             [
-                Series('VLM-VPM', 'vlm_forces.csv', 'force_x', scale=0.026549847338377806),
+                Series("VLM-VPM", "vlm_forces.csv", "force_x", scale=0.026549847338377806),
             ],
         ),
         Chart(
-            'Power',
-            'Power coefficient, C_P',
+            "Power",
+            "Power coefficient, C_P",
             [
-                Series('VLM-VPM', 'vlm_forces.csv', 'rotational_power', scale=0.0026549847338377805),
+                Series(
+                    "VLM-VPM", "vlm_forces.csv", "rotational_power", scale=0.0026549847338377805
+                ),
             ],
         ),
     ],
