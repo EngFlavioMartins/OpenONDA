@@ -91,7 +91,9 @@ Kinetic energy $E/E_0$:
 | Leapfrogging, 15 | 0.91 | 0.91 | 0.80 | 0.81 |
 | Leapfrogging, 20 | 0.86 | 0.86 | 0.62 | 0.69 |
 
-The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes ($\nu$ times the enstrophy), so numerical errors add energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
+The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. The domain does not cause the rise. Vorticity above $2\Gamma_0/R_0^2$ reaches its faces at 10.5, and particles that leave are removed. Continued from 10 in a domain of $16\times32\times32\,R_0^3$, the run without the closure gains energy even faster: from 0.46$E_0$ at 10.7 to 0.82$E_0$ at 12.5, where the domain of the case gives 0.71$E_0$.
+
+At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes ($\nu$ times the enstrophy), so the numerical treatment adds energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
 
 Up to 20 the leapfrogging pair does not need the closure at $h=R_0/40$: at the times of the table the energies of the two runs differ by at most 0.002$E_0$. In the coarse pair both energies fall, and the run with the closure keeps more of its energy: the closure damps the smallest scales, and the lattice then removes less.
 
@@ -141,6 +143,7 @@ At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, tou
 
 - No resolved reference exists for these rings at this Reynolds number: the runs show stability, dissipation and the effect of the spacing, not the accuracy of the closure.
 - At $h=R_0/40$ the lattice removes most of the energy after the breakdown, so the late decay depends on the spacing.
+- The broken rings outgrow the domain. Vorticity above $2\Gamma_0/R_0^2$ reaches a face of the collision at $t\Gamma_0/R_0^2=10.5$ without the closure and at 13 with it at $h=R_0/20$, and at about 11 and 15 at $R_0/40$. In the coarse leapfrogging pair without the closure this happens between 16 and 18. Particles that leave are removed, so later energies also depend on the domain.
 - Keep the spectral cusp for these rings: it does not change the energy where the spacing resolves the flow, and after the breakdown it keeps the collision from gaining energy through numerical errors.
 
 ## References
