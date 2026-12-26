@@ -5,6 +5,16 @@ listed at the top.
 
 ## Unreleased
 
+### Known issues
+
+- A run on several MPI ranks can wait for ever, instead of stopping with the error, when rank 0
+  cannot write a file: the list of the frames of a moving mesh (`solution/fvm.pvd`), a sampler file
+  while another sampler is due in the same step, or `performance.jsonl`. The usual cause is that
+  `solution/fvm` alone is a link to another drive; link the whole case folder instead. The results
+  written before are not affected.
+- `tutorials/coupled_fvm_vpm/08_flapping_bat` can stop with "insufficient fluid-connected support"
+  when a particle comes into the corner between a thin wing and the body.
+
 ### Added
 
 - `fvm.mesher.plane_mesh`: a rectilinear mesh of one cell across the span whose patches the case
