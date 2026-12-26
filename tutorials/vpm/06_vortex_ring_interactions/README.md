@@ -75,11 +75,11 @@ python setup.py collision_les_cusp --spacing 0.05 --tag _r20
 
 ## Results
 
-No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ without the closure and 9.8 with it, where a default run ends. At 15 it needs 4.9 million particles without the closure and 3.6 million with it. The leapfrogging pair needs at most 0.84 million.
+No run reaches a state limit. As the vorticity spreads, the lattice needs more nodes. At $h=R_0/40$ the collision passes the default limit of 1.8 million particles at $t\Gamma_0/R_0^2=9.5$ without the closure and 9.8 with it, where a default run ends. At 15 it needs 4.9 million particles without the closure and 3.6 million with it. The leapfrogging pair needs at most 0.85 million.
 
 The solver writes `nan` for the energy and the enstrophy when their grid needs more than a quarter of the free memory of the host, as in the last part of the collisions without the closure. The energies of that part come from the backups.
 
-Kinetic energy $E/E_0$; a dash marks a value that was not computed:
+Kinetic energy $E/E_0$:
 
 | | No closure, $R_0/40$ | Closure, $R_0/40$ | No closure, $R_0/20$ | Closure, $R_0/20$ |
 | --- | --- | --- | --- | --- |
@@ -87,13 +87,13 @@ Kinetic energy $E/E_0$; a dash marks a value that was not computed:
 | Collision, 10 | 0.42 | 0.42 | 0.48 | 0.43 |
 | Collision, 12 | 0.23 | 0.23 | 0.57 | 0.29 |
 | Collision, 15 | 0.17 | 0.13 | 2.9 | 0.18 |
-| Leapfrogging, $t\Gamma_0/R_0^2=10$ | – | 0.94 | 0.89 | 0.88 |
-| Leapfrogging, 15 | – | 0.91 | 0.80 | 0.81 |
-| Leapfrogging, 20 | – | 0.86 | 0.62 | 0.69 |
+| Leapfrogging, $t\Gamma_0/R_0^2=10$ | 0.94 | 0.94 | 0.89 | 0.88 |
+| Leapfrogging, 15 | 0.91 | 0.91 | 0.80 | 0.81 |
+| Leapfrogging, 20 | 0.86 | 0.86 | 0.62 | 0.69 |
 
 The coarse collision needs the closure. Without it, the energy rises from 0.45$E_0$ at $t\Gamma_0/R_0^2=11$ to 2.9$E_0$ at 15, although the flow has no source of energy; with it, the energy falls until the end. At $h=R_0/40$ the energy falls in both runs, and until 12.5 they differ by at most 0.015$E_0$. After that the closure matters at this spacing too. From 13.5 the run without it loses less energy than the molecular viscosity removes ($\nu$ times the enstrophy), so numerical errors add energy, and its enstrophy grows again. At 15 it holds 0.17$E_0$, and the run with the closure 0.13$E_0$.
 
-In the coarse leapfrogging pair both energies fall, and the run with the closure keeps more of its energy: the closure damps the smallest scales, and the lattice then removes less.
+Up to 20 the leapfrogging pair does not need the closure at $h=R_0/40$: at the times of the table the energies of the two runs differ by at most 0.002$E_0$. In the coarse pair both energies fall, and the run with the closure keeps more of its energy: the closure damps the smallest scales, and the lattice then removes less.
 
 ### Where the closure removes energy
 
@@ -112,10 +112,12 @@ Shares of the energy loss at $h=R_0/40$, each rounded. The molecular share is th
 | Collision, no closure, $t\Gamma_0/R_0^2=8$ | 11 % | – | 89 % |
 | Collision, closure, 8 | 11 % | 13 % | 76 % |
 | Collision, closure, 12 | 19 % | 22 % | 60 % |
+| Leapfrogging, no closure, 10 | 43 % | – | 57 % |
 | Leapfrogging, closure, 10 | 43 % | 0.9 % | 56 % |
+| Leapfrogging, no closure, 19.5 | 25 % | – | 75 % |
 | Leapfrogging, closure, 19.5 | 24 % | 6.9 % | 69 % |
 
-The regeneration on the lattice removes most of the energy once the rings break down, with the closure as well as without it. The decay of the broken rings is therefore not converged at this spacing.
+The regeneration on the lattice removes most of the energy once the rings break down, with the closure as well as without it. The decay of the broken rings is therefore not converged at this spacing. In the leapfrogging pair at 19.5 the closure mostly takes over a part of the lattice's share: the two runs lose energy at the same rate within 2 %.
 
 ### Structure of the flow
 
@@ -129,9 +131,11 @@ After 12.5, bright spots of strong vorticity grow along the ring without the clo
 
 ![Collision, animation from 0 to 15](media/collision.gif)
 
-At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, touch at 15 and by 20 break down where they touched. At $h=R_0/20$ they shed a wake of weak vorticity by 10, and at 20 no ring is left without the closure.
+At $h=R_0/40$ the leapfrogging rings stay smooth until $t\Gamma_0/R_0^2=10$, touch at 15 and by 20 break down where they touched. The two runs look the same until 15; at 20 the strongest vorticity fills a larger area without the closure. At $h=R_0/20$ they shed a wake of weak vorticity by 10, and at 20 no ring is left without the closure.
 
 ![Leapfrogging](media/leapfrog_scenes.png)
+
+![Leapfrogging, animation from 0 to 20](media/leapfrog.gif)
 
 ## Limits
 

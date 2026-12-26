@@ -56,6 +56,19 @@
       "time_above_default_particle_limit": null,
       "largest_divergence_error": 0.016684070125146055
     },
+    "leapfrog_dns": {
+      "end_time": 20.0,
+      "energy_ratio": {
+        "10": 0.93765,
+        "15": 0.91061,
+        "20": 0.86443
+      },
+      "lowest_energy_time": 20.0,
+      "lowest_energy_ratio": 0.86443,
+      "largest_particle_count": 851987,
+      "time_above_default_particle_limit": null,
+      "largest_divergence_error": 0.005019646341401346
+    },
     "leapfrog_les_cusp": {
       "end_time": 20.0,
       "energy_ratio": {
@@ -333,6 +346,24 @@
         "closure": 0.04725780071898946,
         "numerical": 0.059149106478760864,
         "closure_over_molecular": 3.8138525369133918
+      }
+    ],
+    "leapfrog_dns": [
+      {
+        "time": 10.0,
+        "energy_loss_rate": 0.015726050000000047,
+        "molecular": 0.006808673622839866,
+        "closure": 0.0,
+        "numerical": 0.008917376377160181,
+        "closure_over_molecular": 0.0
+      },
+      {
+        "time": 19.5,
+        "energy_loss_rate": 0.04319651000000002,
+        "molecular": 0.010754881848616553,
+        "closure": 0.0,
+        "numerical": 0.03244162815138347,
+        "closure_over_molecular": 0.0
       }
     ],
     "leapfrog_les_cusp": [
