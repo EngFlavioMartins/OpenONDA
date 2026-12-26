@@ -14,6 +14,9 @@ listed at the top.
   written before are not affected.
 - `tutorials/coupled_fvm_vpm/08_flapping_bat` can stop with "insufficient fluid-connected support"
   when a particle comes into the corner between a thin wing and the body.
+- In `tutorials/coupled_fvm_vpm/05_vibrating_tandem_cylinders` the wake on the 12 D span repeats
+  itself every 4 D along the span for a long time. The start-up disturbance has the wavelengths 4 D
+  and 1 D only, so it repeats itself every 4 D, and nothing else breaks this pattern at the start.
 
 ### Added
 
