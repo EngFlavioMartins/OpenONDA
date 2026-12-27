@@ -31,7 +31,7 @@ _PI15 = math.pi**-1.5
 def _correction_factors(radius: float, sigma: float, tau: float) -> tuple[float, float]:
     """Return the two radial factors of ``G_sigma - G_tau`` at distance ``radius``.
 
-    The velocity is ``a Gamma x r`` and the gradient adds ``-b (Gamma x r) r``. A series
+    The velocity is ``a alpha x r`` and the gradient adds ``-b (alpha x r) r``. A series
     near the centre and a quadrature for nearly equal widths avoid cancellation.
     """
     if sigma == tau:

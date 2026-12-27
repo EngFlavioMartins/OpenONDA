@@ -286,7 +286,7 @@ class Particles:
     def _complete_fields(self, fields: dict[str, np.ndarray | None]) -> dict[str, np.ndarray]:
         """Return every field of a set of particles after a check of the given ones.
 
-        A missing optional field is zero. The vorticity is ``Gamma / V``.
+        A missing optional field is zero. The vorticity is ``alpha / V``.
         """
         given = {name: values for name, values in fields.items() if values is not None}
         unknown = given.keys() - (FIELD_SHAPES.keys() - DERIVED_FIELDS)

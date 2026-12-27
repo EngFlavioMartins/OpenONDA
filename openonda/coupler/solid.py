@@ -380,7 +380,7 @@ class WallProjection:
         budget[f"{kind}_impulse_change"] += impulse_change
         warning = (
             "Solid-wall exclusion projected %d %s particles; max displacement %.3e m, "
-            "|Gamma| L1 %.3e, impulse change %s",
+            "|alpha| L1 %.3e, impulse change %s",
             len(displacement),
             kind,
             maximum,

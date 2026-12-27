@@ -22,9 +22,9 @@ class VortexMoments:
     total_vortex_strength : numpy.ndarray
         Sum of the strengths in m^3/s.
     linear_impulse : numpy.ndarray
-        ``sum(x cross Gamma) / 2`` in m^4/s.
+        ``sum(x cross alpha) / 2`` in m^4/s.
     angular_impulse : numpy.ndarray
-        ``sum(x cross (x cross Gamma)) / 3`` in m^5/s.
+        ``sum(x cross (x cross alpha)) / 3`` in m^5/s.
     """
 
     total_vortex_strength: np.ndarray

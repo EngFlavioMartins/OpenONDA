@@ -283,7 +283,7 @@ class SpectralCuspClosure:
         k2 = waves[0] * waves[0] + waves[1] * waves[1] + waves[2] * waves[2]
         k2[0, 0, 0] = 1.0
         magnitude = xp.sqrt(k2)
-        # Parseval for the vorticity w = Gamma / h^3 of nodes on cells of volume h^3: the
+        # Parseval for the vorticity w = alpha / h^3 of nodes on cells of volume h^3: the
         # kinetic energy (per unit density) of the transform box
         energy_scale = 0.5 / (spacing**3 * float(np.prod(box.shape)))
 

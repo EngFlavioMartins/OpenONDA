@@ -146,10 +146,10 @@ class TaichiTreecode:
         self.node_min_radius = fields.scalar(dtype=ti.f32, shape=max_nodes)
         self.node_max_radius = fields.scalar(dtype=ti.f32, shape=max_nodes)
         if multipole_order >= 2:
-            # First moment about node_com: M[b, a] = sum_j d_b Gamma_a, d = x_j - node_com
+            # First moment about node_com: M[b, a] = sum_j d_b alpha_a, d = x_j - node_com
             self.node_vortex_strength_dipole = fields.matrix(3, 3, dtype=ti.f32, shape=max_nodes)
         if multipole_order >= 3:
-            # Second moment: Q[node, k][a, b] = sum_j Gamma_k d_a d_b
+            # Second moment: Q[node, k][a, b] = sum_j alpha_k d_a d_b
             self.node_vortex_strength_quadrupole = fields.matrix(
                 3, 3, dtype=ti.f32, shape=(max_nodes, 3)
             )

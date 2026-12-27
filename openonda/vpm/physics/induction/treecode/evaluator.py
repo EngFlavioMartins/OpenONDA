@@ -40,7 +40,7 @@ class TreecodeInduction:
     Parameters
     ----------
     stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
-        Formulation of ``dGamma/dt``. The induced velocity does not depend on it.
+        Formulation of ``d alpha/dt``. The induced velocity does not depend on it.
     theta : float, default=0.4
         Opening angle in ``(0, 2)``. A smaller angle is more accurate and slower.
     multipole_order : {1, 2, 3}, default=3

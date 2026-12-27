@@ -2,9 +2,9 @@
 
 The kernel definition gives envelopes E_T and E_J of the deviation of the velocity and
 gradient factors, in x = r/s with s the width of the Gaussian partner. They decrease for x
-above ``minimum_ratio``. One source of strength Gamma at distance r then changes the velocity
-by at most |Gamma| E_T / r^2 and the gradient, in the Frobenius norm, by at most
-sqrt(2) |Gamma| (E_T + E_J) / r^3. The largest width bounds every source.
+above ``minimum_ratio``. One source of strength alpha at distance r then changes the velocity
+by at most |alpha| E_T / r^2 and the gradient, in the Frobenius norm, by at most
+sqrt(2) |alpha| (E_T + E_J) / r^3. The largest width bounds every source.
 
 Omitted rows lie at g, g + P, g + 2P and so on. Their sum is at most the first row times
 1 + g / ((m - 1) P), with m = 6 for the velocity and 7 for the gradient, when x^4 E does not

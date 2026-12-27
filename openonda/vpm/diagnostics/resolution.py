@@ -16,7 +16,7 @@ lost.
 
 ``vortex_strength_misalignment_degrees``
     Angle between the strength of a particle and the vorticity at its center, averaged with the
-    weight ``|Gamma|``. The two are parallel in a resolved field.
+    weight ``|alpha|``. The two are parallel in a resolved field.
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def _vorticity_and_divergence(
 ) -> tuple[np.ndarray, float]:
     """Return the vorticity in 1/s at the probes and the mean relative divergence.
 
-    The gradient of ``sum_j Gamma_j zeta_j`` is ``d omega_b / d x_a = sum_j Gamma_jb (-2 (x -
+    The gradient of ``sum_j alpha_j zeta_j`` is ``d omega_b / d x_a = sum_j alpha_jb (-2 (x -
     x_j)_a / sigma_j^2) zeta_j``. The divergence is its trace.
     """
     support_radius = _SUPPORT_SIGMAS * float(core_radius.max())

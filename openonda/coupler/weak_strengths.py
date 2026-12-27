@@ -45,8 +45,8 @@ def remove_weak_strengths(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the retained strengths and the removed part, both in m^3/s.
 
-    A strength of magnitude ``|Gamma|`` above the threshold ``Gamma_tau`` is scaled by
-    ``1 - (Gamma_tau/|Gamma|)^2``, so the removal sets in smoothly; weaker strengths are
+    A strength of magnitude ``|alpha|`` above the threshold ``alpha_tau`` is scaled by
+    ``1 - (alpha_tau/|alpha|)^2``, so the removal sets in smoothly; weaker strengths are
     removed. ``threshold`` holds one value, or one per row.
     """
     magnitude = np.linalg.norm(vortex_strength, axis=1)

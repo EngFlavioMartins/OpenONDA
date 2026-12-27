@@ -2,7 +2,7 @@
 
 One pass over the active particles on the device finds non-finite fields, the
 largest strain increment ``dt * ||S||`` in the infinity and spectral norms, the
-largest particle strength ``|Gamma|`` and the largest vorticity ``|Gamma| / V``.
+largest particle strength ``|alpha|`` and the largest vorticity ``|alpha| / V``.
 The strain extrema may leave out the particles inside a few boxes: the coupler
 excludes those that the FVM vorticity replaces after every interval.
 
@@ -284,7 +284,7 @@ def _strain_increments(gradient, time_step_size):
 
 @ti.func
 def _particle_strength_and_vorticity(strength, volume):
-    """Return ``|Gamma|`` and ``|Gamma| / max(V, tiny)`` in float64."""
+    """Return ``|alpha|`` and ``|alpha| / max(V, tiny)`` in float64."""
     gamma = ti.cast(strength, ti.f64)
     magnitude = ti.sqrt(gamma[0] * gamma[0] + gamma[1] * gamma[1] + gamma[2] * gamma[2])
     vorticity = magnitude / ti.max(ti.cast(volume, ti.f64), ti.f64(_TINY_VOLUME))

@@ -113,7 +113,7 @@ class ParticleSnapshot:
         particles.log_replaced(previous)
 
     def strength_magnitude_and_volume(self) -> tuple[np.ndarray, np.ndarray]:
-        """Return ``|Gamma|`` in m^3/s and the particle volume in m^3 of the copied particles."""
+        """Return ``|alpha|`` in m^3/s and the particle volume in m^3 of the copied particles."""
         strength = self.buffer.fields["vortex_strength"].to_numpy()[: self.count]
         volume = self.buffer.fields["particle_volume"].to_numpy()[: self.count]
         return np.linalg.norm(strength.astype(np.float64), axis=1), volume

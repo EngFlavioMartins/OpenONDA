@@ -26,7 +26,7 @@ class DirectInduction:
     Parameters
     ----------
     stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
-        Formulation of ``dGamma/dt``: ``G @ Gamma``, ``G.T @ Gamma`` or their mean, with
+        Formulation of ``d alpha/dt``: ``G @ alpha``, ``G.T @ alpha`` or their mean, with
         ``G`` the velocity gradient. The induced velocity does not depend on it.
     """
 

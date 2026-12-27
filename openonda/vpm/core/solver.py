@@ -103,7 +103,7 @@ class VPMSolver:
 
     :meth:`run` advances the case to its end time and closes the solver. A program that steps
     the solver itself uses it as a context manager and calls :meth:`advance`. The vortex
-    strength of a particle is ``Gamma = omega V`` in m^3/s, with ``omega`` the vorticity and
+    strength of a particle is ``alpha = omega V`` in m^3/s, with ``omega`` the vorticity and
     ``V`` the particle volume.
 
     Construction claims the compute device of the process, allocates the particle fields at the
@@ -997,7 +997,7 @@ class VPMSolver:
 
     @property
     def particle_vortex_strength(self) -> np.ndarray:
-        """Vortex strengths ``Gamma = omega V`` in m^3/s, shape ``(N, 3)``."""
+        """Vortex strengths ``alpha = omega V`` in m^3/s, shape ``(N, 3)``."""
         return self.particles.vortex_strength_cpu()
 
     @property

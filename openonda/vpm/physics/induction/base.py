@@ -27,7 +27,7 @@ def validate_stretching_scheme(scheme: str) -> StretchingScheme:
     ----------
     scheme : str
         ``"direct"``, ``"transposed"`` or ``"mixed"``, in lower case: the discrete form of
-        ``dGamma/dt``. It does not select an induction backend.
+        ``d alpha/dt``. It does not select an induction backend.
 
     Returns
     -------
@@ -56,7 +56,7 @@ class StageState:
         Vector field with logical shape ``(count, 3)`` in m.
     vortex_strength : ti.Field
         Vector field with logical shape ``(count, 3)`` in m^3/s, the particle strength
-        ``Gamma = omega * V``.
+        ``alpha = omega * V``.
     core_radius : ti.Field
         Scalar field with logical shape ``(count,)`` in m.
     count : int

@@ -923,7 +923,7 @@ class FMMInduction:
     Parameters
     ----------
     stretching_scheme : {"direct", "transposed", "mixed"}, default="transposed"
-        Formulation of ``dGamma/dt``. The induced velocity does not depend on it.
+        Formulation of ``d alpha/dt``. The induced velocity does not depend on it.
     leaf_size : int, default=32
         Most particles in a leaf cell.
     separation_factor : float, default=3.0

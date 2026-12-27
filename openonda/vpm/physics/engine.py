@@ -216,7 +216,7 @@ class PhysicsEngine:
     def compute_vorticities(self, particles: "Particles") -> None:
         """Evaluate the regularized vorticity at every particle into ``particles.vorticity``.
 
-        The vorticity is the sum of ``zeta(r / sigma) Gamma / sigma^3`` over all particles, the
+        The vorticity is the sum of ``zeta(r / sigma) alpha / sigma^3`` over all particles, the
         particle itself included, with ``sigma`` the mean core radius of the pair. The slip-slab
         images are added when slip planes are bound.
         """

@@ -2,10 +2,10 @@
 
 The correction replaces the broadened Gaussian of the mesh, of width ``tau``, by the particle
 kernel within the cutoff ``r_c``. Beyond it the difference is left out; for one source of
-strength ``Gamma`` it is at most
+strength ``alpha`` it is at most
 
-  |du| <= |Gamma| T(r_c) / r_c^2,
-  ||dJ||_F <= sqrt(2) |Gamma| (2 T(r_c) / r_c^3 + Z(r_c)),
+  |du| <= |alpha| T(r_c) / r_c^2,
+  ||dJ||_F <= sqrt(2) |alpha| (2 T(r_c) / r_c^3 + Z(r_c)),
 
 with Z the broadened Gaussian and T its tail integral divided by 4 pi. A kernel that is not
 Gaussian adds the bound of ``gaussian_tail.kernel_defect``. docs/theory/vpm.md gives the

@@ -95,7 +95,7 @@ def fraction_of(part: float, whole: float) -> float:
 def blend_lattice_strength(
     particle_strength: np.ndarray, fvm_strength: np.ndarray, blending_weight: np.ndarray
 ) -> np.ndarray:
-    """Return ``Gamma_VPM + eta (Gamma_FVM - Gamma_VPM)`` on the nodes, in m^3/s.
+    """Return ``alpha_VPM + eta (alpha_FVM - alpha_VPM)`` on the nodes, in m^3/s.
 
     Nodes with a weight ``eta`` of one hold the FVM strength exactly, those with zero their
     particle strength, so the transfer keeps the FVM circulation of every part of the

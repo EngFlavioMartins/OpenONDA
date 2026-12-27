@@ -56,7 +56,7 @@ class ParticleStrengthLimit:
     Parameters
     ----------
     maximum : float or None, default=None
-        Bound of ``|Gamma| = |omega| V`` in m^3/s. None switches the check off.
+        Bound of ``|alpha| = |omega| V`` in m^3/s. None switches the check off.
     """
 
     maximum: float | None = None
@@ -111,7 +111,7 @@ class GrowthLimit:
     Parameters
     ----------
     maximum_particle_strength_growth, maximum_vorticity_growth : float or None, default=None
-        Bounds of the relative increase of ``max |Gamma|`` and ``max |omega|`` in one step. None
+        Bounds of the relative increase of ``max |alpha|`` and ``max |omega|`` in one step. None
         switches the check off.
     """
 

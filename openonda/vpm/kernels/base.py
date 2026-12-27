@@ -53,7 +53,7 @@ class RadialVortexKernel:
         target_core: np.ndarray | float,
         source_core: np.ndarray | float,
     ) -> np.ndarray:
-        """Return the velocity ``q(r / sigma) Gamma x r / r^3`` that sources induce.
+        """Return the velocity ``q(r / sigma) alpha x r / r^3`` that sources induce.
 
         Parameters
         ----------

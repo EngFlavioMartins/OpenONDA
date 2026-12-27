@@ -1,10 +1,10 @@
 """Relaxation of the divergence of the vorticity field of Gaussian particles.
 
-The particle vorticity ``B Gamma`` is a sum of Gaussian blobs and in general not divergence-free,
-while the vorticity of the velocity it induces is its divergence-free part ``P B Gamma``. The
+The particle vorticity ``B alpha`` is a sum of Gaussian blobs and in general not divergence-free,
+while the vorticity of the velocity it induces is its divergence-free part ``P B alpha``. The
 relaxation solves for the strength change that moves the first towards the second,
 
-    K delta = G (P B Gamma - B Gamma),    K = G B,
+    K delta = G (P B alpha - B alpha),    K = G B,
 
 with ``B`` the reconstruction on a lattice (M4' deposit and Gaussian convolution), ``G`` its
 transpose and ``P`` the Helmholtz projection.
@@ -104,7 +104,7 @@ class GaussianParticleGridOperator:
     core_radius : ndarray, shape (N,)
         Core radii in m. The lattice field uses their root mean square, weighted with ``weight``.
     weight : ndarray, shape (N,)
-        Weights of the particles in the common core radius, for instance ``|Gamma|``.
+        Weights of the particles in the common core radius, for instance ``|alpha|``.
     spacing : float
         Lattice spacing in m.
     slip_slab : tuple[float, float] or None

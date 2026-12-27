@@ -5,7 +5,7 @@ invariants of inviscid flow. Every stabilization mechanism has to keep them or r
 
 Between free-slip planes z = const the images reverse the in-plane strength, so that only the
 spanwise strength and its in-plane moments are invariant: with ``slip_slab`` the functions here use
-Gamma_z, I_x, I_y and A_z and leave the other components at zero.
+alpha_z, I_x, I_y and A_z and leave the other components at zero.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-# Angular impulse of a Gaussian blob about its own centre: -sigma^2 Gamma / 3.
+# Angular impulse of a Gaussian blob about its own centre: -sigma^2 alpha / 3.
 GAUSSIAN_ANGULAR_COEFFICIENT = 1.0 / 3.0
 _TINY = np.finfo(float).tiny
 
@@ -29,9 +29,9 @@ class ParticleMoments(NamedTuple):
     magnitude_sum : float
         Sum of the strength magnitudes in m^3/s.
     linear_impulse : ndarray, shape (3,)
-        ``0.5 sum(x cross Gamma)`` in m^4/s.
+        ``0.5 sum(x cross alpha)`` in m^4/s.
     angular_impulse : ndarray, shape (3,)
-        ``sum(x cross (x cross Gamma)) / 3`` with the contribution of the cores, in m^5/s.
+        ``sum(x cross (x cross alpha)) / 3`` with the contribution of the cores, in m^5/s.
     """
 
     vortex_strength: np.ndarray
@@ -62,7 +62,7 @@ def particle_moments(
     core_radius : ndarray, shape (N,)
         Core radii in m.
     angular_core_coefficient : float
-        Factor c of the angular impulse ``-c sigma^2 Gamma`` of a blob about its own centre.
+        Factor c of the angular impulse ``-c sigma^2 alpha`` of a blob about its own centre.
     slip_slab : bool, default=False
         Return the invariants of the flow between slip planes. The sum of the magnitudes stays that
         of the whole strength.
@@ -152,7 +152,7 @@ def invariant_rows(
 class MomentConstraint:
     """Split strength changes into a part that changes the invariants and one that does not.
 
-    The norm of a change is weighted with the inverse particle volume, ``sum |dGamma|^2 / V``, so
+    The norm of a change is weighted with the inverse particle volume, ``sum |d alpha|^2 / V``, so
     that the smallest change is the smallest change of vorticity. "Scaled" values are divided by
     ``sqrt(V)``.
 

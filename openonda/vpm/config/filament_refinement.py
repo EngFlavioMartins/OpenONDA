@@ -19,12 +19,12 @@ class FilamentRefinementConfig:
     interval_steps : int, default=0
         Steps between two refinements; zero switches them off.
     max_vortex_strength_factor : float, default=2.0
-        Split a particle when its ``|Gamma|`` reaches this factor, above one, times the value that
+        Split a particle when its ``|alpha|`` reaches this factor, above one, times the value that
         it had when it was created or split.
     offset_fraction : float, default=0.25
         Distance of the two new particles from the old one over its length ``l``, in [0, 0.5].
     max_absolute_vortex_strength : float or None, default=None
-        Split also every particle above this ``|Gamma|`` in m^3/s.
+        Split also every particle above this ``|alpha|`` in m^3/s.
     """
 
     interval_steps: int = 0

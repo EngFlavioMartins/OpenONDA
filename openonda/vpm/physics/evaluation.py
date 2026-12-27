@@ -138,7 +138,7 @@ class ParticleFieldEvaluation:
             ``kinetic_energy_rate_source``
                 How the second one was obtained.
             ``vortex_strength_magnitude_sum``, ``net_vortex_strength``
-                ``sum(|Gamma|)`` and ``sum(Gamma)`` in m^3/s.
+                ``sum(|alpha|)`` and ``sum(alpha)`` in m^3/s.
             ``linear_impulse``, ``angular_impulse``
                 In m^4/s and m^5/s.
         """
