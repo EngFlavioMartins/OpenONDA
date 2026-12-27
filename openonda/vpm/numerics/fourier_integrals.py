@@ -81,7 +81,7 @@ class CartesianGrid:
     slip_slab: tuple[float, float] | None = None
 
 
-def _grid_for_particles(
+def grid_for_particles(
     position: np.ndarray,
     spacing: float,
     padding: int = 3,
@@ -133,7 +133,7 @@ def _deposit(
                             nodes[ix, iy, iz, axis] += weight * strength[particle, axis]
 
 
-def _scatter_vortex_strength_m4(
+def deposit_vortex_strength_m4(
     position: np.ndarray, vortex_strength: np.ndarray, grid: CartesianGrid
 ) -> np.ndarray:
     """Return the M4' deposit of particle strengths in m^3/s, shape ``(*grid.shape, 3)``.
@@ -377,7 +377,7 @@ def gaussian_fourier_integrals(
     if grid is None:
         if spacing is None:
             spacing = float(np.median(np.cbrt(particle_volume)))
-        grid = _grid_for_particles(position, spacing, slip_slab=slip_slab)
+        grid = grid_for_particles(position, spacing, slip_slab=slip_slab)
     elif spacing is not None and not np.isclose(spacing, grid.spacing):
         raise ValueError("spacing must match the supplied Cartesian grid")
     radius_sq = core_radius * core_radius
@@ -408,10 +408,10 @@ def gaussian_fourier_integrals(
     for order in range(1 if common_radius else radius_expansion_order + 1):
         weight = radius_sq_offset[:, None] ** order
         multiplier = mean_gaussian * (-0.25 * norm_sq) ** order / math.factorial(order)
-        deposit = _scatter_vortex_strength_m4(position, vortex_strength * weight, grid)
+        deposit = deposit_vortex_strength_m4(position, vortex_strength * weight, grid)
         _add_transform(spectrum, deposit, multiplier, padded_shape)
         if viscosity_spectrum is not None:
-            deposit = _scatter_vortex_strength_m4(
+            deposit = deposit_vortex_strength_m4(
                 position, vortex_strength * viscosity[:, None] * weight, grid
             )
             _add_transform(viscosity_spectrum, deposit, multiplier, padded_shape)

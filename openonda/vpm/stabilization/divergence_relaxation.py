@@ -36,8 +36,8 @@ from openonda.core.slip_slab_images import AXIAL_PARITY, slab_period_images
 from ..config.divergence_relaxation import DivergenceRelaxationConfig
 from ..numerics.fourier_integrals import (
     FourierIntegrals,
-    _grid_for_particles,
     gaussian_fourier_integrals,
+    grid_for_particles,
 )
 from ..numerics.helmholtz import helmholtz_project, projection_padding
 from ..numerics.moments import (
@@ -147,7 +147,7 @@ class GaussianParticleGridOperator:
         self.count = len(position)
 
         padding = int(np.ceil(4.0 * smoothing_radius / spacing)) + 3
-        lattice = _grid_for_particles(position, spacing, padding=padding, slip_slab=slip_slab)
+        lattice = grid_for_particles(position, spacing, padding=padding, slip_slab=slip_slab)
         self.shape = lattice.shape
         if slip_slab is not None:
             position = slab_period_images(position, np.zeros_like(position), slip_slab)[0]

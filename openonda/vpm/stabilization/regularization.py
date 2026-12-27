@@ -26,7 +26,7 @@ import numpy as np
 
 from ..config.divergence_relaxation import DivergenceRelaxationConfig
 from ..diagnostics.resolution import particle_resolution_metrics
-from ..numerics.fourier_integrals import _grid_for_particles, gaussian_fourier_integrals
+from ..numerics.fourier_integrals import gaussian_fourier_integrals, grid_for_particles
 from ..numerics.moments import (
     MomentConstraint,
     ParticleMoments,
@@ -159,7 +159,7 @@ class _Regularization:
             slip_slab=slip_slab,
         )
         # One lattice for every audit, so that a difference is a difference of the fields
-        self.audit_lattice = _grid_for_particles(
+        self.audit_lattice = grid_for_particles(
             np.vstack((old["position"], self.new["position"])),
             self.spacing,
             padding=max(3, int(np.ceil(3 * float(core_radius.max()) / self.spacing))),

@@ -30,7 +30,7 @@ import h5py
 import numpy as np
 from scipy import fft
 
-from openonda.vpm.numerics.fourier_integrals import _grid_for_particles, _scatter_vortex_strength_m4
+from openonda.vpm.numerics.fourier_integrals import grid_for_particles, deposit_vortex_strength_m4
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 CASES = tuple(
@@ -64,7 +64,7 @@ def spectral_fields(state):
     strength = state["vortex_strength"]
     spacing = float(np.median(np.cbrt(state["particle_volume"])))
     sigma = float(np.median(state["core_radius"]))
-    grid = _grid_for_particles(position, spacing)
+    grid = grid_for_particles(position, spacing)
     padded = tuple(fft.next_fast_len(int(np.ceil(1.5 * n))) for n in grid.shape)
     frequencies = [2.0 * np.pi * fft.fftfreq(n, d=spacing) for n in padded[:2]]
     frequencies.append(2.0 * np.pi * fft.rfftfreq(padded[2], d=spacing))
@@ -73,7 +73,7 @@ def spectral_fields(state):
     core = np.exp(-0.25 * sigma**2 * k_squared) / spacing**3
 
     def transform(values):
-        deposit = _scatter_vortex_strength_m4(position, values, grid)
+        deposit = deposit_vortex_strength_m4(position, values, grid)
         return [fft.rfftn(deposit[..., axis], s=padded, workers=-1) * core for axis in range(3)]
 
     return {

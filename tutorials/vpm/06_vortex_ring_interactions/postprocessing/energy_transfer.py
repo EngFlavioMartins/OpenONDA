@@ -35,8 +35,8 @@ import pandas as pd
 from scipy import fft
 
 from openonda.vpm.numerics.fourier_integrals import (
-    _grid_for_particles,
-    _scatter_vortex_strength_m4,
+    grid_for_particles,
+    deposit_vortex_strength_m4,
 )
 from openonda.vpm.physics.diffusion.regeneration import (
     nearest_node_mapping,
@@ -67,13 +67,13 @@ COLUMNS = (
 
 def common_grid(states, spacing):
     position = np.vstack([state["position"] for state in states])
-    return _grid_for_particles(position, spacing, padding=4)
+    return grid_for_particles(position, spacing, padding=4)
 
 
 def lattice_vorticity(state, grid):
     """M4' deposit of the strengths divided by the cell volume: the field GBD diffuses."""
     return (
-        _scatter_vortex_strength_m4(state["position"], state["vortex_strength"], grid)
+        deposit_vortex_strength_m4(state["position"], state["vortex_strength"], grid)
         / grid.spacing**3
     )
 

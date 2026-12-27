@@ -16,8 +16,8 @@ from ..kernels.registry import kernel_definition
 from ..numerics.fourier_integrals import (
     CartesianGrid,
     FourierIntegrals,
-    _grid_for_particles,
     gaussian_fourier_integrals,
+    grid_for_particles,
 )
 from ..numerics.moments import particle_moments
 from ..numerics.pair_integrals import create_pair_integrals
@@ -204,7 +204,7 @@ class ParticleFieldEvaluation:
             )
         )
         spacing = float(np.median(np.cbrt(cloud.particle_volume)))
-        shape = _grid_for_particles(cloud.position, spacing).shape
+        shape = grid_for_particles(cloud.position, spacing).shape
         needed = math.prod(2.0 * size for size in shape) * _FOURIER_BYTES_PER_NODE
         allowed = _FOURIER_MEMORY_SHARE * _available_host_bytes()
         if needed > allowed:
@@ -251,7 +251,7 @@ class ParticleFieldEvaluation:
             grid = self._fit_fourier_grid(position, spacing, vortex_strength=strength)
         else:
             spacing, shape = previous.spacing, np.array(previous.shape)
-            required = np.array(_grid_for_particles(position, spacing).shape)
+            required = np.array(grid_for_particles(position, spacing).shape)
             growing = shape - required < _FOURIER_GRID_MIN_SLACK
             if np.all(required <= shape):
                 grid = self._fit_fourier_grid(position, spacing, shape, strength)
@@ -287,7 +287,7 @@ class ParticleFieldEvaluation:
 
         ``shape`` keeps a given number of nodes per axis; by default the lattice has room to grow.
         """
-        required_shape = np.asarray(_grid_for_particles(position, spacing).shape, dtype=np.int64)
+        required_shape = np.asarray(grid_for_particles(position, spacing).shape, dtype=np.int64)
         if shape is None:
             fitted_shape = required_shape + _FOURIER_GRID_EXTRA_CELLS
         else:

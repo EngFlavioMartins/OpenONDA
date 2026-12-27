@@ -23,8 +23,8 @@ from openonda.core.slip_slab_images import physical_slab_share
 
 from ..numerics.fourier_integrals import (
     CartesianGrid,
-    _grid_for_particles,
-    _scatter_vortex_strength_m4,
+    deposit_vortex_strength_m4,
+    grid_for_particles,
 )
 from ..numerics.helmholtz import helmholtz_project, projection_padding
 
@@ -66,14 +66,14 @@ def _narrowed_field(
 ) -> tuple[np.ndarray, CartesianGrid]:
     """Return the node strengths in m^3/s that represent the particles with narrower cores."""
     padding = 3 + int(np.ceil(4.0 * np.sqrt(variance.max()) / spacing))
-    lattice = _grid_for_particles(position, spacing, padding=padding, slip_slab=slip_slab)
+    lattice = grid_for_particles(position, spacing, padding=padding, slip_slab=slip_slab)
     mode = ["constant", "constant", "constant" if slip_slab is None else "grid-wrap"]
     field = np.zeros((*lattice.shape, 3))
     for width, share in _interpolation_weights(variance, core_bins):
         used = share > 0.0
         if not np.any(used):
             continue
-        deposit = _scatter_vortex_strength_m4(
+        deposit = deposit_vortex_strength_m4(
             position[used], vortex_strength[used] * share[used, None], lattice
         )
         # Standard deviation in cells; the blob exp(-r^2/sigma^2) has sigma/sqrt(2)

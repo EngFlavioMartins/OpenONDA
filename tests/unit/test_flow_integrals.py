@@ -6,9 +6,9 @@ import pytest
 
 from openonda import vpm
 from openonda.vpm.numerics.fourier_integrals import (
-    _grid_for_particles,
-    _scatter_vortex_strength_m4,
+    deposit_vortex_strength_m4,
     gaussian_fourier_integrals,
+    grid_for_particles,
 )
 
 SPACING = 0.1
@@ -58,8 +58,8 @@ def solver(tmp_path):
 def test_deposit_keeps_strength_and_impulse():
     fields = ring(shift=0.034)
     position, strength = fields["position"], fields["vortex_strength"]
-    grid = _grid_for_particles(position, SPACING)
-    nodes = _scatter_vortex_strength_m4(position, strength, grid)
+    grid = grid_for_particles(position, SPACING)
+    nodes = deposit_vortex_strength_m4(position, strength, grid)
     axes = [grid.origin[a] + SPACING * np.arange(grid.shape[a]) for a in range(3)]
     node = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
     np.testing.assert_allclose(nodes.sum(axis=(0, 1, 2)), strength.sum(axis=0), atol=1.0e-15)
