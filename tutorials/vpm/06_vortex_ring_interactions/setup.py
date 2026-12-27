@@ -7,15 +7,16 @@ Examples (from this case directory)::
     python setup.py leapfrog_dns
 """
 
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
 
 import numpy as np
-import openonda.vpm as vpm
 
 from initial_conditions import ToroidalDistribution, VortexRing, WidnallDisturbance
+import openonda.vpm as vpm
 from postprocessing.ring_diagnostics import AzimuthalModeSampler, RingDiagnosticsSampler
-
 
 # Rings: R_0 = 1 m and Gamma_0 = 1 m^2/s, so t Gamma_0 / R_0^2 is the time in s
 RING_RADIUS = 1.0  # [m]
@@ -58,46 +59,46 @@ LEAPFROG_TIME_STEP = 0.02  # [s]
 LEAPFROG_END_TIME = 20.0  # [s]
 
 # Output
-SAMPLE_STEPS = 10
-BACKUP_INTERVAL = 0.5  # [s], also the flow integrals, which the backups need anyway
-INTEGRALS_INTERVAL = BACKUP_INTERVAL
-TAG = ""  # suffix of the output folders
-# False only for the stress test that shows what the projection prevents
-SOLENOIDAL_PROJECTION = True
+SAMPLE_STEPS = 10  # particle steps between ring diagnostics
+BACKUP_INTERVAL = 0.5  # [s], also of the flow integrals, which the backups need anyway
 
 TUTORIAL_DIR = Path(__file__).parent
-MODELS = ("dns", "les_cusp")
-CASES = tuple(f"{flow}_{model}" for flow in ("collision", "leapfrog") for model in MODELS)
+# dns: molecular viscosity only. les_cusp: the spectral eddy viscosity with the Kraichnan cusp
+# on the GBD lattice, as in the coupled cases.
+CLOSURES = {"dns": vpm.TurbulenceConfig.dns, "les_cusp": vpm.TurbulenceConfig.spectral_cusp}
+CASES = tuple(f"{flow}_{closure}" for flow in ("collision", "leapfrog") for closure in CLOSURES)
 
 
-def vortex_ring(x, circulation, group):
-    """Gaussian ring centred at (x, 0, 0) with its own Widnall disturbance."""
+def vortex_ring(
+    x: float, circulation: float, group: int, options: argparse.Namespace
+) -> VortexRing:
+    """Return a Gaussian ring with its centre at ``(x, 0, 0)`` and its own disturbance."""
     centre = (x, 0.0, 0.0)
     disturbance = WidnallDisturbance(
         DISTURBANCE_AMPLITUDE,
         number_of_modes=DISTURBANCE_MODES,
         rolloff_mode=DISTURBANCE_ROLLOFF_MODE,
         seed=2 * group + 7,
-        direction="both",
-        band_modes=DISTURBANCE_BAND_MODES if DISTURBANCE_BAND_AMPLITUDE > 0.0 else None,
-        band_amplitude=DISTURBANCE_BAND_AMPLITUDE,
+        band_modes=DISTURBANCE_BAND_MODES,
+        band_amplitude=options.band_amplitude,
     )
-    particle_core_radius = CORE_RADIUS_RATIO * PARTICLE_SPACING
+    # The particle cores already hold a part of the Gaussian, so the tube is that much thinner
+    particle_core_radius = CORE_RADIUS_RATIO * options.spacing
     tube_radius = np.sqrt(CORE_RADIUS**2 - particle_core_radius**2) * np.sqrt(
         -np.log(TOROIDAL_TAIL_FRACTION)
     )
     return VortexRing(
         centre=centre,
         radius=RING_RADIUS,
-        circulation=circulation,
         vortex_core_radius=CORE_RADIUS,
+        circulation=circulation,
         kinematic_viscosity=KINEMATIC_VISCOSITY,
         disturbance=disturbance,
         distribution=ToroidalDistribution(
             centre=centre,
             ring_radius=RING_RADIUS,
             tube_radius=tube_radius,
-            spacing=PARTICLE_SPACING,
+            spacing=options.spacing,
             core_radius_ratio=CORE_RADIUS_RATIO,
             disturbance=disturbance,
         ),
@@ -105,103 +106,106 @@ def vortex_ring(x, circulation, group):
     )
 
 
-def build_case(name):
-    flow, model = name.split("_", 1)
+def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
+    """Return the options of the command line."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    add = parser.add_argument
+    add("case", nargs="?", default="collision_les_cusp", choices=CASES)
+    add("--spacing", type=float, default=PARTICLE_SPACING, help="particle spacing [m]")
+    add(
+        "--band-amplitude",
+        type=float,
+        default=DISTURBANCE_BAND_AMPLITUDE,
+        help="extra disturbance of the modes 18 to 26 [ring radii]",
+    )
+    add("--max-particles", type=int, default=MAX_N_PARTICLES, help="particles the run may hold")
+    add("--end-time", type=float, help="end time [s]; default 15 (collision) or 20 (leapfrog)")
+    add(
+        "--integrals-interval",
+        type=float,
+        default=BACKUP_INTERVAL,
+        help="time between flow integrals [s]",
+    )
+    add("--backup-interval", type=float, default=BACKUP_INTERVAL, help="time between backups [s]")
+    add(
+        "--no-projection",
+        action="store_true",
+        help="leave the divergent part of the lattice vorticity in, to show what it does",
+    )
+    add("--tag", default="", help="suffix of the output folders")
+    return parser.parse_args(arguments)
+
+
+def build_case(options: argparse.Namespace | None = None) -> vpm.VPMCase:
+    """Return the case for the options of :func:`parse_options`, by default without arguments."""
+    options = options or parse_options([])
+    flow, closure = options.case.split("_", 1)
     if flow == "collision":
-        # A positive ring moves towards +x: ring 0 from the left, ring 1 from the right
-        x = 0.5 * COLLISION_SEPARATION
-        rings = (
-            vortex_ring(-x, RING_CIRCULATION, 0),
-            vortex_ring(x, -RING_CIRCULATION, 1),
-        )
-        domain, time_step, end_time = COLLISION_DOMAIN, COLLISION_TIME_STEP, COLLISION_END_TIME
-        freestream = (0.0, 0.0, 0.0)
-        stabilization = vpm.StabilizationConfig.bounded_domain(domain)
+        # A positive ring moves towards +x: ring 0 comes from the left, ring 1 from the right
+        x, second_circulation = 0.5 * COLLISION_SEPARATION, -RING_CIRCULATION
+        domain, fringe, freestream_speed = COLLISION_DOMAIN, None, 0.0
+        time_step, end_time = COLLISION_TIME_STEP, COLLISION_END_TIME
     else:
         # Ring 0 starts behind ring 1 and passes through it first
-        x = 0.5 * LEAPFROG_SEPARATION
-        rings = (
-            vortex_ring(-x, RING_CIRCULATION, 0),
-            vortex_ring(x, RING_CIRCULATION, 1),
-        )
-        domain, time_step, end_time = LEAPFROG_DOMAIN, LEAPFROG_TIME_STEP, LEAPFROG_END_TIME
-        freestream = (-LEAPFROG_FRAME_SPEED, 0.0, 0.0)
-        stabilization = vpm.StabilizationConfig.bounded_domain(
-            domain, outflow_fringe_depth=(LEAPFROG_FRINGE, 0.0, 0.0, 0.0, 0.0, 0.0)
-        )
-    # les_cusp: the spectral eddy viscosity with the Kraichnan cusp on the GBD lattice, as in
-    # the coupled cases. dns: molecular viscosity only.
-    turbulence = {
-        "dns": vpm.TurbulenceConfig.dns(),
-        "les_cusp": vpm.TurbulenceConfig.spectral_cusp(),
-    }[model]
+        x, second_circulation = 0.5 * LEAPFROG_SEPARATION, RING_CIRCULATION
+        domain, freestream_speed = LEAPFROG_DOMAIN, -LEAPFROG_FRAME_SPEED
+        fringe = (LEAPFROG_FRINGE, 0.0, 0.0, 0.0, 0.0, 0.0)
+        time_step, end_time = LEAPFROG_TIME_STEP, LEAPFROG_END_TIME
+    name = options.case + options.tag
     return vpm.VPMCase(
-        name=name + TAG,
+        name=name,
         directory=TUTORIAL_DIR,
-        variant=name + TAG,
-        initial_conditions=rings,
+        variant=name,
+        initial_conditions=(
+            vortex_ring(-x, RING_CIRCULATION, 0, options),
+            vortex_ring(x, second_circulation, 1, options),
+        ),
         numerics=vpm.Numerics(
             time_step_size=time_step,
-            freestream_velocity=freestream,
+            freestream_velocity=(freestream_speed, 0.0, 0.0),
             integrator=vpm.RK2(),
             induction=vpm.FMMInduction(),
-            # Grid-based diffusion regenerates the particles on the lattice every step. The
-            # lattice is projected onto its divergence-free part first: without it the
-            # remeshed field keeps a longitudinal part that stretching turns into energy.
+            # GBD regenerates the particles on its lattice every step. Without the projection the
+            # lattice keeps a divergent part, which vortex stretching turns into energy.
             viscous=vpm.ViscousConfig.gbd(
-                particle_spacing=PARTICLE_SPACING,
+                particle_spacing=options.spacing,
                 padding=5.0,
                 kinematic_viscosity=KINEMATIC_VISCOSITY,
                 threshold_mode="absolute",
-                threshold=VORTICITY_FLOOR * PARTICLE_SPACING**3,
+                threshold=VORTICITY_FLOOR * options.spacing**3,
                 core_radius_ratio=CORE_RADIUS_RATIO,
-                solenoidal_projection=SOLENOIDAL_PROJECTION,
+                solenoidal_projection=not options.no_projection,
             ),
-            turbulence=turbulence,
-            stabilization=stabilization,
+            turbulence=CLOSURES[closure](),
+            stabilization=vpm.StabilizationConfig.bounded_domain(
+                domain, outflow_fringe_depth=fringe
+            ),
             domain_bounds=domain,
-            max_n_particles=MAX_N_PARTICLES,
+            max_n_particles=options.max_particles,
             random_seed=42,
-            # A run stops when the step no longer resolves the velocity gradient or the
-            # particles have lost the vortex-line structure. With the projection the
-            # divergence error stays below 0.1.
+            # The run stops when the step is too long for the velocity gradient or when the
+            # particles have lost the vortex lines
             state_limits=vpm.ParticleStateLimits(
                 lagrangian_cfl=vpm.LagrangianCFLLimit(maximum=1.0),
                 divergence=vpm.DivergenceLimit(maximum=DIVERGENCE_LIMIT),
             ),
         ),
-        run=vpm.RunPlan(end_time=end_time, state_limit_action="stop"),
+        run=vpm.RunPlan(
+            end_time=end_time if options.end_time is None else options.end_time,
+            state_limit_action="stop",
+        ),
         samplers=vpm.Samplers(
             samples=(
-                vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(INTEGRALS_INTERVAL)),
+                vpm.FlowIntegralsSampler(schedule=vpm.EveryTime(options.integrals_interval)),
                 RingDiagnosticsSampler(schedule=vpm.EverySteps(SAMPLE_STEPS)),
                 AzimuthalModeSampler(schedule=vpm.EverySteps(SAMPLE_STEPS)),
             ),
         ),
-        backup=vpm.Backup(schedule=vpm.EveryTime(BACKUP_INTERVAL)),
+        backup=vpm.Backup(schedule=vpm.EveryTime(options.backup_interval)),
     )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", nargs="?", default="collision_les_cusp", choices=CASES)
-    # Study options; the defaults are the tutorial runs
-    parser.add_argument("--spacing", type=float, default=PARTICLE_SPACING)
-    parser.add_argument("--band-amplitude", type=float, default=DISTURBANCE_BAND_AMPLITUDE)
-    parser.add_argument("--max-particles", type=int, default=MAX_N_PARTICLES)
-    parser.add_argument("--end-time", type=float)
-    parser.add_argument("--integrals-interval", type=float, default=BACKUP_INTERVAL)
-    parser.add_argument("--backup-interval", type=float, default=BACKUP_INTERVAL)
-    parser.add_argument("--no-projection", action="store_true")
-    parser.add_argument("--tag", default="")
-    arguments = parser.parse_args()
-    PARTICLE_SPACING = arguments.spacing
-    DISTURBANCE_BAND_AMPLITUDE = arguments.band_amplitude
-    MAX_N_PARTICLES = arguments.max_particles
-    INTEGRALS_INTERVAL = arguments.integrals_interval
-    BACKUP_INTERVAL = arguments.backup_interval
-    SOLENOIDAL_PROJECTION = not arguments.no_projection
-    TAG = arguments.tag
-    if arguments.end_time is not None:
-        COLLISION_END_TIME = LEAPFROG_END_TIME = arguments.end_time
-    vpm.VPMSolver(build_case(arguments.case)).run()
+    vpm.VPMSolver(build_case(parse_options())).run()

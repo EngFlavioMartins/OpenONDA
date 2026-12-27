@@ -11,6 +11,11 @@ listed at the top.
   patch, with the faces of a part chosen by a function of the face centres; `read_history(path,
   patch=...)` reads the rows of one patch or part.
 
+### Removed
+
+- `tutorials/vpm/06_vortex_ring_interactions`: `isolation_summary.py` and `render_isolation.py`, which
+  belonged to a parameter study that the tutorial does not run.
+
 ### Changed
 
 - Coupled tutorial `07_swimming_fish` is a tethered crevalle jack with dorsal, anal and forked tail

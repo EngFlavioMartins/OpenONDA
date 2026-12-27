@@ -13,17 +13,23 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 import h5py
-import matplotlib.pyplot as plt
-import numpy as np
+import matplotlib
 from matplotlib.colors import LinearSegmentedColormap
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from postprocessing.postprocess import MODEL_STYLES, cases, particle_spacing
-from postprocessing.turbulence_statistics import backups
+from postprocessing.postprocess import (
+    CASE_DIR,
+    CLOSURE_LABELS,
+    FLOWS,
+    backups,
+    cases,
+    particle_spacing,
+)
 
-CASE_DIR = Path(__file__).resolve().parents[1]
 VORTICITY_RANGE = (0.06, 1.5)  # |w| / max |w| at t = 0: not drawn below, top of the colour map
 COLOURS = LinearSegmentedColormap.from_list(
     "vorticity", ["#05070A", "#123B6B", "#1D7FA8", "#6FD0C8", "#F6E3A1", "#F28C38"]
@@ -41,10 +47,14 @@ CAMERAS = {
     "leapfrog": {"offset": (1.5, -7.0, 3.0), "focus": "centroid", "view_up": (0.0, 0.0, 1.0)},
 }
 FRAME_INTERVAL = 0.5  # [s] between animation frames
+FRAME_DURATION = 90  # [ms]
+LAST_FRAME_REPEATS = 8
+TIME_TOLERANCE = 0.26  # [s], half the backup interval and round-off
+FONT_FILE = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSerif.ttf"
 
 
-def load(path):
-    """Position, vorticity magnitude, time and core radius of one backup."""
+def load(path: Path) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Return the positions, vorticity magnitudes, time and core radius of one backup."""
     with h5py.File(path, "r") as handle:
         particles = handle["particles"]
         return (
@@ -55,13 +65,16 @@ def load(path):
         )
 
 
-def run_label(case, model):
+def run_label(case: str, closure: str) -> str:
+    """Return the closure and the particle spacing of a run."""
     spacing = f"h = R\u2080/{1.0 / particle_spacing(case):.0f}"
-    return f"{MODEL_STYLES[model]['label']}, {spacing}"
+    return f"{CLOSURE_LABELS[closure]}, {spacing}"
 
 
-def project(position, focus, camera):
-    """Pixel coordinates of the particles and the image scale at each, in px per metre."""
+def project(
+    position: np.ndarray, focus: np.ndarray, camera: dict[str, Any]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the pixel coordinates of the particles and the image scale at each in px/m."""
     offset = np.asarray(camera["offset"])
     towards = -offset / np.linalg.norm(offset)
     right = np.cross(towards, camera["view_up"])
@@ -74,8 +87,13 @@ def project(position, focus, camera):
     return x, y, scale
 
 
-def strongest_vorticity(x, y, spot, vorticity):
-    """Image of the largest vorticity on each line of sight, from Gaussian spots of radius ``spot``."""
+def strongest_vorticity(
+    x: np.ndarray, y: np.ndarray, spot: np.ndarray, vorticity: np.ndarray
+) -> np.ndarray:
+    """Return the largest vorticity on each line of sight, from Gaussian spots.
+
+    ``x``, ``y`` and the radius ``spot`` of the spots are in pixels.
+    """
     width, height = IMAGE_SIZE
     order = np.argsort(vorticity)  # the strongest particle of a pixel is written last
     x, y, spot, vorticity = (values[order] for values in (x, y, spot, vorticity))
@@ -93,8 +111,8 @@ def strongest_vorticity(x, y, spot, vorticity):
     return image.reshape(height, width)
 
 
-def render(path, flow, reference, *, label=None):
-    """One view of one backup as an RGB array."""
+def render(path: Path, flow: str, reference: float, label: str) -> np.ndarray:
+    """Return one view of a backup as an RGB array, relative to the vorticity ``reference``."""
     position, vorticity, time, core_radius = load(path)
     camera = CAMERAS[flow]
     focus = (
@@ -109,33 +127,34 @@ def render(path, flow, reference, *, label=None):
     level = np.clip(image / highest, 0.0, 1.0) ** COLOUR_EXPONENT
     picture = Image.fromarray(COLOURS(level, bytes=True)[..., :3])
     draw = ImageDraw.Draw(picture)
-    font = ImageFont.truetype(plt.matplotlib.get_data_path() + "/fonts/ttf/DejaVuSerif.ttf", 26)
+    font = ImageFont.truetype(str(FONT_FILE), 26)
     text = f"t\u0393\u2080/R\u2080\u00b2 = {time:g}"  # t Gamma_0 / R_0^2
-    draw.text((18, 14), text if label is None else f"{label}   {text}", fill="white", font=font)
+    draw.text((18, 14), f"{label}   {text}", fill="white", font=font)
     return np.asarray(picture)
 
 
-def reference_vorticity(case):
+def reference_vorticity(case: str) -> float:
+    """Return the peak vorticity of the initial rings in 1/s."""
     return float(load(backups(case)[0][1])[1].max())
 
 
-def nearest_backup(case, time):
-    timed = backups(case)
-    index = int(np.argmin([abs(t - time) for t, _ in timed]))
-    return timed[index] if abs(timed[index][0] - time) < 0.26 else None
+def nearest_backup(case: str, time: float) -> Path | None:
+    """Return the backup of a run nearest to a time, or None when the run ended before."""
+    saved, path = min(backups(case), key=lambda backup: abs(backup[0] - time))
+    return path if abs(saved - time) < TIME_TOLERANCE else None
 
 
-def scene_figure(flow):
-    """One row per run at the scene times; a run that ended leaves the rest of its row dark."""
+def scene_figure(flow: str) -> None:
+    """Write one row per run at the scene times; a run that ended leaves its row dark."""
     rows = []
-    for case, model in cases(flow):
+    for case, closure in cases(flow):
         reference = reference_vorticity(case)
         tiles = []
         for time in SCENE_TIMES[flow]:
-            found = nearest_backup(case, time)
+            backup = nearest_backup(case, time)
             tile = (
-                render(found[1], flow, reference, label=run_label(case, model))
-                if found is not None
+                render(backup, flow, reference, run_label(case, closure))
+                if backup is not None
                 else np.full((IMAGE_SIZE[1], IMAGE_SIZE[0], 3), 5, dtype=np.uint8)
             )
             tiles.append(tile)
@@ -145,20 +164,20 @@ def scene_figure(flow):
     Image.fromarray(np.concatenate(rows, axis=0)).save(output)
 
 
-def runs_with_and_without_closure(flow):
-    """The runs of one flow at the finest spacing at which every closure has a run."""
-    by_spacing = {}
-    for case, model in cases(flow):
-        by_spacing.setdefault(particle_spacing(case), {}).setdefault(model, case)
-    complete = [spacing for spacing, runs in by_spacing.items() if len(runs) == len(MODEL_STYLES)]
+def runs_with_and_without_closure(flow: str) -> list[tuple[str, str]]:
+    """Return the runs of a flow at the finest spacing that has one with each closure."""
+    by_spacing: dict[float, dict[str, str]] = {}
+    for case, closure in cases(flow):
+        by_spacing.setdefault(particle_spacing(case), {}).setdefault(closure, case)
+    complete = [spacing for spacing, runs in by_spacing.items() if len(runs) == len(CLOSURE_LABELS)]
     if not complete:
         return []
     runs = by_spacing[min(complete)]
-    return [(runs[model], model) for model in MODEL_STYLES]
+    return [(runs[closure], closure) for closure in CLOSURE_LABELS]
 
 
-def animation(flow):
-    """The runs without and with the closure side by side, until the first of them ends."""
+def animation(flow: str) -> None:
+    """Write the runs without and with the closure side by side, until the first of them ends."""
     runs = runs_with_and_without_closure(flow)
     if not runs:
         print(f"{flow}: no spacing has a run without and with the closure; no animation")
@@ -167,18 +186,17 @@ def animation(flow):
     end = min(backups(case)[-1][0] for case, _ in runs)
     frames, last = [], [None] * len(runs)
     for time in np.arange(0.0, end + 1e-6, FRAME_INTERVAL):
-        for index, (case, model) in enumerate(runs):
-            found = nearest_backup(case, time)
-            if found is not None:
-                label = run_label(case, model)
-                last[index] = render(found[1], flow, references[index], label=label)
+        for index, (case, closure) in enumerate(runs):
+            backup = nearest_backup(case, time)
+            if backup is not None:
+                last[index] = render(backup, flow, references[index], run_label(case, closure))
         frames.append(Image.fromarray(np.concatenate(last, axis=1)).quantize(colors=255))
         print(f"{flow}: frame t = {time:.1f} s", flush=True)
     frames[0].save(
         CASE_DIR / "media" / f"{flow}.gif",
         save_all=True,
-        append_images=frames[1:] + [frames[-1]] * 8,
-        duration=90,
+        append_images=frames[1:] + [frames[-1]] * LAST_FRAME_REPEATS,
+        duration=FRAME_DURATION,
         loop=0,
         optimize=True,
     )
@@ -186,7 +204,7 @@ def animation(flow):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("flows", nargs="*", default=["collision", "leapfrog"])
+    parser.add_argument("flows", nargs="*", default=list(FLOWS))
     parser.add_argument("--no-animation", action="store_true")
     arguments = parser.parse_args()
     for name in arguments.flows:

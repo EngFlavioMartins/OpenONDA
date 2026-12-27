@@ -1,208 +1,118 @@
-"""Spectra, sub-grid dissipation and velocity-gradient statistics of the saved particle fields.
+"""Energy and enstrophy spectra and velocity-gradient statistics of the saved particle fields.
 
-Each backup in ``solution/<case>/vpm/`` is deposited on a Cartesian grid of the particle
-spacing with the M4' kernel of the solver's flow integrals, zero-padded, and transformed;
-the Gaussian particle cores multiply the transform by ``exp(-sigma^2 k^2 / 4)``. From the
-vorticity transform
+``python -m postprocessing.turbulence_statistics`` writes for every case
 
-- ``E(k)``, the kinetic-energy spectrum, ``0.5 |u_hat|^2`` with ``u_hat = i k x w_hat / k^2``;
-- ``Omega(k)``, the enstrophy spectrum ``|w_hat|^2`` (no one-half, as ``total_enstrophy``);
-- ``eps_mol(k) = nu Omega(k)``, the molecular energy dissipation at each wavenumber.
+- ``samples/<case>/spectra.csv``: the kinetic-energy spectrum ``E(k)``, the enstrophy spectrum
+  ``Omega(k)`` (without the factor 1/2, as ``total_enstrophy``) and the molecular dissipation
+  ``nu Omega(k)``, every SPECTRUM_INTERVAL and at the end of the run;
+- ``samples/<case>/gradient_invariants.npz``: the joint PDF of ``Q = -tr(A^2)/2`` and
+  ``R = -tr(A^3)/3`` of the velocity gradient ``A``, over the nodes where ``|w|`` exceeds a tenth
+  of its maximum, normalised by ``Q_w = <|w|^2>/4`` there.
 
-The closures' sinks per wavenumber are in ``postprocessing/energy_transfer.py``.
-
-Spectra are shell densities: their integrals over ``k`` are the totals. The joint PDF
-of the invariants ``Q = -tr(A^2)/2`` and ``R = -tr(A^3)/3`` of the velocity gradient
-``A`` is taken over the nodes where ``|w|`` exceeds a tenth of its maximum and is
-normalised by ``Q_w = <|w|^2>/4`` there.
-
-Run from the case directory: ``python -m postprocessing.turbulence_statistics`` writes
-``samples/<case>/spectra.csv`` and ``samples/<case>/gradient_invariants.npz``.
+The sinks of the closure are in ``postprocessing/energy_transfer.py``.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
-from pathlib import Path
+from collections.abc import Sequence
+from typing import NamedTuple
 
-import h5py
 import numpy as np
-from scipy import fft
+import pandas as pd
 
-from openonda.vpm.numerics.fourier_integrals import grid_for_particles, deposit_vortex_strength_m4
+from postprocessing.lattice_spectra import LatticeSpectra
+from postprocessing.postprocess import CASE_DIR, CLOSURE_LABELS, FLOWS, backups, read_particles
 
-CASE_DIR = Path(__file__).resolve().parents[1]
-CASES = tuple(
-    f"{flow}_{model}" for flow in ("collision", "leapfrog") for model in ("dns", "les_cusp")
-)
-SPECTRUM_INTERVAL = 2.0  # [s] between analysed backups
+CASES = tuple(f"{flow}_{closure}" for flow in FLOWS for closure in CLOSURE_LABELS)
+SPECTRUM_INTERVAL = 2.0  # s, between analysed backups
+LATTICE_MARGIN = 3  # nodes around the particles
 INVARIANT_BINS = 101
 INVARIANT_RANGE = 3.0  # Q / Q_w and R / Q_w^(3/2) span [-3, 3]
 VORTICAL_FRACTION = 0.1  # nodes with |w| above this fraction of the maximum
+TIME_TOLERANCE = 1.0e-6  # s
 
 
-def backups(case):
-    """Backup files of ``case`` with their times, in time order."""
-    files = sorted((CASE_DIR / "solution" / case / "vpm").glob("vpm_*.h5"))
-    timed = []
-    for path in files:
-        with h5py.File(path, "r") as handle:
-            timed.append((float(handle["solver"].attrs["time"]), path))
-    return timed
+class GradientInvariants(NamedTuple):
+    """Joint PDF of ``R / Q_w^(3/2)`` (rows) and ``Q / Q_w`` over the vortical nodes."""
+
+    histogram: np.ndarray
+    q_w: float  # 1/s^2
+    nodes: int
 
 
-def read_particles(path):
-    with h5py.File(path, "r") as handle:
-        particles = handle["particles"]
-        return {name: particles[name][()].astype(np.float64) for name in particles}
-
-
-def spectral_fields(state):
-    """Wavenumbers and the vorticity transform of one particle field."""
-    position = state["position"]
-    strength = state["vortex_strength"]
-    spacing = float(np.median(np.cbrt(state["particle_volume"])))
-    sigma = float(np.median(state["core_radius"]))
-    grid = grid_for_particles(position, spacing)
-    padded = tuple(fft.next_fast_len(int(np.ceil(1.5 * n))) for n in grid.shape)
-    frequencies = [2.0 * np.pi * fft.fftfreq(n, d=spacing) for n in padded[:2]]
-    frequencies.append(2.0 * np.pi * fft.rfftfreq(padded[2], d=spacing))
-    k = np.meshgrid(*frequencies, indexing="ij", sparse=True)
-    k_squared = k[0] ** 2 + k[1] ** 2 + k[2] ** 2
-    core = np.exp(-0.25 * sigma**2 * k_squared) / spacing**3
-
-    def transform(values):
-        deposit = deposit_vortex_strength_m4(position, values, grid)
-        return [fft.rfftn(deposit[..., axis], s=padded, workers=-1) * core for axis in range(3)]
-
-    return {
-        "k": k,
-        "k_squared": k_squared,
-        "vorticity": transform(strength),
-        "padded": padded,
-        "grid_shape": grid.shape,
-        "spacing": spacing,
-        "nu": float(np.median(state["kinematic_viscosity"])),
-    }
-
-
-def shell_spectra(fields):
-    """Shell-averaged E, Omega and eps_mol, each a density in k."""
-    k, k_squared = fields["k"], fields["k_squared"]
-    padded, spacing = fields["padded"], fields["spacing"]
-    magnitude = np.sqrt(k_squared)
-    width = 2.0 * np.pi / (min(padded) * spacing)
-    bins = np.minimum((magnitude / width + 0.5).astype(np.int64), int(np.pi / spacing / width) + 1)
-    # The real transform stores half of k_z: every other plane counts twice
-    weight = np.full(padded[2] // 2 + 1, 2.0)
-    weight[0] = 1.0
-    if padded[2] % 2 == 0:
-        weight[-1] = 1.0
-    weight = np.broadcast_to(weight[None, None, :], k_squared.shape)
-    inverse = np.divide(1.0, k_squared, out=np.zeros_like(k_squared), where=k_squared > 0.0)
-    w = fields["vorticity"]
-    enstrophy = sum(np.abs(component) ** 2 for component in w)
-    # |u_hat|^2 = |k x w_hat|^2 / k^4 = (|w_hat|^2 - |k . w_hat|^2 / k^2) / k^2
-    longitudinal = np.abs(k[0] * w[0] + k[1] * w[1] + k[2] * w[2]) ** 2 * inverse
-    energy = 0.5 * (enstrophy - longitudinal) * inverse
-    norm = spacing**3 / np.prod(padded) / width
-    count = int(bins.max()) + 1
-
-    def reduce(values):
-        return np.bincount(bins.ravel(), weights=(weight * values).ravel(), minlength=count) * norm
-
-    shells = np.arange(count) * width
-    omega = reduce(enstrophy)
-    return {
-        "k": shells,
-        "energy": reduce(energy),
-        "enstrophy": omega,
-        "molecular_dissipation": fields["nu"] * omega,
-    }
-
-
-def gradient_invariants(fields):
-    """Joint histogram of Q / Q_w and R / Q_w^(3/2) over the vortical nodes."""
-    k, k_squared = fields["k"], fields["k_squared"]
-    padded, shape = fields["padded"], fields["grid_shape"]
-    inverse = np.divide(1.0, k_squared, out=np.zeros_like(k_squared), where=k_squared > 0.0)
-    w = fields["vorticity"]
-    # u_hat = i k x w_hat / k^2, A_ij = du_i/dx_j
-    velocity = [
-        1j * (k[(i + 1) % 3] * w[(i + 2) % 3] - k[(i + 2) % 3] * w[(i + 1) % 3]) * inverse
-        for i in range(3)
-    ]
-    window = tuple(slice(0, n) for n in shape)
-    gradient = np.empty((*shape, 3, 3))
+def gradient_invariants(
+    spectra: LatticeSpectra, vorticity: Sequence[np.ndarray]
+) -> GradientInvariants:
+    """Return the :class:`GradientInvariants` of the field with this vorticity transform."""
+    velocity = spectra.velocity(vorticity)
+    gradient = np.empty((*spectra.grid.shape, 3, 3))  # A_ij = du_i/dx_j
     for i in range(3):
         for j in range(3):
-            gradient[..., i, j] = fft.irfftn(1j * k[j] * velocity[i], s=padded, workers=-1)[window]
-    vorticity = np.stack(
-        [
-            gradient[..., 2, 1] - gradient[..., 1, 2],
-            gradient[..., 0, 2] - gradient[..., 2, 0],
-            gradient[..., 1, 0] - gradient[..., 0, 1],
-        ],
-        axis=-1,
+            gradient[..., i, j] = spectra.on_lattice(1j * spectra.k[j] * velocity[i])
+    magnitude = np.sqrt(
+        (gradient[..., 2, 1] - gradient[..., 1, 2]) ** 2
+        + (gradient[..., 0, 2] - gradient[..., 2, 0]) ** 2
+        + (gradient[..., 1, 0] - gradient[..., 0, 1]) ** 2
     )
-    magnitude = np.linalg.norm(vorticity, axis=-1)
     vortical = magnitude > VORTICAL_FRACTION * magnitude.max()
     a = gradient[vortical]
     a_squared = a @ a
     q = -0.5 * np.trace(a_squared, axis1=1, axis2=2)
     r = -np.trace(a_squared @ a, axis1=1, axis2=2) / 3.0
-    q_w = 0.25 * np.mean(magnitude[vortical] ** 2)
-    edges = np.linspace(-INVARIANT_RANGE, INVARIANT_RANGE, INVARIANT_BINS + 1)
+    q_w = 0.25 * float(np.mean(magnitude[vortical] ** 2))
+    edges = invariant_edges()
     histogram, _, _ = np.histogram2d(r / q_w**1.5, q / q_w, bins=(edges, edges), density=True)
-    return histogram, edges, q_w, int(vortical.sum())
+    return GradientInvariants(histogram, q_w, int(vortical.sum()))
 
 
-def analyse(case, *, invariant_times=()):
-    """Write the spectra of every analysed backup and the requested invariant PDFs."""
-    samples = CASE_DIR / "samples" / case
-    samples.mkdir(parents=True, exist_ok=True)
-    rows, invariants = [], {}
+def invariant_edges() -> np.ndarray:
+    """Return the edges of the bins of both invariants."""
+    return np.linspace(-INVARIANT_RANGE, INVARIANT_RANGE, INVARIANT_BINS + 1)
+
+
+def analyse(case: str, *, invariant_times: Sequence[float] = ()) -> None:
+    """Write the spectra of a run, and the PDFs at the ``invariant_times`` in s that it saved."""
+    tables, invariants = [], {}
     next_time = 0.0
     timed = backups(case)
     for time, path in timed:
-        wanted = any(abs(time - target) < 1e-6 for target in invariant_times)
-        # The last backup is the final state of the run
-        last = path == timed[-1][1]
-        # An invariant time between two spectrum times does not shift the 2 s grid
-        on_grid = time >= next_time - 1e-6
-        if not (on_grid or wanted or last):
-            continue
-        if on_grid:
+        with_invariants = any(abs(time - wanted) < TIME_TOLERANCE for wanted in invariant_times)
+        # A time that only the invariants need does not shift the regular times
+        regular = time >= next_time - TIME_TOLERANCE
+        if regular:
             next_time = time + SPECTRUM_INTERVAL
-        fields = spectral_fields(read_particles(path))
-        spectra = shell_spectra(fields)
-        for index, k in enumerate(spectra["k"]):
-            rows.append(
+        if not (regular or with_invariants or path == timed[-1][1]):
+            continue
+        state = read_particles(path)
+        spectra = LatticeSpectra([state], state, margin=LATTICE_MARGIN)
+        vorticity = spectra.transform(spectra.lattice_vorticity(state))
+        enstrophy = spectra.enstrophy(vorticity)
+        tables.append(
+            pd.DataFrame(
                 {
                     "time": time,
-                    "wavenumber": k,
-                    **{name: spectra[name][index] for name in spectra if name != "k"},
+                    "wavenumber": spectra.wavenumbers,
+                    "energy": spectra.energy(vorticity),
+                    "enstrophy": enstrophy,
+                    "molecular_dissipation": spectra.kinematic_viscosity * enstrophy,
                 }
             )
-        if wanted:
-            histogram, edges, q_w, nodes = gradient_invariants(fields)
-            invariants[f"{time:.2f}"] = (histogram, q_w, nodes)
-            invariants["edges"] = edges
+        )
+        if with_invariants:
+            invariants[time] = gradient_invariants(spectra, vorticity)
         print(f"{case}: t = {time:.2f} s", flush=True)
-    with open(samples / "spectra.csv", "w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    samples = CASE_DIR / "samples" / case
+    samples.mkdir(parents=True, exist_ok=True)
+    pd.concat(tables).to_csv(samples / "spectra.csv", index=False)
     if invariants:
-        edges = invariants.pop("edges")
         np.savez_compressed(
             samples / "gradient_invariants.npz",
-            edges=edges,
-            times=np.array([float(t) for t in invariants]),
-            histograms=np.array([value[0] for value in invariants.values()]),
-            q_w=np.array([value[1] for value in invariants.values()]),
-            nodes=np.array([value[2] for value in invariants.values()]),
+            edges=invariant_edges(),
+            times=np.array(list(invariants)),
+            histograms=np.array([value.histogram for value in invariants.values()]),
+            q_w=np.array([value.q_w for value in invariants.values()]),
+            nodes=np.array([value.nodes for value in invariants.values()]),
         )
 
 

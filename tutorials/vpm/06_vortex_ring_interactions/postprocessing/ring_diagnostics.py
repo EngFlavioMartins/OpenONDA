@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from openonda.core.schedules import Schedule
+import openonda.vpm as vpm
+
 CSV_COLUMNS = (
     "time",
     "group_id",
@@ -28,6 +31,7 @@ CSV_COLUMNS = (
     "net_vortex_strength_z",
     "max_vortex_strength_magnitude",
 )
+AZIMUTHAL_MODES = np.arange(1, 17)
 
 
 class RingDiagnosticsSampler:
@@ -36,11 +40,12 @@ class RingDiagnosticsSampler:
     file_name = "ring_diagnostics"
     csv_columns = CSV_COLUMNS[1:]
 
-    def __init__(self, *, schedule=None, initial=True):
+    def __init__(self, *, schedule: Schedule | None = None, initial: bool = True) -> None:
         self.schedule = schedule
         self.initial = initial
 
-    def sample(self, solver):
+    def sample(self, solver: vpm.VPMSolver) -> dict[str, np.ndarray]:
+        """Return one value per group for every column."""
         position = np.asarray(solver.particle_position, dtype=np.float64)
         vortex_strength = np.asarray(solver.particle_vortex_strength, dtype=np.float64)
         group_ids = np.asarray(solver.particle_group_id, dtype=np.int32)
@@ -60,8 +65,8 @@ class RingDiagnosticsSampler:
         }
 
 
-def sample_group(position, vortex_strength):
-    """Centroid, major radius, impulse and strength sums of one particle group."""
+def sample_group(position: np.ndarray, vortex_strength: np.ndarray) -> tuple[float, ...]:
+    """Return the values of the columns after ``group_id`` for the particles of one group."""
     magnitude = np.linalg.norm(vortex_strength, axis=1)
     magnitude_sum = float(magnitude.sum())
     if magnitude_sum <= np.finfo(float).tiny:
@@ -79,7 +84,7 @@ def sample_group(position, vortex_strength):
         else np.nan
     )
 
-    # Linear impulse I = 1/2 sum(x x Gamma) and its equivalent ring radius
+    # Linear impulse I = 1/2 sum(x x alpha) and its equivalent ring radius
     impulse = 0.5 * np.sum(np.cross(position, vortex_strength), axis=0)
     impulse_norm = float(np.linalg.norm(impulse))
     return (
@@ -95,13 +100,10 @@ def sample_group(position, vortex_strength):
     )
 
 
-AZIMUTHAL_MODES = np.arange(1, 17)
-
-
 class AzimuthalModeSampler:
     """Strength-weighted azimuthal Fourier amplitudes of all particles, ``azimuthal_modes.csv``.
 
-    ``A_m = |sum_p |Gamma_p| exp(i m theta_p)| / sum_p |Gamma_p|``, with ``theta`` the
+    ``A_m = |sum_p |alpha_p| exp(i m theta_p)| / sum_p |alpha_p|``, with ``theta`` the
     azimuth about the x axis, which both rings share. The rings start nearly axisymmetric, so
     ``A_m`` measures the growth of three-dimensional disturbances.
     """
@@ -109,11 +111,12 @@ class AzimuthalModeSampler:
     file_name = "azimuthal_modes"
     csv_columns = tuple(f"mode_{m}" for m in AZIMUTHAL_MODES)
 
-    def __init__(self, *, schedule=None, initial=True):
+    def __init__(self, *, schedule: Schedule | None = None, initial: bool = True) -> None:
         self.schedule = schedule
         self.initial = initial
 
-    def sample(self, solver):
+    def sample(self, solver: vpm.VPMSolver) -> dict[str, np.ndarray]:
+        """Return the amplitude of every mode."""
         position = np.asarray(solver.particle_position, dtype=np.float64)
         magnitude = np.linalg.norm(
             np.asarray(solver.particle_vortex_strength, dtype=np.float64), axis=1
