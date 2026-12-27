@@ -171,8 +171,8 @@ with fvm.FVMSolver(case) as solver:
 
 ## Citing OpenONDA
 
-For citation, use [CITATION.cff](CITATION.cff) or the archived releases on
-[Zenodo](https://doi.org/10.5281/zenodo.15111460).
+For citation, use [CITATION.cff](CITATION.cff) and name the version.
+[Zenodo](https://doi.org/10.5281/zenodo.15111460) holds the archive of an earlier release.
 
 ## License
 

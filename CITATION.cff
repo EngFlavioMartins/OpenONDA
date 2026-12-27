@@ -7,9 +7,8 @@ abstract: >-
   vortex-lattice (VLM) solvers, and couples a resolved FVM near field to a
   particle wake.
 type: software
-version: "0.1.1"
-doi: 10.5281/zenodo.15111460
-date-released: "2025-03-31"
+version: "0.2.0"
+date-released: "2026-12-28"
 authors:
   - family-names: "Martins"
     given-names: "Flavio A. C."
@@ -24,3 +23,13 @@ keywords:
   - vortex lattice method
   - hybrid coupling
   - GPU computing
+references:
+  - type: software
+    title: "OpenONDA: Operator for Numerical Design and Aerodynamics"
+    authors:
+      - family-names: "Martins"
+        given-names: "Flavio A. C."
+        orcid: "https://orcid.org/0000-0002-1374-5760"
+    doi: 10.5281/zenodo.15111460
+    date-released: "2025-03-31"
+    notes: "Archive of an earlier release, not of the version described above."

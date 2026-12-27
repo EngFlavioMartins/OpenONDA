@@ -3,7 +3,7 @@
 User-visible changes to OpenONDA. Dates are release dates; unreleased changes are
 listed at the top.
 
-## Unreleased
+## 0.2.0 (2026-12-28)
 
 ### Known issues
 
