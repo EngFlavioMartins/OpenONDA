@@ -267,6 +267,8 @@ listed at the top.
 
 ### Fixed
 
+- A coupled run with a deforming body frees the wall surfaces of the past intervals. They stayed in
+  memory, which grew in every interval until a long run ended for lack of it.
 - A stored mesh is no longer refused when a case folder moves to a computer with another processor.
   The surface files that a case computes differed in their last digits there, which changed the key
   of the mesh. `fvm.mesher.write_stl`, `write_moved_stl` and the new `write_stl_text` keep a file

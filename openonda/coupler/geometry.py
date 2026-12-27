@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterable
+from functools import partial
 import hashlib
 from typing import TYPE_CHECKING
 
@@ -81,6 +82,17 @@ def _surface_distance(points: np.ndarray, connectivity: np.ndarray) -> vtkImplic
     return distance
 
 
+def _evaluate_distance(surface: vtkImplicitPolyDataDistance, points: np.ndarray) -> np.ndarray:
+    """Return the signed distance in m of the points to the surface, one query each."""
+    from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+
+    values = numpy_to_vtk(np.empty(len(points), dtype=np.float64), deep=True)
+    surface.FunctionValue(
+        numpy_to_vtk(np.ascontiguousarray(points, dtype=np.float64), deep=True), values
+    )
+    return vtk_to_numpy(values).copy()
+
+
 def _open_edges(connectivity: np.ndarray) -> np.ndarray:
     """Return the vertex pairs of the edges that do not lie between two triangles."""
     edges = np.stack([connectivity, np.roll(connectivity, -1, axis=1)], axis=2).reshape(-1, 2)
@@ -140,6 +152,9 @@ class TriangulatedWall:
         points, vertex = np.unique(triangles[:, ::-1].reshape(-1, 3), axis=0, return_inverse=True)
         connectivity = vertex.reshape(-1, 3)
         self._distance = _surface_distance(points, connectivity)
+        # A bound method here would tie the wall and its clearance grid together, and a
+        # deforming body, with new walls in every interval, would never free the old ones.
+        self._evaluate_distance = partial(_evaluate_distance, self._distance)
         self.surface_bounds = np.column_stack((points.min(axis=0), points.max(axis=0))).ravel()
 
         normals = np.cross(triangles[:, 2] - triangles[:, 0], triangles[:, 1] - triangles[:, 0])
@@ -192,16 +207,6 @@ class TriangulatedWall:
     def _in_bounds(self, points: np.ndarray) -> np.ndarray:
         """Return the mask of the points inside the domain bounds."""
         return np.all((points >= self._bounds[::2]) & (points <= self._bounds[1::2]), axis=1)
-
-    def _evaluate_distance(self, points: np.ndarray) -> np.ndarray:
-        """Return the signed distance of points inside the domain bounds, one query each."""
-        from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
-
-        values = numpy_to_vtk(np.empty(len(points), dtype=np.float64), deep=True)
-        self._distance.FunctionValue(
-            numpy_to_vtk(np.ascontiguousarray(points, dtype=np.float64), deep=True), values
-        )
-        return vtk_to_numpy(values).copy()
 
     def signed_distance(self, points: np.ndarray) -> np.ndarray:
         """Return the distance in m to the wall, negative in the solid.

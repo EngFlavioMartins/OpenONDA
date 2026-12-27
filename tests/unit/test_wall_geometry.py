@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
+
 import numpy as np
 import pytest
 
@@ -172,3 +175,21 @@ def test_results_do_not_change_when_the_caller_writes_into_them():
     points = np.array([[1.0, 0.0, 0.0]])
     wall.signed_distance(points)[0] = 7.0
     assert wall.signed_distance(points)[0] == pytest.approx(0.5)
+
+
+def test_a_replaced_wall_is_freed_without_the_garbage_collector():
+    # A deforming body gets a new wall in every interval, which holds hundreds of MB.
+    points = np.random.default_rng(3).uniform(-1.9, 1.9, size=(200, 3))
+    gc.collect()
+    gc.disable()
+    try:
+        earlier = []
+        for step in range(4):
+            wall = SolidBoundary((_box((0.5, 0.4, 0.3 + 0.01 * step)),))
+            wall.signed_distance_near(points, 0.1)
+            wall.contains(points)
+            wall.closest_surface(points)
+            earlier.append(weakref.ref(wall.bodies[0]))
+        assert [reference() is not None for reference in earlier] == [False, False, False, True]
+    finally:
+        gc.enable()
