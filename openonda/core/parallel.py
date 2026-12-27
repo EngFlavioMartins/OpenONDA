@@ -42,9 +42,10 @@ def _wait_completion(request: Any) -> BaseException | None:
 def collective_phase(comm: Any, description: str) -> Iterator[None]:
     """Run local work on every rank and raise on all of them if it fails on one.
 
-    All ranks enter the same phases in the same order. The block must not hold collective calls,
-    since a rank that fails in one leaves the others waiting there. The ranks exchange the text
-    of the errors, because not every exception can be sent. A run on one rank makes no MPI call.
+    All ranks enter the same phases in the same order. A block must not hold a collective call
+    after work that can fail, since a rank that fails leaves the others waiting there; that work
+    takes a phase of its own. The ranks exchange the text of the errors, because not every
+    exception can be sent. A run on one rank makes no MPI call.
 
     Parameters
     ----------

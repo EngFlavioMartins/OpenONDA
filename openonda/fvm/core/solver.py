@@ -925,11 +925,6 @@ class FVMSolver(CouplerInterfaceMixin):
                 raise
 
     # Output
-    def _execute_samplers(self, event: OutputEvent) -> None:
-        """Write the samplers that are due at an event; an error is raised on all ranks."""
-        with collective_phase(self.parallel.comm, f"{event} sampler output"):
-            execute_samplers(self, event)
-
     def _state(self) -> tuple[int, float, int]:
         """Return what identifies the accepted fields in this run."""
         return self.step, self.time, self._state_revision
@@ -949,7 +944,7 @@ class FVMSolver(CouplerInterfaceMixin):
             return
         if self.auto_write:
             self.write_vtk()
-        self._execute_samplers(OutputEvent.initial)
+        execute_samplers(self, OutputEvent.initial)
 
     def write_step_output(self) -> None:
         """Write the diagnostics of the accepted step and the output that is due."""
@@ -962,7 +957,7 @@ class FVMSolver(CouplerInterfaceMixin):
         ):
             self.io.write_step_diagnostics()
         with self.profiler.section("samplers"):
-            self._execute_samplers(OutputEvent.accepted_step)
+            execute_samplers(self, OutputEvent.accepted_step)
         if self.eddy_viscosity is not None and configuration.logging.schedule.is_due(*clock):
             self._log_eddy_viscosity()
 
@@ -1008,7 +1003,7 @@ class FVMSolver(CouplerInterfaceMixin):
             return
         if self.auto_write and self.io.last_vtk_state != self._state():
             self.write_vtk()
-        self._execute_samplers(OutputEvent.final)
+        execute_samplers(self, OutputEvent.final)
 
     def write_vtk(self) -> None:
         """Write the accepted fields as a frame for ParaView.

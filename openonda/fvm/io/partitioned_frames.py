@@ -108,16 +108,20 @@ def write_partition_vtu(
     n_owned, n_local = len(partition.owned_global_ids), len(partition.local_global_ids)
     has_ghosts = output.ghost_layers == 1
     n_cells = n_local if has_ghosts else n_owned
-    with collective_phase(comm, "partition visualization piece"):
+    with collective_phase(comm, "partition visualization fields"):
         directory.mkdir(parents=True, exist_ok=True)
-        piece_fields = {}
         for name, values in fields.items():
             if len(values) != n_local or values.ndim > 2:
                 raise ValueError(f"Field {name!r} does not match the local partition")
-            if has_ghosts:
-                values = np.array(values, order="C")
-                partition.exchange_halo(values, comm)
-            piece_fields[name] = cast_for_write(values[:n_cells], output.precision)
+    if has_ghosts:
+        fields = {name: np.array(values, order="C") for name, values in fields.items()}
+        for values in fields.values():
+            partition.exchange_halo(values, comm)
+    with collective_phase(comm, "partition visualization piece"):
+        piece_fields = {
+            name: cast_for_write(values[:n_cells], output.precision)
+            for name, values in fields.items()
+        }
         point_fields = {}
         if has_ghosts:
             ghost_type = np.zeros(n_local, dtype=np.uint8)

@@ -150,37 +150,34 @@ class SolverIO:
     def write_vtk(self) -> None:
         """Write the accepted state as a visualization frame; collective under MPI."""
         solver = self.solver
-        with collective_phase(solver.parallel.comm, "visualization output"):
-            if solver.parallel.is_root or solver.parallel.is_partitioned:
-                self._write_vtk_local()
+        comm = solver.parallel.comm
+        if solver.parallel.is_partitioned:
+            self._write_partitioned_frame()
+        else:
+            with collective_phase(comm, "visualization output"):
+                if solver.parallel.is_root:
+                    self._write_serial_frame()
+        self._write_walls()
         self.last_vtk_state = (solver.step, solver.time, solver._state_revision)
 
-    def _write_vtk_local(self) -> None:
-        """Write this rank's part of the visualization frame."""
+    def _write_serial_frame(self) -> None:
+        """Write the frame of a mesh that this rank holds whole, or queue it for the writer."""
         solver = self.solver
+        output = solver._configuration.output
         directory = component_directory(solver.solution_dir, "fvm")
         directory.mkdir(parents=True, exist_ok=True)
         filename = directory / f"fvm_{solver.step:06d}.vtu"
         collection = collection_path(solver.solution_dir, "fvm")
         fields = self._frame_fields()
-        action = "written"
-        if solver.parallel.is_partitioned:
-            filename = self._write_partitioned_frame(directory, filename.stem, fields)
-            if solver.parallel.is_root:
-                add_frame(collection, solver.time, filename)
-        elif solver._configuration.output.asynchronous:
+        if output.asynchronous:
             if self.buffered_vtk_writer is None:
-                self.buffered_vtk_writer = BufferedVTKWriter(
-                    solver.mesh_data, collection, solver._configuration.output
-                )
+                self.buffered_vtk_writer = BufferedVTKWriter(solver.mesh_data, collection, output)
             self.buffered_vtk_writer.submit(filename, solver.time, fields)
-            action = "queued"
         else:
             self._exporter(solver.mesh_data).export(filename, fields)
             add_frame(collection, solver.time, filename)
-        if solver.parallel.is_root:
-            solver.logger.event(f"Output {action}: {filename.name}", immediate=True)
-        self._write_walls()
+        action = "queued" if output.asynchronous else "written"
+        solver.logger.event(f"Output {action}: {filename.name}", immediate=True)
 
     def _exporter(self, mesh_data: MeshData) -> VTKExporter:
         """Return the exporter of the synchronous frames, built with the first frame."""
@@ -202,36 +199,47 @@ class SolverIO:
             fields["eddy_viscosity"] = solver.eddy_viscosity
         return fields
 
-    def _write_partitioned_frame(
-        self, directory: Path, stem: str, fields: dict[str, np.ndarray]
-    ) -> Path:
-        """Write the piece of this rank and return the file that joins the pieces."""
+    def _write_partitioned_frame(self) -> None:
+        """Write the piece of this rank, and on rank 0 the files that list it; collective."""
         solver = self.solver
-        n_local = solver.mesh_data["n_cells"]
-        return write_partition_vtu(
-            directory,
-            stem,
+        comm = solver.parallel.comm
+        fields = exporter = None
+        with collective_phase(comm, "visualization fields"):
+            n_local = solver.mesh_data["n_cells"]
+            fields = {name: values[:n_local] for name, values in self._frame_fields().items()}
+            exporter = self._exporter(solver.mesh_data["_visualization_mesh"])
+        filename = write_partition_vtu(
+            component_directory(solver.solution_dir, "fvm"),
+            f"fvm_{solver.step:06d}",
             solver.mesh_data,
             solver.parallel.partition,
-            {name: values[:n_local] for name, values in fields.items()},
-            solver.parallel.comm,
+            fields,
+            comm,
             output=solver._configuration.output,
-            exporter=self._exporter(solver.mesh_data["_visualization_mesh"]),
+            exporter=exporter,
         )
+        with collective_phase(comm, "visualization collection"):
+            if solver.parallel.is_root:
+                add_frame(collection_path(solver.solution_dir, "fvm"), solver.time, filename)
+                solver.logger.event(f"Output written: {filename.name}", immediate=True)
 
     def _write_walls(self) -> None:
         """Write the wall patches of a moving mesh where the frame shows them; collective."""
         solver = self.solver
         if solver.mesh_motion is None:
             return
-        if self.wall_writer is None:
-            self.wall_writer = WallSurfaceWriter(
-                solver.mesh_data,
-                solver.solution_dir,
-                comm=solver.parallel.comm if solver.parallel.is_partitioned else None,
-            )
-        if self.wall_writer.patch_names:
-            self.wall_writer.write(solver.step, solver.time)
+        parallel = solver.parallel
+        has_walls = parallel.is_root or parallel.is_partitioned
+        with collective_phase(parallel.comm, "wall patches"):
+            if has_walls and self.wall_writer is None:
+                self.wall_writer = WallSurfaceWriter(
+                    solver.mesh_data,
+                    solver.solution_dir,
+                    comm=parallel.comm if parallel.is_partitioned else None,
+                )
+        with collective_phase(parallel.comm, "wall output"):
+            if has_walls and self.wall_writer.patch_names:
+                self.wall_writer.write(solver.step, solver.time)
 
     def restore_history(self, filename: str | Path) -> bool:
         """Delete the rows of a case history after the accepted time; collective.

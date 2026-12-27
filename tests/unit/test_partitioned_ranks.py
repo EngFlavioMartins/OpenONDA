@@ -12,6 +12,7 @@ import pyvista as pv
 
 from openonda import fvm
 from openonda.core.errors import NonFiniteSolutionError
+from openonda.core.vtk_output import read_collection
 from openonda.fvm.core.global_rows import GlobalRows
 from openonda.fvm.mesh.partition import CellPartition
 from openonda.fvm.mesher import box_mesh_3d
@@ -270,6 +271,59 @@ def test_motion_out_of_the_empty_planes_stops_every_rank(tmp_path, run_on_ranks)
 
     messages = run_on_ranks(3, lambda: start(_moving_box(tmp_path, (0.0, 0.0, 0.1))))
     assert all(message and "empty patches" in message for message in messages), messages
+
+
+@pytest.mark.parametrize(
+    "blocked",
+    [
+        "samples/forces.csv",
+        "solution/performance.jsonl",
+        "solution/fvm.pvd",
+        "solution/walls.pvd",
+        "solution/fvm/fvm_000001.pvtu",
+        "solution/fvm/fvm_000001-rank-00001.vtu",
+    ],
+)
+def test_output_that_one_rank_cannot_write_stops_every_rank(tmp_path, run_on_ranks, blocked):
+    # A folder in the place of the file makes the writing fail.
+    (tmp_path / blocked).mkdir(parents=True)
+    case = replace(
+        _moving_box(tmp_path, (0.1, 0.0, 0.0)),
+        samplers=fvm.Samplers(
+            [fvm.ForceSampler(file_name="forces"), fvm.YPlusSampler(file_name="y_plus")]
+        ),
+        logging=fvm.LoggingConfig(console=False, detailed_timing=True),
+    )
+
+    def start():
+        with fvm.FVMSolver(case) as solver:
+            try:
+                solver.advance()
+                solver.write_vtk()
+            except (OSError, RuntimeError) as error:
+                return str(error)
+        return None
+
+    messages = run_on_ranks(3, start)
+    assert all(messages), messages
+    assert sum("failed on rank" in message for message in messages) == 2
+
+
+def test_frames_in_a_linked_folder_are_listed_by_the_name_of_the_link(tmp_path, run_on_ranks):
+    storage = tmp_path / "other_drive"
+    storage.mkdir()
+    directory = tmp_path / "case"
+    (directory / "solution").mkdir(parents=True)
+    (directory / "solution" / "fvm").symlink_to(storage, target_is_directory=True)
+
+    def write():
+        with fvm.FVMSolver(_moving_box(directory, (0.1, 0.0, 0.0))) as solver:
+            solver.write_vtk()
+
+    run_on_ranks(3, write)
+    frames = read_collection(directory / "solution" / "fvm.pvd")
+    assert frames == [(0.0, "fvm/fvm_000000.pvtu")]
+    assert (storage / "fvm_000000.pvtu").is_file()
 
 
 @pytest.mark.parametrize("n_ranks", [1, 2, 5])

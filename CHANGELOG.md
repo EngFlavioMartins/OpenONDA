@@ -3,6 +3,14 @@
 User-visible changes to OpenONDA. Dates are release dates; unreleased changes are
 listed at the top.
 
+## Unreleased
+
+### Fixed
+
+- A run on several MPI ranks stops with the error when one rank cannot write a frame, a sampler file
+  or `performance.jsonl`. The other ranks waited for ever.
+- `solution/fvm` may be a link to a folder on another drive.
+
 ## 0.2.0 (2026-12-28)
 
 ### Known issues

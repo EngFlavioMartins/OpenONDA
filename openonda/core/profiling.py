@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import log_style
 from .file_output import append_jsonl
+from .parallel import collective_phase
 
 if TYPE_CHECKING:
     from openonda.fvm.core.parallel import ParallelContext
@@ -314,23 +315,26 @@ class Profiler:
             },
         }
         parallel = self._parallel
-        if parallel is not None and parallel.is_parallel:
-            ranks = parallel.comm.gather(local, root=0)
-            if not parallel.is_root:
+        comm = parallel.comm if parallel is not None and parallel.is_parallel else None
+        ranks = [local] if comm is None else comm.gather(local, root=0)
+        with collective_phase(comm, "performance record"):
+            # Only rank 0 holds the values of all ranks.
+            if ranks is None:
                 return None
-        else:
-            ranks = [local]
-
-        record = {**self._step_metadata, **_step_record(ranks)}
-        if self.output_path is not None and not self._output_stopped:
-            try:
-                append_jsonl(self.output_path, record)
-            except OSError as error:
-                if error.errno != errno.ENOSPC:
-                    raise
-                self._output_stopped = True
-                _LOGGER.warning(f"Performance output stopped, the disk is full: {self.output_path}")
+            record = {**self._step_metadata, **_step_record(ranks)}
+            if self.output_path is not None and not self._output_stopped:
+                self._append_record(record)
         return record
+
+    def _append_record(self, record: dict[str, Any]) -> None:
+        """Append a step to the performance journal; a full disk ends the journal, not the run."""
+        try:
+            append_jsonl(self.output_path, record)
+        except OSError as error:
+            if error.errno != errno.ENOSPC:
+                raise
+            self._output_stopped = True
+            _LOGGER.warning(f"Performance output stopped, the disk is full: {self.output_path}")
 
     def report(self, title: str = "runtime profile") -> log_style.FormattedText:
         """Return the cumulative timing report of all completed steps.

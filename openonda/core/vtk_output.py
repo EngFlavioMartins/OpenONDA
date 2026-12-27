@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 import math
+import os
 from pathlib import Path
 import re
 from xml.sax.saxutils import quoteattr
@@ -256,7 +257,12 @@ def add_frame(collection: str | Path, time: float, frame: str | Path) -> Path:
     source = Path(collection)
     relative = Path(frame)
     if relative.is_absolute():
-        relative = relative.resolve().relative_to(source.parent.resolve())
+        folder = Path(os.path.abspath(source.parent))
+        relative = Path(os.path.abspath(relative))
+        if not relative.is_relative_to(folder):
+            relative, folder = relative.resolve(), folder.resolve()
+        # A frame folder that is a link to another drive keeps its name in the collection.
+        relative = relative.relative_to(folder)
     text = _appended_collection(source, time, relative.as_posix())
     if text is None:
         return write_collection(source, [*read_collection(source), (time, relative)])

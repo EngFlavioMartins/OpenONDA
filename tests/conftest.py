@@ -43,6 +43,7 @@ class _World:
         self.size = size
         self.barrier = threading.Barrier(size)
         self.slots: list[bytes] = [b""] * size
+        self.mismatch: str | None = None
         self.mail: dict[tuple, queue.Queue] = defaultdict(queue.Queue)
 
 
@@ -58,32 +59,43 @@ class _Communicator:
     def Get_size(self) -> int:
         return self.world.size
 
+    def _meet(self, call: str, value=None) -> list:
+        """Return the values of all ranks, which must be in the same call.
+
+        MPI would wait for ever where the calls differ; here that and every later call fail.
+        """
+        if self.world.mismatch is None:
+            self.world.slots[self.rank] = pickle.dumps((call, value))
+            self.world.barrier.wait(TIMEOUT)
+            calls, values = zip(*map(pickle.loads, self.world.slots), strict=True)
+            self.world.barrier.wait(TIMEOUT)
+            if len(set(calls)) == 1:
+                return list(values)
+            self.world.mismatch = f"The ranks wait for each other in different calls: {calls}"
+        raise AssertionError(self.world.mismatch)
+
     def Barrier(self) -> None:
-        self.world.barrier.wait(TIMEOUT)
+        self._meet("Barrier")
 
     def Ibarrier(self) -> _Request:
-        self.Barrier()
+        self._meet("Ibarrier")
         return _Request()
 
     def allgather(self, value):
-        self.world.slots[self.rank] = pickle.dumps(value)
-        self.Barrier()
-        values = [pickle.loads(slot) for slot in self.world.slots]
-        self.Barrier()
-        return values
+        return self._meet("allgather", value)
 
     def gather(self, value, root=0):
-        values = self.allgather(value)
+        values = self._meet("gather", value)
         return values if self.rank == root else None
 
     def bcast(self, value, root=0):
-        return self.allgather(value)[root]
+        return self._meet("bcast", value)[root]
 
     def scatter(self, values, root=0):
-        return self.bcast(values, root)[self.rank]
+        return self._meet("scatter", values)[root][self.rank]
 
     def allreduce(self, value, op):
-        return reduce(op, self.allgather(value))
+        return reduce(op, self._meet("allreduce", value))
 
     def send(self, value, dest, tag=0) -> None:
         self.world.mail[self.rank, dest, tag].put(pickle.dumps(value))
