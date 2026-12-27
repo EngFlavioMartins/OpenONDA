@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -25,6 +26,8 @@ PointQuery = Callable[[np.ndarray], np.ndarray]
 SegmentQuery = Callable[[np.ndarray, np.ndarray], np.ndarray]
 ClearanceQuery = Callable[[np.ndarray, float], np.ndarray]
 
+LOGGER = logging.getLogger("openonda.vpm")
+
 # Nodes per axis of the lattice blocks that are tested for nearby solid as a whole.
 _QUERY_BLOCK = 4
 # Nodes per call of a body query
@@ -40,6 +43,8 @@ _GRAM_CONDITION_LIMIT = 1e10
 # Sum of the absolute corrected weights, one for a stencil without negative weights
 _WEIGHT_SUM_LIMIT = 2.0
 _MOMENT_TOLERANCE = 1e-10
+# Distance in spacings below which a node counts as near in the local change of the weights
+_NEAR_NODE = 0.5
 # Least M4' weight on the fluid side for which a stencil is rescaled to unit sum
 _MIN_FLUID_WEIGHT = 0.25
 
@@ -101,6 +106,9 @@ def empty_gbd_wall_transfer() -> dict[str, int | float]:
         "wall_adjacent_particles": 0,
         "excluded_signed_weight_l1": 0.0,
         "fluid_correction_l1": 0.0,
+        "expanded_support_particles": 0,
+        "fallback_particles": 0,
+        "fallback_strength_fraction": 0.0,
     }
 
 
@@ -349,8 +357,10 @@ class BodyWall:
         """Return the corrections that move M4' deposits from behind a wall into the fluid.
 
         The weights on the fluid side of a particle take the smallest change that restores its
-        strength and first moments. Without a bounded change on nodes within four spacings the
-        particle moves its whole strength to the fluid side, and loses its first moments.
+        strength and first moments, or else the smallest one that favours the near nodes.
+        Without a bounded change on nodes within four spacings the particle moves its whole
+        strength to the fluid side, and loses its first moments. The log gives the number of
+        particles that need one of the last two, and the first of them.
 
         Parameters
         ----------
@@ -376,8 +386,10 @@ class BodyWall:
         strengths = np.asarray(strengths, dtype=np.float64)
         nodes = [np.empty(0, dtype=np.int64)]
         values = [np.empty((0, 3), dtype=np.float32)]
-        touched = expanded = fallbacks = 0
+        touched = expanded = 0
         excluded = added = fallback_strength = 0.0
+        near_node_points: list[np.ndarray] = []
+        fallback_points: list[np.ndarray] = []
         for cut in self._cut_stencils(positions, box):
             strength = strengths[cut.particle]
             magnitude = np.linalg.norm(strength, axis=1)
@@ -389,18 +401,20 @@ class BodyWall:
                 own = cut.indices[row, cut.fluid[row]], cut.weight[row, cut.fluid[row]]
                 support = self._expanded_support(point, box)
                 if support is not None:
+                    indices, weight_change, favours_near_nodes = support
                     expanded += 1
+                    if favours_near_nodes:
+                        near_node_points.append(point)
                 elif wall_fallback_limit <= 0.0:
                     raise RuntimeError(
                         "GBD wall transfer has insufficient fluid-connected support for bounded "
-                        "moment conservation. Refine the particle spacing near the wall or "
-                        "narrow gap."
+                        f"moment conservation at {_place(point)}. Refine the particle spacing near "
+                        "the wall or narrow gap."
                     )
                 else:
-                    support = self._strength_only_support(point, *own, box)
-                    fallbacks += 1
+                    indices, weight_change = self._strength_only_support(point, *own, box)
+                    fallback_points.append(point)
                     fallback_strength += float(magnitude[row])
-                indices, weight_change = support
                 nodes.append(box.flat(indices))
                 values.append((weight_change[:, None] * strength[row]).astype(np.float32))
                 added += float(np.sum(np.abs(weight_change))) * float(magnitude[row])
@@ -416,6 +430,13 @@ class BodyWall:
             added += float(np.sum(np.abs(change).sum(axis=1) * magnitude))
             excluded += float(np.sum(np.abs(cut.weight * ~cut.fluid).sum(axis=1) * magnitude))
 
+        _log_points(
+            logging.INFO,
+            near_node_points,
+            "taking weights that favour the near nodes, with strength and first moments kept",
+        )
+        _log_points(logging.WARNING, fallback_points, "keeping the strength without first moments")
+        fallbacks = len(fallback_points)
         fallback_fraction = 0.0
         if fallbacks:
             total = max(float(np.sum(np.linalg.norm(strengths, axis=1))), 1e-300)
@@ -496,22 +517,29 @@ class BodyWall:
 
     def _expanded_support(
         self, point: np.ndarray, box: LatticeBox
-    ) -> tuple[np.ndarray, np.ndarray] | None:
+    ) -> tuple[np.ndarray, np.ndarray, bool] | None:
         """Return more fluid nodes than the stencil has, with the change of their weights.
 
         A particle between a wall and the nearest node can need more than four nodes per axis
-        to keep its first moments. None when no reach up to the limit is enough.
+        to keep its first moments. A particle on the wall, a full spacing from the nearest
+        node, needs a change that favours the near nodes: an even one takes too much from the
+        far ones; the last entry tells whether it was taken. None when neither is bounded at
+        any reach up to the limit.
         """
         coordinates = box.coordinates(point)
-        for reach in range(2, _MAX_REACH + 1):
-            indices = self._open_nodes(point, reach, box)
-            relative = (box.positions(indices) - point) / box.spacing
-            weight = np.prod(m4_prime(coordinates - indices), axis=1)
-            bounded, change = _moment_changes(
-                relative[None], weight[None], np.ones((1, len(indices)), dtype=bool)
-            )
-            if bounded[0]:
-                return indices, change[0]
+        for local in (False, True):
+            for reach in range(2, _MAX_REACH + 1):
+                indices = self._open_nodes(point, reach, box)
+                relative = (box.positions(indices) - point) / box.spacing
+                weight = np.prod(m4_prime(coordinates - indices), axis=1)
+                bounded, change = _moment_changes(
+                    relative[None],
+                    weight[None],
+                    np.ones((1, len(indices)), dtype=bool),
+                    local=local,
+                )
+                if bounded[0]:
+                    return indices, change[0], local
         return None
 
     def _strength_only_support(
@@ -549,26 +577,31 @@ class BodyWall:
 
 
 def _moment_changes(
-    relative: np.ndarray, weight: np.ndarray, fluid: np.ndarray
+    relative: np.ndarray, weight: np.ndarray, fluid: np.ndarray, *, local: bool = False
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the smallest change of the fluid weights that restores unit sum and zero moment.
 
     Every array holds one particle per row and one node per column; ``relative`` is the
     distance to the node in spacings. The first result flags the rows with a bounded change,
-    the only ones that are not zero in the second.
+    the only ones that are not zero in the second. With ``local`` the change of a node
+    counts with the square of its distance, so the near nodes take most of it.
     """
     constraints = np.concatenate((np.ones((*weight.shape, 1)), relative), axis=2)
     constraints *= fluid[:, :, None]
     own = weight * fluid
     target = np.array([1.0, 0.0, 0.0, 0.0])
-    gram = np.einsum("nki,nkj->nij", constraints, constraints)
+    share = constraints
+    if local:
+        distance = np.sum(relative * relative, axis=2, keepdims=True)
+        share = constraints / np.maximum(distance, _NEAR_NODE**2)
+    gram = np.einsum("nki,nkj->nij", constraints, share)
     with np.errstate(all="ignore"):
         bounded = np.linalg.cond(gram) <= _GRAM_CONDITION_LIMIT
     change = np.zeros(weight.shape)
     if np.any(bounded):
         defect = target - np.einsum("nki,nk->ni", constraints[bounded], own[bounded])
         solution = np.linalg.solve(gram[bounded], defect[:, :, None])[:, :, 0]
-        change[bounded] = np.einsum("nki,ni->nk", constraints[bounded], solution)
+        change[bounded] = np.einsum("nki,ni->nk", share[bounded], solution)
         changed = own + change
         residual = np.abs(np.einsum("nki,nk->ni", constraints, changed) - target).max(axis=1)
         bounded &= (
@@ -578,6 +611,23 @@ def _moment_changes(
         )
         change[~bounded] = 0.0
     return bounded, change
+
+
+def _place(point: np.ndarray) -> str:
+    """Return the text of a position."""
+    return "({:.4f}, {:.4f}, {:.4f}) m".format(*point)
+
+
+def _log_points(level: int, points: list[np.ndarray], outcome: str) -> None:
+    """Log how many particles of a diffusion step had an outcome, and the place of the first."""
+    if points:
+        LOGGER.log(
+            level,
+            "Grid diffusion at a wall: particles %s: %d, the first at %s",
+            outcome,
+            len(points),
+            _place(points[0]),
+        )
 
 
 def _cube_offsets(first: int, stop: int) -> np.ndarray:

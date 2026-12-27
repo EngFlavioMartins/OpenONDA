@@ -44,6 +44,9 @@ _WALL_TRANSFER_ENTRIES = (
     "wall_adjacent_particles",
     "excluded_signed_weight_l1",
     "fluid_correction_l1",
+    "expanded_support_particles",
+    "fallback_particles",
+    "fallback_strength_fraction",
 )
 
 

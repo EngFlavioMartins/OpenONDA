@@ -10,6 +10,12 @@ listed at the top.
 - A run on several MPI ranks stops with the error when one rank cannot write a frame, a sampler file
   or `performance.jsonl`. The other ranks waited for ever.
 - `solution/fvm` may be a link to a folder on another drive.
+- A coupled run no longer stops with "insufficient fluid-connected support" at a particle in the
+  corner between a thin wing and a body. Where the smallest change of the deposit weights is not
+  bounded, the solver takes one that favours the near nodes, which keeps the strength and the first
+  moments. The log gives their number in one line per step, and
+  `solution/coupler_diagnostics.jsonl` counts the particles with an expanded stencil and those
+  without first moments (`gbd_wall_transfer`).
 
 ## 0.2.0 (2026-12-28)
 
