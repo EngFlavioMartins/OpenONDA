@@ -55,7 +55,7 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 ## Limits
 
 - The body is tethered: the solver does not integrate the swimming speed of a free swimmer.
-- The limbs do not paddle or steer: they move with the body. About 9 cells span the laminar boundary layer on the feet, 7 on the hands and 14 behind the skull, fewer than the 18 cells the wall-resolved cases use, and 19 on the chest and 41 on the tail; the loads of the limbs are therefore less certain than the wake.
+- The limbs do not paddle or steer: they move with the body. The laminar boundary layer holds 4 to 9 cells at half the chord of the limbs, 6 to 13 near their rear edge and 14 behind the skull, fewer than the 18 cells the wall-resolved cases use, and 22 to 26 from the chest to the tail; the loads of the limbs are therefore less certain than the wake.
 - The mesher refuses limbs that lie against the flanks, because the gap is narrower than a wall cell. Small changes of the limbs in `geometry/mesosaur_body.py` can also fail; the run then stops while it builds the mesh.
 - The kinematics are those of an eel, not measured on a mesosaur, whose trunk was probably stiffer; the comparison with the reference swimmer is of trends.
 - The deformation must fade to zero before the coupling faces, and the tail may travel at most about a quarter of the interface spacing per coupling interval.

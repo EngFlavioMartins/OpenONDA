@@ -24,7 +24,7 @@ The particles see the deformed body as a solid that moves with the wave. The out
 
 The body surface is contoured by `geometry/fish_body.py` and written as a closed STL on the first run. Later runs keep that file, because the stored mesh belongs to it: delete both after a change of the shape.
 
-The cells of $L/384$ put 14, 19 and 22 cells across the laminar boundary layer at $0.1L$, $0.3L$ and $0.6L$ behind the snout, 9 across the layer on the fins, and three across the thickness of a fin. The reference has 385 x 129 x 161 points, about 8 million, in its whole flow domain; its text does not give the spacing near the fish or the size of the domain. The tail moves 0.48 of a wall cell per FVM step, and a quarter of the interface spacing, less than half a fin thickness, per coupling interval. The wake decays slowly at this Reynolds number: a disturbance of the wavelength $U/f=0.61L$ falls to a tenth after about 60 L, so the wake is as long as the run. The run starts with `openonda check-motion`, which applies the body motion to the mesh and stops the run when the mesh would break; `--skip-motion-check` leaves it out.
+The cells of $L/384$ put 11, 17 and 18 cells across the laminar boundary layer at $0.1L$, $0.3L$ and $0.6L$ behind the snout, 6 to 8 across the layer on the caudal fin, and three across the thickness of a fin. The reference has 385 x 129 x 161 points, about 8 million, in its whole flow domain; its text does not give the spacing near the fish or the size of the domain. The tail moves 0.48 of a wall cell per FVM step, and a quarter of the interface spacing, less than half a fin thickness, per coupling interval. The wake decays slowly at this Reynolds number: a disturbance of the wavelength $U/f=0.61L$ falls to a tenth after about 60 L, so the wake is as long as the run. The run starts with `openonda check-motion`, which applies the body motion to the mesh and stops the run when the mesh would break; `--skip-motion-check` leaves it out.
 
 ## Reference data
 
@@ -53,7 +53,7 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 
 ## Limits
 
-- The laminar boundary layer holds 14 cells at $0.1L$ behind the snout and about 9 on the fins, against 18 in the wall-resolved cases; the friction on the head and the loads on the fins are those of that resolution.
+- The laminar boundary layer holds 11 cells at $0.1L$ behind the snout and 6 to 8 on the caudal fin, against 18 in the wall-resolved cases; the friction on the head and the loads on the fins are those of that resolution.
 - Beside the fastest part of the tail the mesh points move up to 0.77 of a cell per FVM step. `openonda check-motion` therefore warns; its limit is 1.
 - The deformation must fade to zero before the coupling faces: the blending distance and the box leave at least the transfer inset and the blending depth of the coupling between the body and the box faces.
 - The tail may travel at most about a quarter of the interface spacing per coupling interval; a faster or larger undulation needs more coupling intervals per tail beat.

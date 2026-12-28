@@ -43,7 +43,7 @@ RAMP_PERIODS = 1.0  # wing-beat periods over which the motion grows from zero
 # Mesh
 CELL_SIZE = CHORD / 16.0  # m, at the coupling interface; also the particle spacing
 NEAR_CELL_SIZE = CHORD / 32.0  # m, around the wings and the near wake
-# 11, 17 and 21 cells across the laminar layer at 0.25, 0.5 and 0.9 of the chord at mid-span
+# 9, 12 and 15 cells across the laminar layer at 0.25, 0.5 and 0.9 of the chord at mid-span
 WALL_CELL_SIZE = CHORD / 128.0  # m
 WALL_LAYER = 0.065  # m, distance from the body that is filled with cells of that size
 SURFACE_SPACING = CHORD / 160.0  # m, of the grid on which the body surface is contoured

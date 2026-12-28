@@ -42,7 +42,7 @@ RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from
 
 # Mesh
 CELL_SIZE = 1.0 / 48.0  # m, at the coupling interface; also the particle spacing
-# 14, 19 and 41 cells span the laminar layer at 0.1, 0.3 and 0.6 L, 3 the web of 0.008 L
+# 14, 26 and 22 cells span the laminar layer at 0.1, 0.3 and 0.8 L, 3 the web of 0.008 L
 WALL_CELL_SIZE = 1.0 / 384.0  # m
 WALL_LAYER = 0.02  # m, distance from the body that is filled with cells of that size
 LIMB_MARGIN = 0.008  # m, kept round the box of each limb at the wall cell size

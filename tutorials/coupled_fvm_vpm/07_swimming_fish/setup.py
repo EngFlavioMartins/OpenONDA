@@ -47,7 +47,7 @@ RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from
 # Mesh
 CELL_SIZE = 1.0 / 96.0  # m, at the coupling interface; also the particle spacing
 WAKE_CELL_SIZE = 1.0 / 192.0  # m, round the tail and in the near wake
-# 14, 19 and 22 cells across the laminar layer at 0.1, 0.3 and 0.6 L, 3 across a fin
+# 11, 17 and 18 cells across the laminar layer at 0.1, 0.3 and 0.6 L, 3 across a fin
 WALL_CELL_SIZE = 1.0 / 384.0  # m
 WALL_LAYER = 0.03  # m, distance from the body that is filled with cells of that size
 SURFACE_SPACING = 1.0 / 512.0  # m, of the grid on which the body surface is contoured

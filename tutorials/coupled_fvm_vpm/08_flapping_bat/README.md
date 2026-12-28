@@ -12,7 +12,7 @@ A bat with an arm, three finger bones and a membrane on each side is held in a u
 | Strouhal number | $\mathrm{St}=fH/U=0.25$ with the peak-to-peak vertical tip travel $H=0.956$ c, $f=0.26$ Hz, period 3.82 s |
 | FVM domain | $[-2.8,3.2]\times[-4.2,4.2]\times[-2.4,2.75]$ m, deformation fading to zero between 0.05 m and 2.15 m from the wall |
 | Cell and particle spacing | $c/16$ at the interface, $c/32$ around the wings, $c/128$ within 0.065 m of the wall; about 3.9 million cells |
-| FVM step; coupling interval | 0.0027 s; 0.0082 s, three FVM steps, 469 intervals per wing beat |
+| FVM step; coupling interval | 0.0027 s; 0.0082 s, three FVM steps, 465 intervals per wing beat |
 | Particle domain | $[-3.5,40]\times[-5.5,5.5]\times[-5,4]$ m, outflow fringe over the last 4 m |
 | End time; statistics window | 9 wing beats, 34 s, for a wake of 30 chords; the last 4 |
 
@@ -32,7 +32,7 @@ The body surface is the zero level set of a signed field, contoured by `geometry
 | `reference_data/wing_joints.csv` | Positions of the joints at five instants of the wing beat, on the distance from the shoulder to the ankle | the same paper, figure 1(a) | traced from the three views; the top views printed for $t/T=0.4$ and $0.8$ belong to each other's instant, as the side and front views show |
 | `geometry/bat_body.py` | Plan outline of the body and of the membrane | the same paper, figure 1(b) | traced; the height of the body, the bone radii and the ears are chosen |
 
-The traced wing tip travels 0.96 c up and down, against 1.06 c in the text of the paper; the Strouhal number uses the traced travel, so the beat frequency is 0.262 U/c against 0.236 U/c from the lengths in the text. The coefficients use the area of the traced membrane in the mean pose, because the paper does not give the value of its wing area. Two checks support the traced joints. Every bone keeps its length within 3 % over the five instants, and the paths of the wrist and of the tip through the beat agree within 0.03 c with the closed curves drawn in the figure. The reference simulates one wing beside a symmetry plane, without a body, as a membrane without thickness that bends with the flow. `samples/forces_of_parts.csv` therefore holds the force on the wings alone (`bat/wings`), and the comparison is of the mean levels and of their downstroke and upstroke split. `python -m postprocessing.validate` prints the mean lift and drag coefficients of the wings over the last whole wing beats, also while the run writes; `--plot` draws both coefficients over the wing beats against the published stroke means in `media/bat_forces.png`.
+The traced wing tip travels 0.956 c up and down, as the closed curve drawn in the figure does (0.957 c), with the distance c from the shoulder to the ankle. The text of the paper gives 1.06 root chords. The root edge of the membrane drawn in figure 1(b) is 0.94 c long; on that length the span agrees with the text within 1 %, the tip travel is 4 % smaller and the Reynolds number is 940. The Strouhal number uses the traced travel. The coefficients use the area of the traced membrane in the mean pose, 1 % more than at the start of the beat, because the paper does not give the value of its wing area. Two checks support the traced joints. Every bone keeps its length within 3 % over the five instants, and the paths of the wrist and of the tip through the beat agree within 0.03 c with the closed curves drawn in the figure. The reference simulates one wing beside a symmetry plane, without a body, as a membrane without thickness that bends with the flow. `samples/forces_of_parts.csv` therefore holds the force on the wings alone (`bat/wings`), and the comparison is of the mean levels and of their downstroke and upstroke split. `python -m postprocessing.validate` prints the mean lift and drag coefficients of the wings over the last whole wing beats, also while the run writes; `--plot` draws both coefficients over the wing beats against the published stroke means in `media/bat_forces.png`.
 
 ## Run
 
@@ -54,7 +54,7 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 
 - The membrane follows the bones with a prescribed motion: there is no fluid-structure coupling, so it does not billow.
 - The body is held in the stream: the solver does not integrate the flight of the bat.
-- The wall cells of $c/128$ put 8 to 13 cells across the laminar boundary layer at a quarter of the local chord, 14 to 19 at half and 20 to 24 near the trailing edge, and 15 to 21 on the body, against 18 in the wall-resolved cases; the forces are those of that resolution.
+- The wall cells of $c/128$ put 7 to 9 cells across the laminar boundary layer at a quarter of the local chord, 9 to 13 at half and 13 to 17 near the trailing edge, and 8 to 14 on the body, against 18 in the wall-resolved cases; the forces are those of that resolution.
 - Beside the fastest part of the wing the mesh points move up to 0.79 of a cell per FVM step, and the smallest cells shrink to 0.29 of their volume. `openonda check-motion` therefore warns; its limits are 1 and 0.1.
 - The deformation must fade to zero before the coupling faces, which makes the box large; a larger motion needs a wider blending distance and a larger box.
 - The particles carry the wake beyond the box at $c/16$, coarser than the near wake.
