@@ -1,57 +1,75 @@
-# Elastically mounted cylinder with two degrees of freedom
+# Elastically mounted cylinder vibrating across the stream
 
-A no-slip circular cylinder on equal springs in the streamwise and cross-flow directions vibrates freely in a uniform stream at $Re=1000$, where its wake is three-dimensional. The structure, Reynolds number and reduced velocity are those of the three-dimensional simulations of Verma and De (2022), *Phys. Fluids* 34, 103616 ([doi:10.1063/5.0121944](https://doi.org/10.1063/5.0121944), [arXiv:2211.03307](https://arxiv.org/abs/2211.03307)), whose table II gives the response this case is compared with. The fluid force on the wall drives the cylinder (`fvm.ElasticMount`); the FVM box and mesh ride with it, and vortex particles carry the outer wake. Both solvers are large-eddy simulations.
+## Problem
 
-| Quantity | Value |
-| --- | --- |
-| Diameter; freestream | 1 m; 1 m/s in $+x$ |
-| Density; viscosity | 1 kg/m³; $10^{-3}$ m²/s, $\mathrm{Re}=1000$ |
-| Structure | $m^*=4m/(\rho\pi D^2L)=2$, $\zeta=0$, equal springs in $x$ and $y$; $U_r=U_\infty/(f_nD)=6$ with $f_n=\frac{1}{2\pi}\sqrt{k/m}$, the natural frequency of the springs |
-| Span | 2.04 m between free-slip planes |
-| FVM domain | $[-2,4]\times[-3,3]$ m relative to the cylinder axis, extruded over the span |
-| Cell and particle spacing | 0.06 m at the interface and across the span, 0.015 m at the wall; 255,952 cells |
-| FVM step; coupling interval | 0.005 s; 0.05 s, ten FVM steps |
-| Particle domain | $[-4,22]\times[-6,6]$ m relative to the box, outflow fringe over the last 12 m |
-| End time; statistics window | 20 natural periods, 120 s; the last 12 periods |
+A no-slip circular cylinder on a spring across the stream vibrates freely in a uniform flow at $Re=1000$, where its wake is three-dimensional. The structure, Reynolds number, span and free-slip spanwise ends are those of the three-dimensional simulations of Zhao, Cheng, An and Lu (2014), whose table 1 gives the amplitude and frequency this case is compared with. Mishra, Bhardwaj and Thompson (2024) report a close amplitude for a slightly heavier cylinder. Martins and Avila (2019a, b) study the same kind of cylinder with damping and with two degrees of freedom. The fluid force on the wall drives the cylinder (`fvm.ElasticMount`); the FVM box and mesh ride with it, and vortex particles carry the outer wake. Both solvers are large-eddy simulations.
 
-## Physics and numerical model
+## Parameters
 
-The mesh is a two-dimensional octree section through the long cylinder, cells of 0.06 m refined in two levels to 0.015 m at the wall, extruded across the span in 34 layers of one interface cell. The span faces are free-slip planes in the FVM and slip planes of the particle induction (`vpm.SlipSlabInduction`), the spanwise ends of Verma and De; a span of 2 D holds two wavelengths of the mode-B streamwise vortices. The stream starts at $0.3U_\infty$ and reaches $U_\infty$ with a quintic ramp over one natural period (`coupler.VelocityRamp`): an impulsive start at $U_\infty$ would kick the light cylinder to about $U_\infty/m^*$ in its first step, and a start from rest would leave the coupling iterations and boundary checks without a velocity scale. The start-up vortex behind the cylinder breaks the wake symmetry; its strength varies along the span with wavelengths of one and half a span, which starts the three-dimensional instability: a start uniform along the span would stay planar between the slip planes.
+| Quantity | Value | Option |
+| --- | --- | --- |
+| Diameter $D$; freestream $U_\infty$ | 1 m; 1 m/s in $+x$ | |
+| Density; kinematic viscosity | 1 kg/m³; $10^{-3}$ m²/s | |
+| Reynolds number $U_\infty D/\nu$ | 1000 | |
+| Mass ratio $m^*=4m/(\rho\pi D^2L)$; damping ratio $\zeta$ | 2; 0 | `--extra-damping START END RATIO` adds $\zeta$ between two times |
+| Reduced velocity $U_r=U_\infty/(f_nD)$, $f_n=\frac{1}{2\pi}\sqrt{k/m}$ | 7, in the middle of the lower branch | `--reduced-velocity` |
+| Span between free-slip planes | 9.6 m, the span of Zhao et al.; 2.04 m for short tests | `--span` |
+| Wall layer, the distance over which the wall cells are kept | 0.15 $D$; on the 2.04 m span none, a shell of three cells | `--wall-layer` in $D$ |
+| Near-wake cells, over $x\in[-0.75,2.4]\,D$ and $\pm1.2\,D$ about the axis | 0.03 $D$; on the 2.04 m span the 0.06 m interface cells | `--near-wake-cell` in $D$, 0.06 divided by a power of two |
+| Momentum convection scheme | `lust` | `--convection-scheme` (`linear_upwind`, `limited_linear`) |
+| FVM steps in one coupling interval of 0.05 s | 10 | `--fvm-substeps` |
+| Residual of the interface data, relative to $U_\infty$, that ends the coupling iterations | $3\times10^{-5}$ | `--coupling-tolerance` |
+| End time; statistics | 16 natural periods (112 s); the whole cycles after period 8 (56 s) | `--end-time` |
 
-The FVM uses the equilibrium Smagorinsky model and the particles the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice (`vpm.TurbulenceConfig.spectral_cusp()`, see [LES](../../../docs/vpm.md)). The cusp amplitude follows the energy that has reached the lattice cut-off in the particle wake; the FVM replacement region and the solid are left out of its estimate. Before each regeneration the diffusion lattice is projected onto its divergence-free part (`gbd(solenoidal_projection=True)`, [GBD](../../../docs/vpm.md)): without it the divergence error of the particles grew over the wake transition until stretching stopped the run at $t=24.8$ s.
+## Geometry and mesh
 
-The box follows the placement rule of the [coupling set-up](../../../docs/coupling.md#geometry-and-mesh): the replacement region ends 3.1 D behind the axis, past 1.14 recirculation lengths, and the side faces lie where the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$ at points fixed in the moving box stays below $0.2U_\infty$. Because the box rides the cross-flow motion, the cylinder sweeps its own wake across the sides. A first run in a box of $\pm2D$ reached $A_y\approx0.8D$ with its wake turned to one side; the fluctuation on that side face rose to $0.45U_\infty$ and the run stopped at $t=20$ s with a `BoundaryMismatchError`. At $\pm3D$ the same wake gives at most about $0.2U_\infty$ on the faces.
+The mesh is a two-dimensional octree section through `geometry/cylinder_long.stl`, cells of 0.06 m refined in two levels to 0.015 m at the wall, or three levels to 0.0075 m on the 9.6 m span, extruded across the span in layers of 0.06 m: 34 layers on the 2.04 m span, 160 layers and 4,248,320 cells on the 9.6 m span. The FVM box spans $[-1.65,4.71]\times[-3,3]$ D about the cylinder axis. The particle spacing is 0.06 m and the particle domain $[-4,22]\times[-6,6]$ m about the box. On the 9.6 m span the wall cells reach 0.15 $D$ from the cylinder: the laminar boundary layer at $Re=1000$ is 0.04 $D$ thick at the stagnation point, 0.10 $D$ at 90 degrees and 0.14 $D$ at 135 degrees, and holds 5, 13 and 19 of them. Cells of 0.03 m fill the section where the separated shear layers roll up; the interface, the layers along the span and the particles keep 0.06 m. A run with another wall layer, near-wake cell, scheme or number of steps than the default of its span writes to `layer_<T>D/`, `near_<size>D/`, `scheme_<name>/` and `substeps_<number>/` below the span folder; the first two build their own mesh.
 
-The FVM mesh and the particle frame translate with the cylinder, as described in [moving bodies](../../../docs/coupling.md#moving-bodies). Along each direction the cylinder obeys $m\ddot{x}+kx=F$ with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/fvm.md#moving-meshes)), 1200 steps per natural period. At $m^*=2$ the body is only twice as heavy as its added mass, and the lagged force diverges within a few steps; the mount takes the ideal added mass $\rho\pi D^2L/4$ as `added_mass`, which moves the added-mass reaction to the implicit side. Verma and De run a span of 9.6 D; the shorter span here holds fewer of the long mode-A wavelengths.
+A run builds its mesh the first time and stores it in `mesh/`. The octree mesher takes hours for the wall layer and the near-wake cells of the 9.6 m span, so `geometry/section_wall_layer.npz` holds one layer of that mesh, 26,552 cells split 2:1 from the section of the 2.04 m span at the same cell sizes and regions. `python -m geometry.extrude_section` extrudes it across the span in about 6 minutes with 8 GB of memory, and `--mesh-file` runs on the result, as the published run does.
 
-## Reference data
+The box follows the [placement rules](../../../docs/user_guide/coupling.md#placement-rules): it starts 1.6 D ahead of the axis, its downstream face lies 4.7 D behind the axis, 1.5 recirculation lengths for a recirculation of 2.8 D, and its replacement region ends 3.8 D behind the axis. The side faces lie where the wake fluctuation $\sqrt{u_\mathrm{rms}^2+v_\mathrm{rms}^2}$, at points fixed in the moving box, stays below $0.2U_\infty$.
 
-The validation data are files in `assets/`, each with its source:
+## Boundary and initial conditions
 
-| File | Content | Source | How it was read |
-| --- | --- | --- | --- |
-| `assets/published_values.csv` | $A_y^*$ and $C_{L,\mathrm{rms}}$ at $\mathrm{Re}=1000$, $m^*=2$, $\zeta=0$, $U_r=6$ (grids 3 and 4); $A_y^*$ and $f_y/f_n$ at $m^*=2.546$; $A_x^*$, $\overline{C_D}$ and the frequency ratios at $\mathrm{Re}=800$, for context | Verma and De (2022), *Phys. Fluids* 34, 103616, [doi:10.1063/5.0121944](https://doi.org/10.1063/5.0121944), [arXiv:2211.03307](https://arxiv.org/abs/2211.03307): table II; figures 11 and 22 | table II read directly; figures digitised, with the reading uncertainty in the file |
-| `assets/references/martins_avila_2019_low_re_zeta_0p5.csv` | $A_y^*$ against Re of the *Low Re, $\zeta=0.5\,\%$* set ($\mathrm{Re}=250V^*$, $m^*=2.4$, $C_A=1$, 3D URANS over a span of $\pi D$), for context | Martins and Avila (2019), *Int. J. Mech. Sci.* 156, 235–249, [doi:10.1016/j.ijmecsci.2019.03.024](https://doi.org/10.1016/j.ijmecsci.2019.03.024): points A1 and A2 of table 5 and figure 12 | table 5 read directly (`table5_*`); figure 12 digitised by marker colour (`fig12`) |
-| `assets/references/martins_avila_2019_medium_re_zeta_0p5.csv` | $A_y^*$ of points B1 ($\mathrm{Re}=6400$) and B2 ($\mathrm{Re}=8300$) of the *Medium Re, $\zeta=0.5\,\%$* set, for context | Martins and Avila (2019), table 5 | read directly |
+The cylinder is a no-slip wall. The span faces are free-slip planes in the FVM and slip planes of the particle induction (`vpm.SlipSlabInduction`). On the outer FVM faces the particles supply the normal velocity and the normal gradient of tangential velocity ([mixed boundary condition](../../../docs/theory/coupling.md#boundary-conditions)). An outflow fringe fades the vorticity over the last 12 m of the particle domain.
 
-The comparison uses the definitions of Verma and De: $A_y^*=[(y/D)_\max+\lvert(y/D)_\min\rvert]/2$ and the rms of the lift coefficient on the span, over the statistics window. `python -m assets.validate` computes both, with $f_y/f_n$, $A_x^*$ and the mean drag, over the latest whole cross-flow cycles of the samples, so the comparison can be followed while the run writes.
+The stream starts at $0.3U_\infty$ and reaches $U_\infty$ with a quintic ramp over 6 s (`coupler.VelocityRamp`). An impulsive start at $U_\infty$ would kick the light cylinder to about $U_\infty/m^*$ in its first step; a start from rest would leave the coupling iterations and boundary checks without a velocity scale. A start-up vortex behind the cylinder breaks the wake symmetry. Its strength varies along the span with the wavelengths of the slip-plane modes nearest mode A and mode B (one and half a span on 2.04 m, 3.84 D and 1.01 D on 9.6 m), which starts the three-dimensional instability; a start uniform along the span would stay planar between the slip planes.
+
+## Models and numerics
+
+The FVM uses PIMPLE with three outer correctors, the WALE model, the LUST convection scheme and a step of 0.005 s, a wall Courant number of about 1.6 on the 9.6 m span; the coupling interval is 0.05 s, ten FVM steps. The coupler iterates each interval until the residual of the boundary data falls below $3\times10^{-5}$, at most 6 times. The published run used $10^{-5}$ up to $t=20$ s, before its averaging window, and this value from there on. The particles use the spectral eddy viscosity of the Kraichnan cusp on the diffusion lattice ([LES](../../../docs/theory/vpm.md)); its amplitude follows the energy that reaches the lattice cut-off in the particle wake, with the FVM replacement region and the solid left out. Before each regeneration the diffusion lattice is projected onto its divergence-free part (`gbd(solenoidal_projection=True)`, [GBD](../../../docs/theory/vpm.md)), which keeps the divergence error of the particles bounded over the wake transition.
+
+The FVM mesh and the particle frame translate with the cylinder ([moving bodies](../../../docs/theory/coupling.md#moving-bodies)). Across the stream the cylinder obeys $m\ddot{y}+ky=F$, with the pressure and viscous force $F$ on its wall, integrated exactly over every FVM step with the force of the last accepted step ([moving meshes](../../../docs/theory/fvm.md#moving-meshes)), 1400 steps per natural period. At $m^*=2$ the body is only twice as heavy as its added mass, so an explicit force diverges; the mount takes the ideal added mass $\rho\pi D^2L/4$ as `added_mass`, which moves the added-mass reaction to the implicit side.
 
 ## Run
 
-Run commands from this directory.
+From this directory:
 
 ```bash
-./allrun.sh
+python -m geometry.extrude_section                       # mesh of the 9.6 m span, once
+./allrun.sh --mesh-file mesh/section_span_9.6D_mesh.npz  # 9.6 m span, 24 FVM ranks
+python setup.py --span 2.04                              # short test span, 8 FVM ranks
+python -m postprocessing.validate
 ```
 
-`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` resumes the latest accepted coupled backup. `python setup.py --end-time 0.5 --compute-device cpu` runs a short check on the CPU; the particle solver otherwise takes the GPU. `--reduced-velocity` runs another $U_r$ into `solution/ur_<U_r>/`. `python setup.py --span 9.6` runs the 9.6 D span of Verma and De into `solution/span_9.6D/`, on its own mesh of 160 layers and with 16 FVM cores; its start-up vortex seeds the slip-plane modes nearest mode A and mode B (3.84 D and 1.01 D) in place of one and half a span, and it writes `samples/span_9.6D/vpm_spanwise_x2D.csv` and `_x4D.csv`, lines along the span 2 D and 4 D behind the rest position of the axis, for the spanwise wavelengths. Its fields are written every 0.1 s, 1,200 frames, for videos as smooth as the cube flow's. It needs about 4.6 times the memory, time and disk of the short span.
+`./allrun.sh` runs from $t=0$ into `solution/` and `samples/`; `./allcontinue.sh` with the same options resumes the latest coupled backup. `--reduced-velocity` runs another $U_r$ into `ur_<U_r>/` below that. The 9.6 m span writes to `solution/span_9.6D/` and `samples/span_9.6D/`, the 2.04 m span to `solution/` and `samples/`. `python setup.py --span 2.04 --end-time 0.5 --compute-device cpu` runs a short check on the CPU. The 9.6 m span holds about 3.3 M particles, needs a GPU of 32 GB or more and takes several days. `--cores` sets the FVM ranks.
 
 ## Results
 
-`./allplot.sh` writes the figures to `figures/`; the statistics come from the analysis of the run in `analysis/S2/`, written by [`part2_analysis/analyse.py`](../part2_analysis/analyse.py).
+`python -m postprocessing.validate` computes the mean cross-flow amplitude $A_y/D$, $f_y/f_n$ and the rms lift over the whole cycles after period 8 and compares them with Zhao et al. in `reference_data/published_values.csv`: $A_y/D=0.600$ and $f_y/f_n=1.076$ in their table 1, where four meshes give 0.589 to 0.600 and 1.047 to 1.103, and $C_{L,\mathrm{rms}}\approx0.16$ read from their figure 13. It also prints the largest amplitude beside the 0.607 of Mishra et al. (figure 21, $m^*=2.546$) and the mean drag, which neither reports at this reduced velocity. `reference_data/martins_avila_2019_*.csv` hold the amplitudes of Martins and Avila (2019a) at $m^*=2.4$, $\zeta=0.5$ %, for context. It can follow a run while it writes. It also prints the phase of the lift and the energy balance of each cycle: the work of the lift minus the damper loss and the change of stored energy, which stays near zero when the structure receives the load that the flow reports.
 
-| File | Content |
-| --- | --- |
-| `assets/published_values.csv` | The published values with their conditions, source, table or figure, and how they were read |
+A run writes `samples/forces_history.csv` (pressure and viscous forces, drag and lift coefficients) and `samples/motion_history.csv` (position, displacement and velocity of the axis) every 0.05 s; `samples/vpm_transverse_x2D.csv` and `_x4D.csv`, particle velocity and vorticity on mid-span lines fixed 2 D and 4 D behind the rest position of the axis, every 0.15 s; and `samples/flow_integrals.csv` every coupling interval. The 9.6 m span also writes `vpm_spanwise_x2D.csv` and `_x4D.csv`, lines along the span for the spanwise wavelengths. Fields are written every 0.2 s, on the 9.6 m span every 0.1 s from 56 s on, and backups every 2 s (1 s); the particles are solved in the frame of the cylinder and written in the inertial frame. `paraview --state=postprocessing/paraview_state.py` shows the FVM and particle vorticity around the moving box beside the lift, drag and displacement histories, and `python -m postprocessing.render_oscillating_cylinder_animation` makes a GIF of the last two natural periods in `media/`, or with `presentation` a video of all saved states.
 
-A run writes `samples/forces_history.csv`, the pressure and viscous forces and the drag and lift coefficients of the span every 0.05 s; `samples/motion_history.csv`, the position, displacement and velocity of the cylinder axis every 0.05 s; `samples/vpm_transverse_x2D.csv` and `_x4D.csv`, particle velocity and vorticity on transverse lines at mid-span, fixed in the inertial frame 2 D and 4 D behind the rest position of the axis, every 0.15 s; and `samples/flow_integrals.csv`, the particle invariants every coupling interval. FVM and particle fields are written every 0.2 s from the start, 600 frames, for the contour plots and the animations, with a coupled backup every tenth frame. The particles are solved in the frame of the moving cylinder and written in the inertial frame, where the FVM writes its moving mesh.
+## Limits
+
+- The side faces must stay out of the swept wake: in a box of $\pm2D$ the cylinder sweeps its wake across a side face, the fluctuation there reaches $0.45U_\infty$ and the run stops with a `BoundaryMismatchError`.
+- The 2.04 m span holds two wavelengths of mode B but fewer of the long mode-A wavelengths than the 9.6 m span.
+- The separated shear layers are about 4 near-wake cells thick, and only 2 cells at the 0.06 m of the 2.04 m span. At 0.06 m their Kelvin-Helmholtz waves are 15 to 19 cells long, and `linear_upwind` damps them about as strongly as the viscosity; `lust` damps a quarter as much. The damping moves the vortex formation length and with it the phase of the lift and the amplitude.
+- The particle and interface spacing of 0.06 m makes this a coarse LES of a flow that Zhao et al. compute without a turbulence model, with elements of 0.1 D along the span and 0.002 D at the wall.
+
+## References
+
+- Zhao, Cheng, An and Lu (2014). J. Fluids Struct. 50, 292-311. [doi:10.1016/j.jfluidstructs.2014.05.016](https://doi.org/10.1016/j.jfluidstructs.2014.05.016).
+- Martins and Avila (2019a). Effects of the Reynolds number and structural damping on vortex-induced vibrations of elastically-mounted rigid cylinder. Int. J. Mech. Sci. 156, 235-249. [doi:10.1016/j.ijmecsci.2019.03.024](https://doi.org/10.1016/j.ijmecsci.2019.03.024).
+- Martins and Avila (2019b). Three-dimensional CFD analysis of damping effects on vortex-induced vibrations of 2DOF elastically-mounted circular cylinders. Mar. Struct. 65, 12-31. [doi:10.1016/j.marstruc.2019.01.005](https://doi.org/10.1016/j.marstruc.2019.01.005).
+- Mishra, Bhardwaj and Thompson (2024). J. Fluid Mech. 984, A12. [doi:10.1017/jfm.2024.145](https://doi.org/10.1017/jfm.2024.145).

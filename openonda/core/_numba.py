@@ -1,4 +1,4 @@
-"""Numba integration that warns when the on-disk compilation cache is unavailable."""
+"""Numba decorator that works without the compilation cache on disk."""
 
 from __future__ import annotations
 
@@ -42,12 +42,9 @@ def cacheable_njit(*args: Any, **kwargs: Any) -> Any:
 
     Notes
     -----
-    Some installed or sandboxed environments make both the package directory
-    and the user cache read-only. Numba otherwise raises while importing a
-    module containing ``cache=True``. Only that missing-cache-locator error is
-    retried with caching disabled, and the first retry logs a warning on the
-    ``openonda`` logger; compilation and typing errors still propagate
-    unchanged.
+    Numba raises an error at the import of a kernel with ``cache=True`` if neither the
+    package folder nor the user cache can be written. Such a kernel is compiled without the
+    cache, and the first one logs a warning. All other errors are raised as they are.
     """
     if not kwargs.get("cache"):
         return _numba_njit(*args, **kwargs)

@@ -1,40 +1,25 @@
-"""Mathematical envelope for an omitted finite core correction.
+"""Bound on the part of the core correction beyond its cutoff.
 
-For Gaussian source cores sigma <= tau and omitted distances r >= r_c,
-  |du| <= |Gamma| T_tau(r_c)/r_c**2,
-  ||dJ||_F <= sqrt(2)|Gamma| (2*T_tau(r_c)/r_c**3 + Z_tau(r_c)).
-Here T=(erfc(r/tau)+2*(r/tau)*exp(-(r/tau)**2)/sqrt(pi))/(4*pi).
-The bounds follow from the positive integral for narrow-minus-broad radial
-factors. They include the full Jacobian, not only its symmetric part.
+The correction replaces the broadened Gaussian of the mesh, of width ``tau``, by the particle
+kernel within the cutoff ``r_c``. Beyond it the difference is left out; for one source of
+strength ``Gamma`` it is at most
 
-As sigma -> 0 the same bounds hold for Biot-Savart minus the broad Gaussian.
-Another kernel K differs from the broad Gaussian by that plus its own core
-defect, Biot-Savart minus K, which its definition's envelope bounds in the
-partner coordinate; the source cores are then the partner widths.
+  |du| <= |Gamma| T(r_c) / r_c^2,
+  ||dJ||_F <= sqrt(2) |Gamma| (2 T(r_c) / r_c^3 + Z(r_c)),
 
-Use erfc(q) <= exp(-q*q)/(sqrt(pi)*q), pi**1.5 > 5, sqrt(2)<3/2,
-and a positive lower sum for exp(q*q). The bounds are float64 evaluations
-raised by the safety factor of ``float_bounds``. The source L1 norm dominates
-its Euclidean norm, without a sqrt assumption.
-
-This bounds mathematical correction truncation ONLY. The caller must provide
-a true lower bound on omitted physical distances (accounting for its cutoff
-classification, see ``omitted_distance_lower``), and separately qualify
-finite-grid, GPU and roundoff errors. It is not permission to change a
-physical source core or discard an image.
+with Z the broadened Gaussian and T its tail integral divided by 4 pi. A kernel that is not
+Gaussian adds the bound of ``gaussian_tail.kernel_defect``. docs/theory/vpm.md gives the
+derivation. The errors of the mesh, the FFT and the GPU arithmetic are not part of it.
 """
 
+from __future__ import annotations
+
 from collections.abc import Sequence
-from dataclasses import dataclass
-from itertools import islice
-import math
-from numbers import Integral
-import struct
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..gaussian_tail.error_bounds import PreparedTailSource
+from ..gaussian_tail.error_bounds import FieldBound
 from ..gaussian_tail.float_bounds import (
     COORDINATE_SLACK,
     exponential_upper,
@@ -45,33 +30,18 @@ from ..gaussian_tail.kernel_defect import source_defect_upper
 
 if TYPE_CHECKING:
     from ....kernels.definition import AlgebraicDefectEnvelope, GaussianDefectEnvelope
-
-
-@dataclass(frozen=True)
-class FiniteCorrectionTailBound:
-    """Upper bounds of the finite-image sum; immutable per-image evidence, no cancellation."""
-
-    velocity_upper: float
-    gradient_upper: float
-    absolute_strength_upper: float
-    descriptors: tuple
-    source_sha256: str
+    from ..gaussian_tail.error_bounds import PreparedTailSource
 
 
 def _vector_correction_envelopes(
     distance: np.ndarray, tau: float, strength_upper: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Same bound as the scalar one, vectorized over ALL images.
+    """Return the velocity and gradient bounds of every image from its distance.
 
-    A single 128-term positive exponential series operates on the image
-    vector. No libm exponential, rounded norm, or cancellation is used.
-    ``distance`` and ``strength_upper`` are already validated one-sided inputs.
+    The Gaussian tail is replaced by exp(-q^2) with rational constants above the exact ones.
     """
     rho = distance / tau
-    squared = rho * rho
-    if np.any(np.minimum(squared, 64.0) <= 0):
-        raise ValueError("positive representable separation ratio required")
-    exponential = exponential_upper(squared)
+    exponential = exponential_upper(rho * rho)
     r2 = distance * distance
     r3, r4 = r2 * distance, r2 * r2
     tau3 = tau * (tau * tau)
@@ -82,228 +52,106 @@ def _vector_correction_envelopes(
 
 
 def omitted_distance_lower(
-    snapshot: "PreparedTailSource",
+    snapshot: PreparedTailSource,
     query_lower: np.ndarray,
     query_upper: np.ndarray,
     *,
     cutoff: float,
     images: Sequence[tuple[int, bool]],
 ) -> float:
-    """Lower bound on the distance of every pair the correction omits.
+    """Return a lower bound in m on the distance of every pair the correction leaves out.
 
-    The correction (``correction.py``) omits the pairs its cell classifier
-    puts beyond ``cutoff``. The classifier works in binary64. Let e = 2**-52
-    and let G >= 1 bound the absolute original coordinates, origins, image
-    shifts and the cutoff. A pair strictly closer than cutoff - D is never
-    omitted, with D = 1024 e G plus the error of the represented image shift:
+    The correction finds its pairs with float64 cell indices, so rounding can leave out a
+    pair slightly closer than ``cutoff``. The bound is ``cutoff - 1032 eps G``, with G at
+    least 1 and at least every coordinate, image shift and the cutoff; docs/theory/vpm.md
+    lists the rounding errors it covers. It holds for the images, sources and targets
+    given here and for the cell search of ``correction.py``.
 
-    * An image shift is at most four rounded operations, each below e/2 of a
-      quantity at most G, so its error is below 2 e G.
-    * Host box subtraction and the unpadded device far-grid return discard a
-      pair only at distance >= cutoff - 32 e G. The upper grid endpoint
-      n = floor(fl(fl(max - origin)/cutoff)) + 1 gives n cutoff at least the
-      true source extent minus 6 e G.
-    * The cell quotients are multiplied by the cutoff back, so the source key
-      errs by less than 8 e G and the padded query end by less than 64 e G.
-      The computed lower quotient is below the computed source quotient, which
-      is below the computed upper one, and a monotone floor keeps the source key.
-    * A rounded squared norm that passes the exclusion test gives
-      ||computed d|| >= cutoff (1 - 8 e), so the distance exceeds cutoff - 32 e G.
-
-    These constants are below 1024 even with the grid endpoint products and
-    the padding. D = 1032 e G covers the shift error and the rounding of
-    ``cutoff - D``, which is at most e G / 2 because G >= cutoff. D is below
-    1e-9 cutoff whenever G < 4.3e3 cutoff. The slab tests and the tutorial
-    settings (domains of 35 m by 10 m, cutoffs of 0.3 m to 1.8 m) have G/cutoff
-    of at most 100, where D is below 2.4e-11 cutoff. Beyond D >= cutoff/8, or
-    G > 2**250, the cutoff is unresolved at the coordinate scale and the call
-    raises. This is NOT a bound on the radial
-    evaluation, FFT or interpolation arithmetic. The correction call must use
-    these images and the same cutoff, source values matching ``snapshot`` and
-    targets inside the query box; a different classifier voids the bound.
+    Raises
+    ------
+    ValueError
+        If the cutoff cannot be resolved at this coordinate scale.
     """
-    zmin, zmax = struct.unpack("!dd", snapshot.source_data.slab_bytes)
-    origin = np.asarray(snapshot.origin, np.float64)
-    families = [
-        (
-            np.asarray(item.source_box.lower, np.float64),
-            np.asarray(item.source_box.upper, np.float64),
-        )
-        for item in snapshot.families
-    ]
-    corners = np.concatenate(
+    z_min, z_max = snapshot.slab
+    corners = np.vstack(
         (
             np.asarray(query_lower, np.float64),
             np.asarray(query_upper, np.float64),
-            origin,
-            *(box + origin for family in families for box in family),
+            snapshot.origin,
+            snapshot.boxes.reshape(-1, 3) + snapshot.origin,
         )
     )
     largest_index = max((abs(k) for k, _ in images), default=0)
     scale = max(
         1.0,
         cutoff,
-        abs(zmin),
-        abs(zmax),
+        abs(z_min),
+        abs(z_max),
         snapshot.period,
         float(np.max(np.abs(corners))),
-        largest_index * snapshot.period + 2.0 * abs(zmin),
+        largest_index * snapshot.period + 2.0 * abs(z_min),
     )
-    if not math.isfinite(scale) or scale > 2.0**250:
-        raise ValueError("coordinate scale outside proven binary64 classification range")
-    loss = 1032.0 * np.finfo(np.float64).eps * scale
+    loss = 1032.0 * float(np.finfo(np.float64).eps) * scale
     if loss >= cutoff / 8.0:
         raise ValueError("cutoff is unresolved at this coordinate/image-shift scale")
-    radius = cutoff - loss
-    box_lower, box_upper = families[0]
-    extent = upper_bound((box_upper - box_lower) / cutoff)
-    if not np.isfinite(extent).all() or np.any(extent > np.iinfo(np.int32).max - 2):
-        raise ValueError("source grid extent outside proven index range")
-    shape_upper = np.floor(np.maximum(0.0, extent)).astype(np.int64) + 1
-    if math.prod(shape_upper.tolist()) > np.iinfo(np.int32).max:
-        raise ValueError("source cell-count outside proven int32 range")
-    return float(radius)
+    return cutoff - loss
 
 
 def finite_image_correction_bound(
-    snapshot: "PreparedTailSource",
+    snapshot: PreparedTailSource,
     query_lower: np.ndarray,
     query_upper: np.ndarray,
     *,
     images: Sequence[tuple[int, bool]],
     tau: float,
-    omitted_distance_lower: float,
-    max_images: int = 4096,
-    kernel_defect: "AlgebraicDefectEnvelope | GaussianDefectEnvelope | None" = None,
-) -> "FiniteCorrectionTailBound":
-    """Bound the omitted source-only core correction for an explicit finite set.
+    omitted_distance: float,
+    kernel_defect: AlgebraicDefectEnvelope | GaussianDefectEnvelope | None = None,
+) -> FieldBound:
+    """Bound the omitted core correction summed over ``images``.
 
-    ``snapshot`` must be produced by ``prepare_tail_source``. Its owned exact
-    source bytes, max actual core, L1 strength and both source-family
-    AABBs are reused; no second particle reduction or mutable array is retained.
-    The caller MUST validate the snapshot's source epoch before using this
-    result with device fields. A hash alone is not that validation.
+    Every image is charged its bound at the distance between the boxes of its sources and the
+    targets, or at ``omitted_distance`` when that is larger.
 
-    Each ``(k, odd)`` denotes translation 2*k*(zmax-zmin), plus reflection about
-    zmin when odd. Source and query boxes are expressed relative to the same
-    frozen origin; this avoids loss from reconstructing large world offsets.
-    The displacement box contains every source-target pair, to the coordinate
-    slack of ``float_bounds``. Its maximum axis separation is a LOWER bound on
-    all Euclidean distances. We take its maximum with the supplied TRUE
-    omitted-distance lower bound.
-
-    Every supplied image is charged independently, including duplicates and
-    primary(0,False) if supplied. Empty sets are allowed. This does not select
-    images, validate a primary particle operator, infer a cutoff-classification
-    error bound, or validate FFT/interpolation/device arithmetic errors.
+    Parameters
+    ----------
+    snapshot : PreparedTailSource
+        Sources of the field.
+    query_lower, query_upper : numpy.ndarray
+        Corners of a box around the targets in m.
+    images : sequence of (int, bool)
+        Image rows of the field: a shift by ``k`` periods, after a reflection about ``z_min``
+        when the flag is set.
+    tau : float
+        Broadened Gaussian width in m.
+    omitted_distance : float
+        Lower bound in m on the distance of the omitted pairs.
+    kernel_defect : optional
+        Defect envelope of a kernel that is not Gaussian; the snapshot then holds the
+        widths of its Gaussian partner.
     """
-    if type(snapshot) is not PreparedTailSource:
-        raise TypeError("prepared immutable source snapshot required")
-    if (
-        isinstance(max_images, bool)
-        or not isinstance(max_images, Integral)
-        or not 1 <= max_images <= 1_000_000
-    ):
-        raise ValueError("bounded positive image cap required")
-    if not all(
-        isinstance(v, (float, np.float32, np.float64)) and math.isfinite(v) and v > 0
-        for v in (tau, omitted_distance_lower)
-    ):
-        raise ValueError(
-            "positive finite binary32/binary64 broadening and omitted-distance bound required"
-        )
-    if not math.isfinite(snapshot.core_max) or snapshot.core_max < 0 or snapshot.core_max > tau:
-        raise ValueError("broadening must cover every actual source-only core")
-    bounds = [np.asarray(value) for value in (query_lower, query_upper)]
-    if any(
-        value.shape != (3,)
-        or value.dtype.kind != "f"
-        or value.dtype.itemsize not in (4, 8)
-        or not np.isfinite(value).all()
-        for value in bounds
-    ):
-        raise ValueError("finite binary32/binary64 query AABB required")
-    lower, upper = (np.array(value, dtype=np.float64, copy=True) for value in bounds)
-    if np.any(lower > upper):
-        raise ValueError("ordered query AABB required")
-    descriptors = tuple(islice(iter(images), int(max_images) + 1))
-    if len(descriptors) > max_images:
-        raise ValueError("finite image list exceeds cap")
-    saved = []
-    for descriptor in descriptors:
-        if not isinstance(descriptor, (tuple, list)) or len(descriptor) != 2:
-            raise ValueError("integer index and boolean reflection descriptors required")
-        k, odd = descriptor
-        if (
-            isinstance(k, bool)
-            or not isinstance(k, Integral)
-            or abs(int(k)) > 2**30
-            or type(odd) not in (bool, np.bool_)
-        ):
-            raise ValueError("bounded integer index and boolean reflection required")
-        saved.append((int(k), bool(odd)))
-    descriptors = tuple(saved)
-    strength_upper = snapshot.absolute_strength
-    if strength_upper < 0:
-        raise ValueError("nonnegative validated strength required")
-    if not descriptors:
-        return FiniteCorrectionTailBound(0.0, 0.0, strength_upper, (), snapshot.source_sha256)
-    period = snapshot.period
-    if period <= 0:
-        raise ValueError("positive enclosed slab period required")
-    origin = np.asarray(snapshot.origin, np.float64)
-    if origin.shape != (3,) or not np.isfinite(origin).all():
-        raise ValueError("finite immutable source origin required")
-    target_lower, target_upper = lower - origin, upper - origin
-    if len(snapshot.families) != 2:
-        raise ValueError("both validated source families required")
-    boxes = [
-        (
-            np.asarray(item.source_box.lower, np.float64),
-            np.asarray(item.source_box.upper, np.float64),
-        )
-        for item in snapshot.families
-    ]
-    if any(
-        low.shape != (3,)
-        or high.shape != (3,)
-        or not np.isfinite(low).all()
-        or not np.isfinite(high).all()
-        or np.any(low > high)
-        for low, high in boxes
-    ):
-        raise ValueError("invalid immutable validated source interval")
-    odd = np.asarray([value[1] for value in descriptors], dtype=np.int32)
-    index = np.asarray([value[0] for value in descriptors], dtype=np.float64)
-    source_lower = np.stack([low for low, _ in boxes])[odd].copy()
-    source_upper = np.stack([high for _, high in boxes])[odd].copy()
-    shift = index * period
-    source_lower[:, 2] += shift
-    source_upper[:, 2] += shift
+    strength = snapshot.absolute_strength
+    if strength == 0.0 or not images:
+        return FieldBound(0.0, 0.0)
+    target_lower = np.asarray(query_lower, np.float64) - snapshot.origin
+    target_upper = np.asarray(query_upper, np.float64) - snapshot.origin
+    index, reflected = (np.array(column) for column in zip(*images, strict=True))
+    shift = index * snapshot.period
+    corners = snapshot.boxes[reflected.astype(int)]
+    corners[:, :, 2] += shift[:, None]
     separation = np.maximum(
-        0.0, np.maximum(source_lower - target_upper, target_lower - source_upper)
+        0.0, np.maximum(corners[:, 0] - target_upper, target_lower - corners[:, 1])
     ).max(axis=1)
     coordinates = max(
-        float(np.max(np.abs(target_lower))),
-        float(np.max(np.abs(target_upper))),
-        *(float(np.max(np.abs(box))) for pair in boxes for box in pair),
+        float(np.max(np.abs(box))) for box in (target_lower, target_upper, snapshot.boxes)
     )
-    distance_lower = np.maximum(0.0, separation - COORDINATE_SLACK * (np.abs(shift) + coordinates))
-    distance = np.maximum(float(omitted_distance_lower), distance_lower)
-    if snapshot.identically_zero or not snapshot.source_count:
-        return FiniteCorrectionTailBound(
-            0.0, 0.0, strength_upper, descriptors, snapshot.source_sha256
-        )
-    u, j = _vector_correction_envelopes(distance, float(tau), strength_upper)
+    lost = COORDINATE_SLACK * (np.abs(shift) + coordinates)
+    distance = np.maximum(omitted_distance, np.maximum(0.0, separation - lost))
+    velocity, gradient = _vector_correction_envelopes(distance, tau, strength)
     if kernel_defect is not None:
-        kernel_u, kernel_j = source_defect_upper(
-            kernel_defect, distance, snapshot.core_max, strength_upper
+        kernel_velocity, kernel_gradient = source_defect_upper(
+            kernel_defect, distance, snapshot.core_max, strength
         )
-        u, j = u + kernel_u, j + kernel_j
-    return FiniteCorrectionTailBound(
-        float(upper_bound(positive_sum(u))),
-        float(upper_bound(positive_sum(j))),
-        strength_upper,
-        descriptors,
-        snapshot.source_sha256,
+        velocity, gradient = velocity + kernel_velocity, gradient + kernel_gradient
+    return FieldBound(
+        float(upper_bound(positive_sum(velocity))), float(upper_bound(positive_sum(gradient)))
     )

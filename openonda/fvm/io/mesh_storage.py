@@ -1,28 +1,33 @@
-"""Portable, backend-neutral storage for solver-native FVM meshes."""
+"""Storage of an FVM mesh in one ``.npz`` file and the digest that identifies it."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ...core.file_output import write_npz_atomic
+from openonda.core.file_output import write_npz_atomic
+
+from ..mesh.topology import pack_face_nodes
 
 FORMAT_VERSION = 2
 
+# Entries of the file that are not arrays of the mesh.
+_RESERVED = ("metadata", "face_vertices", "face_offsets")
 
-def _jsonable(value: Any) -> Any:
-    """Return metadata composed only of strict JSON scalar containers."""
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, np.ndarray):
+
+def _json_value(value: object) -> Any:
+    """Return a value of the mesh that is no array as JSON scalars, lists and mappings."""
+    if isinstance(value, np.generic | np.ndarray):
         return value.tolist()
     if isinstance(value, dict):
-        return {str(key): _jsonable(item) for key, item in value.items()}
+        return {str(key): _json_value(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        return [_jsonable(item) for item in value]
+        return [_json_value(item) for item in value]
     if isinstance(value, Path):
         return str(value)
     if value is None or isinstance(value, str | int | float | bool):
@@ -30,91 +35,141 @@ def _jsonable(value: Any) -> Any:
     raise TypeError(f"Mesh metadata contains unsupported {type(value).__name__}")
 
 
-def packed_faces(faces: Any) -> tuple[np.ndarray, np.ndarray]:
-    """Pack fixed- or variable-width polygon connectivity into two arrays.
+def save_native_mesh(mesh_data: Mapping[str, Any], path: str | Path) -> Path:
+    """Write a mesh into one compressed file, which appears only when it is complete.
 
-    Returns the nodes of all faces in one ``int32`` array and an ``int64``
-    array with the position of each face in it, one entry more than faces.
+    Entries whose name starts with an underscore belong to a running solver
+    and are left out.
+
+    Raises
+    ------
+    ValueError
+        If ``path`` does not end in ``.npz``.
+    TypeError
+        If an entry can be stored neither as an array nor as JSON.
     """
-    if isinstance(faces, np.ndarray) and faces.ndim == 2:
-        offsets = np.arange(len(faces) + 1, dtype=np.int64) * faces.shape[1]
-        return np.ascontiguousarray(faces, dtype=np.int32).reshape(-1), offsets
-    counts = np.fromiter(map(len, faces), dtype=np.int64, count=len(faces))
-    offsets = np.zeros(len(faces) + 1, dtype=np.int64)
-    np.cumsum(counts, out=offsets[1:])
-    vertices = np.concatenate(faces) if len(faces) else np.empty(0)
-    return np.ascontiguousarray(vertices, dtype=np.int32), offsets
-
-
-def save_native_mesh(mesh_data: dict[str, Any], path: str | Path) -> Path:
-    """Atomically save a complete native mesh as a compressed ``.npz`` archive."""
-    destination = Path(path)
-    if destination.suffix.lower() != ".npz":
-        raise ValueError("Native FVM mesh files must use the '.npz' extension")
-
-    face_vertices, face_offsets = packed_faces(mesh_data["faces"])
-    fixed_width = isinstance(mesh_data["faces"], np.ndarray) and mesh_data["faces"].ndim == 2
-    arrays: dict[str, np.ndarray] = {
-        "face_vertices": face_vertices,
-        "face_offsets": face_offsets,
-    }
+    path = Path(path)
+    if path.suffix.lower() != ".npz":
+        raise ValueError("An FVM mesh file must use the extension '.npz'")
+    faces = mesh_data["faces"]
+    nodes, offsets = pack_face_nodes(faces, np.int32)
+    arrays = {"face_vertices": nodes, "face_offsets": offsets}
     metadata: dict[str, Any] = {
         "format_version": FORMAT_VERSION,
-        "faces_fixed_width": fixed_width,
+        "faces_fixed_width": isinstance(faces, np.ndarray) and faces.ndim == 2,
     }
     for name, value in mesh_data.items():
         if name == "faces" or name.startswith("_"):
             continue
-        if isinstance(value, np.ndarray):
-            if value.dtype.hasobject:
-                raise TypeError(f"Mesh array {name!r} cannot use object dtype")
-            arrays[name] = np.ascontiguousarray(value)
+        if not isinstance(value, np.ndarray):
+            metadata[name] = _json_value(value)
+        elif value.dtype.hasobject:
+            raise TypeError(f"Mesh array {name!r} cannot use object dtype")
         else:
-            metadata[name] = _jsonable(value)
+            arrays[name] = np.ascontiguousarray(value)
     arrays["metadata"] = np.asarray(json.dumps(metadata, sort_keys=True, allow_nan=False))
+    return write_npz_atomic(path, arrays)
 
-    return write_npz_atomic(destination, arrays)
+
+def _unpacked_faces(
+    nodes: np.ndarray, offsets: np.ndarray, fixed_width: bool
+) -> np.ndarray | list[np.ndarray]:
+    """Return the vertices of each face, as a table when ``fixed_width``."""
+    if offsets.ndim != 1 or not len(offsets) or offsets[0] != 0 or offsets[-1] != len(nodes):
+        raise ValueError("The face offsets of the FVM mesh file are invalid")
+    widths = np.diff(offsets)
+    if np.any(widths < 3):
+        raise ValueError("The FVM mesh file holds a face with fewer than three vertices")
+    if fixed_width:
+        width = int(widths[0]) if len(widths) else 0
+        if np.any(widths != width):
+            raise ValueError("The faces of the FVM mesh file have different numbers of vertices")
+        return nodes.reshape(len(widths), width)
+    return [nodes[start:stop].copy() for start, stop in zip(offsets[:-1], offsets[1:], strict=True)]
 
 
 def load_native_mesh(path: str | Path) -> dict[str, Any]:
-    """Load a mesh written by :func:`save_native_mesh` without object arrays."""
-    source = Path(path)
-    with np.load(source, allow_pickle=False) as archive:
-        required = {"metadata", "face_vertices", "face_offsets"}
-        missing = required - set(archive.files)
+    """Read a mesh written by :func:`save_native_mesh`.
+
+    Raises
+    ------
+    ValueError
+        If the file is no FVM mesh of the current format.
+    """
+    with np.load(Path(path), allow_pickle=False) as archive:
+        missing = set(_RESERVED) - set(archive.files)
         if missing:
-            raise ValueError(f"Invalid native FVM mesh; missing fields: {sorted(missing)}")
-        metadata = json.loads(str(np.asarray(archive["metadata"]).item()))
+            raise ValueError(f"{path} is no FVM mesh file; missing entries: {sorted(missing)}")
+        metadata = json.loads(str(archive["metadata"]))
         if not isinstance(metadata, dict):
-            raise ValueError("Native FVM mesh metadata must be a JSON object")
-        version = int(metadata.pop("format_version", -1))
+            raise ValueError(f"The metadata of the FVM mesh file {path} are invalid")
+        version = metadata.pop("format_version", None)
         if version != FORMAT_VERSION:
             raise ValueError(
-                f"Unsupported native FVM mesh version {version}; expected {FORMAT_VERSION}"
+                f"Unsupported FVM mesh file version {version}; expected {FORMAT_VERSION}"
             )
-        fixed_width = bool(metadata.pop("faces_fixed_width", False))
-        vertices = np.asarray(archive["face_vertices"], dtype=np.int32)
-        offsets = np.asarray(archive["face_offsets"], dtype=np.int64)
-        if offsets.ndim != 1 or len(offsets) == 0 or offsets[0] != 0:
-            raise ValueError("Invalid native FVM face offsets")
-        if np.any(np.diff(offsets) < 3) or offsets[-1] != len(vertices):
-            raise ValueError("Invalid native FVM face connectivity")
-        counts = np.diff(offsets)
-        if fixed_width:
-            if len(counts) and np.any(counts != counts[0]):
-                raise ValueError("Fixed-width native FVM faces have inconsistent sizes")
-            width = int(counts[0]) if len(counts) else 0
-            faces: Any = np.ascontiguousarray(vertices.reshape(len(counts), width))
-        else:
-            faces = [vertices[offsets[i] : offsets[i + 1]].copy() for i in range(len(counts))]
-        mesh_data: dict[str, Any] = {
-            name: np.array(archive[name], copy=True)
-            for name in archive.files
-            if name not in required
-        }
-    mesh_data.update(metadata)
-    mesh_data["faces"] = faces
-    return mesh_data
+        faces = _unpacked_faces(
+            np.asarray(archive["face_vertices"], dtype=np.int32),
+            np.asarray(archive["face_offsets"], dtype=np.int64),
+            bool(metadata.pop("faces_fixed_width", False)),
+        )
+        arrays = {name: archive[name] for name in archive.files if name not in _RESERVED}
+    return {**arrays, **metadata, "faces": faces}
 
 
-__all__ = ["load_native_mesh", "save_native_mesh"]
+def _update_digest(digest: hashlib._Hash, value: object) -> None:
+    """Add a value with its type to a digest; mappings are read in the order of their keys."""
+    if isinstance(value, np.ndarray):
+        array = np.ascontiguousarray(value)
+        digest.update(b"array")
+        digest.update(str(array.dtype).encode())
+        digest.update(json.dumps(array.shape).encode())
+        digest.update(array.tobytes())
+    elif isinstance(value, dict):
+        digest.update(b"dict")
+        for key in sorted(value, key=str):
+            _update_digest(digest, str(key))
+            _update_digest(digest, value[key])
+    elif isinstance(value, list | tuple):
+        digest.update(b"sequence")
+        for item in value:
+            _update_digest(digest, item)
+    elif isinstance(value, np.generic):
+        _update_digest(digest, value.item())
+    else:
+        digest.update(type(value).__name__.encode())
+        digest.update(repr(value).encode())
+
+
+def mesh_digest(mesh_data: Mapping[str, Any]) -> str:
+    """Return the SHA-256 digest of the faces, cells, vertices and patches of a mesh.
+
+    A moving mesh is identified by the vertex positions it was built with. The
+    digest does not depend on whether the faces are held as a table or a list.
+    """
+    nodes, offsets = pack_face_nodes(mesh_data["faces"], np.int32)
+    digest = hashlib.sha256()
+    _update_digest(
+        digest,
+        {
+            "vertex_position": mesh_data.get(
+                "reference_vertex_position", mesh_data["vertex_position"]
+            ),
+            "face_vertices": nodes,
+            "face_offsets": offsets,
+            "boundary": [
+                {
+                    "name": patch["name"],
+                    "start_face": patch["start_face"],
+                    "n_faces": patch["n_faces"],
+                    "type": patch.get("type"),
+                }
+                for patch in mesh_data["boundary"]
+            ],
+            **{
+                name: mesh_data[name]
+                for name in ("owners", "neighbours", "n_cells", "n_faces", "n_interior_faces")
+            },
+        },
+    )
+    return digest.hexdigest()

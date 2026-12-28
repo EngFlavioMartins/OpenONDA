@@ -1,0 +1,93 @@
+"""Compare the mean streamwise force and the swimming power with Borazjani and Sotiropoulos (2008).
+
+    python -m postprocessing.validate [--case-dir DIR] [--strouhal ST] [--start-periods N]
+
+Averages over the last whole tail beats after the start-up: the streamwise force coefficient
+C_x = F_x / (rho U^2 L^2 / 2), positive as drag, and the power the body puts into the fluid on
+rho U^3 L^2. At the Strouhal number of self-propulsion St* the mean C_x vanishes; the reference
+gives St* and the power at St* for its mackerel body. It also reads a run that is still writing.
+"""
+
+import argparse
+import csv
+from pathlib import Path
+
+import numpy as np
+
+from openonda.signals import read_history
+
+from setup import (
+    BODY_LENGTH,
+    DENSITY,
+    FREESTREAM_VELOCITY,
+    REYNOLDS_NUMBER,
+    STROUHAL_NUMBER,
+    run_folder,
+    tail_beat_period,
+)
+
+CASE_DIR = Path(__file__).resolve().parents[1]
+WINDOW_PERIODS = 6
+
+
+def published_values() -> dict[str, float]:
+    """Return the published values at the Reynolds number of the case by their names."""
+    with open(CASE_DIR / "reference_data/borazjani_sotiropoulos_2008.csv", newline="") as handle:
+        return {
+            row["quantity"]: float(row["value"])
+            for row in csv.DictReader(handle)
+            if row["reynolds_number"] == f"{REYNOLDS_NUMBER:g}"
+        }
+
+
+def main() -> None:
+    """Print the mean loads of a run beside the published values."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--case-dir", type=Path, default=CASE_DIR, help="folder with samples/")
+    parser.add_argument("--strouhal", type=float, default=STROUHAL_NUMBER, help="of the run")
+    parser.add_argument(
+        "--start-periods", type=float, default=4.0, help="tail beats left out as start-up"
+    )
+    options = parser.parse_args()
+    samples = options.case_dir / "samples" / (run_folder(options.strouhal) or "")
+    forces = read_history(samples / "forces_history.csv")
+    period = tail_beat_period(options.strouhal)
+    beats = forces["time"] / period
+    print(
+        f"St = {options.strouhal:g}, period {period:.4f} s; record to t = {beats[-1]:.1f} periods"
+    )
+
+    last = int(beats[-1] + 1.0e-9)
+    first = max(options.start_periods, last - WINDOW_PERIODS)
+    if last - first < 1:
+        print(f"no whole period after {options.start_periods:g} periods of start-up yet")
+        return
+    window = forces[(beats >= first - 1.0e-9) & (beats <= last + 1.0e-9)]
+
+    def mean(values: np.ndarray) -> float:
+        return np.trapezoid(values, window["time"]) / (window["time"][-1] - window["time"][0])
+
+    speed = FREESTREAM_VELOCITY[0]
+    force_scale = 0.5 * DENSITY * speed**2 * BODY_LENGTH**2
+    streamwise = mean(window["total_force_x"] / force_scale)
+    lateral = np.sqrt(mean((window["total_force_y"] / force_scale) ** 2))
+    # The column holds the power that the fluid does on the wall
+    power = mean(-window["power"] / (DENSITY * speed**3 * BODY_LENGTH**2))
+    reference = published_values()
+    print(f"window: periods {first:g} to {last}")
+    print(
+        f"mean C_x            {streamwise:+.3f}"
+        f"   (zero at St* = {reference['strouhal_zero_net_force']:g})"
+    )
+    print(f"rms C_y             {lateral:.3f}")
+    print(
+        f"mean power P        {power:.4f}"
+        f"   (reference at St*: {reference['power_at_zero_net_force']:.4f},"
+        f" rigid body: {reference['power_rigid_body']:.4f})"
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -12,9 +12,16 @@ runs it. Meshes are generated with :mod:`openonda.fvm.mesher`::
     with fvm.FVMSolver(case) as solver:
         solver.run()
 
-The first case of ``docs/fvm.md`` gives the boundaries and numerics in full.
+The first case of ``docs/user_guide/fvm_cases.md`` gives the boundaries and numerics in full.
 """
 
+from openonda.core.deformation import (
+    DeformationMotion,
+    FlappingWingDeformation,
+    FunctionDeformation,
+    PulsatingDeformation,
+    TravellingWaveDeformation,
+)
 from openonda.core.forcing import VelocityRamp
 from openonda.core.kinematics import (
     CompositeMotion,
@@ -41,9 +48,11 @@ from .config import (
     LinearSolverConfig,
     LoggingConfig,
     MaximumCourantTimeStep,
+    MeshQualityConfig,
     Numerics,
     Output,
     PimpleConfig,
+    RunAcceptanceLimits,
     RunPlan,
     Samplers,
     TransportConfig,
@@ -55,15 +64,25 @@ from .diagnostics.fields import (
     compute_continuity_error,
 )
 from .grid_study import analyse_grid_study, update_grid_study
-from .motion import ElasticMount, MeshMotion
+from .io.analysis import AnalysisSnapshot
+from .motion import (
+    ElasticMount,
+    MeshDeformation,
+    MeshMotion,
+    MotionCheckReport,
+    MotionLimits,
+    check_mesh_motion,
+)
 from .sampling import ForceSampler, LineSampler, MotionSampler, SurfaceSampler, YPlusSampler
 
 __all__ = [
     "AcceptanceLimitError",
+    "AnalysisSnapshot",
     "Backup",
     "BoundaryConfig",
     "CompositeMotion",
     "ComputeConfig",
+    "DeformationMotion",
     "DiscretizationConfig",
     "ElasticMount",
     "EverySteps",
@@ -71,7 +90,9 @@ __all__ = [
     "FVMCase",
     "FVMSolver",
     "FinalOnly",
+    "FlappingWingDeformation",
     "ForceSampler",
+    "FunctionDeformation",
     "HeavingMotion",
     "InitialFields",
     "LineSampler",
@@ -79,15 +100,21 @@ __all__ = [
     "LoggingConfig",
     "ManeuverMotion",
     "MaximumCourantTimeStep",
+    "MeshDeformation",
     "MeshMotion",
+    "MeshQualityConfig",
+    "MotionCheckReport",
+    "MotionLimits",
     "MotionSampler",
     "Numerics",
     "Output",
     "PimpleConfig",
     "PitchingMotion",
+    "PulsatingDeformation",
     "RigidMotion",
     "RigidPose",
     "RotatingMotion",
+    "RunAcceptanceLimits",
     "RunPlan",
     "Samplers",
     "SmoothRampMotion",
@@ -95,11 +122,13 @@ __all__ = [
     "SurfaceSampler",
     "TranslatingMotion",
     "TransportConfig",
+    "TravellingWaveDeformation",
     "TurbulenceConfig",
     "VelocityBoundary",
     "VelocityRamp",
     "YPlusSampler",
     "analyse_grid_study",
+    "check_mesh_motion",
     "compute_continuity_error",
     "mesher",
     "update_grid_study",

@@ -34,6 +34,7 @@ _SHARED_KEYS = frozenset(
     ("case_name", "configuration", "openonda_version", "run_status", "schema_version", "solver")
 )
 _MAX_LISTED_ARRAY_SIZE = 64
+"""Largest number of values of an array that the metadata lists."""
 
 
 def _array_value(array: np.ndarray) -> dict[str, Any]:
@@ -55,7 +56,7 @@ def metadata_value(value: object) -> Any:
 
     Parameters
     ----------
-    value : object
+    value : Any
         Configuration value: a dataclass, schedule, sampler, mapping,
         sequence, set, NumPy array or scalar, enumeration, path, or a plain
         object such as a user-defined initial-condition builder.
@@ -79,6 +80,7 @@ def metadata_value(value: object) -> Any:
 
 
 def _metadata_value(value: object, active: set[int]) -> Any:
+    """Convert a value; ``active`` holds the ids of the containers being converted."""
     if value is None or isinstance(value, bool | int | str):
         return value
     if isinstance(value, float):
@@ -148,7 +150,7 @@ def write_run_metadata(
         Name of the case.
     status : RunStatus or str
         Current run status; a string must be a :class:`RunStatus` value.
-    configuration : object
+    configuration : Any
         Case configuration, converted with :func:`metadata_value`.
     sections : mapping of str to object or None, default=None
         Solver-specific top-level sections, for example ``{"state": {"step":

@@ -49,12 +49,10 @@ PRESSURE_BOUNDARY: dict[str, BoundaryStrategy] = {
     **_SHARED,
     "fixed_flux_pressure": BoundaryStrategy.FIXED_FLUX_PRESSURE,
 }
-SCALAR_BOUNDARY: dict[str, BoundaryStrategy] = dict(_SHARED)
 
 _FIELD_BOUNDARY = {
     "velocity": VELOCITY_BOUNDARY,
     "kinematic_pressure": PRESSURE_BOUNDARY,
-    "scalar": SCALAR_BOUNDARY,
 }
 
 
@@ -66,8 +64,8 @@ def boundary_strategy(name: str | None, field: str) -> BoundaryStrategy:
     name : str or None
         Boundary-condition name, such as ``"fixed_value"``. ``None`` (no
         boundary condition set) is rejected like an unknown name.
-    field : {'velocity', 'kinematic_pressure', 'scalar'}
-        Field family.
+    field : {'velocity', 'kinematic_pressure'}
+        Field that carries the condition.
 
     Raises
     ------

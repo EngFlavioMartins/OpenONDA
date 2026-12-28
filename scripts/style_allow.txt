@@ -1,0 +1,6 @@
+# Lines that match a pattern of check_style.py but are correct.
+# Format: path:substring of the matching line
+scripts/check_style.py:r"#.*\b(previously|no longer|used to|before the fix|superseded)\b",
+tutorials/vpm/06_vortex_ring_interactions/setup.py:# A run stops when the step no longer resolves the velocity gradient or the
+docs/user_guide/installation.md:~/miniforge3
+docs/user_guide/tutorials.md:~/plate

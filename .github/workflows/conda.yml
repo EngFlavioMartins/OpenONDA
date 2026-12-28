@@ -14,7 +14,7 @@ on:
     paths:
       - conda/**
       - pyproject.toml
-      - setup.py
+      - openonda/verify_install.py
       - .github/workflows/conda.yml
   workflow_dispatch:
     inputs:

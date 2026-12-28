@@ -1,8 +1,7 @@
 """Every radial vortex kernel the solver can run, by name.
 
-Each kernel module defines its equations once, in a ``KernelDefinition``;
-this registry is the only list of kernels. Configuration checks, induction
-backends, diagnostics and slip-slab images all read it.
+The configuration checks, induction backends, diagnostics and slab images read the kernels from
+this list only.
 """
 
 from . import gaussian, high_order_gaussian, super_gaussian, winckelmans
@@ -35,6 +34,5 @@ def kernel_names() -> frozenset[str]:
 
 
 def treecode_kernel_names() -> tuple[str, ...]:
-    """Kernels with treecode far-field expansions, ordered by their treecode id."""
-    tree = [d for d in KERNELS.values() if d.treecode_kernel_id is not None]
-    return tuple(d.name for d in sorted(tree, key=lambda d: d.treecode_kernel_id))
+    """Names of the kernels with a treecode far-field expansion."""
+    return tuple(name for name, kernel in KERNELS.items() if kernel.supports_treecode)

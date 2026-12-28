@@ -1,8 +1,8 @@
-"""Finite Gaussian fields with private GPU allocations.
+"""Slab image field on one GPU, with its own capped memory pool.
 
-Used by Gaussian SlipSlab sessions. Finite mesh/core accuracy and
-infinite-tail validation remain separate caller responsibilities; this storage
-solver alone grants neither. No CuPy import at module load.
+The field is a convolution of the sources with a broadened Gaussian on a lattice, plus the
+local correction that restores the particle kernel. The session chooses the image rows and
+bounds what they leave out. This module does not import CuPy when it is loaded.
 """
 
 from collections.abc import Iterator, Sequence
@@ -12,20 +12,39 @@ import math
 import numpy as np
 from scipy.fft import next_fast_len
 
+from openonda.core.cleanup import FailureCollector, note_cleanup_failure, on_failure
 from openonda.core.errors import NonFiniteSolutionError
 from openonda.core.profiling import Stopwatch
 
-from .coordinates import finite_images, image_tail_edges, slab_coordinates
+from ..gaussian_tail.error_bounds import axis_bounds
+from .coordinates import finite_images, slab_coordinates
 from .correction import GaussianCoreCorrectionGPU
+from .field_inputs import (
+    FieldLimits,
+    check_field_settings,
+    host_sources,
+    host_targets,
+    image_descriptors,
+)
 from .planning import (
+    channel_routes,
     correction_query_reserve,
     device_field_execution_plan,
     field_execution_plan,
     query_batch_size,
     required_channels,
 )
-from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics, FFTPlanPair, positive_integer
+from .runtime import CUDAMemoryPool, CuPyArray, Diagnostics, FFTPlanPair
 from .stencil import cardinal_stencil_gpu
+
+
+def _extreme_corners(lattice: np.ndarray) -> np.ndarray:
+    """Return the lowest and highest corner, shape (2, 3), of nonempty lattice points (N, 3).
+
+    The stencil checks below are monotone in every coordinate, so these two points give
+    the same answer as the whole set.
+    """
+    return np.stack(axis_bounds(lattice))
 
 
 def _logical_stencils_fit(
@@ -35,15 +54,12 @@ def _logical_stencils_fit(
     shape: tuple[int, int, int],
     fft_shape: tuple[int, int, int] | None,
 ) -> bool:
-    """Conservative validation to the *logical* linear-convolution output.
+    """Return whether the stencils of all points lie on the lattice before its FFT padding.
 
-    Source assignment occupies only logical indices [0,n-1]. If every query
-    stencil also lies there, all source/query lags lie in [-(n-1),n-1], which
-    is exactly the signed kernel support represented by padding >=2*n-1.
-    FFT padding itself is NEVER a query domain. A one-ULP enclosure of the
-    host subtraction covers the device's rounded f64 subtraction before
-    floor; a point exactly at a limiting stencil boundary may conservatively
-    miss. The actual GPU stencil builder checks every evaluated query.
+    With sources and targets on nodes 0 to n - 1, every lag lies within n - 1, which a
+    padding to at least 2 n - 1 nodes represents without wrap-around. The device rounds
+    the subtraction of the origin, so the check allows one unit in the last place; a point
+    exactly on the limit may be refused although it fits.
     """
     points, offset = np.asarray(lattice, dtype=np.float64), np.asarray(origin, dtype=np.float64)
     if (
@@ -83,11 +99,10 @@ def _logical_stencils_fit(
 def _target_stencil_window(
     lattice: np.ndarray, origin: np.ndarray, order: int, shape: tuple[int, int, int]
 ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """Integer output crop enclosing every checked initial query stencil.
+    """Return the start and shape of the lattice window that holds every target stencil.
 
-    Keep the original logical origin for coordinate subtraction and cardinal
-    weights. The crop changes only which inverse-FFT cells are retained.
-    One-ULP bounds cover the same device subtraction as logical validation.
+    Only this window of each inverse transform is kept. Origin and weights are those of
+    the whole lattice.
     """
     if len(lattice) == 0 or not _logical_stencils_fit(lattice, origin, order, shape, None):
         raise ValueError("initial query stencils must fit the logical field")
@@ -110,7 +125,7 @@ def _retained_stencils_fit(
     *,
     source_shape: tuple[int, int, int] | None = None,
 ) -> bool:
-    """Validate only complete original stencils inside the retained output crop."""
+    """Return whether the stencils of all points lie inside the kept window."""
     if (
         len(start) != 3
         or len(retained_shape) != 3
@@ -309,6 +324,7 @@ _GAUSSIAN_CHANNEL_BODY = (
 
 
 def _gaussian_channel_kernel(name: str, *, batch: bool) -> str:
+    """Return the CUDA source that writes all nine kernel derivatives, or a list of them."""
     arguments = "const int *channels,const int channel_count," if batch else ""
     publication = (
         "  for(int slot=0;slot<channel_count;++slot) kernel[slot*volume+lane]=values[channels[slot]];\n"
@@ -358,6 +374,7 @@ _BATCH_CUDA = _gaussian_channel_kernel("gaussian_kernel_batch", batch=True)
 
 
 def _cuda_source(dtype: str) -> str:
+    """Return the CUDA source of the field in one precision."""
     scalar = "float" if dtype == "float32" else "double"
     suffix = "f" if dtype == "float32" else ""
     definitions = (
@@ -369,44 +386,16 @@ def _cuda_source(dtype: str) -> str:
     return definitions + _CUDA + _FUSED_CUDA + _STREAM_CUDA + _BATCH_CUDA
 
 
-# Each pair is (gradient axis, differentiation axis); -1 denotes velocity.
-_CHANNEL_COMPONENTS = (
-    ((0, -1),),
-    ((1, -1),),
-    ((2, -1),),
-    ((0, 0),),
-    ((0, 1), (1, 0)),
-    ((0, 2), (2, 0)),
-    ((1, 1),),
-    ((1, 2), (2, 1)),
-    ((2, 2),),
-)
-
-
-def channel_routes(channel: int) -> tuple[tuple[int, int, int], ...]:
-    """Map a symmetric potential derivative to curl output products."""
-    routes = []
-    for axis, derivative in _CHANNEL_COMPONENTS[channel]:
-        for component, (a, b) in enumerate(((1, 2), (2, 0), (0, 1))):
-            if axis in (a, b):
-                source = b if axis == a else a
-                sign = 1 if axis == a else -1
-                column = component if derivative < 0 else 3 + 3 * component + derivative
-                routes.append((column, source, sign))
-    return tuple(routes)
-
-
 class GaussianImageFields:
-    """Owned finite source-only field; NOT an image-tail or solver validation.
+    """Slab image field of a fixed set of sources, stored on the GPU.
 
-    Default image-only mode excludes the primary descriptor (0, False).
-    Explicit source_only_primary=True permits a coherent source-only target
-    field; it NEVER implements particle pair-averaged-core self induction.
-    All evaluate outputs INCLUDE local narrow-minus-broad core correction.
-    Sources are immutable private host snapshots with no replacement API.
-    Queries must fit the retained initial-query stencil window inside the
-    original logical grid; there is no extrapolation.
-    Dimensional tau, spacing and cutoff are explicit here.
+    By default the sources themselves, image (0, False), are left out, because the base
+    backend evaluates them with pair-mean cores. ``source_only_primary=True`` includes them
+    with their own cores, for the field at target points. The core correction is part of
+    every result. Later targets must have their stencils inside the lattice window of the
+    initial targets; the field is not extrapolated.
+
+    ``tau``, ``spacing`` and ``cutoff`` are lengths in m.
     """
 
     def __init__(
@@ -435,11 +424,11 @@ class GaussianImageFields:
         profile: bool = False,
         kernel: str = "gaussian",
         _lattice_origin: np.ndarray | None = None,
-    ):
+    ) -> None:
         self._memory_pool: CUDAMemoryPool | None = None
         self._plans: FFTPlanPair | None = None
         self._correction: GaussianCoreCorrectionGPU | None = None
-        # Device grids, allocated on the first prepare and kept across calls.
+        # Device grids, allocated by the first prepare and kept for later calls.
         self._compact_fields: CuPyArray = None
         self._kernel_scratch: CuPyArray = None
         self._inverse: CuPyArray = None
@@ -452,62 +441,45 @@ class GaussianImageFields:
         self.closed = False
         self._cleanup_failure: BaseException | None = None
         self.profile = bool(profile)
-        if type(source_only_primary) is not bool or type(complete_image_tail) is not bool:
-            raise ValueError(
-                "source_only_primary and complete_image_tail must be explicit booleans"
-            )
+        check_field_settings(
+            dtype=dtype,
+            correction_dtype=correction_dtype,
+            order=order,
+            tau=tau,
+            spacing=spacing,
+            cutoff=cutoff,
+            source_only_primary=source_only_primary,
+            complete_image_tail=complete_image_tail,
+        )
         self.source_only_primary = source_only_primary
         self.complete_image_tail = complete_image_tail
-        self.max_images = positive_integer(max_images, "max_images")
-        self.max_query_points = positive_integer(max_query_points, "max_query_points")
-        if self.max_query_points > 2**30:
-            raise ValueError("query count exceeds index range")
-        self.max_scratch_bytes = positive_integer(max_scratch_bytes, "max_scratch_bytes")
-        self.max_correction_bytes = positive_integer(max_correction_bytes, "max_correction_bytes")
-        self.max_plan_bytes = positive_integer(max_plan_bytes, "max_plan_bytes")
-        self.max_total_bytes = positive_integer(max_total_bytes, "max_total_bytes")
-        if self.max_scratch_bytes + self.max_correction_bytes > self.max_total_bytes:
-            raise MemoryError("combined array-pool limits exceed total cap")
-        if self.max_plan_bytes >= self.max_scratch_bytes:
-            raise ValueError("plan reserve must be smaller than smooth pool")
-        if dtype not in ("float32", "float64") or correction_dtype not in ("float32", "float64"):
-            raise ValueError("float32/float64 field and correction precision required")
-        if order not in (4, 6, 8, 10) or isinstance(order, bool):
-            raise ValueError("even cardinal order4..10 required")
+        FieldLimits.checked(
+            max_scratch_bytes=max_scratch_bytes,
+            max_correction_bytes=max_correction_bytes,
+            max_plan_bytes=max_plan_bytes,
+            max_total_bytes=max_total_bytes,
+            max_images=max_images,
+            max_query_points=max_query_points,
+        ).assign_to(self)
         self.dtype = np.dtype(dtype)
         self.real_type = np.float32 if dtype == "float32" else np.float64
         self.complex_type = np.complex64 if dtype == "float32" else np.complex128
-        if not all(math.isfinite(v) and v > 0 for v in (tau, spacing, cutoff)):
-            raise ValueError("finite positive tau/spacing/cutoff required")
         self.zmin, self.zmax, self.tau = float(zmin), float(zmax), float(tau)
         self.spacing, self.cutoff, self.order = float(spacing), float(cutoff), int(order)
-        self.host_x = self._host_array(source_x, "source")
-        self.host_gamma = self._host_array(source_gamma, "strength")
-        self.host_targets = self._host_array(initial_targets, "target")
-        if hasattr(source_sigma, "__cuda_array_interface__") or np.iscomplexobj(source_sigma):
-            raise ValueError("real host source cores required")
-        self._host_sigma = self._immutable_snapshot(
-            np.array(source_sigma, dtype=np.float64, copy=True, order="C")
+        self.host_x, self.host_gamma, self._host_sigma = host_sources(
+            source_x, source_gamma, source_sigma, tau=self.tau, zmin=zmin, zmax=zmax
         )
         count = len(self.host_x)
-        if (
-            not 1 <= count <= np.iinfo(np.int32).max
-            or self.host_gamma.shape != self.host_x.shape
-            or self._host_sigma.shape != (count,)
-            or not np.isfinite(self._host_sigma).all()
-            or np.any(self._host_sigma <= 0)
-            or np.any(self._host_sigma > self.tau)
-        ):
-            raise ValueError("matching finite sources and 0<source core<=tau required")
-        if not 1 <= len(self.host_targets) <= self.max_query_points:
-            raise ValueError("nonempty bounded initial target envelope required")
+        self.host_targets = host_targets(initial_targets, self.max_query_points)
+        if not len(self.host_targets):
+            raise ValueError("nonempty initial target envelope required")
         x, self.steps, self.cells = slab_coordinates(self.host_x, zmin, zmax, spacing)
         q, _, _ = slab_coordinates(self.host_targets, zmin, zmax, spacing)
-        if np.any(self.host_x[:, 2] < zmin) or np.any(self.host_x[:, 2] > zmax):
-            raise ValueError("physical sources must lie within the slip slab")
-        reflected = x.copy()
-        reflected[:, 2] *= -1
-        points = np.concatenate((x, reflected, q))
+        target_corners = _extreme_corners(q)
+        source_corners = _extreme_corners(x)
+        # Reflected sources have the opposite sign of z.
+        source_corners = np.concatenate((source_corners, source_corners * (1.0, 1.0, -1.0)))
+        points = np.concatenate((source_corners, target_corners))
         self.origin = np.floor(points.min(axis=0)) - order
         if _lattice_origin is not None:
             supplied_origin = np.array(_lattice_origin, dtype=np.float64, copy=True)
@@ -527,19 +499,18 @@ class GaussianImageFields:
             raise ValueError("auxiliary logical shape exceeds bounds")
         self.shape = tuple(dimensions.astype(np.int64).tolist())
         self.source_start, self.source_shape = _target_stencil_window(
-            np.concatenate((x, reflected)), self.origin, order, self.shape
+            source_corners, self.origin, order, self.shape
         )
         self.compact_start, self.compact_shape = _target_stencil_window(
-            q, self.origin, order, self.shape
+            target_corners, self.origin, order, self.shape
         )
         self.lag_offset = tuple(
             target - source
             for target, source in zip(self.compact_start, self.source_start, strict=True)
         )
-        # Only target stencil cells are observed. Every queried source lag
-        # lies in [-(source_size-1), target_size-1], so this shorter padding
-        # represents the same linear convolution without filling the empty
-        # distance between source and query windows.
+        # Only the target window is read, and every lag from a source to it lies within the two
+        # window sizes. This shorter padding gives the same convolution without storing the
+        # empty space between sources and targets.
         self.fft_shape = tuple(
             next_fast_len(source + target - 1)
             for source, target in zip(self.source_shape, self.compact_shape, strict=True)
@@ -561,13 +532,12 @@ class GaussianImageFields:
             retained_shape=self.compact_shape,
         )
         self.estimated_field_bytes = self.execution_plan.field_bytes
-        try:
+        with on_failure(self._close_after_construction_failure):
             self._memory_pool = CUDAMemoryPool(self.max_scratch_bytes)
             self.cp, self.pool = self._memory_pool.cp, self._memory_pool.pool
             self.stream = self._memory_pool.stream
-            # Build the exact source index before measuring live free memory.
-            # Its configured cap is an upper bound, not an allocation required
-            # by every source/query block. Keep the handle through failures.
+            # Build the source index before the free memory is measured, because it takes less than
+            # its limit for most fields. The handle is kept so that a failure can release it.
             self._correction = GaussianCoreCorrectionGPU.__new__(GaussianCoreCorrectionGPU)
             GaussianCoreCorrectionGPU.__init__(
                 self._correction,
@@ -600,9 +570,8 @@ class GaussianImageFields:
                     retained_shape=self.compact_shape,
                 )
             except MemoryError:
-                # Reject impossible array arrays before constructing plans.
-                # Driver free was captured before probing, so measured plan
-                # storage is counted once against this complete live budget.
+                # Reject grids that do not fit before the plans are built. The free memory was read
+                # before the plans were measured, so their workspace counts once.
                 _, self.effective_smooth_pool_cap = device_field_execution_plan(
                     self.shape,
                     self.fft_shape,
@@ -682,9 +651,11 @@ class GaussianImageFields:
                 )
             code = _cuda_source(dtype)
             self._program = self.cp.RawModule(code=code, options=("--std=c++11",), backend="nvrtc")
-            for odd, points in ((False, x), (True, reflected)):
+            for odd in (False, True):
+                if odd:
+                    x[:, 2] *= -1
                 first, weights, _ = cardinal_stencil_gpu(
-                    points,
+                    x,
                     self.origin,
                     order,
                     self.shape,
@@ -694,36 +665,10 @@ class GaussianImageFields:
                     max_new_bytes=self.max_scratch_bytes,
                 )
                 self._source_stencils[odd] = first, weights
-        except BaseException as error:
-            try:
-                self.close()
-            except BaseException as cleanup_error:
-                error.add_note(
-                    f"Gaussian field construction cleanup also failed: {cleanup_error!r}"
-                )
-                raise error from cleanup_error
-            raise
-
-    @staticmethod
-    def _immutable_snapshot(array: np.ndarray) -> np.ndarray:
-        # A write-disabled owning ndarray is not immutable: setflags(write=True)
-        # can enable mutation and desynchronise cached smooth families from the
-        # core-correction source copy. A bytes solver cannot be made writable.
-        return np.frombuffer(array.tobytes(order="C"), dtype=array.dtype).reshape(array.shape)
-
-    @staticmethod
-    def _host_array(value: np.ndarray | Sequence[Sequence[float]], name: str) -> np.ndarray:
-        if hasattr(value, "__cuda_array_interface__") or np.iscomplexobj(value):
-            raise ValueError(f"{name} requires real host coordinates/values")
-        array = np.array(value, dtype=np.float64, copy=True, order="C")
-        if array.ndim != 2 or array.shape[1:] != (3,) or not np.isfinite(array).all():
-            raise ValueError(f"{name} must be finite (N,3)")
-        return GaussianImageFields._immutable_snapshot(array)
 
     def _validate_image_indices(self, integer: Sequence[tuple[int, bool]]) -> None:
-        # The CUDA kernel casts the DIFFERENCE lz-shift, not shift alone.
-        # Shifted lags span [offset-(source_size-1), offset+target_size-1].
-        # Check every endpoint before the cast; FFT indices alone are smaller
+        # The kernel converts the difference of node and image shift, so the largest possible
+        # difference has to be exact. For distant targets it exceeds the FFT indices.
         # than physical lags for remote queries and cannot validate precision.
         exact_limit = 2 ** (24 if self.dtype == np.dtype("float32") else 53)
         bounds = [
@@ -737,41 +682,40 @@ class GaussianImageFields:
             max(abs(bounds[2][0] - shift), abs(bounds[2][1] - shift)) > exact_limit
             for shift, _ in integer
         ):
-            raise ValueError("image lags exceed exact kernel-coordinate qualification")
+            raise ValueError("image distances exceed the exact range of the kernel coordinates")
 
     def _check_context(self) -> None:
+        """Raise when the field is closed or its thread, device or stream is not current."""
         if self.closed or self._memory_pool is None:
             raise RuntimeError("finite Gaussian image solver is closed")
         self._memory_pool.check_context()
 
     @property
     def _owned_memory_pool(self) -> CUDAMemoryPool:
+        """Memory pool of the grids and plans."""
         if self._memory_pool is None:
             raise RuntimeError("finite Gaussian image solver has no memory pool")
         return self._memory_pool
 
     @property
     def _fft_plans(self) -> FFTPlanPair:
+        """FFT plans of the lattice."""
         if self._plans is None:
             raise RuntimeError("finite Gaussian image solver has no FFT plans")
         return self._plans
 
     @property
     def _core_correction(self) -> GaussianCoreCorrectionGPU:
+        """Source index and kernels of the core correction."""
         if self._correction is None:
             raise RuntimeError("finite Gaussian image solver has no core correction")
         return self._correction
 
     def can_evaluate_targets(self, targets: np.ndarray) -> bool:
-        """Whether complete target stencils fit this retained output window.
+        """Return whether the stencils of ``targets`` lie inside the kept window.
 
-        This read-only geometry check allocates no GPU storage, performs no
-        extrapolation and validates no tail/correction or finite-mesh error.
-        Session callers must still validate exact sources/role and the new
-        query's mathematical bounds. Queries can differ from the initial
-        points if their complete stencils fit the retained integer window.
-        True is geometry validation only, not a promise of query scratch
-        capacity; evaluation retains its capped allocation and device guards.
+        The check reads coordinates on the host only. True does not promise that the
+        evaluation finds enough memory, and the session still checks the error bounds.
         """
         self._check_context()
         if self._prepared_images is None:
@@ -799,8 +743,8 @@ class GaussianImageFields:
         ):
             raise ValueError("bounded finite targets (N,3) required")
         lattice, _, _ = slab_coordinates(query, self.zmin, self.zmax, float(self.steps[0]))
-        return _retained_stencils_fit(
-            lattice,
+        return not len(lattice) or _retained_stencils_fit(
+            _extreme_corners(lattice),
             self.origin,
             self.order,
             self.shape,
@@ -812,6 +756,7 @@ class GaussianImageFields:
 
     @contextmanager
     def _phase(self, diagnostics: Diagnostics, name: str) -> Iterator[None]:
+        """Time a part of the evaluation when profiling, waiting for the stream at both ends."""
         if not self.profile:
             yield
             return
@@ -825,13 +770,14 @@ class GaussianImageFields:
             diagnostics["passes"][name] += started.seconds
 
     def _launch(self, name: str, count: int, arguments: tuple) -> None:
+        """Run a CUDA kernel over ``count`` work items in blocks of 256."""
         self._program.get_function(name)(((count + 255) // 256,), (256,), arguments)
 
     def _kernel_arguments(self, shifts: CuPyArray, edges: tuple[int, int] | None = None) -> tuple:
-        """Shared signed-lag geometry for scalar, fused and batched channels.
+        """Return the lattice arguments shared by the kernels that sum the images.
 
-        ``edges`` bound the family's omitted image rows in lattice z units;
-        when given, the kernels add their closed-form completion.
+        ``edges`` are the ends of the kept rows of the family in lattice z units; when given,
+        the rows beyond them are added in closed form.
         """
         lower_edge, upper_edge = edges or (0, 0)
         return (
@@ -851,6 +797,7 @@ class GaussianImageFields:
         )
 
     def _prepare_family(self, odd: bool, diagnostics: Diagnostics) -> None:
+        """Compute the spectra of the original or the reflected sources."""
         if odd in self.spectra:
             return
         if self.execution_plan.source_families == 1:
@@ -880,9 +827,8 @@ class GaussianImageFields:
                 if self._kernel_scratch is None:
                     grid = self.cp.zeros((3, *self.fft_shape), dtype=self.dtype)
                 else:
-                    # A late, previously absent family may be prepared after
-                    # all persistent buffers exist. Reuse their first three
-                    # radial grids instead of adding an unbudgeted 3V peak.
+                    # A family prepared after the grids exist uses the first three kernel grids,
+                    # which are free at that point, instead of three new ones.
                     grid = self._kernel_scratch[:3]
                     grid.fill(0)
                 self._launch(
@@ -939,12 +885,11 @@ class GaussianImageFields:
         families: dict[bool, tuple[CuPyArray, tuple[int, int] | None]],
         diagnostics: Diagnostics,
     ) -> None:
-        """Exact same channel products with memory-bounded recomputation.
+        """Compute the twelve fields in batches of outputs and kernel derivatives.
 
-        Retaining two source families keeps the original twelve inverses.
-        The lower-memory one-family mode completes each family separately
-        and adds its compact real fields (twenty-four inverses). The latter
-        changes rounding order, never the finite operator or interpolation.
+        With both source families in memory every output takes one inverse transform. With one
+        at a time each family is completed separately and their fields are added, which doubles
+        the inverse transforms and changes the order of additions only.
         """
         cp, batch = self.cp, self.execution_plan.output_batch
         one_family = self.execution_plan.source_families == 1
@@ -1017,7 +962,7 @@ class GaussianImageFields:
         families: dict[bool, tuple[CuPyArray, tuple[int, int] | None]],
         diagnostics: Diagnostics,
     ) -> None:
-        """Original fused layout, unchanged when its bounded data fits."""
+        """Compute the twelve fields with all nine kernel derivatives in memory."""
         result_hat = self._result_spectra
         for spectrum in result_hat:
             spectrum.fill(0)
@@ -1060,30 +1005,16 @@ class GaussianImageFields:
                 diagnostics["inverse_transforms"] += 1
 
     def prepare(self, images: Sequence[tuple[int, bool]]) -> Diagnostics:
-        """Prepare compact finite smooth fields; no tail or runtime validation."""
+        """Compute and store the field of ``images`` on the target window."""
         self._check_context()
         cp = self.cp
         self._prepared_images = self._prepared_world_images = None
-        descriptors, world, integer = finite_images(
-            images,
-            self.zmin,
-            self.zmax,
-            self.cells,
-            self.max_images,
-            include_primary=self.source_only_primary,
-        )
-        self._tail_edges = (
-            image_tail_edges(integer, self.cells, include_primary=self.source_only_primary)
-            if self.complete_image_tail
-            else {}
-        )
+        descriptors, world, integer, self._tail_edges = image_descriptors(images, self)
         self._validate_image_indices(
             (*integer, *((edge, odd) for odd, pair in self._tail_edges.items() for edge in pair))
         )
         diagnostics: Diagnostics = {
-            "runtime_admissible": False,
             "dtype": self.dtype.name,
-            "variant": "fused-nine-radial-channels",
             "finite_image_count": len(integer),
             "image_tail_completed": self.complete_image_tail,
             "world_images": world,
@@ -1117,10 +1048,8 @@ class GaussianImageFields:
                     single_workspace=self.execution_plan.mode == "streamed",
                 )
             alignment_before = (self._plans.alignment_copies, self._plans.alignment_copy_bytes)
-            # This real grid was already included in every execution plan.
-            # Allocate it before family FFTs as well: both three-component
-            # source grids and radial grids can have unaligned odd-volume
-            # channel views. No second FFT staging allocation is permitted.
+            # Every memory plan includes this grid. Channels of a grid with an odd number of cells
+            # lack the alignment cuFFT needs, and the transform copies them into this grid.
             if self._inverse is None:
                 self._inverse = cp.empty(self.fft_shape, dtype=self.dtype)
             families: dict[bool, tuple[CuPyArray, tuple[int, int] | None]] = {}
@@ -1133,11 +1062,8 @@ class GaussianImageFields:
                         cp.asarray(shifts, dtype=cp.int64),
                         self._tail_edges.get(odd),
                     )
-            # Keep the large allocations intact across calls. Releasing this
-            # nine-grid block allowed subsequent smaller FFT allocations to
-            # split it, eventually exceeding the unchanged private pool cap.
-            # These buffers are never returned to callers; output owns its
-            # allocation and remains valid after later evaluations.
+            # Keep these grids between calls. Freeing them lets smaller allocations split their
+            # memory, and the pool then exceeds its limit although the total would fit.
             if self._kernel_scratch is None:
                 self._kernel_scratch = cp.empty(
                     (self.execution_plan.kernel_channels, *self.fft_shape), dtype=self.dtype
@@ -1171,29 +1097,28 @@ class GaussianImageFields:
                 device_total_bytes=total,
             )
             self._prepared_images, self._prepared_world_images = descriptors, world
-            diagnostics.update(tail_bound_checked=False, compact_bytes=self.compact_bytes)
+            diagnostics["compact_bytes"] = self.compact_bytes
             return diagnostics
 
     def evaluate_prepared(self, targets: np.ndarray) -> tuple[CuPyArray, CuPyArray, Diagnostics]:
-        """Fresh bounded query batches, compact gather and exact correction.
+        """Return velocity, gradient and a report at ``targets``, in batches that fit the memory.
 
-        The complete public output is fresh device storage. Query coordinates,
-        stencils and correction results live only for the active batch, so a
-        later, larger query does not require a larger persistent field solver.
+        The output is a new device array for all targets. Coordinates, stencils and
+        corrections exist for one batch at a time.
         """
         self._check_context()
         if self._prepared_images is None or self._prepared_world_images is None:
             raise RuntimeError("no successfully prepared finite image field")
         if isinstance(targets, self.cp.ndarray):
-            raise TypeError("explicit host target snapshot required for this qualification")
+            raise TypeError("targets must be a host array")
         if np.iscomplexobj(targets):
             raise ValueError("real target coordinates required")
         q = np.array(targets, dtype=np.float64, copy=True, order="C")
         if q.ndim != 2 or q.shape[1:] != (3,) or len(q) > self.max_query_points:
             raise ValueError("bounded targets (N,3) required")
         lattice, _, _ = slab_coordinates(q, self.zmin, self.zmax, float(self.steps[0]))
-        if not _retained_stencils_fit(
-            lattice,
+        if len(lattice) and not _retained_stencils_fit(
+            _extreme_corners(lattice),
             self.origin,
             self.order,
             self.shape,
@@ -1219,9 +1144,8 @@ class GaussianImageFields:
             + self._core_correction.pool.free_bytes(),
         )
         with self._owned_memory_pool.allocation_scope():
-            # One allocation preserves the checked 12*N-element footprint.
-            # Both public views are contiguous, so host copies need no
-            # contiguous-device temporary in CuPy's unrelated default pool.
+            # One allocation for both outputs. The two views are contiguous, so a copy to the host
+            # needs no temporary array from CuPy's default pool.
             output = self.cp.empty(12 * len(q), dtype=self.dtype)
             velocity = output[: 3 * len(q)].reshape(-1, 3)
             gradient = output[3 * len(q) :].reshape(-1, 3, 3)
@@ -1229,8 +1153,8 @@ class GaussianImageFields:
             stencil: Diagnostics | None = None
             correction: Diagnostics | None = None
             evaluated_images: set[tuple[float, bool]] = set()
-            try:
-                # Set by every completed batch before they are accumulated.
+            with on_failure(self._drop_prepared_images):
+                # Every completed batch sets these values.
                 current_gather_seconds = 0.0
                 current_stencil: Diagnostics = {}
                 current_correction: Diagnostics = {}
@@ -1273,7 +1197,7 @@ class GaussianImageFields:
                             )
                         self.stream.synchronize()
                         current_gather_seconds = gather_started.seconds
-                        # Stencils and corrections do not need to coexist.
+                        # The stencils are freed before the correction starts.
                         first = weight = None
                         correction_u, correction_j, current_correction = (
                             self._core_correction.evaluate(
@@ -1294,17 +1218,16 @@ class GaussianImageFields:
                     except MemoryError:
                         if count == 1:
                             raise
-                        # A driver allocation or a split cached block can fail
-                        # despite scalar validation. Retry this unpublished
-                        # chunk after reducing only its execution batch. Every
-                        # gather overwrites all columns before correction.
+                        # An allocation can still fail through fragmentation. Halve the batch and
+                        # repeat this chunk; the interpolation overwrites whatever the failed
+                        # attempt wrote.
                         batch, retry = max(1, count // 2), True
                         retries += 1
                     finally:
                         first = weight = correction_u = correction_j = None
                     if retry:
-                        # Leave the exception scope first: its traceback can
-                        # otherwise retain arrays from the failed allocation.
+                        # Free memory after the exception is gone, because its traceback keeps the
+                        # arrays of the failed attempt alive.
                         self.stream.synchronize()
                         self.pool.free_all_blocks()
                         self._core_correction.pool.free_all_blocks()
@@ -1338,18 +1261,8 @@ class GaussianImageFields:
                         correction[name] = max(correction[name], current_correction[name])
                     evaluated_images.update(current_correction["evaluated_images"])
                     first_target, batches = last_target, batches + 1
-            except ValueError:
-                # Rejected target stencils never mutate the prepared fields;
-                # any partial query output is private and is not published.
-                raise
-            except BaseException:
-                # CUDA/evaluation failures cannot leave a seemingly validated
-                # reusable result.
-                self._prepared_images = self._prepared_world_images = None
-                raise
             if correction is None:
-                # Empty queries keep the usual diagnostic shape without
-                # allocating coordinate/stencil or correction workspaces.
+                # Without targets the report has the usual entries and no device memory is used.
                 correction = {
                     **self._core_correction.diagnostics,
                     "target_count": 0,
@@ -1370,10 +1283,7 @@ class GaussianImageFields:
                 velocity,
                 gradient,
                 {
-                    "runtime_admissible": False,
-                    "tail_bound_checked": False,
                     "core_correction_included": True,
-                    "source_replaced": False,
                     "target_count": len(q),
                     "finite_image_count": len(self._prepared_images),
                     "compact_bytes": self.compact_bytes,
@@ -1397,12 +1307,12 @@ class GaussianImageFields:
     def evaluate(
         self, images: Sequence[tuple[int, bool]]
     ) -> tuple[CuPyArray, CuPyArray, Diagnostics]:
-        """Initial queries, INCLUDING source-only local core correction."""
+        """Prepare ``images`` and evaluate them at the initial targets."""
         self.prepare(images)
         return self.evaluate_prepared(self.host_targets)
 
     def close(self) -> None:
-        """Release the field's device storage, plans and correction index."""
+        """Free the grids, plans and source index; idempotent."""
         if self._cleanup_failure is not None:
             raise RuntimeError(
                 "Gaussian field GPU cleanup remains uncertain"
@@ -1412,41 +1322,53 @@ class GaussianImageFields:
         if self._memory_pool is None:
             self.closed = True
             return
-        try:
+        with on_failure(self._latch_cleanup_failure):
             self._memory_pool.check_context()
             self.stream.synchronize()
-        except BaseException as error:
-            self._cleanup_failure = error
-            self.closed = True
-            raise
         self._prepared_images = self._prepared_world_images = None
         self.closed = True
-        failure = None
+        cleanup = FailureCollector()
         for name in ("_plans", "_correction"):
             resource = getattr(self, name)
-            if resource is not None:
-                try:
-                    resource.close()
-                except BaseException as error:
-                    failure = failure or error
-                else:
-                    setattr(self, name, None)
+            if resource is not None and cleanup.run(resource.close) is None:
+                setattr(self, name, None)
         self._compact_fields = self._kernel_scratch = self._inverse = None
         self._result_spectra = ()
         self.spectra.clear()
         self._source_stencils.clear()
         self._program = None
-        try:
-            self._memory_pool.close()
-        except BaseException as error:
-            failure = failure or error
-        if failure is not None:
-            self._cleanup_failure = failure
-            raise failure
+        cleanup.run(self._memory_pool.close)
+        if cleanup.failure is not None:
+            self._cleanup_failure = cleanup.failure
+            raise cleanup.failure
+
+    def _latch_cleanup_failure(self, error: BaseException) -> None:
+        """Record a failed release so that the field refuses later use."""
+        self._cleanup_failure = error
+        self.closed = True
+
+    def _close_after_construction_failure(self, error: BaseException) -> None:
+        """Free a partly built field and chain any cleanup failure to ``error``."""
+        cleanup_failure = note_cleanup_failure(
+            error, self.close, "Gaussian field construction cleanup"
+        )
+        if cleanup_failure is not None:
+            error.__cause__ = cleanup_failure
+            error.__suppress_context__ = True
+
+    def _drop_prepared_images(self, error: BaseException) -> None:
+        """Forget the prepared images after a failed evaluation.
+
+        Targets outside the kept window (ValueError) leave the prepared field usable.
+        """
+        if not isinstance(error, ValueError):
+            self._prepared_images = self._prepared_world_images = None
 
     def __enter__(self) -> "GaussianImageFields":
+        """Return the open field."""
         self._check_context()
         return self
 
-    def __exit__(self, *_) -> None:
+    def __exit__(self, *_: object) -> None:
+        """Close the field."""
         self.close()

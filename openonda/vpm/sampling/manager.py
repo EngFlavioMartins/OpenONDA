@@ -15,6 +15,8 @@ from openonda.core.restart import output_has_time
 from openonda.core.schedules import FinalOnly
 from openonda.core.vtk_output import add_frame, read_collection, rewind_collection
 
+from ..vlm.output import table_name
+
 if TYPE_CHECKING:
     from ..core.solver import VPMSolver
 
@@ -23,7 +25,7 @@ __all__ = ["SamplerManager", "SamplingContext", "sampler_name"]
 
 @dataclass(frozen=True, slots=True)
 class SamplingContext:
-    """Accepted state passed to a sampler's ``write`` method.
+    """State that a sampler with a ``write`` method receives.
 
     Attributes
     ----------
@@ -32,14 +34,14 @@ class SamplingContext:
     output_directory : pathlib.Path
         Sample directory of the case.
     step : int
-        Accepted step.
+        Number of the time step.
     time : float
         Solution time in s.
     event : OutputEvent
         Output event that selected the sampler.
     continuing_output : bool
-        Append to the existing series (after a restart or an earlier write
-        of this run); otherwise the series starts again.
+        Append to the series of an earlier sample or of the restarted run, instead of starting it
+        again.
     """
 
     solver: VPMSolver
@@ -52,18 +54,24 @@ class SamplingContext:
 
 @runtime_checkable
 class _WritingSampler(Protocol):
+    """Sampler that writes its own files."""
+
     def write(self, context: SamplingContext) -> None:
         """Write one sample."""
 
 
 @runtime_checkable
 class _VtkSampler(Protocol):
+    """Sampler that writes one VTK file for every sample."""
+
     def write_vtk(self, solver: VPMSolver, path: Path, time: float) -> Path:
         """Write one VTK frame."""
 
 
 @runtime_checkable
 class _TableSampler(Protocol):
+    """Sampler that returns columns for a CSV file."""
+
     def sample(self, solver: VPMSolver) -> dict[str, np.ndarray]:
         """Return equal-length columns named by ``csv_columns``."""
 
@@ -75,11 +83,11 @@ def sampler_name(sampler: object) -> str:
 
 
 class SamplerManager:
-    """Write the configured samplers of a VPM case at each output event.
+    """Write the samplers of a VPM case at each output event.
 
-    A sampler with ``write(context)`` writes its own files. A sampler with
+    The samplers may be objects of the user. One with ``write(context)`` writes its own files. One with
     ``write_vtk(solver, path, time)`` writes one frame per event,
-    ``<name>_{step:06d}<vtk_extension>``, listed in ``<name>.pvd``. A sampler
+    ``<name>_{step:06d}<vtk_extension>``, listed in ``<name>.pvd``. One
     with ``sample(solver)`` and ``csv_columns`` appends rows
     ``time, *csv_columns`` to ``<name>.csv``.
     """
@@ -92,7 +100,7 @@ class SamplerManager:
 
     @property
     def directory(self) -> Path:
-        """Sample directory of the case."""
+        """Directory of the samples."""
         return self.solver.samples_dir
 
     def owned_names(self) -> set[str]:
@@ -102,16 +110,14 @@ class SamplerManager:
         if vlm is not None:
             names.update(("vlm_forces", "vlm_surface_forces"))
             names.update(
-                f"vlm_{direction}_{name.replace('/', '_').replace(' ', '_')}"
+                table_name(direction, name)
                 for name in vlm.surfaces
                 for direction in ("spanwise", "chordwise")
             )
         return names
 
     def dispatch(self, event: OutputEvent) -> None:
-        """Write the samplers selected by ``event``; ``failed`` writes nothing."""
-        if event is OutputEvent.failed:
-            return
+        """Write the samplers that ``event`` selects."""
         for sampler in self._selected(event):
             self._write_one(sampler, event)
 
@@ -138,7 +144,7 @@ class SamplerManager:
             if not output_has_time(self.directory, sampler_name(sampler), self.solver.time)
         ]
         if missing:
-            self.solver._refresh_diagnostics_for_output()
+            self.solver._update_output_diagnostics()
             for sampler in missing:
                 self._write_one(sampler, event)
 
@@ -163,6 +169,7 @@ class SamplerManager:
             rewind_collection(self.directory / f"{name}.pvd", time)
 
     def _selected(self, event: OutputEvent) -> tuple[object, ...]:
+        """Return the samplers that write at ``event``."""
         solver = self.solver
         if event is OutputEvent.initial:
             return tuple(s for s in self.samplers if getattr(s, "initial", False))
@@ -178,6 +185,7 @@ class SamplerManager:
         )
 
     def _write_one(self, sampler: object, event: OutputEvent) -> None:
+        """Write one sampler, unless its series already holds the present state."""
         solver = self.solver
         state = (solver.step, solver.time)
         key = id(sampler)
@@ -203,9 +211,10 @@ class SamplerManager:
         self._write(sampler, name, context)
         self._last_written[key] = state
         self._written_names.add(name)
-        self.solver.logger.debug(f"Sampler {name} written at step {context.step}")
+        solver.logger.debug(f"Sampler {name} written at step {context.step}")
 
     def _write(self, sampler: object, name: str, context: SamplingContext) -> None:
+        """Write one sampler through the method that it offers."""
         if isinstance(sampler, _WritingSampler):
             sampler.write(context)
         elif isinstance(sampler, _VtkSampler):

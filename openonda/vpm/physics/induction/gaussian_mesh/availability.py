@@ -1,8 +1,7 @@
-"""Lazy installation validation for the explicitly selected CUDA mesh backend.
+"""Installation check of the CUDA mesh backend.
 
-No solver fields, allocation pools, FFT plans, device selection or stream
-selection are changed here. Kernel/FFT execution is an explicit separate
-installation check, not an import-time probe or a numerical fallback.
+The check imports CuPy and looks for its libraries. It selects no device or stream and
+allocates no GPU memory.
 """
 
 from importlib import import_module
@@ -13,21 +12,22 @@ import shutil
 
 
 class GaussianMeshUnavailableError(RuntimeError):
-    """An explicitly selected optional backend is not installed or supported."""
+    """The selected CUDA mesh backend is not installed or not supported."""
 
 
 def _cupy_version(version: str) -> str | None:
+    """Return ``version`` if it is a CuPy release this backend supports; raise otherwise."""
     match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:$|[.+-])", str(version))
     if match is None or not (14, 2, 0) <= tuple(map(int, match.groups())) < (15, 0, 0):
         raise GaussianMeshUnavailableError(
-            "Gaussian mesh requires qualified CuPy >=14.2,<15 with CUDA 12. "
+            "Gaussian mesh requires CuPy >=14.2,<15 with CUDA 12. "
             "Install OpenONDA[gaussian-mesh-cuda12] in this Python environment."
         )
     return str(version)
 
 
 def _system_toolkit_prefix() -> str | None:
-    """Prefix of a system CUDA 12 toolkit whose runtime headers CuPy can compile against."""
+    """Return the prefix of a system CUDA 12 toolkit with the headers CuPy compiles against."""
     nvcc = shutil.which("nvcc")
     candidates = [Path(nvcc).resolve().parents[1]] if nvcc else []
     candidates += [
@@ -58,10 +58,9 @@ def use_system_cuda_toolkit() -> None:
 
 
 def require_gaussian_mesh_runtime() -> dict[str, object]:
-    """Validate optional CUDA libraries without selecting a device.
+    """Check that the CUDA libraries are installed, without selecting a device.
 
-    Explicit CUDA selection raises an actionable dependency error. Portable
-    selection may execute the identical finite field operator on the host.
+    The error says which package is missing and how to install it.
     """
     try:
         cp = import_module("cupy")
@@ -74,9 +73,8 @@ def require_gaussian_mesh_runtime() -> dict[str, object]:
         ) from error
     version = _cupy_version(cp.__version__)
     try:
-        # CuPy 14.2's assemble_cupy_compiler_options uses this same public
-        # resolver for NVRTC's runtime headers. A library-only installation
-        # is insufficient even when the driver, runtime and FFT are present.
+        # CuPy finds the headers for its runtime compiler with this same resolver. An
+        # installation with libraries but no headers cannot compile the kernels.
         pathfinder = import_module("cuda.pathfinder")
         header_directory = pathfinder.find_nvidia_header_directory("cudart")
         if (
@@ -107,7 +105,7 @@ def require_gaussian_mesh_runtime() -> dict[str, object]:
         if devices < 1:
             raise RuntimeError("no CUDA device is available")
         if not 12000 <= cuda_version < 13000 or nvrtc_version[0] != 12:
-            raise RuntimeError("this optional backend requires the qualified CUDA 12 runtime/NVRTC")
+            raise RuntimeError("this optional backend requires the CUDA 12 runtime and NVRTC")
     except (ImportError, OSError, RuntimeError) as error:
         raise GaussianMeshUnavailableError(
             "Gaussian mesh CUDA 12 runtime/NVRTC/cuFFT validation failed. Check the "

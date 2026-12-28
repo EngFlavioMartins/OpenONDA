@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 def _petsc_row_preallocation(
     indptr: np.ndarray, indices: np.ndarray, row_start: int, row_end: int
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Count on-rank and off-rank entries without an nnz-sized temporary."""
+    """Count the entries of each row in the owned columns and outside them."""
     n_rows = len(indptr) - 1
     diagonal = np.empty(n_rows, dtype=np.int32)
     off_diagonal = np.empty(n_rows, dtype=np.int32)
@@ -49,6 +49,7 @@ def _petsc_row_preallocation(
 def _maximum_relative_row_change(
     indptr: np.ndarray, data: np.ndarray, previous: np.ndarray
 ) -> float:
+    """Return the largest change of a row, relative to the sum of its earlier magnitudes."""
     maximum = 0.0
     for row in range(len(indptr) - 1):
         difference = 0.0
@@ -66,15 +67,10 @@ def _maximum_relative_row_change(
 
 @dataclass(frozen=True)
 class OwnedRowsCSR:
-    """Owned-row slice of a global CSR matrix with local RHS.
+    """Rows of a global CSR matrix that one rank owns, with their right-hand side.
 
-    Each MPI rank stores the rows of the global sparse matrix that it owns
-    (determined by contiguous rank assignment ranges).  Column indices reference
-    global cell IDs so that the PETSc matrix can be assembled with global
-    indexing.  The local RHS vector is the corresponding slice of the
-    global right-hand side.
-
-    Assembled by the partitioned assembly routines.
+    Every rank owns a contiguous range of global rows. The column indices are
+    global cell indices, as PETSc expects them.
 
     Attributes
     ----------
@@ -106,7 +102,28 @@ class OwnedRowsCSR:
     def from_local(
         cls, matrix: sparse.spmatrix, rhs: np.ndarray, partition: CellPartition
     ) -> OwnedRowsCSR:
-        """Convert owned local rows and local columns to global PETSc indices."""
+        """Return the owned rows of a matrix in local numbering, with global columns.
+
+        Parameters
+        ----------
+        matrix : sparse.spmatrix
+            Matrix over the owned cells, which come first, and the halo cells.
+        rhs : np.ndarray
+            Right-hand side with one value per local cell.
+        partition : CellPartition
+            Global indices of the local cells.
+
+        Returns
+        -------
+        OwnedRowsCSR
+            The rows of the owned cells.
+
+        Raises
+        ------
+        ValueError
+            If the matrix or the right-hand side does not fit the partition, or
+            the owned cells are not contiguous.
+        """
         matrix = matrix.tocsr()
         n_local = len(partition.local_global_ids)
         n_owned = len(partition.owned_global_ids)
@@ -117,9 +134,7 @@ class OwnedRowsCSR:
             raise ValueError("PETSc owned rows must be contiguous global cell IDs")
         start = int(owned[0]) if n_owned else int(partition.n_global_cells)
         end = start + n_owned
-        # Owned cells are the first rows in the local CSR layout.  Slice the
-        # structural arrays by view instead of materialising another sparse
-        # matrix just before PETSc duplicates the coefficients internally.
+        # Views of the first rows; PETSc makes its own copy of the coefficients.
         owned_nnz = int(matrix.indptr[n_owned])
         local_indices = matrix.indices[:owned_nnz]
         global_indices = np.asarray(partition.local_global_ids[local_indices], dtype=np.int32)
@@ -134,13 +149,12 @@ class OwnedRowsCSR:
         )
 
     def validate(self) -> None:
-        """Validate CSR pointer, index, and owned-row consistency.
+        """Check that the row range, the CSR arrays and the right-hand side fit together.
 
         Raises
         ------
         ValueError
-            If the owned row interval, CSR arrays, RHS length, or global column
-            indices are inconsistent with this partition.
+            If a size, a row pointer or a column index is wrong.
         """
         local_rows = self.row_end - self.row_start
         if not 0 <= self.row_start <= self.row_end <= self.global_size:
@@ -156,32 +170,25 @@ class OwnedRowsCSR:
 
 
 class PartitionedLinearWorkspace:
-    """Persistent PETSc objects for one partitioned equation family.
+    """PETSc objects that the solves of one partitioned equation share.
 
-    Coefficients and RHS values are replaced for every solve; rank assignment,
-    topology, KSP method, and null-space treatment define the allocation
-    signature. Retaining the allocation removes collective object churn.
-    Optional preconditioner reuse keeps the equation and verified convergence
-    tolerances unchanged, with a fresh setup if the lagged hierarchy fails.
+    Every solve replaces the coefficients and the right-hand side. The objects
+    are built again only when the row range, the number of entries, the method
+    or the null space changes. An older preconditioner may serve a changed
+    matrix; the equation and its tolerances stay the same, and the
+    preconditioner is built again when the solve does not converge with it.
     """
 
     def __init__(self, context: ParallelContext, equation_type: str) -> None:
-        """Create an unallocated PETSc workspace for one partitioned equation.
+        """Prepare a workspace; the first solve builds its PETSc objects.
 
         Parameters
         ----------
         context : ParallelContext
-            Partitioned MPI context owning the communicator and local mesh.
+            Communicator and partition of the run.
         equation_type : str
-            Equation the workspace solves, ``"momentum"`` or
-            ``"kinematic_pressure"``. It selects the PETSc options prefix, as
-            in the replicated path.
-
-        Notes
-        -----
-        PETSc matrices, vectors, KSP objects, and null spaces are allocated
-        lazily by :meth:`_build` and reused while their topology signature is
-        unchanged. Call :meth:`close` to release them.
+            ``"momentum"`` or ``"kinematic_pressure"``, which selects the
+            prefix of the PETSc options.
         """
         self.context = context
         self.options_prefix = petsc_options_prefix(equation_type)
@@ -199,6 +206,7 @@ class PartitionedLinearWorkspace:
         self._preconditioner_data = None
 
     def _destroy_objects(self) -> None:
+        """Destroy the PETSc objects and forget the matrix of the preconditioner."""
         for name in (
             "pc",
             "ksp",
@@ -219,10 +227,10 @@ class PartitionedLinearWorkspace:
         self._preconditioner_data = None
 
     def _can_reuse_preconditioner(self, system: OwnedRowsCSR, tolerance: float | None) -> bool:
-        """Bound every row's change against the matrix that built the PC.
+        """Return whether no row differs more than ``tolerance`` from the preconditioner's matrix.
 
-        Using the preceding solve would allow cumulative drift without rebuild.
-        Every rank makes the same decision, including ranks with no owned rows.
+        Comparing with the matrix of the preceding solve would let small changes
+        add up. All ranks take the same decision, also those without rows.
         """
         previous = self._preconditioner_data
         if tolerance is None or previous is None:
@@ -237,18 +245,18 @@ class PartitionedLinearWorkspace:
         self._signature = None
 
     def _remember_preconditioner_matrix(self, system: OwnedRowsCSR) -> None:
+        """Keep the coefficients from which the preconditioner was built."""
         self._preconditioner_data = system.data.copy()
 
     def close(self) -> None:
-        """Collectively destroy PETSc objects owned by this workspace."""
+        """Destroy the PETSc objects; every rank has to call this."""
         self._destroy_objects()
 
     def _build(
         self, system: OwnedRowsCSR, method: str, constant_nullspace: bool, PETSc: ModuleType
     ) -> bool:
-        # A workspace belongs to one solver/partition, whose mesh topology is
-        # immutable.  Scalar sizes are sufficient here; retaining a Python
-        # tuple containing every row width cost tens of MiB on large meshes.
+        """Build the PETSc objects when the solve needs others; return whether it did."""
+        # The mesh of a workspace never changes, so sizes identify its topology.
         signature = (
             system.global_size,
             system.row_start,
@@ -309,8 +317,7 @@ class PartitionedLinearWorkspace:
                 raise ValueError(f"Unsupported partitioned PETSc method {method!r}") from error
             self.pc.setType(PETSc.PC.Type.JACOBI if constant_nullspace else PETSc.PC.Type.BJACOBI)
         ksp.setNormType(PETSc.KSP.NormType.UNPRECONDITIONED)
-        # Equation-specific prefixes prevent pressure-PC experiments from
-        # silently replacing the momentum preconditioner (and vice versa).
+        # Each equation has its own prefix, so options for one leave the other unchanged.
         ksp.setOptionsPrefix(self.options_prefix)
         ksp.setFromOptions()
         self.ksp = ksp
@@ -330,7 +337,41 @@ class PartitionedLinearWorkspace:
         matrix_values_unchanged: bool = False,
         preconditioner_reuse_tolerance: float | None = None,
     ) -> tuple[np.ndarray, LinearSolveResult]:
-        """Update numeric values and solve using persistent PETSc objects."""
+        """Solve one system with the retained PETSc objects.
+
+        Parameters
+        ----------
+        system : OwnedRowsCSR
+            Rows and right-hand side of this rank.
+        method : {'bicgstab', 'amg'}
+            BiCGStab, or conjugate gradients with algebraic multigrid.
+        tolerance, relative_tolerance : float
+            Largest scaled residual, and largest ratio to the residual of the
+            initial guess. The larger of the two limits applies.
+        max_iterations : int
+            Largest number of iterations.
+        constant_nullspace : bool
+            Whether the solution is determined up to a constant.
+        initial_guess : np.ndarray or None
+            One value per owned row.
+        matrix_values_unchanged : bool
+            Whether the matrix equals that of the preceding solve.
+        preconditioner_reuse_tolerance : float or None
+            Largest relative change of a row for which the preconditioner is
+            kept; None builds it for every changed matrix.
+
+        Returns
+        -------
+        tuple[np.ndarray, LinearSolveResult]
+            The solution in the owned rows and the record of the solve.
+
+        Raises
+        ------
+        RuntimeError
+            If petsc4py is missing or its communicator differs from that of the run.
+        LinearSolveError
+            If the solve does not reach its tolerance.
+        """
         try:
             from petsc4py import PETSc
         except ImportError as error:
@@ -350,7 +391,7 @@ class PartitionedLinearWorkspace:
         reuse_preconditioner = matrix_unchanged or self._can_reuse_preconditioner(
             system, preconditioner_reuse_tolerance
         )
-        # A reusable PC must never prevent updating the actual equation.
+        # The matrix is updated also when the preconditioner stays.
         if not matrix_unchanged:
             self.matrix.zeroEntries()
             self.matrix.setValuesCSR(
@@ -381,19 +422,15 @@ class PartitionedLinearWorkspace:
         self.solution.assemblyEnd()
         self.ksp.setOperators(self.matrix)
         self.pc.setReusePreconditioner(reuse_preconditioner)
-        # PETSc's convergence test is relative to ||b||, which carries the
-        # transport of the solution's mean (for x-momentum in a free stream it
-        # dwarfs the near-wall dynamics).  Rescale so ``tolerance`` targets the
-        # deviation-based norm factor. The configured ``relTol`` is
-        # a reduction from the residual at solve entry, not an absolute target.
+        # PETSc scales the residual with ||b||, in which the mean of the solution (the free
+        # stream) hides the flow near walls. The tolerances here refer to a norm of the
+        # deviation from the mean, and are converted to PETSc's norm below.
         rhs_norm_pre = max(float(self.rhs.norm()), 1e-30)
         initial_residual_norm = rhs_norm_pre
         norm_factor = rhs_norm_pre
         algebraic_norm = rhs_norm_pre
         if initial_guess is not None:
-            # Keep A*x0 for both residual and deviation norms. These norms
-            # describe the same current equation and initial guess, so a
-            # second sparse matrix-vector product is redundant.
+            # One product A x0 serves the residual norm and the deviation norm.
             operator_guess = self._operator_guess
             reference = self._reference
             uniform = self._uniform
@@ -412,9 +449,8 @@ class PartitionedLinearWorkspace:
             self.residual.axpy(-1.0, reference)
             deviation = float(self.residual.norm())
             reference.aypx(-1.0, self.rhs)  # reference := b - A(x_mean)
-            # Match deviation_norm_factor in the serial/replicated path.
-            # A constant solution can leave only assembly roundoff; dividing
-            # that residual by another roundoff-sized number reports O(1).
+            # As deviation_norm_factor of the serial solver. The lower bound keeps the ratio
+            # of two round-off residuals of a constant solution small.
             norm_factor = max(
                 deviation + float(reference.norm()),
                 1e-12 * max(rhs_norm_pre, reference_norm),
@@ -469,8 +505,7 @@ class PartitionedLinearWorkspace:
         )
         if not result.converged:
             if reuse_preconditioner:
-                # A changed matrix can make a lagged PC ineffective. Rebuild
-                # once, keeping the same equation and convergence tolerances.
+                # Repeat the solve once with a preconditioner of the present matrix.
                 solution, retry = self.solve(
                     system,
                     method=method,
@@ -515,7 +550,38 @@ def solve_local_partitioned_system(
     matrix_values_unchanged: bool = False,
     preconditioner_reuse_tolerance: float | None = None,
 ) -> tuple[np.ndarray, LinearSolveResult]:
-    """Solve owned rows and return a refreshed owned-plus-halo local vector."""
+    """Solve a system in local numbering and return its solution in owned and halo cells.
+
+    Parameters
+    ----------
+    matrix : sparse.spmatrix
+        Matrix over the owned cells, which come first, and the halo cells.
+    rhs : np.ndarray
+        Right-hand side with one value per local cell.
+    context : ParallelContext
+        Communicator and partition of the run.
+    initial_guess : np.ndarray or None
+        One value per local cell; the halo values are not used.
+    workspace : PartitionedLinearWorkspace
+        PETSc objects of this equation.
+    method, tolerance, relative_tolerance, max_iterations, constant_nullspace
+        See :meth:`PartitionedLinearWorkspace.solve`.
+    matrix_values_unchanged, preconditioner_reuse_tolerance
+        See :meth:`PartitionedLinearWorkspace.solve`.
+
+    Returns
+    -------
+    tuple[np.ndarray, LinearSolveResult]
+        The solution, with mean zero if it is determined up to a constant, and
+        the record of the solve.
+
+    Raises
+    ------
+    RuntimeError
+        If the run is not partitioned.
+    LinearSolveError
+        If the solve does not reach its tolerance.
+    """
     if context.partition is None:
         raise RuntimeError("Partitioned PETSc solve requires partition metadata")
     system = OwnedRowsCSR.from_local(matrix, rhs, context.partition)

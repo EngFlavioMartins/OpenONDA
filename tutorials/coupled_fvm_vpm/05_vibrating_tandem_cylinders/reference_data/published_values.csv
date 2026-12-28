@@ -1,0 +1,4 @@
+quantity,value,uncertainty,conditions,source,location,access
+A_y,0.87,0.02,"Re = 300; U_r = 6; L_x/D = 5; m* = 2; zeta = 0.007; upstream cylinder fixed; 3D, periodic span 12 D",Carmo et al. (2011),"J. Fluids Struct. 27, 503-522, doi:10.1016/j.jfluidstructs.2011.04.003, Fig. 18(a), open symbol",read-directly (figure)
+"A_y,U_r=5",0.82,0.02,"as above, U_r = 5",Carmo et al. (2011),"J. Fluids Struct. 27, 503-522, Fig. 18(a), open symbol",read-directly (figure)
+"A_y,U_r=8.5",0.73,0.02,"as above, U_r = 8.5",Carmo et al. (2011),"J. Fluids Struct. 27, 503-522, Fig. 18(a), open symbol",read-directly (figure)

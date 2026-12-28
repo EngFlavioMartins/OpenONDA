@@ -11,7 +11,7 @@ from pathlib import Path
 
 import openonda.fvm as fvm
 
-from assets.mesh_cylinder import cylinder_o_grid
+from geometry.mesh_cylinder import cylinder_o_grid
 
 # Case definition
 

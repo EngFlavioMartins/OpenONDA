@@ -1,10 +1,4 @@
-"""Internal, deterministic values for VPM numerical configurations.
-
-This module produces a restart configuration, not a user-facing case
-serialization format. Live output handlers, VLM surfaces, and
-kinematics are not reconstructible configuration data and must never be
-silently represented as such.
-"""
+"""Numerical settings of a VPM case as JSON values, which tie a backup to its case."""
 
 from __future__ import annotations
 
@@ -19,7 +13,7 @@ if TYPE_CHECKING:
 
 
 def configuration_value(value: Any) -> Any:
-    """Convert a numerical setting to a JSON-compatible deterministic value."""
+    """Return a setting as a JSON value; a dataclass becomes a dictionary of its fields."""
     if is_dataclass(value):
         return {item.name: configuration_value(getattr(value, item.name)) for item in fields(value)}
     if isinstance(value, dict):
@@ -29,18 +23,16 @@ def configuration_value(value: Any) -> Any:
     if isinstance(value, np.generic):
         return configuration_value(value.item())
     if isinstance(value, float) and math.isinf(value):
-        # Infinite bounds are valid numerical controls, but not JSON numbers.
+        # JSON has no infinite numbers
         return "Infinity" if value > 0 else "-Infinity"
     return value
 
 
 def numerical_configuration(setup: Numerics) -> dict[str, Any]:
-    """Return the resolved settings that determine VPM particle evolution.
+    """Return the settings that determine the motion of the particles.
 
-    The mapping is internal restart evidence only. It
-    excludes clocks, output plans, and live coupled objects; callers cannot use
-    it to recreate a solver configuration. Infinite bounds are represented by
-    the JSON strings ``Infinity`` and ``-Infinity``.
+    Clocks, output and the vortex lattice are not among them. Infinite bounds become the strings
+    ``Infinity`` and ``-Infinity``.
     """
     return {
         "domain_bounds": configuration_value(setup.domain_bounds),

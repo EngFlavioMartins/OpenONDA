@@ -1,20 +1,14 @@
-"""Shape-only finite-field execution plans; never an accuracy validation.
+"""Memory plans of the CUDA image field.
 
-V is the source/query convolution's padded real-grid volume, S its RFFT
-half-spectrum and L the retained query grid. The full path keeps six source
-spectra, twelve result spectra,
-one temporary spectrum plus spare FFT capacity, nine radial grids and one
-inverse grid. Streaming retains either six or three source spectra, B result
-spectra, a temporary spectrum and two spare spectra, K partially fused radial
-grids and one inverse grid. All plans for a given source/query job retain the
-same twelve channels and use the same assignment and convolution geometry.
+A field is a convolution on a padded grid of V real cells, with a half spectrum of S complex
+cells and L retained target cells. The full plan keeps six source spectra, twelve result
+spectra, nine kernel grids and one inverse grid, plus spare FFT memory. When that does not
+fit, the streamed plan keeps three or six source spectra and builds the twelve results in
+batches, recomputing kernel grids as needed. Every plan evaluates the same field on the same
+grid; only memory, work and the order of additions differ.
 
-The particle/stencil estimate remains conservative, including
-both source families and all checked initial queries even when temporaries
-are not simultaneously live. Plan workspaces have a separate unchanged cap.
-Pool fragmentation and cuFFT/context allocations still need runtime guards;
-this arithmetic does not claim that every otherwise checked CUDA allocation
-will succeed. No numerical parameter participates in execution-plan choice.
+The estimate counts temporary arrays as if all were alive at once. Fragmentation and the
+memory of the CUDA context are not part of it, so an allocation can still fail.
 """
 
 from collections.abc import Container
@@ -24,7 +18,7 @@ import math
 
 @dataclass(frozen=True)
 class FieldExecutionPlan:
-    """Memory budget and blocking of one finite image-field evaluation."""
+    """Memory and batches of one image-field evaluation."""
 
     mode: str
     output_batch: int
@@ -37,27 +31,44 @@ class FieldExecutionPlan:
     inverse_transforms: int
 
 
+# (gradient axis, derivative axis) pairs of each kernel channel; -1 is the velocity.
+CHANNEL_DERIVATIVES = (
+    ((0, -1),),
+    ((1, -1),),
+    ((2, -1),),
+    ((0, 0),),
+    ((0, 1), (1, 0)),
+    ((0, 2), (2, 0)),
+    ((1, 1),),
+    ((1, 2), (2, 1)),
+    ((2, 2),),
+)
+
+
+def channel_routes(channel: int) -> tuple[tuple[int, int, int], ...]:
+    """Return the (output column, strength component, sign) products of one kernel channel.
+
+    Columns 0 to 2 are the velocity, column 3 + 3 i + j the derivative of component i in
+    direction j.
+    """
+    routes = []
+    for axis, derivative in CHANNEL_DERIVATIVES[channel]:
+        for component, (a, b) in enumerate(((1, 2), (2, 0), (0, 1))):
+            if axis in (a, b):
+                source = b if axis == a else a
+                sign = 1 if axis == a else -1
+                column = component if derivative < 0 else 3 + 3 * component + derivative
+                routes.append((column, source, sign))
+    return tuple(routes)
+
+
 def required_channels(columns: Container[int]) -> tuple[int, ...]:
-    """Unique Gaussian derivative channels used by explicit curl columns."""
-    derivatives = (
-        ((0, -1),),
-        ((1, -1),),
-        ((2, -1),),
-        ((0, 0),),
-        ((0, 1), (1, 0)),
-        ((0, 2), (2, 0)),
-        ((1, 1),),
-        ((1, 2), (2, 1)),
-        ((2, 2),),
+    """Return the kernel channels that the output columns need."""
+    return tuple(
+        channel
+        for channel in range(len(CHANNEL_DERIVATIVES))
+        if any(column in columns for column, _, _ in channel_routes(channel))
     )
-    needed = []
-    for channel, pairs in enumerate(derivatives):
-        for axis, derivative in pairs:
-            for row, (a, b) in enumerate(((1, 2), (2, 0), (0, 1))):
-                column = row if derivative < 0 else 3 + 3 * row + derivative
-                if axis in (a, b) and column in columns and channel not in needed:
-                    needed.append(channel)
-    return tuple(needed)
 
 
 def field_execution_plan(
@@ -73,7 +84,7 @@ def field_execution_plan(
     retained_shape: tuple[int, int, int] | None = None,
     allow_all_channels: bool = True,
 ) -> "FieldExecutionPlan":
-    """Choose the FFT blocking of a field that fits the memory limits."""
+    """Choose the batches of a field that fits the memory limits."""
     retained = shape if retained_shape is None else retained_shape
     if len(retained) != 3 or any(
         type(n) is not int or not order <= n <= full
@@ -92,10 +103,8 @@ def field_execution_plan(
     available = pool_cap - plan_cap
     if allow_all_channels and full <= available:
         return FieldExecutionPlan("all_channels", 12, 2, 9, full, metadata, 2, 18, 12)
-    # The expensive work is the radial finite-image sum, not just the number
-    # of result spectra. Jointly choose output and radial-channel batches.
-    # Count radial grid passes first, then channel FFTs and inverses; these
-    # counts are deterministic conservative two-family work, not a time claim.
+    # Most of the time goes into the image sum of the kernel grids. Prefer the batches with
+    # the fewest kernel passes, then the fewest forward and inverse transforms.
     candidates = []
     for families in (2, 1):
         for batch in range(12, 0, -1):
@@ -144,15 +153,11 @@ def device_field_execution_plan(
     *,
     retained_shape: tuple[int, int, int] | None = None,
 ) -> tuple["FieldExecutionPlan", int]:
-    """Select exact execution batches within both settings and live-device bounds.
+    """Return the plan and FFT memory cap that fit the settings and the free device memory.
 
-    Other field allocations (including the primary particle operator) legitimately occupy
-    the same device. A configured maximum is not available memory. The caller
-    has already constructed its correction index, so free_bytes excludes that
-    live storage. correction_cap reserves additional query scratch, not the
-    configured correction maximum. FFT work remains inside the smooth pool
-    and its separate plan cap. Smaller batches change storage, not the grid,
-    precision, physical sources, images, or mathematical error budgets.
+    ``free_bytes`` is the memory left after the particle induction and the correction index
+    have been allocated. ``correction_cap`` limits the additional memory of a correction
+    query.
     """
     effective_cap = min(pool_cap, free_bytes - correction_cap)
     try:
@@ -178,7 +183,7 @@ def device_field_execution_plan(
 
 
 def correction_query_reserve(target_count: int, itemsize: int) -> int:
-    """Rounded correction-query scratch, excluding its already-owned index."""
+    """Return the memory in bytes of a correction query, without the index it searches."""
     if type(target_count) is not int or target_count < 1 or itemsize not in (4, 8):
         raise ValueError("positive target count and float32/float64 item size required")
     return ((8192 + target_count * (24 + 12 * itemsize + 12) + 511) // 512) * 512
@@ -196,23 +201,19 @@ def query_batch_size(
     correction_used: int,
     device_available: int,
 ) -> int:
-    """Fit fresh query scratch around retained fields and one complete output.
+    """Return how many targets fit in one batch next to the stored fields and the output.
 
-    Queries can grow after the original field was built. Their coordinates,
-    stencils and local corrections need not coexist for the entire query.
-    The public device output does, and is checked before any batch runs.
-    The caller supplies current owned-pool usage and driver free memory plus
-    its own unused cached blocks; unrelated cached allocations are excluded.
-    Fixed reserves cover allocation rounding and scalar/reduction scratch.
-    Allocation failures can still require a smaller runtime batch.
+    The coordinates, stencils and corrections exist for one batch at a time, whereas the
+    output exists for all targets. ``free_bytes`` counts free driver memory and the unused
+    blocks of the field's own pool. An allocation can still fail through fragmentation;
+    the caller then halves the batch.
     """
     if target_count == 0:
         return 0
     output = ((12 * target_count * itemsize + 511) // 512) * 512
     smooth_fixed, correction_fixed = 4096, 8192
-    # Includes the host-coordinate transfer, complete stencil, and a bounded
-    # isfinite check. Correction input/results and their finite check use
-    # their independently selected arithmetic precision.
+    # Coordinates, stencil and a check for finite values. The correction works in its own
+    # precision.
     smooth_per_target = 24 + 12 + 3 * order * itemsize + 12
     correction_per_target = 24 + 12 * correction_itemsize + 12
     smooth = smooth_cap - smooth_used - output - smooth_fixed

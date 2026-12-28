@@ -1,9 +1,7 @@
-"""
-Regularization-kernel subpackage: Gaussian, high-order Gaussian, super-Gaussian,
-and Winckelmans vortex-blob kernels.
+"""Regularized vortex-particle kernels.
 
-Each kernel module defines its governing equations once, in a
-``KernelDefinition``; ``registry`` lists the kernels the solver can run.
+Each kernel module holds the equations of one kernel in a ``KernelDefinition``; ``registry``
+lists the kernels the solver can run.
 """
 
 from . import gaussian, high_order_gaussian, super_gaussian, winckelmans

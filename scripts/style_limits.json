@@ -1,0 +1,16 @@
+{
+  "dates": 0,
+  "machines": 0,
+  "personal_paths": 0,
+  "people": 0,
+  "papers": 0,
+  "case_references": 0,
+  "commit_hashes": 0,
+  "incidents": 0,
+  "history_words": 0,
+  "non_ascii_python": 0,
+  "banners": 0,
+  "object_type": 0,
+  "broad_excepts": 8,
+  "long_comment_blocks": 0
+}

@@ -5,11 +5,11 @@ This FVM-only case provides the reference for the [coupled wing](../README.md). 
 | Quantity | Value |
 | --- | --- |
 | Domain | $[-10.24,30.72]\times[-12.8,12.8]^2$ m |
-| Mesh | 0.04 m around the wing, 0.02 m around the trailing edge and 0.01 m at its corners with the tips, coarsening through the wake |
+| Mesh | $h$ = 0.03 m around the wing (`--cell-size 0.04` for the coarser grid), $h/2$ = 0.015 m on the wing surface, $h/4$ = 0.0075 m on the first 20 % and the last 10 % of the chord, coarsening through the wake; `--cores` sets the MPI ranks |
 | Boundaries | Velocity inlet, zero-pressure outlet, freestream faces and slip spanwise faces |
 | Time step; end time | adaptive, Courant number 0.9 (0.008 s initial, 0.04 s ceiling), as the coupled FVM; 48 s |
 
-Inside the coupled FVM domain the cells are those of the coupled case: both meshes lie on one lattice with the same refinement boxes, and the box holds the same 1,245,536 cell centres in both. They coincide except in the outermost layer at the coupling faces, within 0.5 mm, and in 82 wall cells, within 7 mm, so both solvers resolve the wing and near wake on the same cells.
+Around the wing both cases use cells of $h$ and the same refinement at the wall: the same surface cells, the same boxes at the leading and trailing edges and at the tips, on one lattice. The reference has 5,481,055 cells at $h=0.03$ m.
 
 ## Run
 
@@ -17,7 +17,6 @@ Run commands from this directory.
 
 ```bash
 ./allrun.sh
-./allplot.sh
 ```
 
-`./allcontinue.sh` resumes the latest accepted backup. `../allplot.sh` compares force coefficients, wake profiles and sampled fields with the coupled case.
+`./allcontinue.sh` resumes the latest accepted backup. `python -m postprocessing.validate` in the case folder compares the forces with the coupled case.

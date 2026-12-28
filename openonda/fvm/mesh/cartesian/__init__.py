@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Typed configuration and staged implementation of the native Cartesian mesher."""
+"""Cartesian mesher of cfMesh: octree meshes around surfaces, and sections of them."""
 
 from .config import (
     BoxDomain,

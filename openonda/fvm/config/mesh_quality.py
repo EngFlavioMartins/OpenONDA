@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ._validation import finite_real
+from ._validation import set_reals
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,18 +33,13 @@ class MeshQualityConfig:
     max_lsq_condition: float | None = None
 
     def __post_init__(self) -> None:
-        for name, strict in (
-            ("max_non_orthogonality_deg", False),
-            ("max_skewness", True),
-            ("max_aspect_ratio", True),
-            ("max_lsq_condition", True),
-        ):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(
-                    self,
-                    name,
-                    finite_real(
-                        f"MeshQualityConfig.{name}", value, minimum=0.0, strict_minimum=strict
-                    ),
-                )
+        set_reals(self, "max_non_orthogonality_deg", minimum=0.0, optional=True)
+        set_reals(
+            self,
+            "max_skewness",
+            "max_aspect_ratio",
+            "max_lsq_condition",
+            minimum=0.0,
+            strict_minimum=True,
+            optional=True,
+        )

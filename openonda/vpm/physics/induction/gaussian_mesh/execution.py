@@ -1,16 +1,15 @@
-"""Portable execution of one unchanged finite Gaussian field operator.
+"""Run an image field on the CPU or the GPU, in smaller FFT blocks when GPU memory is short.
 
-A CUDA allocation failure subdivides the same field into smaller FFT jobs on the
-GPU; when no block fits, the evaluation stops rather than moving to the host. No
-CUDA execution/cleanup fault is treated as memory pressure, and nothing is
-published until evaluation succeeds.
+The blocks evaluate the same field. When not even one block fits, the run stops instead of
+moving to the CPU, and only a failed allocation is treated this way.
 """
 
-from collections.abc import Callable, Sequence
-from functools import partial
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from openonda.core.cleanup import note_cleanup_failure, on_failure
 
 from .runtime import Diagnostics
 
@@ -23,9 +22,9 @@ if TYPE_CHECKING:
 
 
 class PortableGaussianImageFields:
-    """Image field that subdivides into CUDA blocks on GPU memory pressure."""
+    """Image field that switches to CUDA blocks when the GPU runs out of memory."""
 
-    def __init__(self, *args, execution_backend: str = "cpu", **kwargs):
+    def __init__(self, *args: Any, execution_backend: str = "cpu", **kwargs: Any) -> None:
         self._implementation: ImageFields | None = None
         self._failed_implementation: ImageFields | None = None
         self._args, self._kwargs = args, kwargs
@@ -37,67 +36,56 @@ class PortableGaussianImageFields:
         self._build_implementation(execution_backend)
 
     def _construct(self, backend: str) -> "ImageFields":
-        implementation: ImageFields
-        initialize: Callable[[], None]
+        """Return a field for ``backend``; release it when its construction fails."""
+        field_class: type[Any]
         if backend == "cupy_cuda":
             from .fields import GaussianImageFields
 
-            implementation = GaussianImageFields.__new__(GaussianImageFields)
-
-            initialize = partial(
-                GaussianImageFields.__init__, implementation, *self._args, **self._kwargs
-            )
+            field_class = GaussianImageFields
         elif backend == "cupy_cuda_blocked":
             from .blocked_fields import GaussianBlockedCUDAFields
 
-            implementation = GaussianBlockedCUDAFields.__new__(GaussianBlockedCUDAFields)
-
-            initialize = partial(
-                GaussianBlockedCUDAFields.__init__, implementation, *self._args, **self._kwargs
-            )
+            field_class = GaussianBlockedCUDAFields
         else:
             from .host_fields import GaussianHostImageFields
 
-            implementation = GaussianHostImageFields.__new__(GaussianHostImageFields)
-
-            initialize = partial(
-                GaussianHostImageFields.__init__, implementation, *self._args, **self._kwargs
+            field_class = GaussianHostImageFields
+        implementation = field_class.__new__(field_class)
+        with on_failure(
+            lambda error: self._release_or_retain(
+                implementation, error, "Finite field construction cleanup"
             )
-        try:
-            initialize()
-        except BaseException as error:
-            try:
-                implementation.close()
-            except BaseException as cleanup_error:
-                self._failed_implementation = implementation
-                error.add_note(f"Finite field construction cleanup failed: {cleanup_error!r}")
-                raise error from cleanup_error
-            raise
+        ):
+            implementation.__init__(*self._args, **self._kwargs)
         return implementation
 
+    def _release_or_retain(self, implementation: Any, error: BaseException, label: str) -> None:
+        """Close ``implementation``; keep it and chain the failure when closing fails."""
+        cleanup_failure = note_cleanup_failure(error, implementation.close, label)
+        if cleanup_failure is not None:
+            self._failed_implementation = implementation
+            raise error from cleanup_failure
+
     def _build_implementation(self, backend: str) -> None:
+        """Build the field, retrying in CUDA blocks after a failed GPU allocation."""
         while True:
             try:
                 self._implementation = self._construct(backend)
                 return
             except MemoryError as error:
                 backend = self._recover_memory(error)
-            # Leave the exception scope before allocating again: its traceback
-            # can otherwise retain temporary arrays from the failed FFT job.
+            # The next allocation waits until the exception is gone, because its traceback keeps the
+            # arrays of the failed field alive.
 
     def _recover_memory(self, error: BaseException) -> str:
+        """Release the field after a failed allocation and return the backend to try next."""
         if self.execution_backend != "cupy_cuda" or self._failed_implementation is not None:
             raise error
         implementation, self._implementation = self._implementation, None
         if implementation is not None:
-            try:
-                implementation.close()
-            except BaseException as cleanup_error:
-                self._failed_implementation = implementation
-                error.add_note(
-                    f"Finite field cleanup after a GPU allocation failure failed: {cleanup_error!r}"
-                )
-                raise error from cleanup_error
+            self._release_or_retain(
+                implementation, error, "Finite field cleanup after a GPU allocation failure"
+            )
         if not self._using_cuda_blocks:
             self._using_cuda_blocks = True
             self.subdivision_reason = str(error)
@@ -111,6 +99,7 @@ class PortableGaussianImageFields:
 
     @property
     def _active(self) -> "ImageFields":
+        """Current field."""
         if self._implementation is None:
             raise RuntimeError("Finite Gaussian field has no active implementation")
         return self._implementation
@@ -122,18 +111,19 @@ class PortableGaussianImageFields:
             raise AttributeError(name)
         return getattr(implementation, name)
 
-    def prepare(self, images: Sequence[tuple[int, bool]]) -> Diagnostics:
-        """Prepare ``images`` on the current backend, in CUDA blocks under memory pressure."""
+    def prepare(self, images: Sequence[tuple[int, bool]]) -> None:
+        """Prepare ``images``, in CUDA blocks when GPU memory is short."""
         self._images = tuple(images)
         while True:
             try:
-                return self._active.prepare(self._images)
+                self._active.prepare(self._images)
+                return
             except MemoryError as error:
                 backend = self._recover_memory(error)
             self._build_implementation(backend)
 
     def evaluate_prepared(self, targets: np.ndarray) -> tuple[Any, Any, Diagnostics]:
-        """Evaluate the prepared field at ``targets``, in CUDA blocks under memory pressure."""
+        """Evaluate the prepared field at ``targets``, in CUDA blocks when GPU memory is short."""
         while True:
             try:
                 velocity, gradient, diagnostics = self._active.evaluate_prepared(targets)
@@ -144,13 +134,13 @@ class PortableGaussianImageFields:
             if self._images is not None:
                 self.prepare(self._images)
         diagnostics["execution_backend"] = self.execution_backend
-        # No host fallback exists; the key stays for the readers in case 01's study assets.
+        # Kept for the run report; a field never moves to the CPU.
         diagnostics["memory_fallback"] = None
         diagnostics["memory_subdivision"] = self.subdivision_reason
         return velocity, gradient, diagnostics
 
     def close(self) -> None:
-        """Close the active implementation; idempotent."""
+        """Close the current field; idempotent."""
         if self._failed_implementation is not None:
             raise RuntimeError("Finite Gaussian field cleanup remains uncertain")
         if self.closed:

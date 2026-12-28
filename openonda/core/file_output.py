@@ -1,18 +1,14 @@
-"""Durable text, JSON, NumPy archive, CSV and JSON-lines output shared by the solvers.
+"""Text, JSON, NumPy archive, CSV and JSON-lines files that survive an interrupted run.
 
-Whole files are replaced atomically: the content is written to a temporary
-file in the destination directory, synchronized to disk and renamed over the
-destination, so a reader never opens a partially written file. A failed write
-leaves the old file and no temporary. :func:`atomic_path` is the one
-implementation; the text, JSON, ``.npz``, HDF5 and VTK writers use it. Time series
-are appended one record at a time; a record that fails to write is truncated
-so the file keeps a valid prefix. After a restart, ``rewind_*`` keeps the
-records up to and including the restored time.
+Whole files are replaced atomically with :func:`atomic_path`, which every writer uses: a
+reader never opens a partially written file, and a failed write leaves the old one. Time
+series grow by one record at a time; a record that fails to write is cut off again. After a
+restart the ``rewind_*`` functions keep the records up to the restored time.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import csv
 import errno
@@ -23,9 +19,11 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 import numpy as np
 
+from .cleanup import on_failure
 from .clock import time_tolerance
 
 __all__ = [
@@ -33,16 +31,20 @@ __all__ = [
     "append_csv_rows",
     "append_jsonl",
     "atomic_path",
+    "mpi_rank",
     "npz_size_bound",
     "require_free_space",
     "rewind_csv",
     "rewind_jsonl",
+    "write_file_once",
     "write_json_atomic",
     "write_npz_atomic",
     "write_text_atomic",
+    "write_text_once",
 ]
 
-_DEFAULT_RESERVE_BYTES = 1 << 30
+_RESERVE_BYTES = 1 << 30
+"""Disk space that an atomic write leaves free."""
 
 
 class InsufficientStorageError(OSError):
@@ -74,17 +76,14 @@ class InsufficientStorageError(OSError):
         )
 
 
-def require_free_space(
-    path: str | Path,
-    archive_bytes: int,
-) -> None:
-    """Raise :class:`InsufficientStorageError` unless an atomic temporary archive fits."""
+def require_free_space(path: str | Path, archive_bytes: int) -> None:
+    """Raise :class:`InsufficientStorageError` unless a file of this size fits next to the old."""
     destination = Path(path).resolve()
     probe = destination if destination.exists() else destination.parent
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     free = int(shutil.disk_usage(probe).free)
-    required = max(0, int(archive_bytes)) + _DEFAULT_RESERVE_BYTES
+    required = max(0, int(archive_bytes)) + _RESERVE_BYTES
     if free < required:
         raise InsufficientStorageError(destination, required, free)
 
@@ -116,14 +115,11 @@ def atomic_path(destination: str | Path) -> Iterator[Path]:
     )
     os.close(descriptor)
     temporary = Path(name)
-    try:
+    with on_failure(lambda _: temporary.unlink(missing_ok=True)):
         yield temporary
         with temporary.open("rb") as stream:
             os.fsync(stream.fileno())
         os.replace(temporary, target)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
 
 
 def write_text_atomic(path: str | Path, text: str) -> Path:
@@ -148,6 +144,114 @@ def write_text_atomic(path: str | Path, text: str) -> Path:
     ):
         stream.write(text)
     return destination
+
+
+def mpi_rank() -> int:
+    """Return the MPI rank of this process from the launcher's environment, 0 without one.
+
+    Reads the variables of Open MPI, MPICH/PMI, PMIx and Slurm, so it works before MPI is
+    initialized.
+    """
+    for name in ("OMPI_COMM_WORLD_RANK", "PMI_RANK", "PMIX_RANK", "SLURM_PROCID"):
+        value = os.environ.get(name)
+        if value is not None and value.strip().isdigit():
+            return int(value)
+    return 0
+
+
+def _read_text(path: Path) -> str | None:
+    """Return the content of a text file, ``None`` if it cannot be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _wait_until(ready: Callable[[], bool], destination: Path, timeout: float) -> Path:
+    """Wait on a rank other than 0 until rank 0 has written ``destination``."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ready():
+            return destination
+        time.sleep(0.5)
+    raise RuntimeError(f"{destination} was not written by rank 0 within {timeout:g} s")
+
+
+def write_file_once(
+    path: str | Path, write: Callable[[Path], object], *, timeout: float = 300.0
+) -> Path:
+    """Write a file that every MPI rank of a run asks for, from the first rank only.
+
+    An existing file is left as it is, so ``write`` runs only when it is missing. Rank 0 writes
+    atomically; the other ranks wait until the file is there.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Destination file. Missing parent directories are created.
+    write : callable
+        ``write(path)`` writes the whole file to the path it is given, which has the suffix of
+        the destination.
+    timeout : float, default=300.0
+        Seconds the other ranks wait for rank 0, in s.
+
+    Returns
+    -------
+    pathlib.Path
+        The destination path.
+    """
+    destination = Path(path)
+    if destination.is_file():
+        return destination
+    if mpi_rank() != 0:
+        return _wait_until(destination.is_file, destination, timeout)
+    with atomic_path(destination) as temporary:
+        write(temporary)
+    return destination
+
+
+def write_text_once(
+    path: str | Path,
+    text: str,
+    *,
+    is_equivalent: Callable[[str], bool] | None = None,
+    timeout: float = 300.0,
+) -> Path:
+    """Write a text file that every MPI rank of a run asks for, from the first rank only.
+
+    Rank 0 writes ``text`` atomically unless the file already holds it; the other ranks wait
+    until it does.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Destination file. Missing parent directories are created.
+    text : str
+        Complete file content.
+    is_equivalent : callable, optional
+        ``is_equivalent(existing)`` tells whether another content of the file serves as well as
+        ``text``; such a file stays as it is.
+    timeout : float, default=300.0
+        Seconds the other ranks wait for rank 0, in s.
+
+    Returns
+    -------
+    pathlib.Path
+        The destination path.
+    """
+    destination = Path(path)
+
+    def is_written() -> bool:
+        existing = _read_text(destination)
+        if existing is None or existing == text:
+            return existing is not None
+        return is_equivalent is not None and is_equivalent(existing)
+
+    if is_written():
+        return destination
+    if mpi_rank() != 0:
+        return _wait_until(is_written, destination, timeout)
+    return write_text_atomic(destination, text)
 
 
 def npz_size_bound(arrays: Mapping[str, object]) -> int:
@@ -201,7 +305,7 @@ def write_json_atomic(path: str | Path, data: object, *, indent: int | None = 2)
     ----------
     path : str or pathlib.Path
         Destination file. Missing parent directories are created.
-    data : object
+    data : dict or list
         JSON-compatible content. NumPy scalars must be converted by the
         caller; NaN and infinite floats are rejected.
     indent : int or None, default=2

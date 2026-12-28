@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Periodic Taylor–Green vortex with analytic viscous decay (FVM, PIMPLE).
+"""Periodic Taylor-Green vortex with analytic viscous decay (FVM, PIMPLE).
 
 The velocity decays as exp(-2 nu t), so the energy and velocity errors are measured exactly.
 
@@ -15,8 +15,7 @@ import numpy as np
 import openonda.fvm as fvm
 from openonda.fvm.mesher import box_mesh_3d
 
-from assets.decay_errors import flow_integrals, history_row
-
+from postprocessing.decay_errors import flow_integrals, history_row
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -64,7 +63,7 @@ def periodic_square_mesh() -> dict:
 
 def create_fvm_case() -> fvm.FVMCase:
     """Build the periodic Taylor-Green case."""
-    final_frame = fvm.EverySteps(int(round(FINAL_TIME / TIME_STEP_SIZE)))
+    final_frame = fvm.EverySteps(round(FINAL_TIME / TIME_STEP_SIZE))
     return fvm.FVMCase(
         name="taylor_green",
         directory=CASE_DIR,
@@ -108,19 +107,19 @@ def main() -> None:
     with fvm.FVMSolver(create_fvm_case()) as solver:
         centres = solver.geo_data["cell_centre"]
         solver.set_initial_velocity(exact_velocity(centres, 0.0, KINEMATIC_VISCOSITY))
-        initial_total_kinetic_energy, initial_enstrophy = solver.evaluate(flow_integrals)
+        initial_energy, initial_enstrophy = solver.evaluate(flow_integrals)
         restored = solver.start_from()
         recorded = solver.restore_history("history.csv")
         if not restored:
             solver.save_backup()
             solver.write_vtk()
 
-        def record_history(*, append):
+        def record_history(*, append: bool) -> None:
             row = solver.evaluate(
                 history_row,
                 exact_velocity,
                 KINEMATIC_VISCOSITY,
-                initial_total_kinetic_energy,
+                initial_energy,
                 initial_enstrophy,
             )
             solver.write_csv(

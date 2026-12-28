@@ -1,42 +1,39 @@
-"""Divergence-relaxation configuration for the VPM solver."""
+"""Configuration of the divergence relaxation."""
 
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
 class DivergenceRelaxationConfig:
-    """Configure a guarded projection that reduces particle-field divergence.
+    """Relaxation of the divergence of the particle vorticity between time steps.
+
+    A linear solve on a lattice gives the smallest change of the strengths that reduces the
+    divergence. A change that breaks one of the limits is taken back and raises an error.
 
     Parameters
     ----------
     interval_steps : int, default=0
-        Accepted steps between events; zero disables the operator.
+        Steps between two relaxations; zero switches them off.
     start_step : int, default=0
-        First accepted step eligible for projection.
-    grid_spacing : float or None, optional
-        Positive projection-lattice spacing in m; required when enabled.
+        First step with a relaxation.
+    grid_spacing : float or None, default=None
+        Spacing of the lattice in m; required when enabled.
     regularization : float, default=0.1
-        Positive dimensionless Tikhonov weight in the correction solve.
+        Weight of the size of the change in the linear solve (Tikhonov), positive.
     solver_relative_tolerance : float, default=1e-5
-        Positive dimensionless iterative-solver tolerance.
+        Relative tolerance of the linear solve.
     max_iterations, max_projection_sweeps : int
-        Positive limits on each linear solve and repeated nonlinear sweeps.
+        Largest number of iterations of one solve, and of solves of one relaxation.
     max_correction_norm : float, default=2e-2
-        Maximum accepted correction relative to the particle-strength norm.
+        Largest change relative to the norm of the strengths.
     max_residual_ratio : float, default=0.9
-        Required post/pre divergence-residual ratio, strictly between 0 and 1.
-    total_kinetic_energy_tolerance, total_enstrophy_tolerance,
-    total_helicity_tolerance, variation_tolerance : float
-        Non-negative relative conservation/change checks for a proposal.
+        Divergence after over divergence before the relaxation that is required, in (0, 1).
+    total_kinetic_energy_tolerance, total_enstrophy_tolerance, total_helicity_tolerance : float
+        Largest relative changes of the energy, the enstrophy and the helicity.
+    variation_tolerance : float, default=1e-3
+        Largest relative growth of the summed strength magnitudes.
     spectral_convergence_fraction : float, default=0.1
-        Fraction in ``(0, 1]`` of the initial spectral residual used as the
-        convergence target.
-
-    Notes
-    -----
-    The stabilization manager applies this operator between accepted physical
-    steps. A failed proposal is rolled back and raises a dedicated error; the
-    Runge--Kutta stage state is never projected.
+        Stop the solves when the divergence on the lattice has dropped to this fraction, in (0, 1].
     """
 
     interval_steps: int = 0
@@ -90,5 +87,5 @@ class DivergenceRelaxationConfig:
 
     @staticmethod
     def disabled() -> "DivergenceRelaxationConfig":
-        """Return disabled divergence relaxation."""
+        """Return a configuration without divergence relaxation."""
         return DivergenceRelaxationConfig()

@@ -1,0 +1,5 @@
+quantity,value,uncertainty,conditions,source,location,access
+A_y,0.600,0.011,"Re = 1000; U_r = 7; m* = 2; zeta = 0; cross-flow only; 3D, span 9.6 D, free-slip ends; normal mesh, four meshes give 0.589-0.600",Zhao et al. (2014),"J. Fluids Struct. 50, 292-311, doi:10.1016/j.jfluidstructs.2014.05.016, Table 1",read-directly (table)
+f_y/f_n,1.076,0.029,"as above; four meshes give 1.047-1.103",Zhao et al. (2014),"J. Fluids Struct. 50, 292-311, Table 1",read-directly (table)
+"C_L,rms",0.16,0.03,"as above; total lift on the span",Zhao et al. (2014),"J. Fluids Struct. 50, 292-311, Fig. 13",read-directly (figure)
+A_max,0.607,0.01,"Re = 1000; U_r = 7 (between the points at 6.8 and 7.2); m* = 2.546; zeta = 0; cross-flow only; 3D, periodic span 12 D; context (other m*)",Mishra et al. (2024),"J. Fluid Mech. 984, A12, doi:10.1017/jfm.2024.145, Fig. 21",read-directly (figure)

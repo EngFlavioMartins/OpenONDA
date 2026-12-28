@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - nodefaults
 dependencies:
-  # CPython 3.11 supports the Taichi wheels on all supported platforms.
+  # The newest Python with Taichi wheels on every supported platform
   - python=3.11
   - pip>=24
   - setuptools>=77
@@ -12,11 +12,10 @@ dependencies:
   - scipy>=1.12
   - matplotlib>=3.8
   - h5py>=3.10
-  # ParaView's readers link to the HDF5 1.14 ABI. Keep its native libraries
-  # and h5py/PETSc on the same ABI rather than accepting HDF5 2.x.
+  # The HDF5 version that ParaView is built with; h5py and PETSc then share its library
   - hdf5>=1.14,<1.15
-  # Match the Intel-macOS package constraint on every platform, so pip never
-  # replaces Conda's numerical stack during the editable installation.
+  # The limit of pyproject.toml for macOS on Intel, on every platform: pip then keeps the
+  # packages of Conda
   - numba>=0.59,<0.63
   - threadpoolctl>=3.1
   - psutil>=5.9
@@ -31,12 +30,11 @@ dependencies:
   - petsc4py>=3.21
   - c-compiler
   - paraview>=5.13
-  # Software rendering keeps ParaView usable without a GPU/display server.
+  # Software renderer for ParaView without a GPU or a display
   - mesalib
   - poppler
   - perl
   - curl
   - ghostscript
-  # TinyTeX and the thesis fonts are installed inside this environment.
-  # Taichi is installed by pip because its Intel-macOS
-  # compatibility pin is expressed with Python platform markers in pyproject.toml.
+  # install.sh adds TinyTeX with the fonts of the figures, and pip adds Taichi, which is not on
+  # conda-forge.

@@ -1,39 +1,28 @@
-"""Numerical stabilization mechanisms for the VPM solver.
-
-Every mechanism that trades a declared amount of physics for numerical
-robustness lives here, ordered from cheapest to most invasive:
+"""Mechanisms that keep the particles a faithful representation of the vorticity field.
 
 ``operators``
-    Per-particle residual stretching viscosity and Pedrizzetti relaxation.
+    Selective eddy viscosity and Pedrizzetti relaxation, particle by particle.
 ``filament_refinement``
-    Invariant-preserving bisection of over-stretched Lagrangian elements.
+    Bisection of stretched particles.
 ``divergence_relaxation``
-    Moment-constrained Winckelmans/Helmholtz projection of the vortex_strength.
-``regularization``
-    Resolution-triggered conservative redistribution of a distorted cloud.
+    Strength change towards a divergence-free vorticity field.
+``remeshing``, ``regularization``
+    Remap onto a lattice, and the checks around it.
+``moments``
+    Total strength and impulses, and the smallest change that restores them.
 ``manager``
-    :class:`StabilizationManager`, the single per-step entry point the solver
-    calls, and the solver of every stabilization diagnostic.
+    :class:`StabilizationManager`, which runs the mechanisms within the time step.
 
-Configuration for all of them is centralized in
-:class:`~openonda.vpm.config.stabilization.StabilizationConfig`.
+:class:`~openonda.vpm.config.stabilization.StabilizationConfig` holds their settings.
 """
 
-from .divergence_relaxation import DivergenceRelaxationError, DivergenceRelaxationResult
-from .filament_refinement import FilamentRefinementError, FilamentRefinementResult
-from .manager import ParticleStrengthMetrics, StabilizationError, StabilizationManager
-from .operators import StabilizationOperators
-from .regularization import RegularizationOutcome, regularize
+from .divergence_relaxation import DivergenceRelaxationError
+from .filament_refinement import FilamentRefinementError
+from .manager import StabilizationError, StabilizationManager
 
 __all__ = [
     "DivergenceRelaxationError",
-    "DivergenceRelaxationResult",
     "FilamentRefinementError",
-    "FilamentRefinementResult",
-    "ParticleStrengthMetrics",
-    "RegularizationOutcome",
     "StabilizationError",
     "StabilizationManager",
-    "StabilizationOperators",
-    "regularize",
 ]

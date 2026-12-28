@@ -1,565 +1,473 @@
-"""Conservative regularization of a distorted vortex-particle cloud.
+"""Conservative remeshing of a distorted particle cloud.
 
-This is the most invasive stabilization worker: it rebuilds the cloud on a
-Gaussian redistribution grid, which restores overlap but throws away the
-Lagrangian history of the discretization.  It therefore runs only when the
-discretization-resolution_metrics diagnostics say the current cloud has stopped being a
-faithful vorticity field, and it enforces its own admissibility rules before it
-lets the new field stand:
+When the particles no longer overlap, or their strengths have turned away from the vorticity they
+induce, the cloud is remapped onto a lattice. The remap restores the overlap, and it forgets the
+history of the particles. The particles change only after the new field has passed every check:
 
-* vector strength, linear impulse, and finite-core angular impulse are
-  restored by a minimum-norm correction and re-checked after the upload;
-* a candidate that dissipates both energy and enstrophy is taken directly,
-  otherwise enstrophy is restored exactly along a moment-preserving direction;
-* every accepted event stays inside the declared dissipation limits, and a
-  rejected one restores the original field before raising.
+- the smallest strength change restores the total strength and both impulses;
+- a field that loses a little energy and enstrophy is accepted as it is. Otherwise a
+  moment-preserving change restores the enstrophy, and the core radius grows as far as needed for
+  the remap not to add energy;
+- a field whose divergence is still large is relaxed once
+  (:mod:`~openonda.vpm.stabilization.divergence_relaxation`);
+- energy, enstrophy and moments must stay within the limits of the configuration.
 
-The global judgement of whether the event helped is left to
-:class:`~openonda.vpm.stabilization.manager.StabilizationManager`.
-
-The explicit transfer-only mode keeps the Gaussian remap and moment correction
-but omits the stabilizing adjustments. Its signed quadratic transfer is audited
-against symmetric error bounds; it never broadens cores or projects the field.
+The transfer-only mode remaps and restores the moments, and leaves out the other adjustments. Its
+energy and enstrophy may change in either direction within the limits.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
+from ..config.divergence_relaxation import DivergenceRelaxationConfig
 from ..diagnostics.resolution import particle_resolution_metrics
+from ..numerics.fourier_integrals import _grid_for_particles, gaussian_fourier_integrals
+from ..numerics.moments import (
+    MomentConstraint,
+    ParticleMoments,
+    impulse_scales,
+    invariant_rows,
+    particle_moments,
+    restore_moments,
+)
+from .divergence_relaxation import constrained_divergence_relaxation
+from .remeshing import gaussian_core_remesh, label_masks
 
 if TYPE_CHECKING:
-    from ..config.types import StabilizationConfig
-    from ..numerics.fourier_integrals import CartesianGrid
-    from .context import StabilizationContext
+    from ..config.stabilization import StabilizationConfig
+    from ..core.solver import VPMSolver
 
-ENSTROPHY_RESTORATION_TOLERANCE = 1.0e-4  # float32 reduction roundoff scale
+_TINY = np.finfo(float).tiny
+# Relative growth of energy or enstrophy that counts as round-off of the float32 strengths, and
+# the enstrophy error that the restoration may leave.
+_GROWTH_ROUND_OFF = 1.0e-7
+_ENSTROPHY_TOLERANCE = 1.0e-4
+_CORE_GROWTH = 1.05  # factor between two tried core radii
+_MAX_CORE_GROWTHS = 8
+_MAX_AUDIT_NODES = 16_000_000
+_PARTICLE_FIELDS = (
+    "position",
+    "vortex_strength",
+    "core_radius",
+    "particle_volume",
+    "kinematic_viscosity",
+    "eddy_viscosity",
+    "group_id",
+    "zone_id",
+)
 
 
-def _transfer_integrals(
-    position: np.ndarray,
-    strength: np.ndarray,
-    core_radius: np.ndarray,
-    volume: np.ndarray,
-    grid: CartesianGrid,
-) -> dict:
-    """Measure every side of a remap on the same periodic quadratic form.
+class _Integrals(NamedTuple):
+    """Kinetic energy in m^5/s^2 and enstrophy in m^3/s^2, per unit density."""
 
-    Particle count must not switch a transfer audit between unbounded direct
-    energy and periodic FFT energy. Trial measurements never touch the solver's
-    accepted diagnostic history or its persistent grid.
-    """
-    from ..numerics.fourier_integrals import gaussian_fourier_integrals
+    energy: float
+    enstrophy: float
 
-    result = gaussian_fourier_integrals(
-        position, strength, core_radius, volume, grid=grid, radius_expansion_order=6
-    )
-    for name, tolerance in (("total_kinetic_energy", 1e-3), ("total_enstrophy", 5e-3)):
-        value = getattr(result, name)
-        previous = getattr(result, "previous_order_" + name)
-        if not np.isfinite(value) or abs(value - previous) > tolerance * max(abs(value), 1e-30):
-            raise ValueError(f"remeshing {name} transfer audit has not converged in core expansion")
-    return {
-        name: getattr(result, name)
-        for name in ("total_kinetic_energy", "total_enstrophy", "total_helicity")
-    }
+    def change_from(self, before: _Integrals) -> _Integrals:
+        """Return the changes relative to ``before``."""
+        return _Integrals(
+            *((new - old) / max(abs(old), _TINY) for new, old in zip(self, before, strict=True))
+        )
 
 
 @dataclass(frozen=True)
 class RegularizationOutcome:
-    """What one accepted regularization event did, in one line of numbers."""
+    """Changes of an accepted remesh.
 
-    particles_before: int
-    particles_after: int
-    total_kinetic_energy_change_relative: float
-    total_enstrophy_change_relative: float
+    Attributes
+    ----------
+    energy_transfer, enstrophy_transfer : float
+        Change of the kinetic energy in m^5/s^2 and of the enstrophy in m^3/s^2.
+    energy_change_relative, enstrophy_change_relative : float
+        The same relative to the values before the remesh.
+    projected : bool
+        Whether the divergence of the new field was reduced.
+    """
+
+    energy_transfer: float
+    enstrophy_transfer: float
+    energy_change_relative: float
+    enstrophy_change_relative: float
     projected: bool
-    total_kinetic_energy_transfer: float
-    total_enstrophy_transfer: float
 
     @property
     def detail(self) -> str:
-        """Return a compact human-readable summary of the accepted event."""
+        """Summary for the log."""
         return (
-            f"dE/E={self.total_kinetic_energy_change_relative:.2e}, dZ/Z={self.total_enstrophy_change_relative:.2e}"
+            f"dE/E={self.energy_change_relative:.2e}, dZ/Z={self.enstrophy_change_relative:.2e}"
             + (", solenoidal projection" if self.projected else "")
         )
 
 
-def _regularization_triggered(
-    resolution_metrics: dict[str, float],
-    core_radius: np.ndarray,
-    *,
-    divergence_trigger: float | None,
-    misalignment_trigger: float | None,
-    core_radius_trigger: float | None,
-) -> bool:
-    """Return whether any enabled cloud-resolution_metrics trigger requests redistribution."""
-    divergence_exceeded = divergence_trigger is not None and (
-        resolution_metrics["vorticity_divergence_error"] > divergence_trigger
-    )
-    misalignment_exceeded = misalignment_trigger is not None and (
-        resolution_metrics["vortex_strength_misalignment_degrees"] > misalignment_trigger
-    )
-    radius_exceeded = core_radius_trigger is not None and (
-        float(np.max(core_radius, initial=0.0)) >= core_radius_trigger
-    )
-    return divergence_exceeded or misalignment_exceeded or radius_exceeded
+@dataclass(frozen=True)
+class _Candidate:
+    """Strengths for the remeshed particles, with the energy and enstrophy of their field.
 
-
-def regularize(ctx: StabilizationContext, cfg: StabilizationConfig) -> RegularizationOutcome | None:
-    """Redistribute the cloud if its resolution_metrics has fallen below the triggers.
-
-    Returns ``None`` when the resolution_metrics triggers are not met and nothing was done.
+    ``vortex_strength`` has the precision of the solver, ``unrounded`` holds the float64 strengths
+    from which it was rounded.
     """
 
-    from ..config.divergence_relaxation import DivergenceRelaxationConfig
-    from .divergence_relaxation import (
-        _MomentNullspace,
-        constrained_divergence_relaxation,
-        gaussian_invariant_rows,
-    )
-    from .filament_refinement import gaussian_particle_moments
+    core_radius: np.ndarray
+    unrounded: np.ndarray
+    vortex_strength: np.ndarray
+    integrals: _Integrals
+    change: _Integrals
 
-    particles = ctx.particles
-    position = particles.position_cpu().astype(np.float64)
-    vortex_strength = particles.vortex_strength_cpu().astype(np.float64)
-    core_radius = particles.core_radius_cpu().astype(np.float64)
-    particle_volume = particles.particle_volume_cpu().astype(np.float64)
-    kinematic_viscosity = particles.kinematic_viscosity_cpu().astype(np.float64)
-    if len(position) == 0:
-        return
 
-    before_metrics = particle_resolution_metrics(
-        position, vortex_strength, core_radius, slip_slab=ctx.slip_slab
-    )
-    particle_capacity = particles.capacity
-    spacing = float(cfg.regularization_grid_spacing)
-    if not _regularization_triggered(
-        before_metrics,
-        core_radius,
-        divergence_trigger=cfg.regularization_divergence_trigger,
-        misalignment_trigger=cfg.regularization_misalignment_trigger,
-        core_radius_trigger=cfg.regularization_core_radius_trigger,
-    ):
-        return
+class _Regularization:
+    """One remesh: the proposed particles and their comparison with the cloud before it.
 
-    # Between slip planes the slab moments of the spanwise strength are the invariants.
-    slip_slab = ctx.slip_slab
-    slab = slip_slab is not None
-    before_moments = gaussian_particle_moments(
-        position, vortex_strength, core_radius, slip_slab=slab
-    )
-    old_state = {
-        "position": position.astype(ctx.np_dtype),
-        "velocity": particles.velocity_cpu().astype(ctx.np_dtype),
-        "vortex_strength": vortex_strength.astype(ctx.np_dtype),
-        "core_radius": core_radius.astype(ctx.np_dtype),
-        "particle_volume": particle_volume.astype(ctx.np_dtype),
-        "kinematic_viscosity": kinematic_viscosity.astype(ctx.np_dtype),
-        "eddy_viscosity": particles.eddy_viscosity_cpu().astype(ctx.np_dtype),
-        "zone_id": particles.zone_id_cpu().astype(np.int32),
-        "group_id": particles.group_id_cpu().astype(np.int32),
-    }
-    removed_before = ctx.state.particles_removed
-    vortex_strength_removed_before = ctx.state.vortex_strength_removed.copy()
-    configured_core_radius = cfg.regularization_core_radius
-    from .remeshing import gaussian_core_remesh
+    Parameters
+    ----------
+    old : dict[str, ndarray]
+        Particle fields before the remesh, in the precision of the solver.
+    config : StabilizationConfig
+        Regularization settings.
+    max_particles : int
+        Particle capacity.
+    slip_slab : tuple[float, float] or None
+        Free-slip planes ``(z_min, z_max)`` in m.
+    """
 
-    # Gaussian redistribution preserves variable source-core variance.  The
-    # container capacity is the sole limit on the particle count; the remesher rejects a
-    # proposal that cannot satisfy both that limit and the tail budget.
-    proposal = gaussian_core_remesh(
-        particles,
-        spacing=spacing,
-        core_radius=(configured_core_radius or float(np.min(core_radius))),
-        tail_budget=cfg.regularization_tail_budget,
-        max_particles=particle_capacity,
-        solenoidal=cfg.regularization_solenoidal_remesh,
-        preserve_groups=cfg.regularization_preserve_groups,
-        slip_slab=slip_slab,
-    )
-    new_position = np.asarray(proposal["position"], dtype=np.float64)
-    proposed_vortex_strength = np.asarray(proposal["vortex_strength"], dtype=np.float64)
-    new_core_radius = np.asarray(proposal["core_radius"], dtype=np.float64)
-    new_particle_volume = np.asarray(proposal["particle_volume"], dtype=np.float64)
-    count = len(new_position)
-    new_velocity = np.asarray(proposal["velocity"], dtype=ctx.np_dtype)
-    new_kinematic_viscosity = np.asarray(proposal["kinematic_viscosity"], dtype=ctx.np_dtype)
-    new_eddy_viscosity = np.asarray(proposal["eddy_viscosity"], dtype=ctx.np_dtype)
-    new_zone_id = np.asarray(proposal["zone_id"], dtype=np.int32)
-    new_group_id = np.asarray(proposal["group_id"], dtype=np.int32)
-    from ..numerics.fourier_integrals import _grid_for_particles
-
-    audit_grid = _grid_for_particles(
-        np.vstack((position, new_position)),
-        spacing,
-        padding=max(3, int(np.ceil(3 * float(core_radius.max()) / spacing))),
-        slip_slab=slip_slab,
-    )
-    if np.prod(audit_grid.shape, dtype=np.int64) * 8 > 16_000_000:
-        raise ValueError("remeshing transfer audit exceeds 16 million padded grid nodes")
-    before_integrals = _transfer_integrals(
-        position, vortex_strength, core_radius, particle_volume, audit_grid
-    )
-
-    def upload_and_integrate(vortex_strength: np.ndarray) -> tuple[np.ndarray, dict]:
-        uploaded_vortex_strength = np.asarray(vortex_strength, dtype=ctx.np_dtype)
-        ctx.mutations.replace(
-            position=np.asarray(proposal["position"], dtype=ctx.np_dtype),
-            velocity=new_velocity,
-            vortex_strength=uploaded_vortex_strength,
-            core_radius=np.asarray(proposal["core_radius"], dtype=ctx.np_dtype),
-            particle_volume=np.asarray(proposal["particle_volume"], dtype=ctx.np_dtype),
-            kinematic_viscosity=new_kinematic_viscosity,
-            eddy_viscosity=new_eddy_viscosity,
-            zone_id=new_zone_id,
-            group_id=new_group_id,
+    def __init__(
+        self,
+        old: dict[str, np.ndarray],
+        config: StabilizationConfig,
+        *,
+        max_particles: int,
+        slip_slab: tuple[float, float] | None,
+    ) -> None:
+        self.old = old
+        self.config = config
+        self.slip_slab = slip_slab
+        self.dtype = old["position"].dtype
+        self.spacing = float(config.regularization_grid_spacing)
+        core_radius = old["core_radius"].astype(np.float64)
+        self.new = gaussian_core_remesh(
+            old,
+            spacing=self.spacing,
+            core_radius=config.regularization_core_radius or float(core_radius.min()),
+            tail_budget=config.regularization_tail_budget,
+            max_particles=max_particles,
+            solenoidal=config.regularization_solenoidal_remesh,
+            preserve_groups=config.regularization_preserve_groups,
+            slip_slab=slip_slab,
         )
-        integrals = _transfer_integrals(
-            particles.position_cpu(),
-            particles.vortex_strength_cpu(),
-            particles.core_radius_cpu(),
-            particles.particle_volume_cpu(),
-            audit_grid,
+        # One lattice for every audit, so that a difference is a difference of the fields
+        self.audit_lattice = _grid_for_particles(
+            np.vstack((old["position"], self.new["position"])),
+            self.spacing,
+            padding=max(3, int(np.ceil(3 * float(core_radius.max()) / self.spacing))),
+            slip_slab=slip_slab,
         )
-        return uploaded_vortex_strength, integrals
+        if np.prod(self.audit_lattice.shape, dtype=np.int64) * 8 > _MAX_AUDIT_NODES:
+            raise ValueError("the audit of the remesh exceeds 16 million padded lattice nodes")
+        self.old_moments = self._moments(old)
+        self.old_integrals = self._integrals(old)
 
-    def restore_old_field() -> None:
-        ctx.mutations.replace(**old_state)
-        ctx.state.particles_removed = removed_before
-        ctx.state.vortex_strength_removed = vortex_strength_removed_before
+    def _moments(self, particles: dict[str, np.ndarray]) -> ParticleMoments:
+        """Return the moments of a cloud."""
+        return particle_moments(
+            particles["position"],
+            particles["vortex_strength"],
+            particles["core_radius"],
+            slip_slab=self.slip_slab is not None,
+        )
 
-    def evaluate_moment_corrected_candidate() -> tuple:
-        candidate_core_radius = np.asarray(proposal["core_radius"], dtype=np.float64)
-        candidate_nullspace = _MomentNullspace(
-            gaussian_invariant_rows(new_position, candidate_core_radius, slip_slab=slab),
-            new_particle_volume,
+    def _integrals(self, particles: dict[str, np.ndarray]) -> _Integrals:
+        """Return energy and enstrophy of a cloud, both on the lattice of the audits."""
+        result = gaussian_fourier_integrals(
+            *(
+                particles[name].astype(self.dtype)
+                for name in ("position", "vortex_strength", "core_radius", "particle_volume")
+            ),
+            grid=self.audit_lattice,
+            radius_expansion_order=6,
         )
-        proposed_moments = gaussian_particle_moments(
-            new_position,
-            proposed_vortex_strength,
-            candidate_core_radius,
-            slip_slab=slab,
-        )
-        moment_change = np.concatenate(
-            (
-                before_moments[0] - proposed_moments[0],
-                before_moments[2] - proposed_moments[2],
-                before_moments[3] - proposed_moments[3],
-            )
-        )
-        corrected = proposed_vortex_strength + candidate_nullspace.correction_for_moment_change(
-            moment_change
-        )
-        if cfg.regularization_preserve_groups:
-            corrected = proposed_vortex_strength.copy()
-            old_labels = np.column_stack((old_state["group_id"], old_state["zone_id"]))
-            new_labels = np.column_stack((new_group_id, new_zone_id))
-            for label in np.unique(new_labels, axis=0):
-                old = np.all(old_labels == label, axis=1)
-                new = np.all(new_labels == label, axis=1)
-                target = gaussian_particle_moments(
-                    position[old], vortex_strength[old], core_radius[old], slip_slab=slab
+        for name, tolerance in (("total_kinetic_energy", 1e-3), ("total_enstrophy", 5e-3)):
+            value = getattr(result, name)
+            error = abs(value - getattr(result, "previous_order_" + name))
+            if not np.isfinite(value) or error > tolerance * max(abs(value), 1e-30):
+                raise ValueError(
+                    f"the {name} of the remesh has not converged in the expansion of the core radii"
                 )
-                actual = gaussian_particle_moments(
-                    new_position[new],
-                    proposed_vortex_strength[new],
-                    candidate_core_radius[new],
-                    slip_slab=slab,
-                )
-                group_nullspace = _MomentNullspace(
-                    gaussian_invariant_rows(
-                        new_position[new], candidate_core_radius[new], slip_slab=slab
-                    ),
-                    new_particle_volume[new],
-                )
-                change = np.concatenate([target[index] - actual[index] for index in (0, 2, 3)])
-                corrected[new] += group_nullspace.correction_for_moment_change(change)
-        candidate, integrals = upload_and_integrate(corrected)
-        total_kinetic_energy_change_relative = (
-            float(integrals["total_kinetic_energy"])
-            - float(before_integrals["total_kinetic_energy"])
-        ) / max(abs(float(before_integrals["total_kinetic_energy"])), np.finfo(float).tiny)
-        total_enstrophy_change_relative = (
-            float(integrals["total_enstrophy"]) - float(before_integrals["total_enstrophy"])
-        ) / max(abs(float(before_integrals["total_enstrophy"])), np.finfo(float).tiny)
-        correction_relative = float(
-            np.linalg.norm(candidate.astype(np.float64) - proposed_vortex_strength)
-            / max(np.linalg.norm(proposed_vortex_strength), np.finfo(float).tiny)
+        return _Integrals(result.total_kinetic_energy, result.total_enstrophy)
+
+    def _candidate(self, vortex_strength: np.ndarray, core_radius: np.ndarray) -> _Candidate:
+        """Round strengths to the precision of the solver and measure their field."""
+        rounded = vortex_strength.astype(self.dtype)
+        integrals = self._integrals(
+            {**self.new, "vortex_strength": rounded, "core_radius": core_radius}
         )
-        return (
-            candidate_core_radius,
-            candidate_nullspace,
-            corrected,
-            candidate,
+        return _Candidate(
+            core_radius,
+            vortex_strength,
+            rounded,
             integrals,
-            total_kinetic_energy_change_relative,
-            total_enstrophy_change_relative,
-            correction_relative,
+            integrals.change_from(self.old_integrals),
         )
 
-    projection_result = None
-    adaptive_core_used = False
-    try:
-        (
-            new_core_radius,
-            nullspace,
-            moment_corrected,
-            candidate,
-            candidate_integrals,
-            candidate_energy_change,
-            candidate_enstrophy_change,
-            moment_correction_relative,
-        ) = evaluate_moment_corrected_candidate()
+    def _with_old_moments(self, core_radius: np.ndarray) -> _Candidate:
+        """Return the remeshed field after the smallest change that restores the moments."""
+        new = {**self.new, "core_radius": core_radius}
+        masks = [(slice(None), slice(None))]
+        if self.config.regularization_preserve_groups:
+            old_labels = np.column_stack((self.old["group_id"], self.old["zone_id"]))
+            masks = [
+                (np.all(old_labels == label, axis=1), mask)
+                for label, mask in label_masks(new["group_id"], new["zone_id"])
+            ]
+        corrected = new["vortex_strength"].copy()
+        for old_mask, new_mask in masks:
+            corrected[new_mask] += restore_moments(
+                new["position"][new_mask],
+                new["vortex_strength"][new_mask],
+                core_radius[new_mask],
+                new["particle_volume"][new_mask],
+                self._moments({name: values[old_mask] for name, values in self.old.items()}),
+                slip_slab=self.slip_slab is not None,
+            )
+        return self._candidate(corrected, core_radius)
 
-        # Broaden a fixed regenerated core only when it would inject energy or enstrophy.
-        if not cfg.regularization_transfer_only and configured_core_radius is not None:
-            for retry in range(1, 9):
-                if candidate_energy_change <= 1.0e-7 and candidate_enstrophy_change <= 1.0e-7:
-                    break
-                adaptive_core_used = True
-                trial_core_radius = configured_core_radius * 1.05**retry
-                proposal["core_radius"] = np.full(
-                    count,
-                    trial_core_radius,
-                    dtype=ctx.np_dtype,
-                )
-                (
-                    new_core_radius,
-                    nullspace,
-                    moment_corrected,
-                    candidate,
-                    candidate_integrals,
-                    candidate_energy_change,
-                    candidate_enstrophy_change,
-                    moment_correction_relative,
-                ) = evaluate_moment_corrected_candidate()
-            if candidate_energy_change > 1.0e-7 or candidate_enstrophy_change > 1.0e-7:
-                raise RuntimeError(
-                    "regularization could not find a non-injecting Gaussian core: "
-                    f"core_radius={float(new_core_radius.mean()):.3e}, "
-                    f"dE/E={candidate_energy_change:.3e}, "
-                    f"dZ/Z={candidate_enstrophy_change:.3e}"
-                )
+    def non_injecting_candidate(self, log: Callable[..., None]) -> _Candidate:
+        """Return the remeshed field with the smallest core radius that adds no energy.
 
-        if adaptive_core_used:
-            ctx.logger.section(
+        Only a configured core radius grows, and only outside the transfer-only mode. ``log``
+        receives the rows of a section when it had to grow.
+        """
+        configured = self.config.regularization_core_radius
+        candidate = self._with_old_moments(self.new["core_radius"])
+        if self.config.regularization_transfer_only or configured is None:
+            return candidate
+        for growths in range(1, _MAX_CORE_GROWTHS + 1):
+            if max(candidate.change) <= _GROWTH_ROUND_OFF:
+                break
+            core_radius = np.full(
+                len(self.new["position"]), configured * _CORE_GROWTH**growths, dtype=self.dtype
+            )
+            candidate = self._with_old_moments(core_radius.astype(np.float64))
+        selected = float(candidate.core_radius.mean())
+        if max(candidate.change) > _GROWTH_ROUND_OFF:
+            raise RuntimeError(
+                "the remesh adds energy or enstrophy with every tried core radius: "
+                f"core_radius={selected:.3e}, dE/E={candidate.change.energy:.3e}, "
+                f"dZ/Z={candidate.change.enstrophy:.3e}"
+            )
+        if candidate.core_radius is not self.new["core_radius"]:
+            log(
                 "regularization, adaptive core",
-                ("core radius, configured", f"{configured_core_radius:.3e}", "m"),
-                ("core radius, selected", f"{float(new_core_radius.mean()):.3e}", "m"),
+                ("core radius, configured", f"{configured:.3e}", "m"),
+                ("core radius, selected", f"{selected:.3e}", "m"),
             )
+        return candidate
 
-        if cfg.regularization_transfer_only or (
-            -cfg.regularization_total_kinetic_energy_dissipation_limit
-            <= candidate_energy_change
-            <= 1.0e-7
-            and -cfg.regularization_total_enstrophy_dissipation_limit
-            <= candidate_enstrophy_change
-            <= 1.0e-7
+    def with_old_enstrophy(self, candidate: _Candidate) -> _Candidate:
+        """Return a field with the enstrophy of the old one and the least loss of energy.
+
+        The enstrophy is quadratic in the strength, so along the moment-preserving direction d it
+        is exactly Z(c + m d) = Z(c) + b m + a m^2.
+        """
+        constraint = MomentConstraint(
+            invariant_rows(
+                self.new["position"], candidate.core_radius, slip_slab=self.slip_slab is not None
+            ),
+            self.new["particle_volume"],
+        )
+        strength = candidate.unrounded
+        direction = constraint.neutral_change(strength / constraint.sqrt_volume)
+        norm, direction_norm = np.linalg.norm(strength), np.linalg.norm(direction)
+        if direction_norm <= np.sqrt(np.finfo(float).eps) * norm:
+            raise RuntimeError("no moment-preserving change restores the enstrophy of the remesh")
+        direction *= float(norm) / float(direction_norm)
+        plus, minus = (
+            self._candidate(strength + sign * direction, candidate.core_radius).integrals.enstrophy
+            for sign in (1.0, -1.0)
+        )
+        enstrophy = candidate.integrals.enstrophy
+        roots = np.roots(
+            (
+                0.5 * (plus + minus) - enstrophy,
+                0.5 * (plus - minus),
+                enstrophy - self.old_integrals.enstrophy,
+            )
+        )
+        rounded = candidate.vortex_strength.astype(np.float64)
+        trials = [
+            self._candidate(rounded + float(root.real) * direction, candidate.core_radius)
+            for root in sorted(roots, key=abs)
+            if np.isfinite(root) and abs(root.imag) <= 1.0e-9
+        ]
+        energy_loss = self.config.regularization_total_kinetic_energy_dissipation_limit
+        admissible = [
+            trial
+            for trial in trials
+            if -energy_loss <= trial.change.energy <= _GROWTH_ROUND_OFF
+            and abs(trial.change.enstrophy) <= _ENSTROPHY_TOLERANCE
+        ]
+        if not admissible:
+            tried = "; ".join(
+                f"dE/E={trial.change.energy:.3e}, dZ/Z={trial.change.enstrophy:.3e}"
+                for trial in trials
+            )
+            raise RuntimeError(
+                f"the remesh changed dE/E={candidate.change.energy:.3e}, "
+                f"dZ/Z={candidate.change.enstrophy:.3e}, and no change that restores the "
+                f"enstrophy loses an admissible energy ({tried or 'no real solution'})"
+            )
+        return max(admissible, key=lambda trial: trial.change.energy)
+
+    def with_small_divergence(self, candidate: _Candidate) -> tuple[_Candidate, bool]:
+        """Relax the divergence of the field if it exceeds its trigger, and tell whether it did."""
+        config = self.config
+        strength = candidate.vortex_strength.astype(np.float64)
+        metrics = particle_resolution_metrics(
+            self.new["position"], strength, candidate.core_radius, slip_slab=self.slip_slab
+        )
+        if metrics["vorticity_divergence_error"] <= config.regularization_projection_trigger:
+            return candidate, False
+        relaxed = constrained_divergence_relaxation(
+            self.new["position"],
+            strength,
+            candidate.core_radius,
+            self.new["particle_volume"],
+            DivergenceRelaxationConfig(
+                grid_spacing=self.spacing,
+                max_projection_sweeps=1,
+                max_correction_norm=config.regularization_projection_max_correction,
+                max_residual_ratio=0.9,
+                total_kinetic_energy_tolerance=0.02,
+                total_enstrophy_tolerance=config.regularization_total_enstrophy_dissipation_limit,
+                total_helicity_tolerance=0.05,
+                variation_tolerance=0.05,
+                spectral_convergence_fraction=0.25,
+            ),
+            target_moments=self.old_moments,
+            slip_slab=self.slip_slab,
+        )
+        return self._candidate(relaxed.vortex_strength, candidate.core_radius), True
+
+    def within_dissipation_limits(self, change: _Integrals) -> bool:
+        """Tell whether a field loses energy and enstrophy within the limits, and gains none."""
+        return (
+            -self.config.regularization_total_kinetic_energy_dissipation_limit
+            <= change.energy
+            <= _GROWTH_ROUND_OFF
+            and -self.config.regularization_total_enstrophy_dissipation_limit
+            <= change.enstrophy
+            <= _GROWTH_ROUND_OFF
+        )
+
+    def check(self, candidate: _Candidate) -> None:
+        """Raise if energy, enstrophy or a moment changed beyond its limit."""
+        config = self.config
+        energy_loss = config.regularization_total_kinetic_energy_dissipation_limit
+        enstrophy_loss = config.regularization_total_enstrophy_dissipation_limit
+        energy_gain, enstrophy_gain = _GROWTH_ROUND_OFF, _ENSTROPHY_TOLERANCE
+        if config.regularization_transfer_only:
+            energy_gain, enstrophy_gain = energy_loss, enstrophy_loss
+        for name, change, loss, gain in (
+            ("energy", candidate.change.energy, energy_loss, energy_gain),
+            ("enstrophy", candidate.change.enstrophy, enstrophy_loss, enstrophy_gain),
         ):
-            uploaded = candidate
-            after_integrals = candidate_integrals
-            total_kinetic_energy_change_relative = candidate_energy_change
-        else:
-            direction = nullspace.to_correction(moment_corrected / nullspace.sqrt_volume[:, None])
-            direction_norm = float(np.linalg.norm(direction))
-            vortex_strength_norm = float(np.linalg.norm(moment_corrected))
-            # The direction is the strength's own moment-preserving part; at
-            # round-off size relative to the strength no such direction exists.
-            if direction_norm <= np.sqrt(np.finfo(float).eps) * vortex_strength_norm:
-                raise RuntimeError("regularization has no enstrophy-restoration direction")
-            direction *= vortex_strength_norm / direction_norm
-            _, plus_integrals = upload_and_integrate(moment_corrected + direction)
-            _, minus_integrals = upload_and_integrate(moment_corrected - direction)
-            candidate_enstrophy = float(candidate_integrals["total_enstrophy"])
-            target_enstrophy = float(before_integrals["total_enstrophy"])
-            linear = 0.5 * (
-                float(plus_integrals["total_enstrophy"]) - float(minus_integrals["total_enstrophy"])
-            )
-            quadratic = (
-                0.5
-                * (
-                    float(plus_integrals["total_enstrophy"])
-                    + float(minus_integrals["total_enstrophy"])
-                )
-                - candidate_enstrophy
-            )
-            roots = np.roots((quadratic, linear, candidate_enstrophy - target_enstrophy))
-            real_roots = sorted(
-                (
-                    float(value.real)
-                    for value in roots
-                    if np.isfinite(value) and abs(value.imag) <= 1.0e-9
-                ),
-                key=abs,
-            )
-            if not real_roots:
-                raise RuntimeError("regularization could not restore enstrophy")
-
-            admissible: list[tuple[float, np.ndarray, dict]] = []
-            rejected: list[str] = []
-            energy_before = float(before_integrals["total_kinetic_energy"])
-            energy_scale = max(abs(energy_before), np.finfo(float).tiny)
-            enstrophy_scale = max(abs(target_enstrophy), np.finfo(float).tiny)
-            for multiplier in real_roots:
-                uploaded, trial_integrals = upload_and_integrate(
-                    candidate.astype(np.float64) + multiplier * direction
-                )
-                trial_energy_change = (
-                    float(trial_integrals["total_kinetic_energy"]) - energy_before
-                ) / energy_scale
-                trial_enstrophy_change = (
-                    float(trial_integrals["total_enstrophy"]) - target_enstrophy
-                ) / enstrophy_scale
-                if (
-                    -cfg.regularization_total_kinetic_energy_dissipation_limit
-                    <= trial_energy_change
-                    <= 1.0e-7
-                    and abs(trial_enstrophy_change) <= ENSTROPHY_RESTORATION_TOLERANCE
-                ):
-                    admissible.append((trial_energy_change, uploaded.copy(), trial_integrals))
-                else:
-                    rejected.append(
-                        f"lambda={multiplier:.3e}: dE/E={trial_energy_change:.3e}, "
-                        f"dZ/Z={trial_enstrophy_change:.3e}"
-                    )
-            if not admissible:
+            if not -loss <= change <= gain:
                 raise RuntimeError(
-                    "regularization candidate changed "
-                    f"dE/E={candidate_energy_change:.3e}, "
-                    f"dZ/Z={candidate_enstrophy_change:.3e}; "
-                    "no dissipative enstrophy-preserving root (" + "; ".join(rejected) + ")"
+                    f"the remesh changed the {name} by {change:.3e}, outside the admissible "
+                    f"interval from {-loss:.3e} to {gain:.3e}"
                 )
-
-            # Choose the admissible root with the least energy loss.
-            total_kinetic_energy_change_relative, uploaded, after_integrals = max(
-                admissible, key=lambda item: item[0]
+        moments = self._moments(
+            {
+                **self.new,
+                "vortex_strength": candidate.vortex_strength,
+                "core_radius": candidate.core_radius,
+            }
+        )
+        errors = np.linalg.norm(
+            (moments.invariants - self.old_moments.invariants).reshape(3, 3), axis=1
+        ) / (
+            max(self.old_moments.magnitude_sum, _TINY),
+            *impulse_scales(
+                *(
+                    self.old[name].astype(np.float64)
+                    for name in ("position", "vortex_strength", "core_radius")
+                )
+            ),
+        )
+        if errors.max() > 1024.0 * np.finfo(self.dtype).eps:
+            raise RuntimeError(
+                "the remesh changed the moments beyond round-off: total strength "
+                "{:.3e}, linear impulse {:.3e}, angular impulse {:.3e}".format(*errors)
             )
-            uploaded, after_integrals = upload_and_integrate(uploaded)
 
-        preliminary_metrics = particle_resolution_metrics(
-            new_position,
-            uploaded.astype(np.float64),
-            new_core_radius,
-            slip_slab=ctx.slip_slab,
+
+def _is_distorted(
+    particles: dict[str, np.ndarray],
+    config: StabilizationConfig,
+    slip_slab: tuple[float, float] | None,
+) -> bool:
+    """Tell whether divergence, misalignment or core radius exceeds its trigger."""
+    core_radius = particles["core_radius"].astype(np.float64)
+    metrics = particle_resolution_metrics(
+        particles["position"].astype(np.float64),
+        particles["vortex_strength"].astype(np.float64),
+        core_radius,
+        slip_slab=slip_slab,
+    )
+    divergence = config.regularization_divergence_trigger
+    misalignment = config.regularization_misalignment_trigger
+    core_trigger = config.regularization_core_radius_trigger
+    return (
+        (divergence is not None and metrics["vorticity_divergence_error"] > divergence)
+        or (
+            misalignment is not None
+            and metrics["vortex_strength_misalignment_degrees"] > misalignment
         )
-        if (
-            not cfg.regularization_transfer_only
-            and preliminary_metrics["vorticity_divergence_error"]
-            > cfg.regularization_projection_trigger
-        ):
-            projection_result = constrained_divergence_relaxation(
-                new_position,
-                uploaded.astype(np.float64),
-                new_core_radius,
-                new_particle_volume,
-                DivergenceRelaxationConfig(
-                    grid_spacing=spacing,
-                    max_projection_sweeps=1,
-                    max_correction_norm=cfg.regularization_projection_max_correction,
-                    max_residual_ratio=0.9,
-                    total_kinetic_energy_tolerance=0.02,
-                    total_enstrophy_tolerance=cfg.regularization_total_enstrophy_dissipation_limit,
-                    total_helicity_tolerance=0.05,
-                    variation_tolerance=0.05,
-                    spectral_convergence_fraction=0.25,
-                ),
-                target_moments=(before_moments[0], before_moments[2], before_moments[3]),
-                slip_slab=slip_slab,
-            )
-            uploaded, after_integrals = upload_and_integrate(projection_result.vortex_strength)
+        or (core_trigger is not None and float(core_radius.max()) >= core_trigger)
+    )
 
-    except Exception:
-        restore_old_field()
-        raise
 
-    audited = uploaded.astype(np.float64)
-    after_moments = gaussian_particle_moments(
-        new_position, audited, new_core_radius, slip_slab=slab
-    )
-    energy_transfer = float(after_integrals["total_kinetic_energy"]) - float(
-        before_integrals["total_kinetic_energy"]
-    )
-    total_kinetic_energy_change_relative = energy_transfer / max(
-        abs(float(before_integrals["total_kinetic_energy"])), np.finfo(float).tiny
-    )
-    total_enstrophy_change_relative = (
-        float(after_integrals["total_enstrophy"]) - float(before_integrals["total_enstrophy"])
-    ) / max(abs(float(before_integrals["total_enstrophy"])), np.finfo(float).tiny)
-    energy_upper = (
-        cfg.regularization_total_kinetic_energy_dissipation_limit
-        if cfg.regularization_transfer_only
-        else 1.0e-7
-    )
-    enstrophy_upper = (
-        cfg.regularization_total_enstrophy_dissipation_limit
-        if cfg.regularization_transfer_only
-        else ENSTROPHY_RESTORATION_TOLERANCE
-    )
-    if (
-        not -cfg.regularization_total_kinetic_energy_dissipation_limit
-        <= total_kinetic_energy_change_relative
-        <= energy_upper
-    ):
-        restore_old_field()
-        raise RuntimeError(
-            f"regularization changed energy by {total_kinetic_energy_change_relative:.3e}, outside its "
-            "declared transfer interval"
-        )
-    if not (
-        -cfg.regularization_total_enstrophy_dissipation_limit
-        <= total_enstrophy_change_relative
-        <= enstrophy_upper
-    ):
-        restore_old_field()
-        raise RuntimeError(
-            f"regularization changed enstrophy by {total_enstrophy_change_relative:.3e}, outside "
-            "its declared transfer interval"
-        )
+def regularize(solver: VPMSolver, config: StabilizationConfig) -> RegularizationOutcome | None:
+    """Remesh the particles of ``solver`` if they are distorted beyond a trigger.
 
-    impulse_scale = max(
-        0.5
-        * float(np.linalg.norm(np.cross(position, vortex_strength), axis=1).sum(dtype=np.float64)),
-        np.finfo(float).tiny,
-    )
-    angular_terms = (
-        np.cross(position, np.cross(position, vortex_strength)) / 3.0
-        - core_radius[:, None] ** 2 * vortex_strength / 3.0
-    )
-    angular_scale = max(
-        float(np.linalg.norm(angular_terms, axis=1).sum(dtype=np.float64)),
-        np.finfo(float).tiny,
-    )
-    errors = {
-        "vortex_strength": float(np.linalg.norm(after_moments[0] - before_moments[0]))
-        / max(before_moments[1], np.finfo(float).tiny),
-        "linear_impulse": float(np.linalg.norm(after_moments[2] - before_moments[2]))
-        / impulse_scale,
-        "angular_impulse": float(np.linalg.norm(after_moments[3] - before_moments[3]))
-        / angular_scale,
+    Returns None when no trigger is exceeded. An error leaves the particles as they were.
+    """
+    particles = solver.particles
+    if particles.n_particles_total == 0:
+        return None
+    slip_slab = solver.physics.lattice.slip_slab_bounds
+    old = {name: getattr(particles, f"{name}_cpu")() for name in _PARTICLE_FIELDS}
+    if not _is_distorted(old, config, slip_slab):
+        return None
+
+    remesh = _Regularization(old, config, max_particles=particles.capacity, slip_slab=slip_slab)
+    candidate = remesh.non_injecting_candidate(solver.logger.section)
+    projected = False
+    if not config.regularization_transfer_only:
+        if not remesh.within_dissipation_limits(candidate.change):
+            candidate = remesh.with_old_enstrophy(candidate)
+        candidate, projected = remesh.with_small_divergence(candidate)
+    remesh.check(candidate)
+
+    new = {
+        **remesh.new,
+        "vortex_strength": candidate.vortex_strength,
+        "core_radius": candidate.core_radius,
+        "velocity": np.zeros_like(remesh.new["position"]),
     }
-    roundoff_limit = 1024.0 * np.finfo(ctx.np_dtype).eps
-    if max(errors.values()) > roundoff_limit:
-        restore_old_field()
-        raise RuntimeError(
-            "uploaded regularization exceeded its moment roundoff allowance: "
-            + ", ".join(f"{name}={value:.3e}" for name, value in errors.items())
-        )
-
-    ctx.state.particles_removed = 0
-    ctx.state.vortex_strength_removed = np.zeros(3, dtype=ctx.np_dtype)
-
+    solver.replace_vortex_particles(
+        **{
+            name: values.astype(np.int32 if name.endswith("_id") else remesh.dtype)
+            for name, values in new.items()
+        }
+    )
     return RegularizationOutcome(
-        particles_before=len(position),
-        particles_after=len(new_position),
-        total_kinetic_energy_change_relative=total_kinetic_energy_change_relative,
-        total_enstrophy_change_relative=total_enstrophy_change_relative,
-        projected=projection_result is not None or cfg.regularization_solenoidal_remesh,
-        total_kinetic_energy_transfer=energy_transfer,
-        total_enstrophy_transfer=float(after_integrals["total_enstrophy"])
-        - float(before_integrals["total_enstrophy"]),
+        energy_transfer=candidate.integrals.energy - remesh.old_integrals.energy,
+        enstrophy_transfer=candidate.integrals.enstrophy - remesh.old_integrals.enstrophy,
+        energy_change_relative=candidate.change.energy,
+        enstrophy_change_relative=candidate.change.enstrophy,
+        projected=projected or config.regularization_solenoidal_remesh,
     )

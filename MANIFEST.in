@@ -3,6 +3,6 @@ include LICENSE
 include CITATION.cff
 include pyproject.toml
 include install.py
-recursive-include openonda *.py *.md *.json *.ttf py.typed
+recursive-include openonda *.py *.md *.ttf py.typed
 
 global-exclude .DS_Store *.py[cod] *.so

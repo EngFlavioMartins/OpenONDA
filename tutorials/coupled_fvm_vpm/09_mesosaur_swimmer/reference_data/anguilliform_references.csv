@@ -1,0 +1,8 @@
+quantity,reynolds_number,value,unit,source,how_read
+amplitude_coefficient_a0,all,0.0367,-,"Maertens et al. (2017), arXiv:1604.01065: American eel envelope A(x) = 0.1 [1 + 0.323 (x - 1) + 0.310 (x^2 - 1)]","a(xi) = a0 + a1 xi + a2 xi^2 expanded from the envelope; a0 = 0.1 (1 - 0.323 - 0.310)"
+amplitude_coefficient_a1,all,0.0323,-,"Maertens et al. (2017): same envelope","expanded from the envelope"
+amplitude_coefficient_a2,all,0.031,-,"Maertens et al. (2017): same envelope","expanded from the envelope"
+wavelength_over_length,all,1.0,-,"Maertens et al. (2017): eel kinematics","read directly"
+strouhal_zero_net_force,300,1.1,-,"Tytell et al. (2010), Integr. Comp. Biol. 50, 1140-1154, doi:10.1093/icb/icq057: self-propelled anguilliform and carangiform swimmers at Re 300","read directly; St = 2 f A_tail / U of the self-propelled swimmer"
+efficiency,300,0.17,-,"Tytell et al. (2010): anguilliform swimmer at Re 300","read directly; Froude efficiency of the self-propelled lamprey-like swimmer"
+power_coefficient,300,2.26,-,"Tytell et al. (2010): anguilliform swimmer at Re 300","read directly; total power on the dynamic pressure and the wetted area 0.15 L^2 of that body; the pressure factor 1/2 is not stated"

@@ -1,4 +1,4 @@
-"""Compact connected components of Cartesian grid links masked at the wall."""
+"""Connected regions of lattice nodes that walls separate."""
 
 from __future__ import annotations
 
@@ -11,11 +11,20 @@ from openonda.core._numba import cacheable_njit as njit
 def connected_grid_components(
     magnitude: np.ndarray, groups: np.ndarray, links: np.ndarray
 ) -> np.ndarray:
-    """Label active fluid support without constructing a sparse edge graph.
+    """Return the region of each lattice node, numbered in the order of its first node.
 
-    Union-find visits the three preceding lattice neighbours once. Scratch
-    storage is one int32 parent per active node in addition to the returned
-    labels, independent of the number of fluid links.
+    Two neighbouring nodes belong to one region if both hold a strength, they are in one
+    group and no wall crosses the link between them. The union-find needs one int32 for each
+    node with strength besides the result.
+
+    Parameters
+    ----------
+    magnitude : numpy.ndarray
+        Strength magnitude of each node, of shape ``(nx, ny, nz)``. Nodes with zero get -1.
+    groups : numpy.ndarray
+        Integer group of each node.
+    links : numpy.ndarray
+        Links that a wall crosses: bit ``axis`` on the lower node of the link along that axis.
     """
     nx, ny, nz = magnitude.shape
     labels = np.full(magnitude.shape, -1, dtype=np.int32)

@@ -3,16 +3,23 @@ set -e
 
 cd "$(dirname "$0")"
 
-python setup.py vortex cs
-python -m assets.rwm_ensemble vortex --number-of-realizations 16
-python setup.py vortex dvh
-python setup.py vortex gbd
-python setup.py dipole cs
-python -m assets.rwm_ensemble dipole --number-of-realizations 28
-python setup.py dipole dvh
-python setup.py dipole gbd
-python setup.py merging cs
-python -m assets.rwm_ensemble merging --number-of-realizations 14
-python setup.py merging dvh
-python setup.py merging gbd
-./allplot.sh
+# Every command starts its run, or continues it from the latest backup.
+for pair in dipole merging; do
+    python -m rwm_ensemble $pair
+    python setup.py $pair cs
+    python setup.py $pair dvh
+    python setup.py $pair gbd --turbulence cusp
+    python setup.py $pair gbd --turbulence dns
+    # Spacing refinement
+    for ratio in 0.3 0.15; do
+        python setup.py $pair cs --spacing-ratio $ratio
+        python setup.py $pair gbd --turbulence cusp --spacing-ratio $ratio
+    done
+done
+# Mean of the random walks, then the vortex centres, radii and orientation of the other runs
+python -m postprocessing.postprocess --aggregate-rwm
+python -m postprocessing.postprocess --extract-fields
+# Beside the exact translation and the merger experiment
+python -m postprocessing.reference_comparison
+# Image count, conservation and effective viscosity of every run
+python -m postprocessing.planar_summary

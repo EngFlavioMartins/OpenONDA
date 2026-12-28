@@ -1,0 +1,25 @@
+name: Tests
+
+# Runs the unit and verification tests on CPU.
+
+on:
+  push:
+    branches: [development, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y xvfb libgl1-mesa-dri
+      - run: pip install -e ".[dev]"
+      # The virtual display gives the frame renderer an OpenGL context.
+      - run: xvfb-run -a pytest tests/unit tests/verification

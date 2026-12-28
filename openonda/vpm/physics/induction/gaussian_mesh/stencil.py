@@ -1,12 +1,10 @@
-"""Bounded cardinal stencils for already-normalized auxiliary coordinates.
+"""Interpolation stencils on the auxiliary lattice, computed on the GPU.
 
-Same ordered f64 product and final dtype cast as the qualified reference.
-No snapping, wrapping or partition-of-unity repair. The caller supplies the
-private capped pool; allocator selection is scoped and always restored.
+The weights are products of Lagrange polynomials through ``order`` nodes per direction,
+computed in float64 and stored in the precision of the field.
 """
 
 from collections.abc import Sequence
-import math
 from numbers import Integral
 
 import numpy as np
@@ -19,6 +17,7 @@ from .runtime import CuPyArray, CuPyMemoryPool, Diagnostics
 def _parameters(
     origin: np.ndarray, order: int, shape: Sequence[int], dtype: np.dtype | str, max_points: int
 ) -> tuple[np.ndarray, int, tuple[int, ...], np.dtype, int]:
+    """Return the checked origin, order, lattice shape, weight precision and point limit."""
     if isinstance(order, bool) or not isinstance(order, Integral) or order not in (4, 6, 8, 10):
         raise ValueError("even cardinal order4..10 required")
     if len(shape) != 3 or any(
@@ -42,6 +41,7 @@ def _parameters(
 
 
 def _source(dtype: np.dtype | str, order: int) -> str:
+    """Return the CUDA source of the stencil for one weight precision and order."""
     return r"""
     typedef WEIGHT Weight;
     extern "C" __global__ void cardinal_stencil(
@@ -86,14 +86,11 @@ def cardinal_stencil_gpu(
     max_points: int = 1_000_000,
     max_new_bytes: int = 256 * 1024**2,
 ) -> tuple[CuPyArray, CuPyArray, Diagnostics]:
-    """Return fresh `(first_i32, weights, diagnostics)` using caller-owned pool.
+    """Return the first nodes (int32), the weights and a report, all newly allocated.
 
-    ``points`` is a host array or a CuPy device array.
-
-    Accepts host arrays or a same-device CuPy array. A contiguous f64 device
-    array is read directly; otherwise a private f64 coordinate copy is made.
-    This does not expose or borrow Taichi internals. All calls are synchronous
-    on their entry stream, making copy/kernel wall timings explicit.
+    ``points`` are lattice coordinates, as a host array or as an array on the current
+    device. The arrays come from ``pool`` and may take ``max_new_bytes``. The call returns
+    after the kernel has finished, so its times are real.
     """
     import cupy as cp
 
@@ -122,8 +119,7 @@ def cardinal_stencil_gpu(
     declared_bytes = count * (12 + 3 * order * dtype.itemsize + (0 if borrow else 24)) + 4
     if declared_bytes > max_new_bytes:
         raise MemoryError("cardinal coordinate/output validation exceeds max_new_bytes")
-    # No operator action occurs before validation. Input arrays are never used
-    # as scratch or passed to a write-enabled kernel argument.
+    # All arguments are checked before the GPU is used. The input array is never written.
     stream.synchronize()
     start = Stopwatch()
     before_used, before_reserved = pool.used_bytes(), pool.total_bytes()
@@ -161,9 +157,6 @@ def cardinal_stencil_gpu(
                 f"device cardinal stencil validation failed (flags={status}); no stencil published"
             )
         diagnostics: Diagnostics = {
-            "production_admissible": False,
-            "coordinate_normalization_changed": False,
-            "source_points_mutated": False,
             "point_count": count,
             "order": order,
             "dtype": dtype.name,
@@ -178,9 +171,4 @@ def cardinal_stencil_gpu(
             "pool_reserved_after": pool.total_bytes(),
             "pool_limit": pool.get_limit(),
         }
-    if not all(
-        math.isfinite(diagnostics[name])
-        for name in ("copy_seconds", "kernel_and_check_seconds", "wall_seconds")
-    ):
-        raise RuntimeError("invalid qualification timer")
     return first, weights, diagnostics

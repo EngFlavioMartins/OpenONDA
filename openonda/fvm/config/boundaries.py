@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -9,7 +10,7 @@ import numpy as np
 
 from openonda.core.forcing import VelocityRamp
 
-from ._validation import choice, finite_real, vector_or_field
+from ._validation import check_booleans, choice, set_reals, vector_or_field
 
 VELOCITY_BOUNDARY_TYPES = frozenset(
     {
@@ -46,7 +47,7 @@ class BoundaryConfig:
         ``fixed_flux_pressure`` (the gradient that keeps the boundary flux of
         a prescribed velocity), ``freestream``, ``empty`` or ``cyclic``.
     kinematic_pressure_value : float, default=0.0
-        Fixed kinematic pressure ``p/rho`` in m²/s².
+        Fixed kinematic pressure ``p/rho`` in m^2/s^2.
     neighbour_patch : str or None
         Paired patch of a cyclic boundary.
     mesh_type : {'patch', 'wall', 'empty', 'cyclic'} or None
@@ -59,7 +60,7 @@ class BoundaryConfig:
 
     name: str
     velocity_type: str = "fixed_value"
-    velocity_value: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0)
+    velocity_value: Sequence[float] | np.ndarray = (0.0, 0.0, 0.0)
     pressure_type: str = "zero_gradient"
     kinematic_pressure_value: float = 0.0
     neighbour_patch: str | None = None
@@ -75,11 +76,7 @@ class BoundaryConfig:
             "velocity_value",
             vector_or_field("BoundaryConfig.velocity_value", self.velocity_value),
         )
-        object.__setattr__(
-            self,
-            "kinematic_pressure_value",
-            finite_real("BoundaryConfig.kinematic_pressure_value", self.kinematic_pressure_value),
-        )
+        set_reals(self, "kinematic_pressure_value")
         if self.neighbour_patch is not None and (
             not isinstance(self.neighbour_patch, str) or not self.neighbour_patch.strip()
         ):
@@ -88,13 +85,13 @@ class BoundaryConfig:
             raise ValueError("BoundaryConfig.mesh_type must be patch, wall, empty, cyclic, or None")
 
     @staticmethod
-    def inlet(name: str, velocity: tuple[float, float, float]) -> BoundaryConfig:
-        """Return a fixed-velocity inlet with zero-gradient pressure."""
+    def inlet(name: str, velocity: Sequence[float] | np.ndarray) -> BoundaryConfig:
+        """Return an inlet of fixed velocity, uniform or per face, with zero-gradient pressure."""
         return BoundaryConfig(name=name, velocity_type="fixed_value", velocity_value=velocity)
 
     @staticmethod
     def outlet(name: str, kinematic_pressure: float = 0.0) -> BoundaryConfig:
-        """Return an inlet-outlet velocity boundary at fixed kinematic pressure in m²/s²."""
+        """Return an inlet-outlet velocity boundary at fixed kinematic pressure in m^2/s^2."""
         return BoundaryConfig(
             name=name,
             velocity_type="inlet_outlet",
@@ -104,7 +101,7 @@ class BoundaryConfig:
 
     @staticmethod
     def freestream(
-        name: str, velocity: tuple[float, float, float], kinematic_pressure: float = 0.0
+        name: str, velocity: Sequence[float] | np.ndarray, kinematic_pressure: float = 0.0
     ) -> BoundaryConfig:
         """Return an incompressible external-flow boundary."""
         return BoundaryConfig(
@@ -148,9 +145,16 @@ class BoundaryConfig:
 class VelocityBoundary:
     """Apply a velocity history to named FVM patches.
 
-    ``normal_only`` prescribes the normal velocity with zero tangential
-    normal gradient. A configured slip patch recovers native slip when its
-    prescribed normal velocity reaches zero.
+    Parameters
+    ----------
+    patches : tuple[str, ...]
+        Names of the patches, without repetition.
+    velocity : VelocityRamp
+        Velocity in m/s over the time in s.
+    normal_only : bool, default=False
+        Prescribe only the normal velocity and let the tangential velocity slip
+        freely. A slip patch is an ordinary slip patch again once its normal
+        velocity is zero.
     """
 
     patches: tuple[str, ...]
@@ -165,6 +169,5 @@ class VelocityBoundary:
             raise ValueError("VelocityBoundary patches must be unique")
         if not isinstance(self.velocity, VelocityRamp):
             raise TypeError("VelocityBoundary.velocity must be a VelocityRamp")
-        if not isinstance(self.normal_only, bool):
-            raise TypeError("VelocityBoundary.normal_only must be a bool")
+        check_booleans(self, "normal_only")
         object.__setattr__(self, "patches", patches)

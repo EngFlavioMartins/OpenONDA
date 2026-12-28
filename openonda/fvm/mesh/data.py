@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from scipy import sparse
 
     from ..core.parallel import ParallelContext
-    from ..fields.boundary_reconstruction import BoundaryStencilCache
+    from ..fields.least_squares import BoundaryStencil
     from .partition import CellPartition
 
 FloatArray: TypeAlias = npt.NDArray[np.float64]
@@ -38,7 +38,7 @@ class BoundaryPatchData(TypedDict, total=False):
     """One boundary patch of a native mesh, with its boundary conditions.
 
     The mesh layer sets the patch range and type; the solver adds the velocity
-    and pressure boundary conditions and the coupled-patch pairing.
+    and pressure boundary conditions.
     """
 
     name: str
@@ -54,25 +54,15 @@ class BoundaryPatchData(TypedDict, total=False):
     velocity_value_field: FloatArray
     normal_velocity_field: FloatArray
     tangential_velocity_normal_gradient_field: FloatArray
-    max_removed_normal_gradient_normal_component: float
-    boundary_condition_type: str
-    value: Any  # scalar component or vector value of a per-component copy
 
     # Pressure boundary condition.
     pressure_type: str
     kinematic_pressure_value: float
-    kinematic_pressure_value_field: FloatArray
-    fixed_flux_pressure_delta: FloatArray
-    fixed_flux_pressure_external: bool
-    fixed_gradient_delta: FloatArray
-    external_face_flux: FloatArray
+    fixed_flux_pressure_delta: FloatArray  # ghost minus owner value
 
-    # Freestream outflow masks and coupled-patch pairing filled by the solver.
+    # Outflow faces of freestream and inlet_outlet patches, selected by the solver.
     _freestream_outflow: npt.NDArray[np.bool_]
-    _fixed_freestream_outflow: npt.NDArray[np.bool_]
-    _directional_fixed_flux_pressure: bool
-    _paired_cells: np.ndarray
-    _paired_faces: np.ndarray
+    _freestream_pressure_outflow: npt.NDArray[np.bool_]
 
 
 class MeshData(TypedDict):
@@ -99,19 +89,16 @@ class MeshData(TypedDict):
     # Cell-to-face CSR connectivity and cell descriptions.
     cell_face_indices: NotRequired[IndexArray]
     cell_face_offset: NotRequired[IndexArray]
-    cell_face_reversed: NotRequired[npt.NDArray[np.bool_]]
     cell_vertex_indices: NotRequired[np.ndarray]
     cell_type_code: NotRequired[np.ndarray]
-    cell_order: NotRequired[np.ndarray]
     cell_levels: NotRequired[np.ndarray]
     cell_sizes: NotRequired[np.ndarray]
     boundary_layer_index: NotRequired[np.ndarray]
 
-    # Global and source numbering.
+    # Numbers of the local cells, faces and vertices in the whole mesh.
     global_cell_id: NotRequired[np.ndarray]
     global_face_id: NotRequired[np.ndarray]
     global_point_ids: NotRequired[np.ndarray]
-    source_cell_id: NotRequired[np.ndarray]
 
     # Coupled (cyclic) boundary pairing.
     boundary_pair_face: NotRequired[IndexArray]
@@ -119,6 +106,7 @@ class MeshData(TypedDict):
     # Mesh generation record and cache keys (JSON-like metadata).
     mesh_generation: NotRequired[dict[str, Any]]
     meshing_input_hash: NotRequired[str]
+    meshing_specification_hash: NotRequired[str]
     global_mesh_hash: NotRequired[str]
 
     # Partitioned (local rank) mesh.
@@ -129,20 +117,21 @@ class MeshData(TypedDict):
     _visualization_mesh: NotRequired[MeshData]
     _parallel_context: NotRequired[ParallelContext]
 
-    # cfMesh workflow state carried between meshing stages.
-    _cfmesh_cell_face_order: NotRequired[list[list[int]]]
-    _cfmesh_octree_leaves: NotRequired[np.ndarray]
-    _cfmesh_boundary_column_inner: NotRequired[dict[str, Any]]
+    # State of the Cartesian mesher between its stages: the points of the first mesh, the faces
+    # of all cells in the order of cfMesh with the position of each cell, and per patch its
+    # points with their inner partners.
+    _first_points: NotRequired[FloatArray]
+    _cell_face_order: NotRequired[tuple[IndexArray, IndexArray]]
+    _wrapper_columns: NotRequired[dict[str, tuple[IndexArray, IndexArray]]]
 
-    # Sparse-matrix patterns cached on the static mesh, keyed by whether
-    # boundary couplings are included.
-    _fvm_csr_patterns: NotRequired[dict[bool, Any]]
+    # Sparsity pattern of the assembled matrices, kept while the topology is unchanged.
+    _fvm_csr_pattern: NotRequired[Any]
 
 
 class GeometryData(TypedDict):
     """Cell and face geometry derived from a :class:`MeshData`.
 
-    Lengths are in mesh units, areas in units², volumes in units³.
+    Lengths are in mesh units, areas in units^2, volumes in units^3.
     """
 
     face_centre: FloatArray
@@ -154,34 +143,21 @@ class GeometryData(TypedDict):
     cell_connection_vector: FloatArray
     wall_distance: FloatArray
 
-    gradient_scheme: NotRequired[str]
-    _operator_backend: NotRequired[str]
     boundary_translation: NotRequired[FloatArray]
 
-    # Least-squares gradient stencils.
-    least_squares_neighbour_field_index: NotRequired[np.ndarray]
-    least_squares_owner_cell: NotRequired[np.ndarray]
-    least_squares_neighbour_weighted_displacement: NotRequired[FloatArray]
-    least_squares_normal_matrix_inverse: NotRequired[FloatArray]
+    # Gradient scheme and, for ``lsq``, its operator and the quality of its stencils.
+    gradient_scheme: NotRequired[str]
     least_squares_gradient_operator: NotRequired[sparse.csr_matrix]
     lsq_condition: NotRequired[FloatArray]
     lsq_rank: NotRequired[np.ndarray]
-    lsq_solver_method: NotRequired[np.ndarray]
 
-    # Boundary-owner least-squares stencils cached by the boundary reconstruction.
-    _boundary_owner_lsq_with_ghosts: NotRequired[BoundaryStencilCache]
-    _boundary_owner_lsq_real: NotRequired[BoundaryStencilCache]
+    # Stencils of the cells next to boundary faces, kept until the mesh moves.
+    _boundary_stencils: NotRequired[dict[tuple[bytes, bool], BoundaryStencil]]
 
 
-class LeastSquaresGeometry(TypedDict):
-    """Least-squares gradient stencils added to a :class:`GeometryData`."""
-
-    least_squares_neighbour_field_index: np.ndarray
-    least_squares_owner_cell: np.ndarray
-    least_squares_neighbour_weighted_displacement: FloatArray
-    least_squares_normal_matrix_inverse: FloatArray
-    least_squares_gradient_operator: sparse.csr_matrix
-    lsq_condition: FloatArray
-    lsq_rank: np.ndarray
-    lsq_solver_method: np.ndarray
-    gradient_scheme: str
+def patch_slices(boundary: BoundaryPatchData, mesh_data: MeshData) -> tuple[slice, slice]:
+    """Return the slices of a patch in the face arrays and in the ghost cells of a field."""
+    start = boundary["start_face"]
+    stop = start + boundary["n_faces"]
+    offset = mesh_data["n_cells"] - mesh_data["n_interior_faces"]
+    return slice(start, stop), slice(start + offset, stop + offset)

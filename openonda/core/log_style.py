@@ -1,7 +1,6 @@
-"""Shared, bounded-width reports for OpenONDA console and file sinks.
+"""Layout of the reports that the solvers write to the console and to their log files.
 
-Solvers pass already computed scalar values and short vectors. Rendering
-never reads a solver, downloads a field, or performs a numerical reduction.
+The callers pass computed scalars and short vectors; nothing here reads a solver.
 """
 
 from __future__ import annotations
@@ -38,52 +37,57 @@ __all__ = [
 ]
 
 WIDTH = 88
+"""Characters per line."""
 _VALUE_END = 63
+"""Column at which the values end, before their units."""
 _VALUE_START = 39
+"""Column at which a longer value starts."""
+
 Row = tuple[str, object] | tuple[str, object, str]
+"""Label, value and optional unit of one line."""
 
-
-_STEP_SECTION_ORDER = {
-    name: index
-    for index, name in enumerate(
-        (
-            "events",
-            "time control",
-            "particles",
-            "fvm",
-            "vpm",
-            "convergence",
-            "conservation",
-            "energy",
-            "flow integrals",
-            "turbulence",
-            "aerodynamic loads",
-            "vlm wing/wake proximity",
-            "stabilization",
-            "vorticity transfer",
-            "timing",
-        )
-    )
-}
+_STEP_SECTIONS = (
+    "events",
+    "time control",
+    "particles",
+    "fvm",
+    "vpm",
+    "convergence",
+    "conservation",
+    "energy",
+    "flow integrals",
+    "turbulence",
+    "aerodynamic loads",
+    "vlm wing/wake proximity",
+    "stabilization",
+    "vorticity transfer",
+    "timing",
+)
 
 
 def step_section_order(title: str) -> int:
-    """Keep common step sections in a fixed order, with timing last."""
-    return _STEP_SECTION_ORDER.get(title.lower(), _STEP_SECTION_ORDER["timing"] - 1)
+    """Return the place of a section in the report of a step.
+
+    A title that is not in the fixed order stands with the last section before the timing.
+    """
+    name = title.lower()
+    return _STEP_SECTIONS.index(name if name in _STEP_SECTIONS else _STEP_SECTIONS[-2])
 
 
 class FormattedText(str):
-    """A complete shared-format report; sinks must not decorate it again."""
+    """A report in its final layout, which :class:`Formatter` leaves as it is."""
 
 
 @dataclass(frozen=True, slots=True)
 class Event:
-    """An unformatted module report containing host-side measurements only.
+    """A titled report that is turned into text only when a handler writes it.
 
-    ``rows`` contains (label, value[, unit]) tuples. Values must be scalars,
-    strings or short host vectors, never device fields or complete solutions.
-    A callable may build rows from an immutable diagnostic result on demand.
-    Conversion to text is delayed until an enabled sink actually emits it.
+    Attributes
+    ----------
+    topic : str
+        Title of the report.
+    rows : tuple of Row or callable
+        Rows of scalars, strings and short vectors, or a function that returns them.
     """
 
     topic: str
@@ -94,7 +98,7 @@ class Event:
 
 
 class Formatter(logging.Formatter):
-    """Apply the shared layout to standard-library module logging as well."""
+    """Layout of the messages of the standard library loggers."""
 
     def format(self, record: logging.LogRecord) -> str:
         title = "errors" if record.levelno >= logging.ERROR else "warnings"
@@ -113,7 +117,7 @@ class Formatter(logging.Formatter):
 
 
 def value_text(value: object) -> str:
-    """Render one host scalar or short vector without allocating field copies."""
+    """Return the text of a scalar or a short vector."""
     if value is None:
         return "unavailable"
     if isinstance(value, bool):
@@ -128,7 +132,7 @@ def value_text(value: object) -> str:
 
 
 def _detail(entry: Row) -> str:
-    """Wrap long labels/paths instead of allowing them to break the columns."""
+    """Return the lines of one row, with long labels and values wrapped."""
     label = str(entry[0]).strip()
     label = label[:1].upper() + label[1:]
     value = value_text(entry[1])
@@ -148,7 +152,7 @@ def _detail(entry: Row) -> str:
 
 
 def block_section(title: str, rows: Iterable[Row]) -> FormattedText:
-    """Render one populated section with a single gap before its heading."""
+    """Return the text of a titled section, after one empty line."""
     lines = [
         "",
         textwrap.fill(str(title).upper(), WIDTH, initial_indent=" ", subsequent_indent=" "),
@@ -158,7 +162,7 @@ def block_section(title: str, rows: Iterable[Row]) -> FormattedText:
 
 
 def record(scope: str, topic: str, *rows: Row) -> FormattedText:
-    """Render a scoped module event through the common section formatter."""
+    """Return a section whose title starts with the name of a solver."""
     return block_section(f"{scope} {topic}", rows)
 
 
@@ -179,7 +183,7 @@ def step_header(
     scope: str = "VPM",
     total_steps: int | None = None,
 ) -> FormattedText:
-    """Open a report for an accepted physical step and its elapsed wall time."""
+    """Return the heading of a step: its number, flow time and the elapsed wall time."""
     title = f" {scope.upper()} TIME STEP {int(step):,}"
     if total_steps is not None:
         title += f" / {total_steps:,}"
@@ -190,7 +194,7 @@ def step_header(
 
 
 def block_report(title: str, sections: Iterable[tuple[str, Iterable[Row]]]) -> FormattedText:
-    """Render one complete startup, completion or diagnostic report."""
+    """Return a complete report with a title and several sections, without the empty ones."""
     lines = [
         "",
         "=" * WIDTH,
@@ -253,6 +257,7 @@ class _RunConsoleHandler(logging.StreamHandler):
 
 
 def _remove_run_handlers(logger: logging.Logger) -> None:
+    """Remove and close the handlers that this module installed on a logger."""
     for handler in list(logger.handlers):
         if isinstance(handler, _RunFileHandler | _RunConsoleHandler):
             logger.removeHandler(handler)
@@ -401,9 +406,11 @@ class StepLog:
         return self._closed
 
     def _writes(self) -> bool:
+        """Return whether records of this log reach a handler."""
         return self.enabled and not self._closed
 
     def _emit(self, text: str) -> None:
+        """Write a formatted text at once."""
         if self._writes():
             self._logger.info(FormattedText(text))
 
@@ -592,7 +599,7 @@ class StepLog:
                 handler.flush()
 
     def close(self) -> None:
-        """Close the log file; later records are dropped. Idempotent."""
+        """Close the log file; later records are dropped."""
         if self._closed:
             return
         self.abandon_step()
