@@ -114,14 +114,24 @@ class _Communicator:
         return _Request(wait)
 
 
-def _gathered_solve(self, system, *, method, **_):
-    """Solve the global system of all ranks directly, in place of PETSc."""
+def _gathered_solve(self, system, *, method, constant_nullspace, **_):
+    """Solve the global system of all ranks directly, in place of PETSc.
+
+    With ``constant_nullspace`` the matrix is singular, so the first unknown is set to zero;
+    the solver then subtracts the mean.
+    """
     parts = self.context.comm.allgather((system.data, system.indices, system.indptr, system.rhs))
     blocks = [
         sparse.csr_matrix((data, columns, rows), shape=(len(rhs), system.global_size))
         for data, columns, rows, rhs in parts
     ]
-    solution = spsolve(sparse.vstack(blocks).tocsc(), np.concatenate([part[3] for part in parts]))
+    matrix = sparse.vstack(blocks).tocsc()
+    rhs = np.concatenate([part[3] for part in parts])
+    solution = np.zeros(system.global_size)
+    if constant_nullspace:
+        solution[1:] = spsolve(matrix[1:, 1:], rhs[1:] - rhs.mean())
+    else:
+        solution[:] = spsolve(matrix, rhs)
     result = petsc_partitioned.LinearSolveResult(
         backend="petsc-partitioned",
         method=method,
