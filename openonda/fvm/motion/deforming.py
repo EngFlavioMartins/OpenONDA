@@ -226,6 +226,10 @@ class DeformingMeshMotion(RigidMeshMotion):
         )
         self.face_nodes, self.face_offset = pack_face_nodes(mesh_data["faces"])
         self.wall_triangles = self._deforming_wall_triangles()
+        # The triangles share their corners, so the motion is evaluated once for each point.
+        self._wall_points, self._wall_corners = np.unique(
+            self.wall_triangles.reshape(-1, 3), axis=0, return_inverse=True
+        )
 
         wall = cKDTree(self.wall_triangles.reshape(-1, 3))
         weight = self._blending_weight(wall, self._reference["vertex_position"])
@@ -499,10 +503,14 @@ class DeformingMeshMotion(RigidMeshMotion):
 
     def _face_mesh_velocity(self, faces: slice) -> np.ndarray:
         """Return the mean velocity in m/s of the vertices of each face."""
-        zone, points = self.zone.points, self._mesh_data["vertex_position"]
+        points = self._mesh_data["vertex_position"]
+        needed = np.zeros(len(points), dtype=bool)
+        needed[self.face_nodes[self.face_offset[faces.start] : self.face_offset[faces.stop]]] = True
+        selected = needed[self.zone.points]
+        moving = self.zone.points[selected]
         velocity = np.zeros_like(points)
-        velocity[zone] = self._weight * self.deformation.kinematics.velocity(
-            self._reference["vertex_position"][zone], self.time
+        velocity[moving] = self._weight[selected] * self.deformation.kinematics.velocity(
+            self._reference["vertex_position"][moving], self.time
         )
         velocity = velocity @ self.pose.rotation.T + self.mesh_velocity(points)
         return _vertex_means(faces.start, faces.stop, self.face_nodes, self.face_offset, velocity)
@@ -584,10 +592,10 @@ class DeformingMeshMotion(RigidMeshMotion):
         velocity : numpy.ndarray
             Velocities in m/s of the centres.
         """
-        corners = self.wall_triangles.reshape(-1, 3)
-        kinematics = self.deformation.kinematics
-        points = (corners + kinematics.displacement(corners, time)).reshape(-1, 3, 3)
-        velocity = kinematics.velocity(corners, time).reshape(-1, 3, 3).mean(axis=1)
+        reference, kinematics = self._wall_points, self.deformation.kinematics
+        corners = self._wall_corners.reshape(-1, 3)
+        points = (reference + kinematics.displacement(reference, time))[corners]
+        velocity = kinematics.velocity(reference, time)[corners].mean(axis=1)
         area = 0.5 * np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
         return points.mean(axis=1), area, velocity
 

@@ -184,6 +184,7 @@ class CoupledDomain:
         self.setup_wall_revisions: tuple[str, ...] = ()
         # FVM time in s of the mesh the transfer geometry was built from.
         self._transfer_geometry_time: float | None = None
+        self._corners: tuple[np.ndarray, np.ndarray] | None = None
 
         self.last_transfer_result: TransferResult | None = None
         self.fvm_gather_seconds = 0.0
@@ -321,7 +322,8 @@ class CoupledDomain:
         """
         if not self.deforming:
             return 0.0
-        return -self.fvm_solver.mesh_motion.wall_volume_rate(time)
+        with threads_of_waiting_ranks():
+            return -self.fvm_solver.mesh_motion.wall_volume_rate(time)
 
     def outer_source_velocity(self, points: np.ndarray, time: float) -> np.ndarray | None:
         """Return the velocity in m/s that the deforming solid induces; ``None`` without one.
@@ -348,7 +350,8 @@ class CoupledDomain:
         if not self.deforming:
             return None
         motion = self.fvm_solver.mesh_motion
-        centre, area, velocity = motion.wall_elements(time)
+        with threads_of_waiting_ranks():
+            centre, area, velocity = motion.wall_elements(time)
         # The area vectors point into the solid.
         source = -np.einsum("ij,ij->i", area, velocity)
         vortex = -np.cross(area, velocity)
@@ -364,6 +367,20 @@ class CoupledDomain:
         with threads_of_waiting_ranks():
             return sheet_velocity(points, centre, source, vortex, planar)
 
+    def _shared_corners(self, triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return the first corner at each distinct point and the point of each corner.
+
+        A deformation keeps shared corners together, so the result of an earlier
+        time is used again after a check.
+        """
+        if self._corners is not None and len(self._corners[1]) == len(triangles):
+            first, corners = self._corners
+            if np.array_equal(triangles[first][corners], triangles):
+                return self._corners
+        _, first, corners = np.unique(triangles, axis=0, return_index=True, return_inverse=True)
+        self._corners = first, corners.ravel()
+        return self._corners
+
     def _deformed_walls_at(
         self, time_end: float
     ) -> tuple[SolidBoundary, Callable[[np.ndarray], np.ndarray], float]:
@@ -374,14 +391,17 @@ class CoupledDomain:
         time to ``time_end``; the travel is in m.
         """
         triangles = self.vorticity_transfer.wall_triangles.reshape(-1, 3)
+        # The triangles share their corners, so the motion is evaluated once for each point.
+        first, corners = self._shared_corners(triangles)
         motion, time = self.fvm_solver.mesh_motion, self.fvm_solver.time
 
         def advance(points: np.ndarray) -> np.ndarray:
             return motion.advance_wall_points(points, time, time_end)
 
-        moved = advance(triangles)
-        travel = float(np.max(np.linalg.norm(moved - triangles, axis=1)))
-        wall = TriangulatedWall(moved.reshape(-1, 3, 3), self.fvm_domain_bounds)
+        points = triangles[first]
+        moved = advance(points)
+        travel = float(np.max(np.linalg.norm(moved - points, axis=1)))
+        wall = TriangulatedWall(moved[corners].reshape(-1, 3, 3), self.fvm_domain_bounds)
         return SolidBoundary((wall,)), advance, travel
 
     def walls_in_frame(

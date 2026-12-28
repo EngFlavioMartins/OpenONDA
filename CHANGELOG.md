@@ -30,6 +30,9 @@ listed at the top.
   particles and the transfer, and for the velocity that a deforming body induces on the outer FVM
   boundary, when `NUMBA_NUM_THREADS` is set to the number of cores before the start. Without this
   variable nothing changes; the results are the same in both cases.
+- The prescribed deformation of a wall is evaluated once for each wall point, not at every corner of
+  the wall triangles that share it, which takes about a sixth of the time. The wing motion of coupled
+  tutorial `08_flapping_bat` is compiled too, which makes it ten times faster.
 
 ### Fixed
 

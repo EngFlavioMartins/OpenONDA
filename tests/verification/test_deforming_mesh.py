@@ -143,6 +143,38 @@ def test_zone_geometry_equals_whole_mesh_geometry(tmp_path):
             assert error <= 1.0e-12 * scale, key
 
 
+def test_wall_motion_is_evaluated_once_for_each_wall_point(tmp_path):
+    points_of_calls = []
+
+    def displacement(points, time):
+        points_of_calls.append(len(points))
+        return _displacement(points, time)
+
+    case = _case(tmp_path)
+    deformation = replace(
+        case.mesh_motion.deformation, kinematics=fvm.FunctionDeformation(displacement, _velocity)
+    )
+    case = replace(case, mesh_motion=replace(case.mesh_motion, deformation=deformation))
+    with fvm.FVMSolver(case) as solver:
+        _advance(solver, 3)
+        motion, geometry = solver.mesh_motion, solver.geo_data
+        patch = next(patch for patch in solver.boundaries if patch["name"] == "ymin")
+        faces = slice(patch["start_face"], patch["start_face"] + patch["n_faces"])
+        points_of_calls.clear()
+        _, area, velocity = motion.wall_elements(solver.time)
+        assert points_of_calls == [2 * (patch["n_faces"] + 1)]
+        # Two triangles make up a face.
+        area_of_faces = area.reshape(-1, 2, 3).sum(axis=1)
+        np.testing.assert_allclose(area_of_faces, geometry["face_area_vector"][faces], atol=1e-15)
+        corners = motion.wall_triangles
+        expected = _velocity(corners.reshape(-1, 3), solver.time).reshape(-1, 3, 3).mean(axis=1)
+        np.testing.assert_allclose(velocity, expected, atol=1e-14)
+        of_wall = motion._face_mesh_velocity(faces)
+        of_all = motion._face_mesh_velocity(slice(0, solver.mesh_data["n_faces"]))
+        np.testing.assert_allclose(of_wall, of_all[faces], atol=1e-14)
+        assert np.abs(of_wall).max() > 0.1 * SPEED
+
+
 def _fan_triangles(mesh):
     """Return the triangles that bound each cell, with outward normals."""
     points, triangles = mesh["vertex_position"], [[] for _ in range(mesh["n_cells"])]

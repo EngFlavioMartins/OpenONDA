@@ -11,6 +11,7 @@ import csv
 import math
 from pathlib import Path
 
+from numba import njit, prange
 import numpy as np
 from scipy.spatial import ConvexHull
 
@@ -29,7 +30,6 @@ BONE_ENDS = (
     ("digit5_middle", "digit5_tip"),
 )
 POINTS_PER_BONE = 3  # equally spaced points of a bone that the spline follows, its end included
-BLOCK_SIZE = 50_000  # points for which the spline is evaluated at once, to limit the memory
 ROOT_ANCHORS = (-0.6, -0.3, 0.0, 0.25, 0.5, 0.75, 1.0, 1.3)  # x of points at rest along the root
 
 
@@ -97,17 +97,44 @@ WEIGHTS = spline_weights(
 OUTLINE = CENTRES[ConvexHull(CENTRES).vertices]  # corners of the outline, counter-clockwise
 
 
-def nearest_in_outline(points: np.ndarray) -> np.ndarray:
-    """Return the plane points, those outside the outline moved to its nearest point."""
-    edges = np.roll(OUTLINE, -1, axis=0) - OUTLINE
-    arms = points[:, None, :] - OUTLINE[None]
-    outside = (edges[:, 0] * arms[..., 1] - edges[:, 1] * arms[..., 0] < 0.0).any(axis=1)
-    arms, nearest = arms[outside], points.copy()
-    along = np.clip(np.einsum("nek,ek->ne", arms, edges) / (edges**2).sum(axis=1), 0.0, 1.0)
-    offsets = along[..., None] * edges - arms  # from a point to the nearest point of each edge
-    closest = (offsets**2).sum(axis=2).argmin(axis=1)
-    nearest[outside] += offsets[np.arange(len(closest)), closest]
-    return nearest
+@njit
+def nearest_in_outline(x: float, y: float, outline: np.ndarray) -> tuple[float, float]:
+    """Return a plane point, or its nearest point of the outline if it lies outside."""
+    nearest, closest, outside = (x, y), np.inf, False
+    for corner in range(len(outline)):
+        start, end = outline[corner], outline[(corner + 1) % len(outline)]
+        edge_x, edge_y = end[0] - start[0], end[1] - start[1]
+        arm_x, arm_y = x - start[0], y - start[1]
+        outside |= edge_x * arm_y - edge_y * arm_x < 0.0
+        along = (arm_x * edge_x + arm_y * edge_y) / (edge_x**2 + edge_y**2)
+        along = min(max(along, 0.0), 1.0)
+        offset_x, offset_y = along * edge_x - arm_x, along * edge_y - arm_y
+        distance = offset_x**2 + offset_y**2
+        if distance < closest:
+            nearest, closest = (x + offset_x, y + offset_y), distance
+    return nearest if outside else (x, y)
+
+
+@njit(parallel=True)
+def spline(
+    points: np.ndarray, centres: np.ndarray, weights: np.ndarray, outline: np.ndarray
+) -> np.ndarray:
+    """Return the thin-plate spline at plane points, held constant beyond the outline."""
+    n = len(centres)
+    values = np.empty((len(points), 3))
+    for point in prange(len(points)):
+        x, y = nearest_in_outline(points[point, 0], points[point, 1], outline)
+        a = weights[n, 0] + weights[n + 1, 0] * x + weights[n + 2, 0] * y
+        b = weights[n, 1] + weights[n + 1, 1] * x + weights[n + 2, 1] * y
+        c = weights[n, 2] + weights[n + 1, 2] * x + weights[n + 2, 2] * y
+        for centre in range(n):
+            squared = (x - centres[centre, 0]) ** 2 + (y - centres[centre, 1]) ** 2
+            kernel = 0.5 * squared * np.log(max(squared, 1e-24))
+            a += kernel * weights[centre, 0]
+            b += kernel * weights[centre, 1]
+            c += kernel * weights[centre, 2]
+        values[point, 0], values[point, 1], values[point, 2] = a, b, c
+    return values
 
 
 def smooth_step(value: np.ndarray) -> np.ndarray:
@@ -126,12 +153,7 @@ def displacement(points: np.ndarray, phase: float) -> np.ndarray:
     wing = outwards > 0.0
     plan = np.column_stack((points[wing, 0], outwards[wing]))
     weights = np.tensordot(fourier_basis(phase), WEIGHTS.reshape(-1, 4, 3), (0, 1))
-    moved[wing] = np.vstack(
-        [
-            spline_kernel(nearest_in_outline(block), CENTRES) @ weights
-            for block in np.array_split(plan, len(plan) // BLOCK_SIZE + 1)
-        ]
-    )
+    moved[wing] = spline(plan, CENTRES, weights, OUTLINE)
     moved[wing] *= smooth_step(outwards[wing] / ROOT_FADE)[:, None]
     moved[:, 1] *= np.where(points[:, 1] < 0.0, -1.0, 1.0)
     return moved

@@ -1,8 +1,11 @@
 """Projection of particles off walls: thin moving walls, and walls with a concave fold."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
+from openonda.coupler.domain import CoupledDomain
 from openonda.coupler.geometry import SolidBoundary, TriangulatedWall
 from openonda.coupler.solid import PlacedSolidBoundary, SolidBoundaryUnion, WallProjection
 from openonda.vpm.wall_errors import WallCorrectionTooLargeError
@@ -191,3 +194,37 @@ def test_a_particle_beside_a_concave_fold_leaves_the_wall_in_storage_precision(p
     # The others get the same position as without that particle
     alone, *_ = boundary.constrain_motion(end[1:], SPACING, starts=start[1:], coordinate_scale=1.0)
     np.testing.assert_array_equal(result[1:], alone)
+
+
+def test_wall_points_shared_by_triangles_move_once():
+    """The moved walls equal those of a motion of every corner, at a second time too."""
+    corners = np.array([[x, y, z] for z in (0, 1) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))])
+    parts = [part for a, b, c, d in QUADS for part in ((a, b, c), (a, c, d))]
+    calls = []
+
+    def advance(points, time, later):
+        calls.append(len(points))
+        return points + (later - time) * points[:, [1, 2, 0]] ** 2
+
+    domain = SimpleNamespace(
+        fvm_solver=SimpleNamespace(
+            mesh_motion=SimpleNamespace(advance_wall_points=advance), time=0.0
+        ),
+        fvm_domain_bounds=np.array([-2.0, 3.0] * 3),
+        _corners=None,
+    )
+    domain._shared_corners = lambda points: CoupledDomain._shared_corners(domain, points)
+    for scale in (1.0, 0.7):
+        triangles = scale * corners[np.array(parts)].astype(float)
+        domain.vorticity_transfer = SimpleNamespace(wall_triangles=triangles)
+        kept = domain._corners
+        walls, _, travel = CoupledDomain._deformed_walls_at(domain, 0.1)
+        assert kept is None or domain._corners is kept
+        moved = advance(triangles.reshape(-1, 3), 0.0, 0.1)
+        assert travel == pytest.approx(
+            np.linalg.norm(moved - triangles.reshape(-1, 3), axis=1).max()
+        )
+        np.testing.assert_allclose(
+            walls.bounds.reshape(3, 2), np.column_stack((moved.min(axis=0), moved.max(axis=0)))
+        )
+    assert calls == [8, 36, 8, 36]
