@@ -33,6 +33,10 @@ listed at the top.
 - The prescribed deformation of a wall is evaluated once for each wall point, not at every corner of
   the wall triangles that share it, which takes about a sixth of the time. The wing motion of coupled
   tutorial `08_flapping_bat` is compiled too, which makes it ten times faster.
+- The cells of the particle tree have one scale for all axes, so they stay close to cubes in a long
+  wake. The FMM needs several times fewer cell pairs there, and runs that stopped with "FMM
+  interaction lists exceed the safe i32 capacity" continue. Results change within the error of the
+  tree sum, which is now the same for a long wake as for a compact cloud. Backups still load.
 
 ### Fixed
 

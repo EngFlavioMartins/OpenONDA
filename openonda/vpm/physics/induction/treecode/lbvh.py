@@ -3,7 +3,7 @@
 The tree is built on the device in five steps:
 
 1. bounding box of the particles (parallel min/max reduction);
-2. 30-bit Morton codes, 10 bits per axis;
+2. 30-bit Morton codes, 10 bits per axis with one scale for all axes;
 3. stable radix sort of the active codes, so equal codes keep the particle order;
 4. binary radix tree of Karras (2012), one thread per internal node;
 5. multipole moments from the leaves to the root, one kernel per tree level.
@@ -479,17 +479,18 @@ class TaichiTreecode:
         aabb_max: ti.template(),
     ):
         """Quantize f32 position to 30-bit Morton codes (10 bits/axis)."""
-        inv_range = ti.Vector([0.0, 0.0, 0.0])
-        for k in ti.static(range(3)):
-            span = aabb_max[None][k] - aabb_min[None][k]
-            if span > 0.0:
-                inv_range[k] = 1023.0 / span
+        # One scale for all axes keeps the cells of a long wake close to cubes; the FMM
+        # accepts pairs of long, thin cells only at a larger distance, so it needs more pairs.
+        longest_side = (aabb_max[None] - aabb_min[None]).max()
+        codes_per_metre = 0.0
+        if longest_side > 0.0:
+            codes_per_metre = 1023.0 / longest_side
 
         for i in range(N):
             p = self.position[i]
             qi = ti.Vector([ti.u32(0), ti.u32(0), ti.u32(0)])
             for k in ti.static(range(3)):
-                q = ti.u32(ti.floor((p[k] - aabb_min[None][k]) * inv_range[k]))
+                q = ti.u32(ti.floor((p[k] - aabb_min[None][k]) * codes_per_metre))
                 qi[k] = ti.min(q, ti.u32(1023))
             code = ti.u32(0)
             code |= self._expand_bits(qi[0]) << 2
