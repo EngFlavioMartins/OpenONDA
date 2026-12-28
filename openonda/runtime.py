@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -25,6 +27,7 @@ _THREAD_VARIABLES = (
     "VECLIB_MAXIMUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
+_NUMBA_POOL_VARIABLE = "NUMBA_NUM_THREADS"
 _WORKER_THREADS: int | None = None
 
 
@@ -163,6 +166,29 @@ def _limit_numerical_threads(count: int) -> None:
     threadpool_limits(limits=count)
 
 
+@contextmanager
+def threads_of_waiting_ranks() -> Iterator[None]:
+    """Let Numba use the cores of the other MPI ranks while they wait for this rank.
+
+    Only the parallel Numba kernels gain from it. The pool of threads has the size
+    ``NUMBA_NUM_THREADS`` that the variable had at the start of the run. Without this
+    variable, or on one rank, the number of threads does not change. It never exceeds the
+    CPUs that this rank may use, so a rank bound to one core keeps one thread.
+    """
+    import numba
+
+    previous = numba.get_num_threads()
+    count = previous
+    if _WORKER_THREADS is not None and os.environ.get(_NUMBA_POOL_VARIABLE):
+        cores = min(_WORKER_THREADS, _available_cpu_count(), numba.config.NUMBA_NUM_THREADS)
+        count = max(previous, cores)
+    numba.set_num_threads(count)
+    try:
+        yield
+    finally:
+        numba.set_num_threads(previous)
+
+
 @dataclass(frozen=True)
 class RunConfig:
     """Number of CPU threads or MPI ranks of a run.
@@ -277,4 +303,4 @@ class RunConfig:
         _WORKER_THREADS = self.cpu_cores
 
 
-__all__ = ["RunConfig"]
+__all__ = ["RunConfig", "threads_of_waiting_ranks"]

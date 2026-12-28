@@ -20,6 +20,7 @@ import numpy as np
 
 from openonda.core.clock import time_tolerance
 from openonda.core.parallel import collective_phase
+from openonda.runtime import threads_of_waiting_ranks
 
 from .boundary import (
     BoundaryData,
@@ -339,6 +340,10 @@ class CoupledDomain:
             Points in frame coordinates in m, shape ``(n, 3)``.
         time : float
             Time in s of the wall motion.
+
+        Notes
+        -----
+        The root rank calls it while the other ranks wait, and uses their cores.
         """
         if not self.deforming:
             return None
@@ -356,7 +361,8 @@ class CoupledDomain:
             span = motion.wall_span()
             source = source / span
             vortex = np.column_stack((np.zeros((len(vortex), 2)), vortex[:, 2] / span))
-        return sheet_velocity(points, centre, source, vortex, planar)
+        with threads_of_waiting_ranks():
+            return sheet_velocity(points, centre, source, vortex, planar)
 
     def _deformed_walls_at(
         self, time_end: float

@@ -25,6 +25,9 @@ listed at the top.
 - A coupled run with a deforming body prepares its vorticity transfer about twice as fast on one
   core: far from the wall one distance query serves a block of cells, and the nearest wall triangles
   settle the side of the wall at edges and corners too. The results agree to round-off.
+- On several MPI ranks the velocity that a deforming body induces on the outer FVM boundary uses the
+  cores of the waiting ranks when `NUMBA_NUM_THREADS` is set to the number of cores before the
+  start. Without this variable nothing changes; the results are the same in both cases.
 
 ### Fixed
 
