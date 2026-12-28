@@ -185,6 +185,28 @@ def test_wall_loads_of_a_shear_flow(tmp_path):
             np.testing.assert_allclose([float(row[k]) for k in ("min", "max", "avg")], y_plus)
 
 
+def test_forces_on_parts_of_a_patch_have_their_own_rows(tmp_path):
+    """The parts share the load of the patch by their area and add up to it."""
+    parts = {
+        "front": lambda centres: centres[:, 0] < 0.25,
+        "rear": lambda centres: centres[:, 0] >= 0.25,
+    }
+    sampler = fvm.ForceSampler(["ymin"], parts=parts)
+    with _solver(tmp_path, (sampler,)) as solver:
+        _set_fields(solver, _couette, lambda points: 5.0 + points[:, 0])
+        loads = sampler.sample(solver)
+        assert list(loads) == ["ymin", "ymin/front", "ymin/rear"]
+        front, rear = loads["ymin/front"], loads["ymin/rear"]
+        np.testing.assert_allclose(3.0 * front.viscous_force, rear.viscous_force, atol=1e-14)
+        both = front + rear
+        np.testing.assert_allclose(both.total_force, loads["ymin"].total_force, atol=1e-14)
+        np.testing.assert_allclose(both.moment, loads["ymin"].moment, atol=1e-14)
+
+        execute_samplers(solver, OutputEvent.initial)
+        rows = _rows(solver.samples_dir / "forces_history.csv")
+        assert [row["patch"] for row in rows] == ["ymin", "ymin/front", "ymin/rear"]
+
+
 def test_forces_use_the_eddy_viscosity(tmp_path):
     sampler = fvm.ForceSampler(["ymin"])
     model = fvm.TurbulenceConfig.smagorinsky(0.17)

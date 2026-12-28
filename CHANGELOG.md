@@ -5,6 +5,21 @@ listed at the top.
 
 ## Unreleased
 
+### Added
+
+- `fvm.ForceSampler(..., parts={name: function})` writes a row per part of a patch besides the whole
+  patch, with the faces of a part chosen by a function of the face centres; `read_history(path,
+  patch=...)` reads the rows of one patch or part.
+
+### Changed
+
+- Coupled tutorial `07_swimming_fish` is a tethered crevalle jack with dorsal, anal and forked tail
+  fins and a carangiform travelling wave at Re 3000, compared fin by fin with published drag and
+  power. An earlier mesh or run of this case does not fit the new setup.
+- Coupled tutorial `08_flapping_bat` is a bat with arm and finger bones and a membrane whose joints
+  follow a measured wing beat at Re 1000. The forces on the wings alone have their own row. An
+  earlier mesh or run of this case does not fit the new setup.
+
 ### Fixed
 
 - A run on several MPI ranks stops with the error when one rank cannot write a frame, a sampler file
@@ -16,6 +31,8 @@ listed at the top.
   moments. The log gives their number in one line per step, and
   `solution/coupler_diagnostics.jsonl` counts the particles with an expanded stencil and those
   without first moments (`gbd_wall_transfer`).
+- `fvm.mesher` refused a valid mesh round a finely triangulated thin body with "fluid-cell centres
+  are inside the input surface": the inside test missed small triangles that a ray grazes.
 
 ## 0.2.0 (2026-12-28)
 

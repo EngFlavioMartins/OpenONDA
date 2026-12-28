@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Coupled FVM-VPM flow past a bat-like flyer with flapping, folding and twisting wings.
+"""Coupled FVM-VPM flow past a bat whose membrane wings follow the joints of a real wing beat.
 
-A torso and head carry a pair of wings that flap about shoulder hinges, draw the wing tips
-inwards on the upstroke and twist against the plunge velocity. The FVM mesh deforms with the
-wings inside a rigid box, and vortex particles carry the wake of the flyer downstream. The
-flyer is held in a uniform stream, so the mean forces are those of steady forward flight at
-the wing-beat Strouhal number of the reference wing.
+The arm and the finger bones of both wings follow the joint positions of the bat of Kumar, Seo
+and Mittal (2025), and the membrane between them follows the bones. The FVM mesh deforms with the
+wings inside a rigid box, and vortex particles carry the wake of the bat downstream. The bat is
+held in a uniform stream, so the mean forces are those of steady forward flight at the wing-beat
+Strouhal number of the reference wing.
 """
 
 import argparse
@@ -21,67 +21,73 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from geometry.bat_body import ROOT_OFFSET, SEMI_SPAN, body_surface
+from geometry.bat_body import body_surface
+from geometry.wing_skeleton import SHOULDER_OFFSET, displacement
 
 CASE_DIR = Path(__file__).resolve().parent
 
 # Physical parameters, lengths in the root chord
-CHORD = 1.0  # m, root chord
+CHORD = 1.0  # m, root chord, from the shoulder to the ankle
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s, from the head to the tail
 DENSITY = 1.0  # kg/m^3
 REYNOLDS_NUMBER = 1000.0  # U c / nu
 KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * CHORD / REYNOLDS_NUMBER  # m^2/s
 STROUHAL_NUMBER = 0.25  # St = f H / U with the peak-to-peak tip excursion H
-TIP_EXCURSION = 1.04  # m, H: the peak-to-peak vertical travel of the wing tip
+TIP_EXCURSION = 0.956  # m, H: the peak-to-peak vertical travel of the wing tip
 FREQUENCY = STROUHAL_NUMBER * FREESTREAM_VELOCITY[0] / TIP_EXCURSION  # Hz
 PERIOD = 1.0 / FREQUENCY  # s, one wing beat
-WING_AREA = 2.66  # m^2, the planform area of both free wings, the reference area of the forces
+WING_AREA = 2.49  # m^2, membrane area of both wings in the mean pose, reference of the forces
 
-# Wing kinematics
-FLAP_AMPLITUDE = math.radians(16.0)  # about the shoulder hinge
-FOLD = 0.2  # fraction of the span by which the tip is drawn inwards, largest on the upstroke
-FOLD_START = 0.35  # span fraction where the fold begins
-TWIST_AMPLITUDE = math.radians(15.0)  # tip twist, leading edge down on the downstroke
-TWIST_PHASE = 0.5 * math.pi  # twist follows the plunge velocity
-PITCH_AXIS = (0.25, 0.12, 0.0)  # m, x at the root, sweep per span, height of the twist axis
-ROOT_WIDTH = 0.5  # m, the flap angle rises to its full value over this distance from the hinge
 RAMP_PERIODS = 1.0  # wing-beat periods over which the motion grows from zero
 
 # Mesh
 CELL_SIZE = CHORD / 16.0  # m, at the coupling interface; also the particle spacing
 NEAR_CELL_SIZE = CHORD / 32.0  # m, around the wings and the near wake
-WALL_CELL_SIZE = CHORD / 128.0  # m, on the body
-BOX_BOUNDS = (-2.7, 3.3, -4.5, 4.5, -2.4, 2.4)  # m, the FVM box around the flyer
-NEAR_BOUNDS = (-0.7, 1.9, -2.5, 2.5, -0.8, 0.8)  # m, the swept wings and their near wake
+# 11, 17 and 21 cells across the laminar layer at 0.25, 0.5 and 0.9 of the chord at mid-span
+WALL_CELL_SIZE = CHORD / 128.0  # m
+WALL_LAYER = 0.065  # m, distance from the body that is filled with cells of that size
+SURFACE_SPACING = CHORD / 160.0  # m, of the grid on which the body surface is contoured
+BOX_BOUNDS = (-2.8125, 3.1875, -4.1875, 4.1875, -2.4375, 2.75)  # m, the FVM box around the flyer
+NEAR_BOUNDS = (
+    -0.875,
+    1.875,
+    -2.4375,
+    2.4375,
+    -0.625,
+    1.125,
+)  # m, the swept wings and their near wake
 RIGID_DISTANCE = 0.05  # m, cells this close to the body move with the wall
-BLEND_DISTANCE = 1.6  # m, the deformation fades to zero over this distance beyond
+BLEND_DISTANCE = 2.1  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
 CONVECTION_SCHEME = "linear_upwind"  # momentum convection scheme
-WALL_COURANT_NUMBER = 0.5  # of the fastest wall point on the wall cell
-TRAVEL_FRACTION = 0.25  # of the interface spacing that a wall point may move per interval
+WALL_COURANT_NUMBER = 0.8  # of the fastest wall point on the wall cell
+# Of the interface spacing that a wall point may move per interval: less than half the membrane
+TRAVEL_FRACTION = 0.2
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the deforming mesh
 FVM_CORES = 24
 
 # Particles
-VPM_DOMAIN = (-3.5, 32.0, -6.0, 6.0, -4.0, 4.0)  # m
+VPM_DOMAIN = (-3.5, 40.0, -5.5, 5.5, -5.0, 4.0)  # m
 OUTFLOW_FRINGE = 4.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
-PARTICLE_LIMIT = 3_000_000
+PARTICLE_LIMIT = 6_000_000
+COUPLING_TOLERANCE = 1.0e-5  # residual of the boundary data that ends the coupling iterations
+WALL_FALLBACK_LIMIT = 0.001  # share of the strength that may miss a full wall stencil
 
 # Output
-END_PERIODS = 6  # wing-beat periods; the mean force uses the last four
+END_PERIODS = 9  # wing-beat periods, for a wake of 30 chords; the mean force uses the last four
 FORCES_PER_PERIOD = 96
 FRAMES_PER_PERIOD = 48
-FRAMES_FROM_PERIOD = 2  # frames of the last four wing beats only
+FRAMES_FROM_PERIOD = 5  # frames from the first settled wing beat on
 BACKUP_PERIODS = 1
 
 
 def body_mesh() -> msh.CartesianMesher:
     """Return the mesher of the box round the flyer at rest."""
     surface = write_file_once(
-        CASE_DIR / "geometry/bat_body.stl", lambda path: body_surface(spacing=0.008).save(path)
+        CASE_DIR / "geometry/bat_body.stl", lambda path: body_surface(SURFACE_SPACING).save(path)
     )
     return msh.CartesianMesher(
         domain=msh.BoxDomain(
@@ -91,34 +97,40 @@ def body_mesh() -> msh.CartesianMesher:
         max_cell_size=CELL_SIZE,
         # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
         cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("bat", WALL_CELL_SIZE),),
+        patch_refinements=(msh.PatchRefinement("bat", WALL_CELL_SIZE, thickness=WALL_LAYER),),
         refinements=(msh.BoxRefinement("wings", NEAR_BOUNDS, NEAR_CELL_SIZE),),
     )
 
 
-def wing_motion() -> fvm.FlappingWingDeformation:
-    """Return the prescribed flapping, folding and twisting of the wings."""
-    return fvm.FlappingWingDeformation(
-        frequency=FREQUENCY,
-        flap_amplitude=FLAP_AMPLITUDE,
-        hinge_offset=ROOT_OFFSET,
-        hinge_height=0.0,
-        span=SEMI_SPAN,
-        root_width=ROOT_WIDTH,
-        ramp_time=RAMP_PERIODS * PERIOD,
-        fold=FOLD,
-        fold_start=FOLD_START,
-        twist_amplitude=TWIST_AMPLITUDE,
-        twist_phase=TWIST_PHASE,
-        pitch_axis=PITCH_AXIS,
-    )
+def wing_displacement(points: np.ndarray, time: float) -> np.ndarray:
+    """Return the displacement in m of the wings from their mean pose at a time in s."""
+    ramp = math.sin(0.5 * math.pi * min(time / (RAMP_PERIODS * PERIOD), 1.0)) ** 2
+    return ramp * CHORD * displacement(points / CHORD, time / PERIOD)
+
+
+def wing_velocity(points: np.ndarray, time: float) -> np.ndarray:
+    """Return the velocity in m/s of the wings, a central difference in time."""
+    step = 1.0e-5 * PERIOD
+    before, after = max(time - step, 0.0), time + step
+    change = wing_displacement(points, after) - wing_displacement(points, before)
+    return change / (after - before)
+
+
+def wing_motion() -> fvm.FunctionDeformation:
+    """Return the prescribed motion of both wings."""
+    return fvm.FunctionDeformation(wing_displacement, wing_velocity)
+
+
+def is_on_wing(points: np.ndarray) -> np.ndarray:
+    """Return which points in m lie outside the shoulders, on a wing or a leg."""
+    return np.abs(points[:, 1]) > SHOULDER_OFFSET * CHORD
 
 
 def peak_wall_speed() -> float:
     """Return the largest wall speed in m/s over a wing beat, from a coarse body surface."""
-    motion, points = wing_motion(), np.asarray(body_surface(spacing=0.03).points)
-    times = (RAMP_PERIODS + np.linspace(0.0, 1.0, 49)) / FREQUENCY
-    return max(np.linalg.norm(motion.velocity(points, t), axis=1).max() for t in times)
+    points = np.asarray(body_surface(spacing=0.03).points, dtype=float)
+    times = (RAMP_PERIODS + np.linspace(0.0, 1.0, 49)) * PERIOD
+    return max(np.linalg.norm(wing_velocity(points, t), axis=1).max() for t in times)
 
 
 @functools.cache
@@ -143,6 +155,13 @@ def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the flow round the flyer."""
     substeps, intervals = time_steps()
     interval = PERIOD / intervals
+    force_settings = {
+        "reference_velocity": FREESTREAM_VELOCITY[0],
+        "reference_area": WING_AREA,
+        "reference_length": CHORD,
+        "moment_centre": (0.3, 0.0, 0.0),
+        "schedule": fvm.EveryTime(output_interval(FORCES_PER_PERIOD)),
+    }
     return fvm.FVMCase(
         name="coupled_flapping_bat",
         directory=CASE_DIR,
@@ -175,13 +194,13 @@ def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
         samplers=fvm.Samplers(
             (
                 # Force coefficients on rho U^2 A / 2 with the wing area A
+                fvm.ForceSampler(["bat"], **force_settings),
+                # The same with one row for the wings alone, which the reference gives
                 fvm.ForceSampler(
-                    patch_names=["bat"],
-                    reference_velocity=FREESTREAM_VELOCITY[0],
-                    reference_area=WING_AREA,
-                    reference_length=CHORD,
-                    moment_centre=(0.3, 0.0, 0.0),
-                    schedule=fvm.EveryTime(output_interval(FORCES_PER_PERIOD)),
+                    ["bat"],
+                    parts={"wings": is_on_wing},
+                    file_name="forces_of_parts",
+                    **force_settings,
                 ),
             )
         ),
@@ -234,6 +253,7 @@ def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
                 core_radius_ratio=CORE_RADIUS_RATIO,
                 # Removes the divergent part that remeshing leaves in the lattice vorticity
                 solenoidal_projection=True,
+                wall_fallback_limit=WALL_FALLBACK_LIMIT,
             ),
             turbulence=vpm.TurbulenceConfig.inviscid(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
@@ -266,10 +286,12 @@ def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
     )
 
 
-def coupling_settings() -> coupler.CouplerConfig:
+def coupling_settings(options: argparse.Namespace) -> coupler.CouplerConfig:
     """Return how the particles and the FVM box exchange vorticity and boundary data."""
     return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
+        normal_velocity_tolerance=options.coupling_tolerance,
+        normal_gradient_tolerance=options.coupling_tolerance,
         backup=coupler.Backup(schedule=coupler.EveryTime(BACKUP_PERIODS * PERIOD)),
     )
 
@@ -285,6 +307,13 @@ def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
         default=CONVECTION_SCHEME,
         choices=("linear_upwind", "lust", "limited_linear"),
         help="momentum convection scheme",
+    )
+    parser.add_argument(
+        "--coupling-tolerance",
+        type=float,
+        default=COUPLING_TOLERANCE,
+        help="residual of the interface data, relative to the stream speed, at which the coupling"
+        " iterations stop; may change when a run is continued",
     )
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
@@ -309,7 +338,7 @@ def build_case(
     ``options`` are those of :func:`parse_options`, by default without any argument.
     """
     options = options or parse_options([])
-    return flow_case(options), particle_case(options), coupling_settings()
+    return flow_case(options), particle_case(options), coupling_settings(options)
 
 
 def main() -> None:

@@ -3,12 +3,10 @@
     python -m postprocessing.validate [--case-dir DIR] [--start-periods N] [--plot]
 
 Averages over the last whole wing beats after the start-up: the lift coefficient
-C_L = F_z / (rho U^2 A / 2) and the drag coefficient C_D = F_x / (rho U^2 A / 2) on the planform
-area A of both free wings, over the whole cycle, the downstroke and the upstroke. The forces are
-those on the whole flyer, torso and head included. The kinematics of the reference wing are not
-public, so the comparison is of the force levels and of their split between the strokes. With
---plot it also draws both coefficients over the wing beats in media/bat_forces.png. It also reads
-a run that is still writing.
+C_L = F_z / (rho U^2 A / 2) and the drag coefficient C_D = F_x / (rho U^2 A / 2) of the wings
+alone, on the membrane area A of both wings, over the whole cycle, the downstroke and the
+upstroke. With --plot it also draws both coefficients over the wing beats in
+media/bat_forces.png. It also reads a run that is still writing.
 """
 
 import argparse
@@ -20,6 +18,7 @@ import numpy as np
 from openonda.plotting import PALETTE, save_validation_figure, validation_subplots
 from openonda.signals import read_history
 
+from geometry.wing_skeleton import MEAN_POSE, SHOULDER_OFFSET, displacement
 from setup import DENSITY, FREESTREAM_VELOCITY, PERIOD, WING_AREA
 
 CASE_DIR = Path(__file__).resolve().parents[1]
@@ -34,8 +33,12 @@ def published_values() -> dict[str, float]:
 
 
 def is_downstroke(beats: np.ndarray) -> np.ndarray:
-    """Return where the wing moves down: the flap angle follows sin(2 pi t / T), up positive."""
-    return np.cos(2.0 * np.pi * beats) < 0.0
+    """Return where the wing tip moves down."""
+    x, outwards, z = MEAN_POSE["digit3_tip"]
+    tip = np.array([[x, SHOULDER_OFFSET + outwards, z]])
+    phases = np.linspace(0.0, 1.0, 201)
+    height = np.array([displacement(tip, phase)[0, 2] for phase in phases])
+    return np.interp(beats % 1.0, phases, np.gradient(height)) < 0.0
 
 
 def strokes(beats: np.ndarray) -> list[tuple[int, int, bool]]:
@@ -109,7 +112,7 @@ def main() -> None:
     )
     parser.add_argument("--plot", action="store_true", help="draw the coefficients over the beats")
     options = parser.parse_args()
-    forces = read_history(options.case_dir / "samples/forces_history.csv")
+    forces = read_history(options.case_dir / "samples/forces_of_parts.csv", patch="bat/wings")
     beats = forces["time"] / PERIOD
     lift, drag = forces["total_force_z"] / FORCE_SCALE, forces["total_force_x"] / FORCE_SCALE
     print(f"period {PERIOD:.4f} s; record to t = {beats[-1]:.1f} periods")

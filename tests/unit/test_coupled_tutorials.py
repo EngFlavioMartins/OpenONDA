@@ -52,7 +52,8 @@ def test_a_coupled_tutorial_passes_the_checks_of_a_run(import_from, case):
 def test_stroke_means_of_the_bat_leave_out_the_other_strokes(import_from):
     validate = import_from("08_flapping_bat", "postprocessing.validate")
     beats = np.linspace(2.0, 6.0, 40001)
-    lift = 1.0 - np.cos(2.0 * np.pi * beats)
-    # The cosine is on average -2 / pi over a downstroke and 2 / pi over an upstroke
-    assert validate.stroke_mean(beats, lift, True) == pytest.approx(1 + 2 / np.pi, abs=1e-3)
-    assert validate.stroke_mean(beats, lift, False) == pytest.approx(1 - 2 / np.pi, abs=1e-3)
+    down = validate.is_downstroke(beats)
+    assert 0.4 < down.mean() < 0.6
+    lift = np.where(down, 2.0, 0.5)
+    assert validate.stroke_mean(beats, lift, True) == pytest.approx(2.0)
+    assert validate.stroke_mean(beats, lift, False) == pytest.approx(0.5)

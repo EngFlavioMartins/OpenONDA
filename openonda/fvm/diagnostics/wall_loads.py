@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -125,6 +125,7 @@ def compute_surface_loads(
     geo_data: GeometryData,
     patches: Sequence[BoundaryPatchData],
     moment_centre: np.ndarray,
+    parts: Mapping[str, Callable[[np.ndarray], np.ndarray]] | None = None,
 ) -> dict[str, SurfaceLoads]:
     """Integrate the pressure and the viscous stress over boundary patches.
 
@@ -146,11 +147,15 @@ def compute_surface_loads(
         Boundary patches to integrate.
     moment_centre : numpy.ndarray
         Point the moment is taken about in m, shape ``(3,)``.
+    parts : mapping of str to callable, optional
+        Parts of the patches with a load of their own. A function takes the face
+        centres in m, shape ``(n, 3)``, and returns which of them belong to the part.
 
     Returns
     -------
     dict[str, SurfaceLoads]
-        Load of the fluid on every patch, keyed by the patch name.
+        Load of the fluid on every patch, keyed by the patch name, and on every
+        part, keyed by ``<patch>/<part>``.
     """
     offset = mesh_data["n_cells"] - mesh_data["n_interior_faces"]
     loads = {}
@@ -164,13 +169,19 @@ def compute_surface_loads(
             velocity, velocity_gradient, dynamic_viscosity, mesh_data, geo_data, faces, normals
         )
         forces = pressure_forces + viscous_forces
-        arms = geo_data["face_centre"][faces] - moment_centre
-        loads[patch["name"]] = SurfaceLoads(
-            pressure_force=np.sum(pressure_forces, axis=0),
-            viscous_force=np.sum(viscous_forces, axis=0),
-            moment=np.sum(np.cross(arms, forces), axis=0),
-            wall_power=float(np.einsum("fi,fi->", forces, velocity[ghosts])),
-        )
+        centres = geo_data["face_centre"][faces]
+        moments = np.cross(centres - moment_centre, forces)
+        powers = np.einsum("fi,fi->f", forces, velocity[ghosts])
+        members = {patch["name"]: np.ones(len(centres), dtype=bool)}
+        for name, contains in (parts or {}).items():
+            members[f"{patch['name']}/{name}"] = np.asarray(contains(centres), dtype=bool)
+        for name, member in members.items():
+            loads[name] = SurfaceLoads(
+                pressure_force=np.sum(pressure_forces[member], axis=0),
+                viscous_force=np.sum(viscous_forces[member], axis=0),
+                moment=np.sum(moments[member], axis=0),
+                wall_power=float(np.sum(powers[member])),
+            )
     return loads
 
 

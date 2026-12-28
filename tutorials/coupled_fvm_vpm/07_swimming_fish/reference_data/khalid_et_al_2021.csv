@@ -1,0 +1,14 @@
+quantity,part,value,unit,source,how_read
+amplitude_coefficient_a0,all,0.02,-,"Khalid et al. (2021), Phys. Rev. Fluids 6, 073101, doi:10.1103/PhysRevFluids.6.073101: prescribed kinematics","read directly; a(xi) = a0 + a1 xi + a2 xi^2 of the lateral excursion over L"
+amplitude_coefficient_a1,all,-0.0825,-,"Khalid et al. (2021): prescribed kinematics",read directly
+amplitude_coefficient_a2,all,0.1625,-,"Khalid et al. (2021): prescribed kinematics",read directly
+wavelength_over_length,all,1.05,-,"Khalid et al. (2021): prescribed kinematics",read directly
+caudal_fin_area,caudal_fin,0.023,L^2,"Khalid et al. (2021): physiological model",read directly
+drag_coefficient,caudal_fin,-0.197,0.5 rho U^2 A_CF,"Khalid et al. (2021): table 1 and figure 3","table value 0.2316 of the thrust times the ratio 0.85 at wavelength 1.05 read from the figure"
+drag_coefficient,trunk,0.681,0.5 rho U^2 A_CF,"Khalid et al. (2021): table 1 and figure 3","table value 0.6373 times the ratio 1.068"
+drag_coefficient,anal_fin,0.0192,0.5 rho U^2 A_CF,"Khalid et al. (2021): table 1 and figure 3","table value 0.0165 times the ratio 1.165"
+drag_coefficient,dorsal_fin,0.0164,0.5 rho U^2 A_CF,"Khalid et al. (2021): table 1 and figure 3","table value 0.0127 times the ratio 1.29"
+power_coefficient,caudal_fin,0.450,0.5 rho U^3 A_CF,"Khalid et al. (2021): table 1 and figure 4","table value 0.6202 times the ratio 0.726"
+power_coefficient,trunk,0.680,0.5 rho U^3 A_CF,"Khalid et al. (2021): table 1 and figure 4","table value 0.6401 times the ratio 1.063"
+power_coefficient,anal_fin,0.0407,0.5 rho U^3 A_CF,"Khalid et al. (2021): table 1 and figure 4","table value 0.0487 times the ratio 0.835"
+power_coefficient,dorsal_fin,0.0375,0.5 rho U^3 A_CF,"Khalid et al. (2021): table 1 and figure 4","table value 0.046 times the ratio 0.815"

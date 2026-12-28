@@ -1,11 +1,11 @@
-"""Compare the mean streamwise force and the swimming power with Borazjani and Sotiropoulos (2008).
+"""Compare the mean drag and power of the trunk and of each fin with Khalid et al. (2021).
 
     python -m postprocessing.validate [--case-dir DIR] [--strouhal ST] [--start-periods N]
 
-Averages over the last whole tail beats after the start-up: the streamwise force coefficient
-C_x = F_x / (rho U^2 L^2 / 2), positive as drag, and the power the body puts into the fluid on
-rho U^3 L^2. At the Strouhal number of self-propulsion St* the mean C_x vanishes; the reference
-gives St* and the power at St* for its mackerel body. It also reads a run that is still writing.
+Averages over the last whole tail beats after the start-up. The drag coefficient is
+F_x / (rho U^2 A / 2), negative for thrust, and the power coefficient is the power the part puts
+into the fluid over rho U^3 A / 2, both with the published area A of the caudal fin. It also
+reads a run that is still writing.
 """
 
 import argparse
@@ -16,11 +16,11 @@ import numpy as np
 
 from openonda.signals import read_history
 
+from geometry.fish_body import PARTS
 from setup import (
     BODY_LENGTH,
     DENSITY,
     FREESTREAM_VELOCITY,
-    REYNOLDS_NUMBER,
     STROUHAL_NUMBER,
     run_folder,
     tail_beat_period,
@@ -30,14 +30,17 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 WINDOW_PERIODS = 6
 
 
-def published_values() -> dict[str, float]:
-    """Return the published values at the Reynolds number of the case by their names."""
-    with open(CASE_DIR / "reference_data/borazjani_sotiropoulos_2008.csv", newline="") as handle:
+def published_values() -> dict[tuple[str, str], float]:
+    """Return the published values by the name of the quantity and of the part."""
+    with open(CASE_DIR / "reference_data/khalid_et_al_2021.csv", newline="") as handle:
         return {
-            row["quantity"]: float(row["value"])
-            for row in csv.DictReader(handle)
-            if row["reynolds_number"] == f"{REYNOLDS_NUMBER:g}"
+            (row["quantity"], row["part"]): float(row["value"]) for row in csv.DictReader(handle)
         }
+
+
+def read_part(path: Path, part: str) -> np.ndarray:
+    """Return the force history of one part of the fish, in the order of time."""
+    return read_history(path, patch=f"fish/{part}")
 
 
 def main() -> None:
@@ -48,45 +51,46 @@ def main() -> None:
     parser.add_argument("--case-dir", type=Path, default=CASE_DIR, help="folder with samples/")
     parser.add_argument("--strouhal", type=float, default=STROUHAL_NUMBER, help="of the run")
     parser.add_argument(
-        "--start-periods", type=float, default=4.0, help="tail beats left out as start-up"
+        "--start-periods",
+        type=float,
+        default=4.0,
+        help="tail beats left out as start-up",
     )
     options = parser.parse_args()
-    samples = options.case_dir / "samples" / (run_folder(options.strouhal) or "")
-    forces = read_history(samples / "forces_history.csv")
+    path = options.case_dir / "samples" / (run_folder(options.strouhal) or "")
+    histories = {part: read_part(path / "forces_of_parts.csv", part) for part in PARTS}
     period = tail_beat_period(options.strouhal)
-    beats = forces["time"] / period
-    print(
-        f"St = {options.strouhal:g}, period {period:.4f} s; record to t = {beats[-1]:.1f} periods"
-    )
-
-    last = int(beats[-1] + 1.0e-9)
+    last = int(histories[PARTS[0]]["time"][-1] / period + 1.0e-9)
     first = max(options.start_periods, last - WINDOW_PERIODS)
     if last - first < 1:
         print(f"no whole period after {options.start_periods:g} periods of start-up yet")
         return
-    window = forces[(beats >= first - 1.0e-9) & (beats <= last + 1.0e-9)]
 
-    def mean(values: np.ndarray) -> float:
-        return np.trapezoid(values, window["time"]) / (window["time"][-1] - window["time"][0])
-
-    speed = FREESTREAM_VELOCITY[0]
-    force_scale = 0.5 * DENSITY * speed**2 * BODY_LENGTH**2
-    streamwise = mean(window["total_force_x"] / force_scale)
-    lateral = np.sqrt(mean((window["total_force_y"] / force_scale) ** 2))
-    # The column holds the power that the fluid does on the wall
-    power = mean(-window["power"] / (DENSITY * speed**3 * BODY_LENGTH**2))
     reference = published_values()
-    print(f"window: periods {first:g} to {last}")
-    print(
-        f"mean C_x            {streamwise:+.3f}"
-        f"   (zero at St* = {reference['strouhal_zero_net_force']:g})"
-    )
-    print(f"rms C_y             {lateral:.3f}")
-    print(
-        f"mean power P        {power:.4f}"
-        f"   (reference at St*: {reference['power_at_zero_net_force']:.4f},"
-        f" rigid body: {reference['power_rigid_body']:.4f})"
-    )
+    speed = FREESTREAM_VELOCITY[0]
+    area = reference["caudal_fin_area", "caudal_fin"] * BODY_LENGTH**2
+    force_scale = 0.5 * DENSITY * speed**2 * area
+    print(f"St = {options.strouhal:g}, means over the periods {first:g} to {last}")
+    print(f"{'part':<12}{'C_D':>9}{'published':>11}{'C_P':>9}{'published':>11}")
+    totals = np.zeros(4)
+    for part, history in histories.items():
+        beats = history["time"] / period
+        window = history[(beats >= first - 1.0e-9) & (beats <= last + 1.0e-9)]
+        time = window["time"]
+        # The column holds the power that the fluid does on the wall
+        drag, power = (
+            np.trapezoid(values, time) / (time[-1] - time[0]) / force_scale
+            for values in (window["total_force_x"], -window["power"] / speed)
+        )
+        row = (
+            drag,
+            reference["drag_coefficient", part],
+            power,
+            reference["power_coefficient", part],
+        )
+        totals += row
+        print(f"{part:<12}{row[0]:>+9.4f}{row[1]:>+11.4f}{row[2]:>9.4f}{row[3]:>11.4f}")
+    print(f"{'fish':<12}{totals[0]:>+9.4f}{totals[1]:>+11.4f}{totals[2]:>9.4f}{totals[3]:>11.4f}")
 
 
 if __name__ == "__main__":

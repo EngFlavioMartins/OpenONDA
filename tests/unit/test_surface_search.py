@@ -108,6 +108,14 @@ def test_points_are_inside_or_outside():
     )
 
 
+def test_a_ray_that_grazes_small_triangles_counts_them():
+    """A bar of 1 mm triangles whose top falls by 0.2 mm per m, seen along the bar."""
+    bar = _triangles(pv.ImageData(dimensions=(201, 3, 3), spacing=(1e-3,) * 3).extract_geometry())
+    bar[..., 2] *= 1.0 - 0.1 * bar[..., 0]
+    points = np.array([(-0.01, 0.7e-3, 1.98e-3), (0.01, 0.7e-3, 1.98e-3), (0.19, 0.7e-3, 1.98e-3)])
+    np.testing.assert_array_equal(SurfaceIndex(bar).contains(points), [False, True, False])
+
+
 def test_boxes_that_meet_the_surface():
     index = SurfaceIndex(SPHERE)
     rng = np.random.default_rng(4)

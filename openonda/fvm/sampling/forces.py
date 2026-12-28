@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -63,6 +63,7 @@ def wall_loads(
     solver: FVMSolver,
     patch_names: Sequence[str] | None,
     moment_centre: Sequence[float] | np.ndarray = (0.0, 0.0, 0.0),
+    parts: Mapping[str, Callable[[np.ndarray], np.ndarray]] | None = None,
 ) -> dict[str, SurfaceLoads]:
     """Return the load of the fluid on boundary patches; collective in a partitioned run.
 
@@ -76,6 +77,8 @@ def wall_loads(
     moment_centre : sequence of float, default=(0, 0, 0)
         Moment centre in m. On a moving mesh it is the start position of a point
         that moves with the mesh.
+    parts : mapping of str to callable, optional
+        Parts of the patches with a load of their own, as in :class:`ForceSampler`.
     """
     centre = np.asarray(moment_centre, dtype=np.float64)
     if solver.mesh_motion is not None:
@@ -94,6 +97,7 @@ def wall_loads(
         solver.geo_data,
         _selected_patches(solver, patch_names),
         centre,
+        parts,
     )
     if solver.parallel.is_partitioned:
         loads = merge_patch_results(solver.parallel.comm.allgather(loads))
@@ -140,6 +144,10 @@ class ForceSampler(FVMSampler):
     moment_centre : sequence of float, default=(0, 0, 0)
         Moment centre in m, shape ``(3,)``. On a moving mesh it is the start
         position of a point that moves with the mesh.
+    parts : mapping of str to callable, optional
+        Parts of the patches that get a row of their own, named ``<patch>/<part>``
+        in the column ``patch``. A function takes the present face centres in m,
+        shape ``(n, 3)``, and returns a boolean array, True for the faces of the part.
     file_name : str or None, default='forces_history'
         Stem of the CSV file.
     schedule : EverySteps, EveryTime or FinalOnly, default=EverySteps(1)
@@ -162,6 +170,7 @@ class ForceSampler(FVMSampler):
         reference_length: float = 1.0,
         moment_centre: Sequence[float] = (0.0, 0.0, 0.0),
         *,
+        parts: Mapping[str, Callable[[np.ndarray], np.ndarray]] | None = None,
         file_name: str | None = "forces_history",
         schedule: Schedule = EverySteps(1),
         initial: bool = True,
@@ -174,6 +183,7 @@ class ForceSampler(FVMSampler):
         self.reference_area = reference_area
         self.reference_length = reference_length
         self.moment_centre = list(moment_centre)
+        self.parts = dict(parts or {})
         if len(self.moment_centre) != 3:
             raise ValueError("moment_centre must have three coordinates")
 
@@ -186,11 +196,12 @@ class ForceSampler(FVMSampler):
             "reference_area": self.reference_area,
             "reference_length": self.reference_length,
             "moment_centre": self.moment_centre,
+            "parts": list(self.parts),
         }
 
     def sample(self, solver: FVMSolver) -> dict[str, SurfaceLoads]:
         """Return the load on every sampled patch; collective in a partitioned run."""
-        return wall_loads(solver, self.patch_names, self.moment_centre)
+        return wall_loads(solver, self.patch_names, self.moment_centre, self.parts)
 
     def coefficients(self, loads: SurfaceLoads, density: float) -> dict[str, float]:
         """Return the force and pitching-moment coefficients for a density in kg/m^3."""
@@ -202,7 +213,7 @@ class ForceSampler(FVMSampler):
         return {name: float(value) for name, value in zip(COEFFICIENT_NAMES, values, strict=True)}
 
     def write(self, solver: FVMSolver, directory: Path) -> None:
-        """Append one row per patch to the CSV file and log the coefficients."""
+        """Append one row per patch and part to the CSV file and log the coefficients."""
         loads = self.sample(solver)
         if not solver.parallel.is_root:
             return

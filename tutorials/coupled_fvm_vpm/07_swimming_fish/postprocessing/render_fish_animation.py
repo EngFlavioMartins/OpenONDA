@@ -19,7 +19,7 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 
 SCENE = Scene(
     name="swimming_fish",
-    title="Swimming fish, Re = 300",
+    title="Swimming crevalle jack, Re = 3000",
     fvm_bounds=BOX_BOUNDS,
     spacing=CELL_SIZE,
     period=tail_beat_period(STROUHAL_NUMBER),

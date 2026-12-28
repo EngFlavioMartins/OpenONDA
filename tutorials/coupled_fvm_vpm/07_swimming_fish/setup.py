@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
-"""Coupled FVM-VPM flow past a tethered fish-like body swimming with a carangiform travelling wave.
+"""Coupled FVM-VPM flow past a tethered crevalle jack with fins that swims with a travelling wave.
 
-The body is held in a uniform stream while its midline follows the carangiform kinematics of
-Borazjani and Sotiropoulos (2008): a lateral wave travelling from snout to tail whose amplitude
-grows quadratically along the body. The FVM mesh deforms with the body inside a rigid box, and
-vortex particles carry the outer wake. At the Strouhal number of self-propulsion the mean
-streamwise force on the body vanishes.
+The body has a trunk, a dorsal, an anal and a forked caudal fin. It is held in a uniform stream
+while its midline follows the carangiform kinematics of Khalid et al. (2021): a lateral wave
+travelling from snout to tail whose amplitude grows along the body. The FVM mesh deforms with the
+body inside a rigid box, and vortex particles carry the outer wake. The force on each fin and on
+the trunk is recorded separately.
 """
 
 import argparse
+import functools
 import math
 from pathlib import Path
 
+from openonda.core.file_output import write_file_once
 import openonda.coupler as coupler
 import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from geometry.fish_body import write_fish_stl
+from geometry.fish_body import PARTS, body_surface, is_part
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -25,49 +27,55 @@ CASE_DIR = Path(__file__).resolve().parent
 BODY_LENGTH = 1.0  # m
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s, from snout to tail
 DENSITY = 1.0  # kg/m^3
-REYNOLDS_NUMBER = 300.0  # U L / nu
+REYNOLDS_NUMBER = 3000.0  # U L / nu
 KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * BODY_LENGTH / REYNOLDS_NUMBER  # m^2/s
 
 # Geometry: snout at x = -L/2, tail at x = +L/2
 BODY_HEAD = (-0.5, 0.0, 0.0)  # m
-BODY_WIDTH = 0.12  # m, largest full width, along y
-BODY_HEIGHT = 0.20  # m, largest full height, along z
+FISH_PARTS = {
+    name: functools.partial(is_part, part=name, length=BODY_LENGTH, head=BODY_HEAD)
+    for name in PARTS
+}
 
 # Carangiform kinematics: h(xi, t) = L a(xi) sin(2 pi (xi L / lambda - f t)), xi = (x - x_head) / L
-AMPLITUDE_COEFFICIENTS = (0.02, -0.08, 0.16)  # a(xi) = a0 + a1 xi + a2 xi^2
+AMPLITUDE_COEFFICIENTS = (0.02, -0.0825, 0.1625)  # a(xi) = a0 + a1 xi + a2 xi^2
 TAIL_AMPLITUDE = BODY_LENGTH * sum(AMPLITUDE_COEFFICIENTS)  # m, 0.1 L
-WAVELENGTH = 0.95  # m, lambda / L = 0.95
-STROUHAL_NUMBER = 1.08  # St = 2 f A_tail / U; self-propulsion at Re 300 in the reference
+WAVELENGTH = 1.05  # m, lambda / L = 1.05
+STROUHAL_NUMBER = 0.33  # St = 2 f A_tail / U
 RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from zero
 
 # Mesh
-CELL_SIZE = 1.0 / 48.0  # m, at the coupling interface; also the particle spacing
-# Two octree levels finer: 12, 17 and 25 cells across the laminar layer at 0.1, 0.3 and 0.6 L.
-WALL_CELL_SIZE = 1.0 / 192.0  # m
-BOX_BOUNDS = (-0.95, 1.6, -0.65, 0.65, -0.65, 0.65)  # m, the FVM box around the body
-WAKE_CELL_SIZE = 1.0 / 96.0  # m, around the body and its near wake
-WAKE_BOUNDS = (-0.6, 1.4, -0.3, 0.3, -0.25, 0.25)  # m, the swept tail and the near wake
+CELL_SIZE = 1.0 / 96.0  # m, at the coupling interface; also the particle spacing
+WAKE_CELL_SIZE = 1.0 / 192.0  # m, round the tail and in the near wake
+# 14, 19 and 22 cells across the laminar layer at 0.1, 0.3 and 0.6 L, 3 across a fin
+WALL_CELL_SIZE = 1.0 / 384.0  # m
+WALL_LAYER = 0.03  # m, distance from the body that is filled with cells of that size
+SURFACE_SPACING = 1.0 / 512.0  # m, of the grid on which the body surface is contoured
+BOX_BOUNDS = (-0.8125, 1.0, -0.375, 0.375, -0.46875, 0.5)  # m, the FVM box around the body
+WAKE_BOUNDS = (0.3125, 0.9375, -0.15625, 0.15625, -0.1875, 0.1875)  # m, the swept tail and its wake
 RIGID_DISTANCE = 0.03  # m, cells this close to the body move with the wall
-BLEND_DISTANCE = 0.3  # m, the deformation fades to zero over this distance beyond
+BLEND_DISTANCE = 0.27  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
-WALL_COURANT_NUMBER = 0.35  # of the fastest wall point on the wall cell
-FVM_SUBSTEPS = 3  # per coupling interval: the tail moves up to h/4 per interval
+WALL_COURANT_NUMBER = 0.95  # of the fastest wall point on the wall cell
+FVM_SUBSTEPS = 2  # per coupling interval: the tail moves up to h/4 per interval
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the deforming mesh
 FVM_CORES = 8
 
 # Particles
-VPM_DOMAIN = (-1.5, 8.5, -2.0, 2.0, -2.0, 2.0)  # m
-OUTFLOW_FRINGE = 2.5  # m, smooth vorticity removal near the downstream boundary
+VPM_DOMAIN = (-1.5, 15.0, -1.75, 1.75, -1.75, 1.75)  # m
+OUTFLOW_FRINGE = 2.0  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
-PARTICLE_LIMIT = 3_000_000
+PARTICLE_LIMIT = 6_000_000
+COUPLING_TOLERANCE = 1.0e-5  # residual of the boundary data that ends the coupling iterations
+WALL_FALLBACK_LIMIT = 0.01  # share of the strength that may miss a full wall stencil
 
 # Output
-END_PERIODS = 12  # tail-beat periods; the mean force uses the last six
+END_PERIODS = 22  # tail-beat periods, for a wake of 12 L; the mean force uses the last six
 FORCES_PER_PERIOD = 80
 FRAMES_PER_PERIOD = 40  # smooth video at 60 frames/s when a tail beat plays in 2/3 s
-FRAMES_FROM_PERIOD = 6  # frames of the last six tail beats only
+FRAMES_FROM_PERIOD = 10  # frames from the first settled tail beat on
 BACKUP_PERIODS = 1
 
 
@@ -117,8 +125,9 @@ def run_folder(strouhal_number: float) -> str | None:
 
 def fish_mesh() -> msh.CartesianMesher:
     """Return the mesher of the box round the body at rest."""
-    surface = write_fish_stl(
-        CASE_DIR / "geometry/fish_body.stl", BODY_LENGTH, BODY_WIDTH, BODY_HEIGHT, BODY_HEAD
+    surface = write_file_once(
+        CASE_DIR / "geometry/fish_body.stl",
+        lambda path: body_surface(BODY_LENGTH, BODY_HEAD, SURFACE_SPACING).save(path),
     )
     return msh.CartesianMesher(
         domain=msh.BoxDomain(
@@ -128,7 +137,7 @@ def fish_mesh() -> msh.CartesianMesher:
         max_cell_size=CELL_SIZE,
         # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
         cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("fish", WALL_CELL_SIZE),),
+        patch_refinements=(msh.PatchRefinement("fish", WALL_CELL_SIZE, thickness=WALL_LAYER),),
         refinements=(msh.BoxRefinement("wake", WAKE_BOUNDS, WAKE_CELL_SIZE),),
     )
 
@@ -150,6 +159,12 @@ def travelling_wave(strouhal_number: float) -> fvm.TravellingWaveDeformation:
 def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
     """Return the FVM case of the flow round the swimming body."""
     interval = coupling_interval(options.strouhal)
+    force_settings = {
+        "reference_velocity": FREESTREAM_VELOCITY[0],
+        "reference_area": BODY_LENGTH**2,
+        "reference_length": BODY_LENGTH,
+        "schedule": fvm.EveryTime(output_interval(options.strouhal, FORCES_PER_PERIOD)),
+    }
     return fvm.FVMCase(
         name="coupled_swimming_fish",
         directory=CASE_DIR,
@@ -158,10 +173,14 @@ def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
             time_step_size=interval / FVM_SUBSTEPS,
             transport=fvm.TransportConfig(density=DENSITY, kinematic_viscosity=KINEMATIC_VISCOSITY),
             schemes=fvm.DiscretizationConfig(
-                convection_scheme="linear_upwind", gradient_scheme="gauss", time_scheme="backward"
+                convection_scheme="linear_upwind",
+                gradient_scheme="gauss",
+                time_scheme="backward",
             ),
             linear=fvm.LinearSolverConfig(
-                pressure_solver="amg", pressure_tolerance=1.0e-7, pressure_relative_tolerance=0.005
+                pressure_solver="amg",
+                pressure_tolerance=1.0e-7,
+                pressure_relative_tolerance=0.005,
             ),
             pimple=fvm.PimpleConfig(
                 n_outer_correctors=FVM_OUTER_CORRECTORS,
@@ -181,13 +200,13 @@ def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
         samplers=fvm.Samplers(
             (
                 # Streamwise and lateral force coefficients on rho U^2 L^2 / 2
+                fvm.ForceSampler(["fish"], **force_settings),
+                # The same with one row for each part, such as fish/caudal_fin
                 fvm.ForceSampler(
-                    patch_names=["fish"],
-                    reference_velocity=FREESTREAM_VELOCITY[0],
-                    reference_area=BODY_LENGTH**2,
-                    reference_length=BODY_LENGTH,
-                    moment_centre=(0.0, 0.0, 0.0),
-                    schedule=fvm.EveryTime(output_interval(options.strouhal, FORCES_PER_PERIOD)),
+                    ["fish"],
+                    parts=FISH_PARTS,
+                    file_name="forces_of_parts",
+                    **force_settings,
                 ),
             )
         ),
@@ -241,6 +260,7 @@ def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
                 core_radius_ratio=CORE_RADIUS_RATIO,
                 # Removes the divergent part that remeshing leaves in the lattice vorticity
                 solenoidal_projection=True,
+                wall_fallback_limit=WALL_FALLBACK_LIMIT,
             ),
             turbulence=vpm.TurbulenceConfig.inviscid(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
@@ -275,6 +295,8 @@ def coupling_settings(options: argparse.Namespace) -> coupler.CouplerConfig:
     """Return how the particles and the FVM box exchange vorticity and boundary data."""
     return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
+        normal_velocity_tolerance=options.coupling_tolerance,
+        normal_gradient_tolerance=options.coupling_tolerance,
         backup=coupler.Backup(
             schedule=coupler.EveryTime(BACKUP_PERIODS * tail_beat_period(options.strouhal))
         ),
@@ -293,7 +315,16 @@ def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
         help="St = 2 f A_tail / U; another value writes to solution/st_<St>/",
     )
     parser.add_argument(
-        "--end-time", type=float, help=f"end time [s]; {END_PERIODS} periods without this option"
+        "--end-time",
+        type=float,
+        help=f"end time [s]; {END_PERIODS} periods without this option",
+    )
+    parser.add_argument(
+        "--coupling-tolerance",
+        type=float,
+        default=COUPLING_TOLERANCE,
+        help="residual of the interface data, relative to the stream speed, at which the coupling"
+        " iterations stop; may change when a run is continued",
     )
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(

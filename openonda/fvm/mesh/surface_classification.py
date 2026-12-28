@@ -19,7 +19,8 @@ _RAY_DIRECTIONS = np.array(
     [(1.0, 0.0, 0.0), (0.371390, 0.915670, 0.151340), (-0.591100, 0.283900, 0.755100)]
 )
 _RAY_DIRECTIONS /= np.linalg.norm(_RAY_DIRECTIONS, axis=1)[:, np.newaxis]
-# Rounding margins of a ray hit: of its position, and of its distance to a triangle edge.
+# Rounding margins of a ray hit: of its position and its angle to the triangle, and of its
+# distance to a triangle edge.
 _HIT_TOLERANCE = 1.0e-9
 _EDGE_TOLERANCE = 1.0e-6
 
@@ -269,7 +270,8 @@ def _ray_hit(point: Vector, direction: Vector, triangle: np.ndarray) -> int:
     first, second = minus(row(triangle, 1), a), minus(row(triangle, 2), a)
     across = cross(direction, second)
     determinant = dot(first, across)
-    if abs(determinant) < _HIT_TOLERANCE:
+    # Relative to the triangle size: a ray also hits small triangles that it grazes
+    if abs(determinant) < _HIT_TOLERANCE * (dot(first, first) + dot(second, second)):
         return 0
     offset = minus(point, a)
     u = dot(offset, across) / determinant

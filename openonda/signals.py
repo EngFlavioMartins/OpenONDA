@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 
-def read_history(path: str | Path) -> np.ndarray:
+def read_history(path: str | Path, patch: str | None = None) -> np.ndarray:
     """Return a CSV history as a structured array with one row for each time.
 
     A run that continues from a backup writes some times again; of rows with equal times
@@ -17,10 +17,14 @@ def read_history(path: str | Path) -> np.ndarray:
     ----------
     path : str or pathlib.Path
         CSV file with a header row and a ``time`` column in s.
+    patch : str, optional
+        Patch or part of a patch whose rows to read from a force history that holds several.
     """
     data = np.atleast_1d(
         np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
     )
+    if patch is not None:
+        data = data[data["patch"] == patch]
     _, last = np.unique(data["time"][::-1], return_index=True)
     return data[len(data) - 1 - last]
 

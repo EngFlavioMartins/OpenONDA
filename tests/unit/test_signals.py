@@ -40,3 +40,10 @@ def test_a_history_keeps_the_later_row_of_a_repeated_time(tmp_path):
     forces = read_history(path)
     assert forces["time"].tolist() == [0.0, 0.1]
     assert forces["drag_coefficient"].tolist() == [1.0, 3.0]
+
+
+def test_a_history_of_several_patches_is_read_for_one_of_them(tmp_path):
+    path = tmp_path / "forces_history.csv"
+    path.write_text("time,patch,power\n0.0,a,1.0\n0.0,a/fin,2.0\n0.1,a,3.0\n0.1,a/fin,4.0\n")
+    assert read_history(path, patch="a")["power"].tolist() == [1.0, 3.0]
+    assert read_history(path, patch="a/fin")["power"].tolist() == [2.0, 4.0]
