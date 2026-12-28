@@ -12,6 +12,7 @@ Tangent segments and crossings along the normal (exits from the solid) do not co
 
 from __future__ import annotations
 
+from numba import prange
 import numpy as np
 from scipy.spatial import cKDTree
 
@@ -30,6 +31,8 @@ _TANGENT_SLACK = 1.0e-12
 _EQUAL_DISTANCE = 1.0e-6
 # Smallest height over the plane of a triangle, relative to its distance, that gives a side.
 _CLEAR_HEIGHT = 1.0e-6
+# Rings of grid cells searched around a point, at least and at most.
+_RINGS = (4, 16)
 # Largest number of grid cells; the cells grow beyond the triangle size to respect it.
 _MAX_CELLS = 4_000_000
 
@@ -169,6 +172,66 @@ def _entry_parameter(
 
 
 @njit(cache=True)
+def _first_entry(
+    begin: tuple[float, float, float],
+    delta: tuple[float, float, float],
+    triangles: np.ndarray,
+    normals: np.ndarray,
+    origin: np.ndarray,
+    inverse_size: np.ndarray,
+    shape: np.ndarray,
+    start: np.ndarray,
+    members: np.ndarray,
+) -> tuple[float, int]:
+    """Return the parameter of the first entry of a segment and its triangle, or inf and -1."""
+    entered = -1
+    length = np.sqrt(_dot(delta, delta))
+    if length == 0.0:
+        return np.inf, entered
+    enter, leave = _clip_to_grid(begin, delta, origin, origin + shape / inverse_size)
+    if enter > leave:
+        return np.inf, entered
+    cell = np.zeros(3, dtype=np.int64)
+    step = np.zeros(3, dtype=np.int64)
+    # Parameters of the next cell boundary on each axis and between two boundaries.
+    crossing = np.zeros(3)
+    interval = np.zeros(3)
+    for axis in range(3):
+        position = begin[axis] + enter * delta[axis]
+        index = _cell_index(position, origin[axis], inverse_size[axis], shape[axis])
+        cell[axis] = index
+        if delta[axis] == 0.0:
+            crossing[axis] = interval[axis] = np.inf
+            continue
+        step[axis] = 1 if delta[axis] > 0.0 else -1
+        boundary = origin[axis] + (index + max(step[axis], 0)) / inverse_size[axis]
+        crossing[axis] = (boundary - begin[axis]) / delta[axis]
+        interval[axis] = step[axis] / (inverse_size[axis] * delta[axis])
+
+    best = np.inf
+    while True:
+        index = (cell[0] * shape[1] + cell[1]) * shape[2] + cell[2]
+        for item in range(start[index], start[index + 1]):
+            triangle = members[item]
+            time = _entry_parameter(begin, delta, length, triangle, triangles, normals, best)
+            if time < best:
+                best = time
+                entered = triangle
+        axis = 0
+        if crossing[1] < crossing[axis]:
+            axis = 1
+        if crossing[2] < crossing[axis]:
+            axis = 2
+        # A hit before the next cell boundary is the first: later cells lie beyond it.
+        if crossing[axis] > leave or best <= crossing[axis]:
+            return best, entered
+        cell[axis] += step[axis]
+        if cell[axis] < 0 or cell[axis] >= shape[axis]:
+            return best, entered
+        crossing[axis] += interval[axis]
+
+
+@njit(cache=True, parallel=True)
 def _first_entries(
     starts: np.ndarray,
     ends: np.ndarray,
@@ -181,68 +244,24 @@ def _first_entries(
     members: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the parameter of the first entry of each segment and its triangle, or inf and -1."""
-    fraction = np.full(starts.shape[0], np.inf)
-    entered = np.full(starts.shape[0], -1, dtype=np.int64)
-    upper = origin + shape / inverse_size
-    cell = np.zeros(3, dtype=np.int64)
-    step = np.zeros(3, dtype=np.int64)
-    # Parameters of the next cell boundary on each axis and between two boundaries.
-    crossing = np.zeros(3)
-    interval = np.zeros(3)
-    for segment in range(starts.shape[0]):
+    fraction = np.empty(starts.shape[0])
+    entered = np.empty(starts.shape[0], dtype=np.int64)
+    for segment in prange(starts.shape[0]):
         begin = (starts[segment, 0], starts[segment, 1], starts[segment, 2])
         delta = (
             ends[segment, 0] - begin[0],
             ends[segment, 1] - begin[1],
             ends[segment, 2] - begin[2],
         )
-        length = np.sqrt(_dot(delta, delta))
-        if length == 0.0:
-            continue
-        enter, leave = _clip_to_grid(begin, delta, origin, upper)
-        if enter > leave:
-            continue
-        for axis in range(3):
-            position = begin[axis] + enter * delta[axis]
-            index = _cell_index(position, origin[axis], inverse_size[axis], shape[axis])
-            cell[axis] = index
-            if delta[axis] == 0.0:
-                step[axis] = 0
-                crossing[axis] = interval[axis] = np.inf
-                continue
-            step[axis] = 1 if delta[axis] > 0.0 else -1
-            boundary = origin[axis] + (index + max(step[axis], 0)) / inverse_size[axis]
-            crossing[axis] = (boundary - begin[axis]) / delta[axis]
-            interval[axis] = step[axis] / (inverse_size[axis] * delta[axis])
-
-        best = np.inf
-        while True:
-            index = (cell[0] * shape[1] + cell[1]) * shape[2] + cell[2]
-            for item in range(start[index], start[index + 1]):
-                triangle = members[item]
-                time = _entry_parameter(begin, delta, length, triangle, triangles, normals, best)
-                if time < best:
-                    best = time
-                    entered[segment] = triangle
-            axis = 0
-            if crossing[1] < crossing[axis]:
-                axis = 1
-            if crossing[2] < crossing[axis]:
-                axis = 2
-            # A hit before the next cell boundary is the first: later cells lie beyond it.
-            if crossing[axis] > leave or best <= crossing[axis]:
-                break
-            cell[axis] += step[axis]
-            if cell[axis] < 0 or cell[axis] >= shape[axis]:
-                break
-            crossing[axis] += interval[axis]
-        fraction[segment] = best
+        fraction[segment], entered[segment] = _first_entry(
+            begin, delta, triangles, normals, origin, inverse_size, shape, start, members
+        )
     return fraction, entered
 
 
 @njit(cache=True)
 def _distance_to_triangle(
-    point: np.ndarray, triangle: int, triangles: np.ndarray, normals: np.ndarray
+    point: tuple[float, float, float], triangle: int, triangles: np.ndarray, normals: np.ndarray
 ) -> tuple[float, float]:
     """Return the distance of a point to a triangle and its height over the plane."""
     corner = (
@@ -283,6 +302,85 @@ def _distance_to_triangle(
 
 
 @njit(cache=True)
+def _face_distance(
+    point: tuple[float, float, float],
+    triangles: np.ndarray,
+    normals: np.ndarray,
+    centres: np.ndarray,
+    radii: np.ndarray,
+    origin: np.ndarray,
+    inverse_size: np.ndarray,
+    shape: np.ndarray,
+    start: np.ndarray,
+    members: np.ndarray,
+    rings: int,
+) -> float:
+    """Return the signed distance of a point on one side of all triangles nearest to it, or inf.
+
+    The cells around the point are searched ring by ring, up to ``rings`` rings. Several
+    triangles are equally near to a point nearest to an edge or a vertex. If the point lies on
+    the same side of all their planes, that is its side of the surface: the normal that decides
+    there is a mean of theirs with positive weights. Any other point gets inf.
+    """
+    # A point outside the grid starts from the nearest cell: the cells not yet
+    # seen are then farther from it than from that cell.
+    cell = np.empty(3, dtype=np.int64)
+    for axis in range(3):
+        cell[axis] = _cell_index(point[axis], origin[axis], inverse_size[axis], shape[axis])
+    best = np.inf
+    nearest = -1
+    # Whether one of the nearest triangles has the point on its fluid or its solid side.
+    in_fluid = False
+    in_solid = False
+    for ring in range(rings + 1):
+        for i in range(max(cell[0] - ring, 0), min(cell[0] + ring, shape[0] - 1) + 1):
+            on_i = abs(i - cell[0]) == ring
+            for j in range(max(cell[1] - ring, 0), min(cell[1] + ring, shape[1] - 1) + 1):
+                on_ij = on_i or abs(j - cell[1]) == ring
+                for k in range(max(cell[2] - ring, 0), min(cell[2] + ring, shape[2] - 1) + 1):
+                    if not (on_ij or abs(k - cell[2]) == ring):
+                        continue
+                    index = (i * shape[1] + j) * shape[2] + k
+                    for item in range(start[index], start[index + 1]):
+                        triangle = members[item]
+                        if triangle == nearest:
+                            continue
+                        # A triangle whose bounding sphere is farther than the nearest
+                        # ones is not one of them.
+                        to_centre = (
+                            point[0] - centres[triangle, 0],
+                            point[1] - centres[triangle, 1],
+                            point[2] - centres[triangle, 2],
+                        )
+                        limit = best * (1.0 + _EQUAL_DISTANCE)
+                        if np.sqrt(_dot(to_centre, to_centre)) - radii[triangle] > limit:
+                            continue
+                        separation, height = _distance_to_triangle(
+                            point, triangle, triangles, normals
+                        )
+                        if separation > limit:
+                            continue
+                        if separation < best * (1.0 - _EQUAL_DISTANCE):
+                            in_fluid = in_solid = False
+                        if separation < best:
+                            best = separation
+                            nearest = triangle
+                        in_fluid |= height > -_CLEAR_HEIGHT * separation
+                        in_solid |= height < _CLEAR_HEIGHT * separation
+        # Triangles not seen yet lie beyond this ring of cells, along the axes
+        # on which the ring has not reached both ends of the grid.
+        reach = np.inf
+        for axis in range(3):
+            if cell[axis] - ring > 0 or cell[axis] + ring < shape[axis] - 1:
+                reach = min(reach, ring / inverse_size[axis])
+        if best * (1.0 + _EQUAL_DISTANCE) <= reach:
+            if in_fluid != in_solid:
+                return best if in_fluid else -best
+            return np.inf
+    return np.inf
+
+
+@njit(cache=True, parallel=True)
 def _face_distances(
     points: np.ndarray,
     triangles: np.ndarray,
@@ -295,76 +393,24 @@ def _face_distances(
     start: np.ndarray,
     members: np.ndarray,
     rings: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return the signed distance of the points on one side of all triangles nearest to them.
-
-    The cells around a point are searched ring by ring, up to ``rings`` rings. Several
-    triangles are equally near to a point nearest to an edge or a vertex. The point is
-    found when it lies on the same side of all their planes, which is then its side of the
-    surface: the normal that decides there is a mean of theirs with positive weights. The
-    other points are left to the caller.
-    """
-    distance = np.full(points.shape[0], np.inf)
-    found = np.zeros(points.shape[0], dtype=np.bool_)
-    cell = np.zeros(3, dtype=np.int64)
-    for row in range(points.shape[0]):
-        point = (points[row, 0], points[row, 1], points[row, 2])
-        # A point outside the grid starts from the nearest cell: the cells not yet
-        # seen are then farther from it than from that cell.
-        for axis in range(3):
-            cell[axis] = _cell_index(point[axis], origin[axis], inverse_size[axis], shape[axis])
-        best = np.inf
-        nearest = -1
-        # Whether one of the nearest triangles has the point on its fluid or its solid side.
-        in_fluid = False
-        in_solid = False
-        for ring in range(rings + 1):
-            for i in range(max(cell[0] - ring, 0), min(cell[0] + ring, shape[0] - 1) + 1):
-                on_i = abs(i - cell[0]) == ring
-                for j in range(max(cell[1] - ring, 0), min(cell[1] + ring, shape[1] - 1) + 1):
-                    on_ij = on_i or abs(j - cell[1]) == ring
-                    for k in range(max(cell[2] - ring, 0), min(cell[2] + ring, shape[2] - 1) + 1):
-                        if not (on_ij or abs(k - cell[2]) == ring):
-                            continue
-                        index = (i * shape[1] + j) * shape[2] + k
-                        for item in range(start[index], start[index + 1]):
-                            triangle = members[item]
-                            if triangle == nearest:
-                                continue
-                            # A triangle whose bounding sphere is farther than the nearest
-                            # ones is not one of them.
-                            to_centre = (
-                                point[0] - centres[triangle, 0],
-                                point[1] - centres[triangle, 1],
-                                point[2] - centres[triangle, 2],
-                            )
-                            limit = best * (1.0 + _EQUAL_DISTANCE)
-                            if np.sqrt(_dot(to_centre, to_centre)) - radii[triangle] > limit:
-                                continue
-                            separation, height = _distance_to_triangle(
-                                point, triangle, triangles, normals
-                            )
-                            if separation > limit:
-                                continue
-                            if separation < best * (1.0 - _EQUAL_DISTANCE):
-                                in_fluid = in_solid = False
-                            if separation < best:
-                                best = separation
-                                nearest = triangle
-                            in_fluid |= height > -_CLEAR_HEIGHT * separation
-                            in_solid |= height < _CLEAR_HEIGHT * separation
-            # Triangles not seen yet lie beyond this ring of cells, along the axes
-            # on which the ring has not reached both ends of the grid.
-            reach = np.inf
-            for axis in range(3):
-                if cell[axis] - ring > 0 or cell[axis] + ring < shape[axis] - 1:
-                    reach = min(reach, ring / inverse_size[axis])
-            if best * (1.0 + _EQUAL_DISTANCE) <= reach:
-                if in_fluid != in_solid:
-                    found[row] = True
-                    distance[row] = best if in_fluid else -best
-                break
-    return distance, found
+) -> np.ndarray:
+    """Return the result of :func:`_face_distance` for each point."""
+    distance = np.empty(points.shape[0])
+    for row in prange(points.shape[0]):
+        distance[row] = _face_distance(
+            (points[row, 0], points[row, 1], points[row, 2]),
+            triangles,
+            normals,
+            centres,
+            radii,
+            origin,
+            inverse_size,
+            shape,
+            start,
+            members,
+            rings,
+        )
+    return distance
 
 
 class TriangleGrid:
@@ -404,17 +450,20 @@ class TriangleGrid:
         self._grid = (lower, inverse_size, shape, *_sort_into_cells(ranges, shape))
         self._occupied: cKDTree | None = None
 
-    def distance_bound(self, points: np.ndarray) -> np.ndarray:
-        """Return a lower bound in m of the unsigned distance of points to the surface.
+    def approach(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return a lower bound of the distance to the surface and the points moved that far.
 
-        It is the distance to the nearest cell with a triangle less half the cell diagonal.
+        The bound in m is the distance to the nearest cell with a triangle less half the cell
+        diagonal. The points move towards that cell: they cross no triangle and end next to it.
         """
         lower, inverse_size, shape, start, _ = self._grid
         if self._occupied is None:
             cells = np.unravel_index(np.flatnonzero(np.diff(start)), tuple(shape))
             self._occupied = cKDTree(lower + (np.column_stack(cells) + 0.5) / inverse_size)
-        half_diagonal = 0.5 * float(np.linalg.norm(1.0 / inverse_size))
-        return self._occupied.query(points)[0] - half_diagonal
+        distance, cell = self._occupied.query(points, workers=-1)
+        bound = distance - 0.5 * float(np.linalg.norm(1.0 / inverse_size))
+        fraction = np.maximum(bound, 0.0) / np.maximum(distance, np.finfo(float).tiny)
+        return bound, points + fraction[:, None] * (self._occupied.data[cell] - points)
 
     def face_distances(
         self, points: np.ndarray, reach: float = 0.0
@@ -427,7 +476,7 @@ class TriangleGrid:
             Points of shape ``(N, 3)`` in m.
         reach : float, default=0
             Distance in m from the surface up to which points are looked for. The search
-            covers at least four and at most eight rings of grid cells around a point; one
+            covers at least four and at most sixteen rings of grid cells around a point; one
             farther from the surface is not found.
 
         Returns
@@ -439,8 +488,8 @@ class TriangleGrid:
             them. The side of the others, next to a saddle of the surface, is not decided here.
         """
         points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
-        rings = int(min(max(np.ceil(reach * self._grid[1].max()), 4), 8))
-        return _face_distances(
+        rings = int(np.clip(np.ceil(reach * self._grid[1].max()), *_RINGS))
+        distance = _face_distances(
             points,
             self._triangles,
             self._normals,
@@ -449,6 +498,7 @@ class TriangleGrid:
             *self._grid,
             rings,
         )
+        return distance, np.isfinite(distance)
 
     def first_entries(self, starts: np.ndarray, ends: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return the first entry of each segment into the solid.

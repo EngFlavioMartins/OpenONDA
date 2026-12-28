@@ -560,15 +560,16 @@ class CoupledDomain:
                     data = (
                         BoundaryData.empty() if self.boundary_data is None else self.boundary_data
                     )
-                    self.last_transfer_result = self.vorticity_transfer.transfer(
-                        self.vpm_solver,
-                        velocity,
-                        gradient,
-                        interval=self.coupler.vpm_time_step_size,
-                        freestream_speed=float(np.linalg.norm(self.freestream_velocity)),
-                        reference_speed=reference_speed(self, data.velocity),
-                        solid_velocity=self._solid_velocity if self.deforming else None,
-                    )
+                    with threads_of_waiting_ranks():
+                        self.last_transfer_result = self.vorticity_transfer.transfer(
+                            self.vpm_solver,
+                            velocity,
+                            gradient,
+                            interval=self.coupler.vpm_time_step_size,
+                            freestream_speed=float(np.linalg.norm(self.freestream_velocity)),
+                            reference_speed=reference_speed(self, data.velocity),
+                            solid_velocity=self._solid_velocity if self.deforming else None,
+                        )
         return self.last_transfer_result
 
     def _flow_in_body_axes(self) -> tuple[np.ndarray, np.ndarray]:

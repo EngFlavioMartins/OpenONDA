@@ -209,7 +209,7 @@ class TriangulatedWall:
         self._clearance = ClearanceGrid(
             self._evaluate_distance,
             self._face_side,
-            self._triangles.distance_bound,
+            self._triangles.approach,
             self._bounds,
             points[open_edges],
             cell_size,
@@ -358,7 +358,9 @@ class TriangulatedWall:
             result[near[solid]] = -np.inf
             near = near[~(fluid | solid)]
         if len(near):
-            distance, decided = self._face_side(query[near], margin)
+            # A point not known to be clear lies at most this far from the wall.
+            reach = margin + 4.0 * self._clearance.radius
+            distance, decided = self._face_side(query[near], reach)
             result[near[decided]] = distance[decided]
             near = near[~decided]
         if len(near):

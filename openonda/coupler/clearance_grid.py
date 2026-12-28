@@ -9,8 +9,6 @@ from scipy.spatial import cKDTree
 
 # Largest number of cells of a clearance grid, 17 bytes each.
 _MAXIMUM_CELLS = 4_000_000
-# Cells along each edge of the blocks that share a query for their side of the wall.
-_BLOCK_CELLS = 4
 # Open edges of a wall this close to the domain bounds, relative to their size, lie on them.
 _ON_BOUNDS = 1.0e-9
 
@@ -51,8 +49,9 @@ class ClearanceGrid:
         Signed wall distance in m of points inside the domain bounds.
     distance_nearby : callable
         The same distance where a cheap search finds it, and the flags of these points.
-    lower_bound : callable
-        Lower bound in m of the unsigned wall distance of points.
+    approach : callable
+        Lower bound in m of the unsigned wall distance of points, and the points moved that far
+        towards the wall, next to it.
     bounds : numpy.ndarray
         Domain bounds (xmin, xmax, ymin, ymax, zmin, zmax) in m.
     open_edges : numpy.ndarray
@@ -72,14 +71,14 @@ class ClearanceGrid:
         self,
         distance: Callable[[np.ndarray], np.ndarray],
         distance_nearby: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
-        lower_bound: Callable[[np.ndarray], np.ndarray],
+        approach: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
         bounds: np.ndarray,
         open_edges: np.ndarray,
         cell_size: float,
     ) -> None:
         self._evaluate_distance = distance
         self._distance_nearby = distance_nearby
-        self._lower_bound = lower_bound
+        self._approach = approach
         lower, upper = bounds[::2], bounds[1::2]
         extent = upper - lower
         size = max(float(cell_size), float(np.cbrt(np.prod(extent) / _MAXIMUM_CELLS)))
@@ -119,7 +118,7 @@ class ClearanceGrid:
         index = np.column_stack(np.unravel_index(cells, tuple(self._shape)))
         centre = self._lower + (index + 0.5) * self._size
         if self._edge_tree is None:
-            self._distance[cells] = self._bounded_distance(index, centre)
+            self._distance[cells] = self._bounded_distance(centre)
             self._same_side[cells] = True
             return
         distance = self._evaluate_distance(centre)
@@ -127,26 +126,17 @@ class ClearanceGrid:
         to_edge = self._edge_tree.query(centre)[0] - 0.5 * self._edge_spacing
         self._same_side[cells] = to_edge > np.abs(distance) + 2.0 * self.radius
 
-    def _bounded_distance(self, index: np.ndarray, centre: np.ndarray) -> np.ndarray:
-        """Return the signed distance of cell centres or, far from the wall, a bound of it.
-
-        ``index`` holds the indices of the cells in the grid, one row for each centre.
-        """
+    def _bounded_distance(self, centre: np.ndarray) -> np.ndarray:
+        """Return the signed distance of cell centres or, far from the wall, a bound of it."""
         distance, known = self._distance_nearby(centre)
         far = np.flatnonzero(~known)
         if len(far):
-            bound = self._lower_bound(centre[far])
-            order = np.argsort(-bound, kind="stable")
-            far, bound = far[order], bound[order]
-            # The side comes from one query for a block of cells, at its cell with the largest
-            # bound. No wall lies within the bound of a centre, so one that close is on its side.
-            block = np.ravel_multi_index(index[far].T // _BLOCK_CELLS, tuple(self._shape))
-            _, first, member = np.unique(block, return_index=True, return_inverse=True)
-            side = np.sign(self._evaluate_distance(centre[far[first]]))
-            gap = np.linalg.norm(centre[far] - centre[far[first]][member], axis=1)
-            same_side = gap < bound * (1.0 - 1.0e-9)
-            distance[far[same_side]] = (side[member] * bound)[same_side]
-            known[far[same_side]] = True
+            # A centre and the point moved next to the wall are on the same side of it.
+            bound, moved = self._approach(centre[far])
+            side, settled = self._distance_nearby(moved)
+            settled &= bound > 0.0
+            distance[far[settled]] = np.copysign(bound, side)[settled]
+            known[far[settled]] = True
         rest = np.flatnonzero(~known)
         if len(rest):
             distance[rest] = self._evaluate_distance(centre[rest])

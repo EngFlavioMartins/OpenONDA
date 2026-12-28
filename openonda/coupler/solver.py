@@ -25,7 +25,7 @@ from openonda.core.status import RunStatus
 from openonda.fvm import Backup as FVMBackup
 from openonda.fvm import FVMCase, FVMSolver
 from openonda.fvm.core.time_step import next_event_time, step_to_event
-from openonda.runtime import detected_world_size
+from openonda.runtime import detected_world_size, threads_of_waiting_ranks
 from openonda.vpm import Backup as VPMBackup
 from openonda.vpm import VPMCase, VPMSolver
 
@@ -720,19 +720,24 @@ class CoupledSolver:
         """Advance the particles to the interval end in s (collective)."""
         with collective_phase(self.comm, "VPM advance"):
             if self.is_root:
-                vpm = self.vpm_solver
-                vpm.physics.last_solid_projection = empty_solid_projection()
-                place_moving_geometry(
-                    vpm,
-                    self.domains,
-                    self.vpm_particle_spacing,
-                    time_end,
-                    at_interval_end=True,
-                )
-                begin_coupling_step(self.step + 1, time_end)
-                vpm.advance(defer_output=True, time=time_end)
-                vpm.synchronize()
-                _check_moment_correction(vpm, self.config.max_moment_correction_fraction)
+                with threads_of_waiting_ranks():
+                    self._advance_particles(time_end)
+
+    def _advance_particles(self, time_end: float) -> None:
+        """Advance the particles to the interval end in s, on the root rank."""
+        vpm = self.vpm_solver
+        vpm.physics.last_solid_projection = empty_solid_projection()
+        place_moving_geometry(
+            vpm,
+            self.domains,
+            self.vpm_particle_spacing,
+            time_end,
+            at_interval_end=True,
+        )
+        begin_coupling_step(self.step + 1, time_end)
+        vpm.advance(defer_output=True, time=time_end)
+        vpm.synchronize()
+        _check_moment_correction(vpm, self.config.max_moment_correction_fraction)
 
     def transfer_vorticity(self) -> list[TransferResult | None]:
         """Transfer the FVM vorticity of every domain to the particles (collective).

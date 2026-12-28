@@ -12,6 +12,7 @@ from scipy.spatial import cKDTree
 
 from openonda.core import log_style
 from openonda.core.parallel import collective_phase
+from openonda.runtime import threads_of_waiting_ranks
 from openonda.vpm.physics.diffusion.wall import BodyWall
 
 from .fvm_target import FVMTargetStrength
@@ -185,44 +186,48 @@ class VorticityTransfer:
             If the transfer region holds no FVM cell.
         """
         with collective_phase(fvm.parallel.comm, "transfer geometry"):
-            if lattice_anchor is None:
-                return
-            self.lattice_anchor = lattice_anchor
-            self.solid_boundary = None
-            if len(self.wall_triangles):
-                wall = TriangulatedWall(self.wall_triangles, self._fvm_domain_bounds)
-                self.solid_boundary = SolidBoundary((wall,))
-            deforms = fvm.mesh_motion is not None and fvm.mesh_motion.deformation is not None
-            self.lattice = build_transfer_lattice(
-                self._transfer_region_bounds,
-                self._fvm_domain_bounds,
-                self._particle_spacing,
-                anchor=lattice_anchor,
-                remeshing_extension_length=self._extension,
-                profile=self._profile,
-                slip_planes=self._lowest_plane is not None,
-                walls=self.solid_boundary,
-                wall_scatter_correction=self._wall_scatter_correction(self._frame.moves or deforms),
+            if lattice_anchor is not None:
+                with threads_of_waiting_ranks():
+                    self._build_on_root(fvm, lattice_anchor, log)
+
+    def _build_on_root(self, fvm: FVMSolver, lattice_anchor: np.ndarray, log: bool) -> None:
+        """Do the work of :meth:`build` on the root rank."""
+        self.lattice_anchor = lattice_anchor
+        self.solid_boundary = None
+        if len(self.wall_triangles):
+            wall = TriangulatedWall(self.wall_triangles, self._fvm_domain_bounds)
+            self.solid_boundary = SolidBoundary((wall,))
+        deforms = fvm.mesh_motion is not None and fvm.mesh_motion.deformation is not None
+        self.lattice = build_transfer_lattice(
+            self._transfer_region_bounds,
+            self._fvm_domain_bounds,
+            self._particle_spacing,
+            anchor=lattice_anchor,
+            remeshing_extension_length=self._extension,
+            profile=self._profile,
+            slip_planes=self._lowest_plane is not None,
+            walls=self.solid_boundary,
+            wall_scatter_correction=self._wall_scatter_correction(self._frame.moves or deforms),
+        )
+        interpolator = FVMVelocityInterpolator(
+            self._cell_centre,
+            cKDTree(self._cell_centre),
+            neighbour_count=_VELOCITY_NEIGHBOURS,
+            solid_boundary=self.solid_boundary,
+        )
+        self._fvm_target = FVMTargetStrength(self.lattice, interpolator, self.solid_boundary)
+        self._cells_at_face = self._cells_at_transfer_surface()
+        region = self._transfer_region_bounds
+        cells_inside = self._cell_centre[
+            np.all(
+                (self._cell_centre >= region[::2]) & (self._cell_centre <= region[1::2]),
+                axis=1,
             )
-            interpolator = FVMVelocityInterpolator(
-                self._cell_centre,
-                cKDTree(self._cell_centre),
-                neighbour_count=_VELOCITY_NEIGHBOURS,
-                solid_boundary=self.solid_boundary,
-            )
-            self._fvm_target = FVMTargetStrength(self.lattice, interpolator, self.solid_boundary)
-            self._cells_at_face = self._cells_at_transfer_surface()
-            region = self._transfer_region_bounds
-            cells_inside = self._cell_centre[
-                np.all(
-                    (self._cell_centre >= region[::2]) & (self._cell_centre <= region[1::2]),
-                    axis=1,
-                )
-            ]
-            if not len(cells_inside):
-                raise ValueError("the transfer region contains no FVM cell centre")
-            if log:
-                self._log_lattice(cells_inside)
+        ]
+        if not len(cells_inside):
+            raise ValueError("the transfer region contains no FVM cell centre")
+        if log:
+            self._log_lattice(cells_inside)
 
     def _wall_scatter_correction(self, walls_move: bool) -> WallScatterCorrection | None:
         """Return the correction of the M4' deposits next to the walls, ``None`` without walls.

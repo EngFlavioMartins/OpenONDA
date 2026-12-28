@@ -8,6 +8,7 @@ import pytest
 
 from openonda import runtime
 from openonda.coupler import sheet_velocity as sheet
+from openonda.coupler.triangle_grid import TriangleGrid
 
 POOL = numba.config.NUMBA_NUM_THREADS
 
@@ -58,3 +59,22 @@ def test_the_wall_velocity_does_not_depend_on_the_threads(monkeypatch, one_threa
     with runtime.threads_of_waiting_ranks():
         parallel = sheet.sheet_velocity(targets, centre, source, vortex, planar=False)
     np.testing.assert_array_equal(parallel, serial)
+
+
+def test_the_wall_queries_do_not_depend_on_the_threads(monkeypatch, one_thread):
+    monkeypatch.setenv("NUMBA_NUM_THREADS", str(POOL))
+    generator = np.random.default_rng(6)
+    triangles = generator.uniform(-0.5, 0.5, size=(800, 1, 3)) + generator.normal(
+        scale=0.05, size=(800, 3, 3)
+    )
+    normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    grid = TriangleGrid(triangles, normals)
+    points, ends = generator.uniform(-0.8, 0.8, size=(2, 3000, 3))
+    serial = [*grid.face_distances(points), *grid.first_entries(points, ends)]
+    with runtime.threads_of_waiting_ranks():
+        parallel = [*grid.face_distances(points), *grid.first_entries(points, ends)]
+    assert np.count_nonzero(serial[1]) > 1000
+    assert np.count_nonzero(serial[3] >= 0) > 1000
+    for one, several in zip(serial, parallel, strict=True):
+        np.testing.assert_array_equal(several, one)

@@ -22,12 +22,14 @@ listed at the top.
 - Coupled tutorial `09_mesosaur_swimmer`: the body has webbed hands and feet and published
   proportions, with cells of L/384 on the whole body, and the case runs at Re 1000 and St 0.85 for
   18 tail beats, for a longer wake. An earlier mesh or run of this case does not fit the new setup.
-- A coupled run with a deforming body prepares its vorticity transfer about twice as fast on one
-  core: far from the wall one distance query serves a block of cells, and the nearest wall triangles
-  settle the side of the wall at edges and corners too. The results agree to round-off.
-- On several MPI ranks the velocity that a deforming body induces on the outer FVM boundary uses the
-  cores of the waiting ranks when `NUMBA_NUM_THREADS` is set to the number of cores before the
-  start. Without this variable nothing changes; the results are the same in both cases.
+- A coupled run with a deforming body prepares its vorticity transfer more than twice as fast on one
+  core: the nearest wall triangles give the wall distance and the side of the wall, also at edges
+  and corners, and points far from the wall take their side next to it. The results agree to
+  round-off.
+- On several MPI ranks the root rank uses the cores of the waiting ranks for the wall queries of the
+  particles and the transfer, and for the velocity that a deforming body induces on the outer FVM
+  boundary, when `NUMBA_NUM_THREADS` is set to the number of cores before the start. Without this
+  variable nothing changes; the results are the same in both cases.
 
 ### Fixed
 
