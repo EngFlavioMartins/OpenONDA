@@ -22,6 +22,9 @@ listed at the top.
 - Coupled tutorial `09_mesosaur_swimmer`: the body has webbed hands and feet and published
   proportions, with cells of L/384 on the whole body, and the case runs at Re 1000 and St 0.85 for
   18 tail beats, for a longer wake. An earlier mesh or run of this case does not fit the new setup.
+- A coupled run with a deforming body prepares its vorticity transfer about twice as fast on one
+  core: far from the wall one distance query serves a block of cells, and the nearest wall triangles
+  settle the side of the wall at edges and corners too. The results agree to round-off.
 
 ### Fixed
 

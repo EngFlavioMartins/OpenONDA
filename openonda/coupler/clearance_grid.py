@@ -9,6 +9,8 @@ from scipy.spatial import cKDTree
 
 # Largest number of cells of a clearance grid, 17 bytes each.
 _MAXIMUM_CELLS = 4_000_000
+# Cells along each edge of the blocks that share a query for their side of the wall.
+_BLOCK_CELLS = 4
 # Open edges of a wall this close to the domain bounds, relative to their size, lie on them.
 _ON_BOUNDS = 1.0e-9
 
@@ -32,10 +34,10 @@ def points_along_edges(edges: np.ndarray, spacing: float) -> np.ndarray:
 class ClearanceGrid:
     """Lower bounds of the wall distance on a coarse grid, filled where it is asked for.
 
-    Each cell holds the signed wall distance ``d_c`` at its centre. The distance is
-    1-Lipschitz, so every point of a cell of half diagonal ``r`` lies at least
-    ``|d_c| - r`` from the wall. Where that bound is positive no wall passes through
-    the cell, and its points are on the side of its centre.
+    Each cell holds the signed wall distance ``d_c`` at its centre, or a lower bound of
+    its magnitude with its sign. The distance is 1-Lipschitz, so every point of a cell of
+    half diagonal ``r`` lies at least ``|d_c| - r`` from the wall. Where that bound is
+    positive no wall passes through the cell, and its points are on the side of its centre.
 
     Beyond an open edge of the surface the sign of the distance can change without a
     wall in between. A surface whose open edges all lie on the domain bounds has no
@@ -47,6 +49,10 @@ class ClearanceGrid:
     ----------
     distance : callable
         Signed wall distance in m of points inside the domain bounds.
+    distance_nearby : callable
+        The same distance where a cheap search finds it, and the flags of these points.
+    lower_bound : callable
+        Lower bound in m of the unsigned wall distance of points.
     bounds : numpy.ndarray
         Domain bounds (xmin, xmax, ymin, ymax, zmin, zmax) in m.
     open_edges : numpy.ndarray
@@ -65,11 +71,15 @@ class ClearanceGrid:
     def __init__(
         self,
         distance: Callable[[np.ndarray], np.ndarray],
+        distance_nearby: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
+        lower_bound: Callable[[np.ndarray], np.ndarray],
         bounds: np.ndarray,
         open_edges: np.ndarray,
         cell_size: float,
     ) -> None:
         self._evaluate_distance = distance
+        self._distance_nearby = distance_nearby
+        self._lower_bound = lower_bound
         lower, upper = bounds[::2], bounds[1::2]
         extent = upper - lower
         size = max(float(cell_size), float(np.cbrt(np.prod(extent) / _MAXIMUM_CELLS)))
@@ -108,10 +118,36 @@ class ClearanceGrid:
         """Set the centre distance and the same-side flag of the numbered cells."""
         index = np.column_stack(np.unravel_index(cells, tuple(self._shape)))
         centre = self._lower + (index + 0.5) * self._size
-        distance = self._evaluate_distance(centre)
-        self._distance[cells] = distance
         if self._edge_tree is None:
+            self._distance[cells] = self._bounded_distance(index, centre)
             self._same_side[cells] = True
             return
+        distance = self._evaluate_distance(centre)
+        self._distance[cells] = distance
         to_edge = self._edge_tree.query(centre)[0] - 0.5 * self._edge_spacing
         self._same_side[cells] = to_edge > np.abs(distance) + 2.0 * self.radius
+
+    def _bounded_distance(self, index: np.ndarray, centre: np.ndarray) -> np.ndarray:
+        """Return the signed distance of cell centres or, far from the wall, a bound of it.
+
+        ``index`` holds the indices of the cells in the grid, one row for each centre.
+        """
+        distance, known = self._distance_nearby(centre)
+        far = np.flatnonzero(~known)
+        if len(far):
+            bound = self._lower_bound(centre[far])
+            order = np.argsort(-bound, kind="stable")
+            far, bound = far[order], bound[order]
+            # The side comes from one query for a block of cells, at its cell with the largest
+            # bound. No wall lies within the bound of a centre, so one that close is on its side.
+            block = np.ravel_multi_index(index[far].T // _BLOCK_CELLS, tuple(self._shape))
+            _, first, member = np.unique(block, return_index=True, return_inverse=True)
+            side = np.sign(self._evaluate_distance(centre[far[first]]))
+            gap = np.linalg.norm(centre[far] - centre[far[first]][member], axis=1)
+            same_side = gap < bound * (1.0 - 1.0e-9)
+            distance[far[same_side]] = (side[member] * bound)[same_side]
+            known[far[same_side]] = True
+        rest = np.flatnonzero(~known)
+        if len(rest):
+            distance[rest] = self._evaluate_distance(centre[rest])
+        return distance

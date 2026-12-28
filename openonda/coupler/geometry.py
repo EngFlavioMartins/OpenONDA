@@ -93,11 +93,40 @@ def _evaluate_distance(surface: vtkImplicitPolyDataDistance, points: np.ndarray)
     return vtk_to_numpy(values).copy()
 
 
+def _face_side(
+    surface: TriangleGrid, smallest: float, points: np.ndarray, reach: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the signed distance in m of the points that the nearest triangles decide.
+
+    The second result flags these points: those on the same side of all triangles
+    nearest to them, and farther than ``smallest`` (m), a margin far above the rounding of
+    the distance. The other points, far from the wall, on it or next to a saddle, need the
+    distance query. The search finds the points within ``reach`` (m) of the wall, unless that
+    takes far more triangles than the query.
+    """
+    distance, found = surface.face_distances(points, reach)
+    return distance, found & (np.abs(distance) > smallest)
+
+
 def _open_edges(connectivity: np.ndarray) -> np.ndarray:
     """Return the vertex pairs of the edges that do not lie between two triangles."""
-    edges = np.stack([connectivity, np.roll(connectivity, -1, axis=1)], axis=2).reshape(-1, 2)
-    pairs, count = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
-    return pairs[count != 2]
+    first, second = connectivity.ravel(), np.roll(connectivity, -1, axis=1).ravel()
+    n_vertices = int(connectivity.max()) + 1
+    # One number for each pair sorts much faster than the pairs.
+    edge = np.minimum(first, second) * n_vertices + np.maximum(first, second)
+    edge, count = np.unique(edge, return_counts=True)
+    return np.column_stack(np.divmod(edge[count != 2], n_vertices))
+
+
+def _shared_corners(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the different points among ``corners``, sorted, and the point of each corner."""
+    order = np.lexsort(corners.T[::-1])
+    ordered = corners[order]
+    is_new = np.ones(len(corners), dtype=bool)
+    is_new[1:] = np.any(ordered[1:] != ordered[:-1], axis=1)
+    vertex = np.empty(len(corners), dtype=np.int64)
+    vertex[order] = np.cumsum(is_new) - 1
+    return ordered[is_new], vertex
 
 
 class TriangulatedWall:
@@ -149,10 +178,10 @@ class TriangulatedWall:
 
         # The reversed triangles have normals out of the solid, on whose side VTK
         # counts the distance as positive.
-        points, vertex = np.unique(triangles[:, ::-1].reshape(-1, 3), axis=0, return_inverse=True)
+        points, vertex = _shared_corners(triangles[:, ::-1].reshape(-1, 3))
         connectivity = vertex.reshape(-1, 3)
         self._distance = _surface_distance(points, connectivity)
-        # A bound method here would tie the wall and its clearance grid together, and a
+        # Bound methods here would tie the wall and its clearance grid together, and a
         # deforming body, with new walls in every interval, would never free the old ones.
         self._evaluate_distance = partial(_evaluate_distance, self._distance)
         self.surface_bounds = np.column_stack((points.min(axis=0), points.max(axis=0))).ravel()
@@ -170,6 +199,7 @@ class TriangulatedWall:
             1.0e-6,
         )
         self.interior_tolerance = 16.0 * np.finfo(np.float64).eps * scale
+        self._face_side = partial(_face_side, self._triangles, 1.0e6 * self.interior_tolerance)
         self._cache: OrderedDict[bytes, np.ndarray] = OrderedDict()
         self._cache_bytes = 0
 
@@ -177,7 +207,12 @@ class TriangulatedWall:
         edge_vectors = triangles - np.roll(triangles, 1, axis=1)
         cell_size = 2.0 * float(np.median(np.linalg.norm(edge_vectors, axis=2)))
         self._clearance = ClearanceGrid(
-            self._evaluate_distance, self._bounds, points[open_edges], cell_size
+            self._evaluate_distance,
+            self._face_side,
+            self._triangles.distance_bound,
+            self._bounds,
+            points[open_edges],
+            cell_size,
         )
         # The normals of a closed surface around a solid point into its volume, which
         # is then negative. Walls around the fluid enclose a positive volume.
@@ -308,37 +343,29 @@ class TriangulatedWall:
             solid[inside[clear & (distance < 0.0)]] = True
         return fluid, solid
 
-    def _face_side(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Return the plane distance of the points nearest to the inside of one triangle.
-
-        The second result flags the points it decides: those nearest to the inside of
-        one triangle and farther from it than a margin far above the rounding of the
-        distance. The other points, nearest to an edge or a vertex or on the wall, need
-        the distance query.
-        """
-        distance, found = self._triangles.face_distances(points)
-        return distance, found & (np.abs(distance) > 1.0e6 * self.interior_tolerance)
-
     def distance_below(self, points: np.ndarray, margin: float) -> np.ndarray:
-        """Return the signed distance in m, infinite where it is known to exceed ``margin`` (m).
+        """Return the signed distance in m, infinite where its magnitude exceeds ``margin`` (m).
 
-        The points known to be in the fluid beyond ``margin`` are not queried: those
-        outside the margin of the bounding box, those in a clear cell of the clearance
-        grid, and those beyond the margin from the triangle face nearest to them.
+        The points known to be farther than ``margin`` from the wall are not queried: those
+        outside the margin of the bounding box and those in a clear cell of the clearance
+        grid. A finite result can still exceed the margin.
         """
         query = _points(points)
         result = np.full(len(query), np.inf)
         near = np.flatnonzero(self.near_surface(query, margin))
         if len(near):
-            near = near[~self._clear_of_wall(query[near], margin)[0]]
+            fluid, solid = self._clear_of_wall(query[near], margin)
+            result[near[solid]] = -np.inf
+            near = near[~(fluid | solid)]
         if len(near):
-            distance, decided = self._face_side(query[near])
-            near = near[~(decided & (distance >= margin * (1.0 + 1.0e-9)))]
+            distance, decided = self._face_side(query[near], margin)
+            result[near[decided]] = distance[decided]
+            near = near[~decided]
         if len(near):
             result[near] = self.signed_distance(query[near])
         return result
 
-    def near_surface(self, points: np.ndarray, margin: float) -> np.ndarray:
+    def near_surface(self, points: np.ndarray, margin: float | np.ndarray) -> np.ndarray:
         """Return the mask of the points within ``margin`` (m) of the bounding box of the surface.
 
         Every point counts as near a surface with solid outside its bounding box, such
@@ -347,20 +374,22 @@ class TriangulatedWall:
         query = _points(points)
         if not self.solid_in_surface_bounds:
             return np.ones(len(query), dtype=bool)
+        margin = np.expand_dims(margin, -1)
         lower, upper = self.surface_bounds[::2] - margin, self.surface_bounds[1::2] + margin
         return np.all((query >= lower) & (query <= upper), axis=1)
 
-    def clear_of_solid(self, points: np.ndarray, distance: float) -> np.ndarray:
+    def clear_of_solid(self, points: np.ndarray, distance: float | np.ndarray) -> np.ndarray:
         """Return the mask of the points known to have no solid within ``distance`` (m).
 
-        A point without the flag can still be clear: it needs a query of its own.
+        The distance is one value or one for each point. A point without the flag can still be clear: it needs a query of its own.
         """
         query = _points(points)
         margin = distance + 2.0 * self.interior_tolerance
         clear = ~self.near_surface(query, margin)
         if self._clearance.open_edges_on_bounds:
             near = np.flatnonzero(~clear)
-            clear[near] = self._clear_of_wall(query[near], margin, outside_is_fluid=False)[0]
+            limit = margin[near] if np.ndim(margin) else margin
+            clear[near] = self._clear_of_wall(query[near], limit, outside_is_fluid=False)[0]
         return clear
 
     def contains(self, points: np.ndarray, *, include_boundary: bool) -> np.ndarray:
@@ -424,7 +453,10 @@ class SolidBoundary:
         return np.minimum.reduce([body.signed_distance(points) for body in self.bodies])
 
     def signed_distance_near(self, points: np.ndarray, margin: float) -> np.ndarray:
-        """Return the signed distance in m where it is below ``margin`` (m), and +inf elsewhere."""
+        """Return the signed distance in m where it is below ``margin`` (m), and +inf elsewhere.
+
+        Deeper than ``margin`` in the solid the result can be -inf.
+        """
         points = _points(points)
         result = np.minimum.reduce([body.distance_below(points, margin) for body in self.bodies])
         result[result >= margin] = np.inf
@@ -435,7 +467,7 @@ class SolidBoundary:
         points = _points(points)
         return np.logical_or.reduce([body.near_surface(points, margin) for body in self.bodies])
 
-    def clear_of_solid(self, points: np.ndarray, distance: float) -> np.ndarray:
+    def clear_of_solid(self, points: np.ndarray, distance: float | np.ndarray) -> np.ndarray:
         """Return the mask of the points known to have no solid within ``distance`` (m)."""
         points = _points(points)
         return np.logical_and.reduce(

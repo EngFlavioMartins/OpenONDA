@@ -51,7 +51,7 @@ def test_queries_of_two_boxes_equal_the_exact_distance(two_boxes):
     np.testing.assert_allclose(two_boxes.signed_distance(points), exact, atol=1.0e-12)
     assert np.array_equal(two_boxes.contains(points), exact < 0.0)
     near = two_boxes.signed_distance_near(points, 0.1)
-    assert np.array_equal(np.isfinite(near), exact < 0.1)
+    assert np.array_equal(near < np.inf, exact < 0.1)
     np.testing.assert_allclose(two_boxes.bounds, [-0.5, 1.4, -0.4, 0.4, -0.3, 0.3])
 
 

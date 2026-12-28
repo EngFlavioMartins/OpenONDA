@@ -95,11 +95,15 @@ class FVMTargetStrength:
         face_shape = np.array(box.shape) + np.eye(3, dtype=int)[axis]
         upper = np.ravel_multi_index((cube + np.eye(3, dtype=int)[axis]).T, face_shape)
         lower = np.ravel_multi_index(cube.T, face_shape)
-        _, first, face = np.unique(
-            np.concatenate((upper, lower)), return_index=True, return_inverse=True
-        )
-        points = np.concatenate((centre, centre))[first]
-        points[:, axis] += np.where(first < len(centre), 0.5, -0.5) * box.spacing
+        cube_below, cube_above = (np.full(int(np.prod(face_shape)), -1) for _ in range(2))
+        cube_below[upper] = cube_above[lower] = np.arange(len(centre))
+        used = np.flatnonzero((cube_below >= 0) | (cube_above >= 0))
+        cube_below, cube_above = cube_below[used], cube_above[used]
+        # The midpoint of a face follows from the cube below it where there is one.
+        points = centre[np.where(cube_below >= 0, cube_below, cube_above)]
+        points[:, axis] += np.where(cube_below >= 0, 0.5, -0.5) * box.spacing
+        row = np.empty(int(np.prod(face_shape)), dtype=np.int64)
+        row[used] = np.arange(len(used))
         is_reflected = np.zeros(len(points), dtype=bool)
         if self._lattice.slip_planes is not None:
             z_min, z_max = self._lattice.slip_planes
@@ -113,8 +117,8 @@ class FVMTargetStrength:
             weight = smoothstep(distance, 0.0, box.spacing)
         in_fluid, near_solid = weight > 0.0, weight < 1.0
         return _FaceStencil(
-            upper_face=face[: len(centre)],
-            lower_face=face[len(centre) :],
+            upper_face=row[upper],
+            lower_face=row[lower],
             in_fluid=in_fluid,
             fluid_velocity=interpolator.prepare(points[in_fluid]),
             fluid_weight=weight[in_fluid],

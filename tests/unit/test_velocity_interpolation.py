@@ -20,12 +20,18 @@ class _PlaneWall:
     def contains(self, points):
         return (points[:, 0] > 0.05) & (points[:, 0] < 0.1)
 
+    def clear_of_solid(self, points, distance):
+        return np.maximum(0.05 - points[:, 0], points[:, 0] - 0.1) > distance
+
     def segments_cross_wall(self, starts, ends):
         return (starts[:, 0] < 0.1) != (ends[:, 0] < 0.1)
 
 
 class _ClosedWall(_PlaneWall):
     """A wall that hides every cell from every point."""
+
+    def clear_of_solid(self, points, distance):
+        return np.zeros(len(points), dtype=bool)
 
     def segments_cross_wall(self, starts, ends):
         return np.ones(len(starts), dtype=bool)

@@ -13,6 +13,7 @@ Tangent segments and crossings along the normal (exits from the solid) do not co
 from __future__ import annotations
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from openonda.core._numba import cacheable_njit as njit
 
@@ -24,8 +25,11 @@ _BARYCENTRIC_SLACK = 1.0e-9
 # Largest normal component of the direction, in units of the segment length, of a
 # segment taken as tangent to a triangle.
 _TANGENT_SLACK = 1.0e-12
-# Relative difference below which two triangles are equally near to a point.
-_EQUAL_DISTANCE = 1.0e-9
+# Relative difference below which two triangles are equally near to a point: far above the
+# round-off of the distances to an edge or a vertex that they share.
+_EQUAL_DISTANCE = 1.0e-6
+# Smallest height over the plane of a triangle, relative to its distance, that gives a side.
+_CLEAR_HEIGHT = 1.0e-6
 # Largest number of grid cells; the cells grow beyond the triangle size to respect it.
 _MAX_CELLS = 4_000_000
 
@@ -239,11 +243,8 @@ def _first_entries(
 @njit(cache=True)
 def _distance_to_triangle(
     point: np.ndarray, triangle: int, triangles: np.ndarray, normals: np.ndarray
-) -> tuple[float, float, bool]:
-    """Return the distance of a point to a triangle, its height over the plane and a flag.
-
-    The flag tells whether the nearest point lies strictly inside the triangle.
-    """
+) -> tuple[float, float]:
+    """Return the distance of a point to a triangle and its height over the plane."""
     corner = (
         triangles[triangle, 0, 0],
         triangles[triangle, 0, 1],
@@ -261,7 +262,7 @@ def _distance_to_triangle(
     along_v = uu * wv - uv * wu
     slack = _BARYCENTRIC_SLACK * determinant
     if along_u > slack and along_v > slack and along_u + along_v < determinant - slack:
-        return abs(height), height, True
+        return abs(height), height
     nearest = np.inf
     for edge in range(3):
         begin = (
@@ -278,7 +279,7 @@ def _distance_to_triangle(
             offset[2] - along * side[2],
         )
         nearest = min(nearest, _dot(gap, gap))
-    return np.sqrt(nearest), height, False
+    return np.sqrt(nearest), height
 
 
 @njit(cache=True)
@@ -295,13 +296,13 @@ def _face_distances(
     members: np.ndarray,
     rings: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the signed distance of the points nearest to the inside of one triangle.
+    """Return the signed distance of the points on one side of all triangles nearest to them.
 
-    The cells around a point are searched ring by ring, up to ``rings`` rings. A point
-    is found when the nearest triangle holds its orthogonal projection strictly inside
-    and no other triangle comes as close; its distance is then the plane distance,
-    positive on the fluid side. Points nearest to an edge or a vertex, where the side
-    needs the neighbouring triangles, are left to the caller.
+    The cells around a point are searched ring by ring, up to ``rings`` rings. Several
+    triangles are equally near to a point nearest to an edge or a vertex. The point is
+    found when it lies on the same side of all their planes, which is then its side of the
+    surface: the normal that decides there is a mean of theirs with positive weights. The
+    other points are left to the caller.
     """
     distance = np.full(points.shape[0], np.inf)
     found = np.zeros(points.shape[0], dtype=np.bool_)
@@ -313,10 +314,10 @@ def _face_distances(
         for axis in range(3):
             cell[axis] = _cell_index(point[axis], origin[axis], inverse_size[axis], shape[axis])
         best = np.inf
-        second = np.inf
-        best_height = 0.0
-        best_inside = False
         nearest = -1
+        # Whether one of the nearest triangles has the point on its fluid or its solid side.
+        in_fluid = False
+        in_solid = False
         for ring in range(rings + 1):
             for i in range(max(cell[0] - ring, 0), min(cell[0] + ring, shape[0] - 1) + 1):
                 on_i = abs(i - cell[0]) == ring
@@ -330,36 +331,38 @@ def _face_distances(
                             triangle = members[item]
                             if triangle == nearest:
                                 continue
-                            # A triangle whose bounding sphere is farther than the two
-                            # nearest triangles changes neither of them.
+                            # A triangle whose bounding sphere is farther than the nearest
+                            # ones is not one of them.
                             to_centre = (
                                 point[0] - centres[triangle, 0],
                                 point[1] - centres[triangle, 1],
                                 point[2] - centres[triangle, 2],
                             )
-                            if np.sqrt(_dot(to_centre, to_centre)) - radii[triangle] >= second:
+                            limit = best * (1.0 + _EQUAL_DISTANCE)
+                            if np.sqrt(_dot(to_centre, to_centre)) - radii[triangle] > limit:
                                 continue
-                            separation, height, inside = _distance_to_triangle(
+                            separation, height = _distance_to_triangle(
                                 point, triangle, triangles, normals
                             )
+                            if separation > limit:
+                                continue
+                            if separation < best * (1.0 - _EQUAL_DISTANCE):
+                                in_fluid = in_solid = False
                             if separation < best:
-                                second = best
                                 best = separation
-                                best_height = height
-                                best_inside = inside
                                 nearest = triangle
-                            elif separation < second:
-                                second = separation
+                            in_fluid |= height > -_CLEAR_HEIGHT * separation
+                            in_solid |= height < _CLEAR_HEIGHT * separation
             # Triangles not seen yet lie beyond this ring of cells, along the axes
             # on which the ring has not reached both ends of the grid.
             reach = np.inf
             for axis in range(3):
                 if cell[axis] - ring > 0 or cell[axis] + ring < shape[axis] - 1:
                     reach = min(reach, ring / inverse_size[axis])
-            if best <= reach:
-                if best_inside and second > best * (1.0 + _EQUAL_DISTANCE):
+            if best * (1.0 + _EQUAL_DISTANCE) <= reach:
+                if in_fluid != in_solid:
                     found[row] = True
-                    distance[row] = best_height
+                    distance[row] = best if in_fluid else -best
                 break
     return distance, found
 
@@ -399,28 +402,44 @@ class TriangleGrid:
         inverse_size = shape / extent
         ranges = _cell_ranges(self._triangles, lower, inverse_size, shape, margin)
         self._grid = (lower, inverse_size, shape, *_sort_into_cells(ranges, shape))
+        self._occupied: cKDTree | None = None
 
-    def face_distances(self, points: np.ndarray, rings: int = 4) -> tuple[np.ndarray, np.ndarray]:
-        """Return the signed distance of the points nearest to the inside of one triangle.
+    def distance_bound(self, points: np.ndarray) -> np.ndarray:
+        """Return a lower bound in m of the unsigned distance of points to the surface.
+
+        It is the distance to the nearest cell with a triangle less half the cell diagonal.
+        """
+        lower, inverse_size, shape, start, _ = self._grid
+        if self._occupied is None:
+            cells = np.unravel_index(np.flatnonzero(np.diff(start)), tuple(shape))
+            self._occupied = cKDTree(lower + (np.column_stack(cells) + 0.5) / inverse_size)
+        half_diagonal = 0.5 * float(np.linalg.norm(1.0 / inverse_size))
+        return self._occupied.query(points)[0] - half_diagonal
+
+    def face_distances(
+        self, points: np.ndarray, reach: float = 0.0
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return the signed distance of the points on one side of all triangles nearest to them.
 
         Parameters
         ----------
         points : numpy.ndarray
             Points of shape ``(N, 3)`` in m.
-        rings : int, default=4
-            Rings of grid cells searched around each point; a point farther from the
-            surface is not found.
+        reach : float, default=0
+            Distance in m from the surface up to which points are looked for. The search
+            covers at least four and at most eight rings of grid cells around a point; one
+            farther from the surface is not found.
 
         Returns
         -------
         distance : numpy.ndarray
             Distance in m to the surface, positive in the fluid, for the found points.
         found : numpy.ndarray
-            Flags of the points whose nearest surface point lies strictly inside a
-            triangle, nearer than any other triangle. The side of the other points
-            depends on the triangles around an edge or a vertex and is not decided here.
+            Flags of the points on the same side of the planes of all triangles nearest to
+            them. The side of the others, next to a saddle of the surface, is not decided here.
         """
         points = np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3)
+        rings = int(min(max(np.ceil(reach * self._grid[1].max()), 4), 8))
         return _face_distances(
             points,
             self._triangles,

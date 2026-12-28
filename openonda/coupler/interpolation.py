@@ -161,6 +161,9 @@ class FVMVelocityInterpolator:
         self._tree = tree
         self._neighbour_count = min(max(int(neighbour_count), 1), len(self._cell_centre))
         self._solid_boundary = solid_boundary
+        # Masks of the cell centres outside the walls, and of those already tested for it.
+        self._in_fluid = np.ones(len(self._cell_centre), dtype=bool)
+        self._is_tested = np.zeros(len(self._cell_centre), dtype=bool)
         self._centroid = self._cell_centre.mean(axis=0)
         self._projection = _plane_projection(self._cell_centre)
 
@@ -235,7 +238,6 @@ class FVMVelocityInterpolator:
         beyond them.
         """
         cell_count = len(self._cell_centre)
-        fluid_cells = ~self._solid_boundary.contains(self._cell_centre)
         rows = np.arange(len(points))
         query_count = min(max(2 * self._neighbour_count, 8), cell_count)
         # Stencil entries: the row, the place in its stencil, the cell and its distance.
@@ -245,11 +247,8 @@ class FVMVelocityInterpolator:
             for start in range(0, len(rows), _ROW_CHUNK):
                 chunk = rows[start : start + _ROW_CHUNK]
                 distance, cells = self._query(search_points[chunk], query_count)
-                targets = np.broadcast_to(points[chunk, None, :], (*cells.shape, 3))
-                reachable = fluid_cells[cells]
-                reachable[reachable] = ~self._solid_boundary.segments_cross_wall(
-                    self._cell_centre[cells[reachable]], targets[reachable]
-                )
+                offset = np.linalg.norm(points[chunk] - search_points[chunk], axis=1)
+                reachable = self._reachable(points[chunk], cells, distance[:, -1] + offset)
                 keep, incomplete = self._stencil_entries(distance, reachable)
                 pending.append(chunk[incomplete])
                 local, column = np.nonzero(keep)
@@ -267,6 +266,31 @@ class FVMVelocityInterpolator:
             distances[row, place] = distance
             indices[row, place] = cells
         return distances, indices
+
+    def _reachable(self, points: np.ndarray, cells: np.ndarray, reach: np.ndarray) -> np.ndarray:
+        """Return which candidate cells a straight line through the fluid joins to their point.
+
+        ``reach`` is a distance in m of each point that takes in all its candidates. Without a
+        solid that close no line needs a test.
+        """
+        walls = self._solid_boundary
+        reachable = np.ones(cells.shape, dtype=bool)
+        rows = np.flatnonzero(~walls.clear_of_solid(points, reach))
+        if not len(rows):
+            return reachable
+        near = cells[rows]
+        is_asked = np.zeros(len(self._cell_centre), dtype=bool)
+        is_asked[near] = True
+        asked = np.flatnonzero(is_asked & ~self._is_tested)
+        self._in_fluid[asked] = ~walls.contains(self._cell_centre[asked])
+        self._is_tested[asked] = True
+        joined = self._in_fluid[near]
+        targets = np.broadcast_to(points[rows, None, :], (*near.shape, 3))
+        joined[joined] = ~walls.segments_cross_wall(
+            self._cell_centre[near[joined]], targets[joined]
+        )
+        reachable[rows] = joined
+        return reachable
 
     def _query(self, search_points: np.ndarray, count: int) -> tuple[np.ndarray, np.ndarray]:
         """Return the distance in m and the index of the ``count`` cells nearest to each point."""
