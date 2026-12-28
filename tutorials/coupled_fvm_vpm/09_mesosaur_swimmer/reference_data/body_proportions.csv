@@ -1,0 +1,13 @@
+quantity,value,unit,used_in_body,source,how_read
+humerus_length,4,dorsal vertebrae,0.047 L,"Modesto (2010)","read in the text"
+radius_over_humerus,0.5,-,0.49,"Modesto (2010)","read in the text: just under half"
+manus_over_humerus,0.66,-,0.66,"Modesto (2010)","read in the text"
+femur_length,4,dorsal vertebrae,0.047 L,"Modesto (2010)","read in the text"
+tibia_over_femur,0.65,-,0.65,"Modesto (2010)","read in the text: just under two thirds"
+first_toe_over_femur,0.17,-,0.17,"Modesto (2010)","read in the text; sets the first metatarsal through the phalanx ratios"
+metatarsal_5_over_1,2.0,-,2.0,"Nunez Demarco et al. (2022)","read in the text"
+pes_over_manus_area,3 to 4,-,2.7,"Modesto (2010)","read in the text"
+deepest_tail_vertebra,19 to 20,-,0.37 of the tail,"Modesto (2010)","read in the text: tallest neural spines"
+skull_length,101,mm,0.15 L,"Fossil Studies 3(1), 1 (2025)","read in the text; an earlier estimate quoted there"
+presacral_length,218,mm,0.35 L,"Fossil Studies 3(1), 1 (2025)","read in the text; an earlier estimate quoted there"
+mean_vertebra_length,5.4,mm,-,"Fossil Studies 3(1), 1 (2025)","read in the text; mean of 69 specimens, times 101 vertebrae for the column"

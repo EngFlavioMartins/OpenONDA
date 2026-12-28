@@ -13,25 +13,25 @@ from pathlib import Path
 
 from openonda.flow_render import Force, Scene, main
 
-from setup import BOX_BOUNDS, CELL_SIZE, STROUHAL_NUMBER, tail_beat_period
+from setup import BOX_BOUNDS, CELL_SIZE, REYNOLDS_NUMBER, STROUHAL_NUMBER, tail_beat_period
 
 CASE_DIR = Path(__file__).resolve().parents[1]
 
 SCENE = Scene(
     name="mesosaur_swimmer",
-    title="Mesosaur swimmer, Re = 300",
+    title=f"Mesosaur swimmer, Re = {REYNOLDS_NUMBER:g}",
     fvm_bounds=BOX_BOUNDS,
     spacing=CELL_SIZE,
     period=tail_beat_period(STROUHAL_NUMBER),
     view={
         "toward_camera": (0.35, -1.0, 0.5),
-        "focal_point": (1.0, 0.0, 0.0),
-        "distance": 5.5,
+        "focal_point": (1.6, 0.0, 0.0),
+        "distance": 7.5,
         "view_angle": 25.0,
     },
     orbit=40.0,
-    wall_clearance=0.08,  # m, hides the wall-layer discs
-    wall_fade=0.06,  # m
+    wall_clearance=0.05,  # m, hides the wall-layer discs
+    wall_fade=0.04,  # m
     maximum=8.0,  # 1/s
     cut=0.6,  # 1/s
     opaque=3.0,  # 1/s

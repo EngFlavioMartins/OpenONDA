@@ -19,6 +19,9 @@ listed at the top.
 - Coupled tutorial `08_flapping_bat` is a bat with arm and finger bones and a membrane whose joints
   follow a measured wing beat at Re 1000. The forces on the wings alone have their own row. An
   earlier mesh or run of this case does not fit the new setup.
+- Coupled tutorial `09_mesosaur_swimmer`: the body has webbed hands and feet and published
+  proportions, with cells of L/384 on the whole body, and the case runs at Re 1000 and St 0.85 for
+  18 tail beats, for a longer wake. An earlier mesh or run of this case does not fit the new setup.
 
 ### Fixed
 

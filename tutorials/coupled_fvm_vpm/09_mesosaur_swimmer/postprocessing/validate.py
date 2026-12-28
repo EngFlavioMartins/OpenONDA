@@ -1,13 +1,13 @@
-"""Compare the mean streamwise force and the swimming power with Tytell et al. (2010).
+"""Compare the mean streamwise force and the swimming power with published swimmers.
 
     python -m postprocessing.validate [--case-dir DIR] [--strouhal ST] [--start-periods N]
 
 Averages over the last whole tail beats after the start-up: the streamwise force coefficient
 C_x = F_x / (rho U^2 L^2 / 2), positive as drag, and the power the body puts into the fluid on
-rho U^3 L^2. At the Strouhal number of self-propulsion St* the mean C_x vanishes. The reference
-gives St* and the power coefficient of its lamprey-like swimmer on the dynamic pressure and the
-wetted area of that body, so the powers can only be compared in order of magnitude. It also reads
-a run that is still writing.
+rho U^3 L^2. At the Strouhal number of self-propulsion St* the mean C_x vanishes. The references
+give St* of lamprey-like swimmers at Reynolds numbers below and above that of the case, and a power
+coefficient on the wetted area of that body, so the powers can only be compared in order of
+magnitude. It also reads a run that is still writing.
 """
 
 import argparse
@@ -32,14 +32,14 @@ CASE_DIR = Path(__file__).resolve().parents[1]
 WINDOW_PERIODS = 6
 
 
-def published_values() -> dict[str, float]:
-    """Return the published values at the Reynolds number of the case by their names."""
+def published_values(quantity: str) -> str:
+    """Return the published values of a quantity with their Reynolds numbers, as text."""
     with open(CASE_DIR / "reference_data/anguilliform_references.csv", newline="") as handle:
-        return {
-            row["quantity"]: float(row["value"])
+        return ", ".join(
+            f"{float(row['value']):g} at Re {row['reynolds_number']}"
             for row in csv.DictReader(handle)
-            if row["reynolds_number"] == f"{REYNOLDS_NUMBER:g}"
-        }
+            if row["quantity"] == quantity
+        )
 
 
 def main() -> None:
@@ -58,7 +58,8 @@ def main() -> None:
     period = tail_beat_period(options.strouhal)
     beats = forces["time"] / period
     print(
-        f"St = {options.strouhal:g}, period {period:.4f} s; record to t = {beats[-1]:.1f} periods"
+        f"Re = {REYNOLDS_NUMBER:g}, St = {options.strouhal:g}, period {period:.4f} s;"
+        f" record to t = {beats[-1]:.1f} periods"
     )
 
     last = int(beats[-1] + 1.0e-9)
@@ -77,16 +78,15 @@ def main() -> None:
     lateral = np.sqrt(mean((window["total_force_y"] / force_scale) ** 2))
     # The column holds the power that the fluid does on the wall
     power = mean(-window["power"] / (DENSITY * speed**3 * BODY_LENGTH**2))
-    reference = published_values()
     print(f"window: periods {first:g} to {last}")
     print(
         f"mean C_x            {streamwise:+.3f}"
-        f"   (zero at St* = {reference['strouhal_zero_net_force']:g})"
+        f"   (zero at St* = {published_values('strouhal_zero_net_force')})"
     )
     print(f"rms C_y             {lateral:.3f}")
     print(
         f"mean power P        {power:.4f} rho U^3 L^2"
-        f"   (reference power coefficient {reference['power_coefficient']:g}"
+        f"   (reference power coefficient {published_values('power_coefficient')},"
         " on the wetted area of its body)"
     )
 

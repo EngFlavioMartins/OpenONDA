@@ -14,7 +14,7 @@ crosses its boundary is described in [docs/coupling.md](../../docs/theory/coupli
 | [06 revolving wing](06_revolving_wing/README.md) | flat plate at 45 degrees starting to revolve in still fluid | 1500 | rotating mesh | Chen et al. (2020) |
 | [07 swimming fish](07_swimming_fish/README.md) | tethered crevalle jack with dorsal, anal and tail fins and a carangiform travelling wave, 3D wake | 3000 | deforming mesh | Khalid et al. (2021) |
 | [08 flapping bat](08_flapping_bat/README.md) | tethered bat with membrane wings that follow a measured wing beat | 1000 | deforming mesh | Kumar, Seo and Mittal (2025) |
-| [09 mesosaur swimmer](09_mesosaur_swimmer/README.md) | tethered slender reptile with an anguilliform travelling wave | 300 | deforming mesh | trends of Maertens et al. (2017) |
+| [09 mesosaur swimmer](09_mesosaur_swimmer/README.md) | tethered slender reptile with webbed limbs and an anguilliform travelling wave | 1000 | deforming mesh | trends of Tytell et al. (2010) and Borazjani and Sotiropoulos (2009) |
 
 Each case folder holds `setup.py` (the case definition), `allrun.sh`, `allclean.sh`, a README with
 the parameters, the run commands and the results, `geometry/`, `reference_data/`,

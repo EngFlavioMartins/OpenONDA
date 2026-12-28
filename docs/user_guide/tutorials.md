@@ -65,7 +65,7 @@ When checking convergence, refine the spacing and the time step together. Result
 | [Revolving wing](../../tutorials/coupled_fvm_vpm/06_revolving_wing/README.md) | A flat plate at $45^\circ$ and $Re=1500$ starting from rest in still fluid | One rotating FVM box, no freestream, a spin-up defined in the case |
 | [Swimming fish](../../tutorials/coupled_fvm_vpm/07_swimming_fish/README.md) | A tethered crevalle jack with its fins and a carangiform wave at $Re=3000$ | A deforming wall with thin fins, the motion check before a run, drag and power of each fin against published values |
 | [Flapping bat](../../tutorials/coupled_fvm_vpm/08_flapping_bat/README.md) | A bat with membrane wings that follow a measured wing beat at $Re=1000$ | A deformation given by a Python function, how wide the blending of the deformation must be, lift and drag of the wings over the stroke |
-| [Swimming mesosaur](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) | A tethered slender reptile with an anguilliform wave at $Re=300$ | A lofted body written as a closed surface, a wave that travels along the whole body |
+| [Swimming mesosaur](../../tutorials/coupled_fvm_vpm/09_mesosaur_swimmer/README.md) | A tethered slender reptile with webbed limbs and an anguilliform wave at $Re=1000$ | A lofted body with thin limbs written as a closed surface, a wave that travels along the whole body |
 
 Cases 01 to 03 have a `reference_flow/` subdirectory that solves the same flow with the FVM alone on a large domain; the cube reference also shows a grid-convergence study and MPI parallel runs. The later cases are compared with published simulations, listed in their `reference_data/published_values.csv`.
 

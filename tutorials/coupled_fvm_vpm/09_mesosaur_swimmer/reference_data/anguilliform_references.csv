@@ -6,3 +6,6 @@ wavelength_over_length,all,1.0,-,"Maertens et al. (2017): eel kinematics","read 
 strouhal_zero_net_force,300,1.1,-,"Tytell et al. (2010), Integr. Comp. Biol. 50, 1140-1154, doi:10.1093/icb/icq057: self-propelled anguilliform and carangiform swimmers at Re 300","read directly; St = 2 f A_tail / U of the self-propelled swimmer"
 efficiency,300,0.17,-,"Tytell et al. (2010): anguilliform swimmer at Re 300","read directly; Froude efficiency of the self-propelled lamprey-like swimmer"
 power_coefficient,300,2.26,-,"Tytell et al. (2010): anguilliform swimmer at Re 300","read directly; total power on the dynamic pressure and the wetted area 0.15 L^2 of that body; the pressure factor 1/2 is not stated"
+strouhal_zero_net_force,300,1.3,-,"Borazjani and Sotiropoulos (2009), J. Exp. Biol. 212, 576-592, doi:10.1242/jeb.025007: self-propelled lamprey, wavelength 0.642 L","read in the text; St = 2 f A_tail / U"
+strouhal_zero_net_force,4000,0.62,-,"Borazjani and Sotiropoulos (2009): same swimmer","read in the text"
+efficiency,4000,0.316,-,"Borazjani and Sotiropoulos (2009): same swimmer","read in the text; Froude efficiency"

@@ -10,5 +10,5 @@ if [ -n "$(find -L solution samples -mindepth 1 -maxdepth 1 2> /dev/null)" ]; th
     exit 1
 fi
 
-# Simulate the tethered swimmer at the Strouhal number of self-propulsion from t = 0.
+# Simulate the tethered swimmer near the Strouhal number of self-propulsion from t = 0.
 python setup.py "$@"

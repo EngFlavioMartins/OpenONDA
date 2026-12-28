@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Coupled FVM-VPM flow past a tethered slender reptile swimming with an anguilliform wave.
 
-The body, a small head, a long trunk and a deep tail, is held in a uniform stream while its midline
+The body, with webbed hands and feet and a deep tail, is held in a uniform stream while its midline
 follows an anguilliform travelling wave: a lateral wave of about one body length whose amplitude is
 small at the head and grows towards the tail. The FVM mesh deforms with the body inside a rigid box,
 and vortex particles carry the outer wake. At the Strouhal number of self-propulsion the mean
@@ -18,7 +18,7 @@ import openonda.fvm as fvm
 import openonda.fvm.mesher as msh
 import openonda.vpm as vpm
 
-from geometry.mesosaur_body import body_surface
+from geometry.mesosaur_body import body_surface, limb_boxes
 
 CASE_DIR = Path(__file__).resolve().parent
 
@@ -26,7 +26,7 @@ CASE_DIR = Path(__file__).resolve().parent
 BODY_LENGTH = 1.0  # m
 FREESTREAM_VELOCITY = (1.0, 0.0, 0.0)  # m/s, from snout to tail
 DENSITY = 1.0  # kg/m^3
-REYNOLDS_NUMBER = 300.0  # U L / nu
+REYNOLDS_NUMBER = 1000.0  # U L / nu; the wake fades to a tenth over about 3 body lengths
 KINEMATIC_VISCOSITY = FREESTREAM_VELOCITY[0] * BODY_LENGTH / REYNOLDS_NUMBER  # m^2/s
 
 # Geometry: snout at x = -L/2, tail tip at x = +L/2
@@ -36,13 +36,16 @@ BODY_HEAD = (-0.5, 0.0, 0.0)  # m
 AMPLITUDE_COEFFICIENTS = (0.0367, 0.0323, 0.031)  # a(xi) = a0 + a1 xi + a2 xi^2
 TAIL_AMPLITUDE = BODY_LENGTH * sum(AMPLITUDE_COEFFICIENTS)  # m, 0.1 L
 WAVELENGTH = 1.0  # m, lambda / L = 1
-STROUHAL_NUMBER = 1.1  # St = 2 f A_tail / U, about the self-propelled value at Re 300
+# St = 2 f A_tail / U, interpolated between the self-propelled values at Re 300 and Re 4000
+STROUHAL_NUMBER = 0.85
 RAMP_PERIODS = 1.0  # tail-beat periods over which the wave amplitude grows from zero
 
 # Mesh
 CELL_SIZE = 1.0 / 48.0  # m, at the coupling interface; also the particle spacing
-# Two octree levels finer: 11, 17 and 23 cells across the laminar layer at 0.1, 0.3 and 0.6 L.
-WALL_CELL_SIZE = 1.0 / 192.0  # m
+# 14, 19 and 41 cells span the laminar layer at 0.1, 0.3 and 0.6 L, 3 the web of 0.008 L
+WALL_CELL_SIZE = 1.0 / 384.0  # m
+WALL_LAYER = 0.02  # m, distance from the body that is filled with cells of that size
+LIMB_MARGIN = 0.008  # m, kept round the box of each limb at the wall cell size
 BOX_BOUNDS = (-0.95, 1.6, -0.65, 0.65, -0.65, 0.65)  # m, the FVM box around the body
 WAKE_CELL_SIZE = 1.0 / 96.0  # m, around the body and its near wake
 WAKE_BOUNDS = (-0.6, 1.4, -0.3, 0.3, -0.25, 0.25)  # m, the swept tail and the near wake
@@ -50,8 +53,8 @@ RIGID_DISTANCE = 0.03  # m, cells this close to the body move with the wall
 BLEND_DISTANCE = 0.3  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
-WALL_COURANT_NUMBER = 0.35  # of the fastest wall point on the wall cell
-FVM_SUBSTEPS = 3  # per coupling interval: the tail moves up to h/4 per interval
+WALL_COURANT_NUMBER = 0.52  # of the fastest wall point on the wall cell
+FVM_SUBSTEPS = 4  # per coupling interval: the tail moves up to h/4 per interval
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the deforming mesh
 FVM_CORES = 8
 
@@ -60,13 +63,17 @@ VPM_DOMAIN = (-1.5, 8.5, -2.0, 2.0, -2.0, 2.0)  # m
 OUTFLOW_FRINGE = 2.5  # m, smooth vorticity removal near the downstream boundary
 VORTICITY_FLOOR = 0.01  # 1/s, remove weak diffused particles
 CORE_RADIUS_RATIO = 1.05
+# Largest strength fraction per step deposited without its first moments: beside the webbed limbs,
+# thinner than the lattice, a particle can lack a bounded wall stencil that keeps them.
+WALL_FALLBACK_LIMIT = 0.01
 PARTICLE_LIMIT = 3_000_000
+COUPLING_TOLERANCE = 1.0e-5  # residual of the boundary data that ends the coupling iterations
 
 # Output
-END_PERIODS = 12  # tail-beat periods; the mean force uses the last six
+END_PERIODS = 18  # tail-beat periods, for a wake of 4 L, where little strength is left
 FORCES_PER_PERIOD = 80
 FRAMES_PER_PERIOD = 40  # smooth video at 60 frames/s when a tail beat plays in 2/3 s
-FRAMES_FROM_PERIOD = 6  # frames of the last six tail beats only
+FRAMES_FROM_PERIOD = 10  # frames from the first settled tail beat on
 BACKUP_PERIODS = 1
 
 
@@ -118,7 +125,7 @@ def body_mesh() -> msh.CartesianMesher:
     """Return the mesher of the box round the body at rest."""
     surface = write_file_once(
         CASE_DIR / "geometry/mesosaur_body.stl",
-        lambda path: body_surface(BODY_LENGTH, BODY_HEAD, spacing=0.0035).save(path),
+        lambda path: body_surface(BODY_LENGTH, BODY_HEAD, spacing=0.002).save(path),
     )
     return msh.CartesianMesher(
         domain=msh.BoxDomain(
@@ -128,8 +135,14 @@ def body_mesh() -> msh.CartesianMesher:
         max_cell_size=CELL_SIZE,
         # The exact lattice is anchored at the finest size; the interface keeps CELL_SIZE cells
         cell_size_anchor=WALL_CELL_SIZE,
-        patch_refinements=(msh.PatchRefinement("mesosaur", WALL_CELL_SIZE),),
-        refinements=(msh.BoxRefinement("wake", WAKE_BOUNDS, WAKE_CELL_SIZE),),
+        patch_refinements=(msh.PatchRefinement("mesosaur", WALL_CELL_SIZE, thickness=WALL_LAYER),),
+        refinements=(
+            msh.BoxRefinement("wake", WAKE_BOUNDS, WAKE_CELL_SIZE),
+            *(
+                msh.BoxRefinement(name, bounds, WALL_CELL_SIZE)
+                for name, bounds in limb_boxes(BODY_LENGTH, BODY_HEAD, LIMB_MARGIN).items()
+            ),
+        ),
     )
 
 
@@ -241,6 +254,7 @@ def particle_case(options: argparse.Namespace) -> vpm.VPMCase:
                 core_radius_ratio=CORE_RADIUS_RATIO,
                 # Removes the divergent part that remeshing leaves in the lattice vorticity
                 solenoidal_projection=True,
+                wall_fallback_limit=WALL_FALLBACK_LIMIT,
             ),
             turbulence=vpm.TurbulenceConfig.inviscid(),
             stabilization=vpm.StabilizationConfig.bounded_domain(
@@ -275,6 +289,8 @@ def coupling_settings(options: argparse.Namespace) -> coupler.CouplerConfig:
     """Return how the particles and the FVM box exchange vorticity and boundary data."""
     return coupler.CouplerConfig(
         freestream_velocity=FREESTREAM_VELOCITY,
+        normal_velocity_tolerance=options.coupling_tolerance,
+        normal_gradient_tolerance=options.coupling_tolerance,
         backup=coupler.Backup(
             schedule=coupler.EveryTime(BACKUP_PERIODS * tail_beat_period(options.strouhal))
         ),
@@ -294,6 +310,13 @@ def parse_options(arguments: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--end-time", type=float, help=f"end time [s]; {END_PERIODS} periods without this option"
+    )
+    parser.add_argument(
+        "--coupling-tolerance",
+        type=float,
+        default=COUPLING_TOLERANCE,
+        help="residual of the interface data, relative to the stream speed, at which the coupling"
+        " iterations stop; may change when a run is continued",
     )
     parser.add_argument("--cores", type=int, default=FVM_CORES, help="MPI ranks of the FVM")
     parser.add_argument(
