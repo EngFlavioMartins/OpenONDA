@@ -18,12 +18,12 @@ from openonda.core.cleanup import FailureCollector, on_failure
 from openonda.core.clock import time_tolerance
 from openonda.core.digest import configuration_digest
 from openonda.core.output_events import OutputEvent
-from openonda.core.parallel import collective_phase
+from openonda.core.parallel import abort_unless_all_ranks_failed, collective_phase
 from openonda.core.profiling import Profiler, Stopwatch
 from openonda.core.restart import reset_run_outputs, select_backup
 from openonda.core.solution_layout import component_directory, fvm_backup_files
 from openonda.core.status import RunStatus
-from openonda.runtime import RunConfig
+from openonda.runtime import RunConfig, failure_communicator
 
 from ..assemble import convection
 from ..assemble.matrix_assembly import prepare_matrix_assembly
@@ -1178,9 +1178,14 @@ class FVMSolver(CouplerInterfaceMixin):
         self._run_started = True
         self.run_status = RunStatus.running
         cleanup = FailureCollector()
-        # Every rank enters all phases, so that none waits for a rank that has failed.
+        failure = cleanup.run(self._run_to_end, start_from)
+        if failure is not None:
+            self.run_failure = failure
+            self.run_status = RunStatus.failed
+            # The closing phases are collective, which only ranks that all failed may enter.
+            abort_unless_all_ranks_failed(failure_communicator(self.parallel.comm), failure)
+        # Every rank enters all closing phases, so that none waits for a rank that has failed.
         for action in (
-            lambda: self._run_to_end(start_from),
             lambda: self._in_collective_phase("final output flush", self.flush_output),
             lambda: self._in_collective_phase(
                 "solver metadata", lambda: self.io.write_run_metadata(self.run_status)
@@ -1230,6 +1235,9 @@ class FVMSolver(CouplerInterfaceMixin):
         cleanup = FailureCollector()
         cleanup.run(self.io.close)
         cleanup.run(self.algorithm.close)
+        if failure is not None:
+            # The metadata phase is collective, which only ranks that all failed may enter.
+            abort_unless_all_ranks_failed(failure_communicator(self.parallel.comm), failure)
         if failure is not None and self.run_status not in {RunStatus.failed, RunStatus.unstable}:
             self.run_status = RunStatus.failed
         if not self.io.run_metadata_written:

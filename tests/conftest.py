@@ -20,6 +20,7 @@ import pytest
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
+from openonda import runtime
 from openonda.fvm.solve import petsc_partitioned
 
 # Longest time in s that a rank waits for the others, which may compile kernels meanwhile
@@ -157,6 +158,10 @@ def run_on_ranks(monkeypatch):
         def __getattr__(self, name):
             return getattr(local.communicator, name)
 
+        def Dup(self):
+            # The pretend ranks meet after a failure in the world of their other calls.
+            return self
+
     mpi = types.SimpleNamespace(
         COMM_WORLD=CurrentCommunicator(),
         SUM=lambda a, b: a + b,
@@ -166,6 +171,9 @@ def run_on_ranks(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "mpi4py", types.SimpleNamespace(MPI=mpi))
     monkeypatch.setitem(sys.modules, "petsc4py", types.SimpleNamespace(PETSc=None))
+    # Each test starts without a failure communicator and leaves the hook as it finds it.
+    monkeypatch.setattr(runtime, "_FAILURE_COMM", None)
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
     monkeypatch.setattr(petsc_partitioned.PartitionedLinearWorkspace, "solve", _gathered_solve)
 
     def run(size: int, function) -> list:

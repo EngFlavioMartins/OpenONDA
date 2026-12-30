@@ -7,9 +7,7 @@ from contextlib import ExitStack
 from dataclasses import replace
 import logging
 from pathlib import Path
-import sys
 import time
-import traceback
 from typing import Any, TypeVar
 
 import numpy as np
@@ -17,7 +15,7 @@ import numpy as np
 from openonda.core.cleanup import FailureCollector, note_cleanup_failure, on_failure
 from openonda.core.clock import time_tolerance
 from openonda.core.file_output import append_jsonl
-from openonda.core.parallel import collective_phase
+from openonda.core.parallel import abort_unless_all_ranks_failed, collective_phase
 from openonda.core.restart import reset_run_outputs, select_backup
 from openonda.core.schedules import Schedule
 from openonda.core.solution_layout import coupled_backup_directories
@@ -25,7 +23,11 @@ from openonda.core.status import RunStatus
 from openonda.fvm import Backup as FVMBackup
 from openonda.fvm import FVMCase, FVMSolver
 from openonda.fvm.core.time_step import next_event_time, step_to_event
-from openonda.runtime import detected_world_size, threads_of_waiting_ranks
+from openonda.runtime import (
+    detected_world_size,
+    failure_communicator,
+    threads_of_waiting_ranks,
+)
 from openonda.vpm import Backup as VPMBackup
 from openonda.vpm import VPMCase, VPMSolver
 
@@ -65,33 +67,8 @@ logger = logging.getLogger("openonda.coupler")
 
 _Value = TypeVar("_Value")
 
-FAILURE_RENDEZVOUS_SECONDS = 300.0
-"""Longest time in s the ranks of a failed run wait for each other before the job is aborted."""
-
 PARTICLE_STRAIN_CFL = 0.9
 """Part of the particle strain limit that the strain over one coupling interval may reach."""
-
-
-def _abort_unless_all_ranks_failed(comm: Any, error: BaseException) -> None:
-    """Abort the MPI job if some rank does not fail within the rendezvous time.
-
-    A failure inside a collective phase reaches all ranks, which then meet here.
-    A failure outside one leaves the other ranks in a collective that never
-    completes, and the job would wait there until its time limit.
-    """
-    if comm is None or comm.Get_size() < 2:
-        return
-    request = comm.Ibarrier()
-    deadline = time.monotonic() + FAILURE_RENDEZVOUS_SECONDS
-    while not request.Test():
-        if time.monotonic() > deadline:
-            sys.stderr.write(
-                f"Rank {comm.Get_rank()} failed alone; aborting the MPI job:\n"
-                + "".join(traceback.format_exception(error))
-            )
-            sys.stderr.flush()
-            comm.Abort(1)
-        time.sleep(0.05)
 
 
 def _check_moment_correction(vpm: VPMSolver, limit: float) -> None:
@@ -307,7 +284,9 @@ class CoupledSolver:
                 )
 
     def _abort_construction(self, error: BaseException) -> None:
-        """Release the resources entered before the construction failed."""
+        """End the job if this rank failed alone, then release the resources entered so far."""
+        # The release holds collective calls, which only ranks that all failed may enter.
+        abort_unless_all_ranks_failed(failure_communicator(self.comm), error)
         self._resources.__exit__(type(error), error, error.__traceback__)
         if self.is_root:
             close_coupler_logging()
@@ -536,7 +515,7 @@ class CoupledSolver:
                 self.time,
                 exc_info=error,
             )
-            _abort_unless_all_ranks_failed(self.comm, error)
+            abort_unless_all_ranks_failed(failure_communicator(self.comm), error)
         else:
             self.run_status = RunStatus.completed
         if outcome.run(self.write_run_metadata, status=self.run_status) is not None:
@@ -1030,6 +1009,9 @@ class CoupledSolver:
         """
         if self._closed:
             return
+        if failure is not None:
+            # The closing steps are collective, which only ranks that all failed may enter.
+            abort_unless_all_ranks_failed(failure_communicator(self.comm), failure)
         cleanup = FailureCollector()
         if self._started and not self._run_started:
             if failure is not None:

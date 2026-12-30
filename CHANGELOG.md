@@ -47,6 +47,11 @@ listed at the top.
 
 - A run on several MPI ranks stops with the error when one rank cannot write a frame, a sampler file
   or `performance.jsonl`. The other ranks waited for ever.
+- A run on several MPI ranks ends when one rank fails on its own, while a solver is constructed,
+  during a step of `run()` or in a loop of the case script: after five seconds that rank prints
+  its error, and after five minutes it aborts the job. The metadata of the run then keep the
+  status written last, as after a kill from outside. Before, only rank zero printed errors,
+  and the other ranks waited for ever for the rank that had failed.
 - `solution/fvm` may be a link to a folder on another drive.
 - A coupled run no longer stops with "insufficient fluid-connected support" at a particle in the
   corner between a thin wing and a body. Where the smallest change of the deposit weights is not

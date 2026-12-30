@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import Literal
+from typing import Any, Literal
 
 _MPI_CHILD = "_OPENONDA_MPI_CHILD"
 _MPIEXEC_VARIABLE = "OPENONDA_MPIEXEC"
@@ -29,18 +29,45 @@ _THREAD_VARIABLES = (
 )
 _NUMBA_POOL_VARIABLE = "NUMBA_NUM_THREADS"
 _WORKER_THREADS: int | None = None
+_FAILURE_COMM: Any = None
+
+
+def failure_communicator(default: Any = None) -> Any:
+    """Return the communicator on which failed MPI ranks meet.
+
+    Parameters
+    ----------
+    default : mpi4py.MPI.Comm or None
+        Communicator to return when this process has no communicator of its own for failures,
+        as in a serial run.
+    """
+    return default if _FAILURE_COMM is None else _FAILURE_COMM
 
 
 def _configure_mpi_exception_reporting() -> None:
-    """Print the traceback of an uncaught exception on rank zero only.
+    """Report an uncaught exception and end the MPI job if only some ranks raise it.
 
-    The solvers raise a failure of one rank on every rank. The other ranks still exit
-    with an error status.
+    Rank zero prints the traceback at once. Every rank then waits for the others on a
+    communicator kept for failures, apart from the collective calls of the solvers. A failure
+    that is raised on all ranks lets them meet there and exit. A rank that fails alone prints
+    its traceback and aborts the job, whose other ranks wait for its messages.
     """
+    global _FAILURE_COMM
     from mpi4py import MPI
 
-    if MPI.COMM_WORLD.Get_rank() != 0:
-        sys.excepthook = lambda _type, _value, _traceback: None
+    from openonda.core.parallel import abort_unless_all_ranks_failed
+
+    if _FAILURE_COMM is None:
+        _FAILURE_COMM = MPI.COMM_WORLD.Dup()
+    comm = _FAILURE_COMM
+
+    def report(kind: type[BaseException], error: BaseException, trace: Any) -> None:
+        is_root = comm.Get_rank() == 0
+        if is_root:
+            sys.__excepthook__(kind, error, trace)
+        abort_unless_all_ranks_failed(comm, error, reported=is_root)
+
+    sys.excepthook = report
 
 
 def _available_cpu_count() -> int:
@@ -303,4 +330,4 @@ class RunConfig:
         _WORKER_THREADS = self.cpu_cores
 
 
-__all__ = ["RunConfig", "threads_of_waiting_ranks"]
+__all__ = ["RunConfig", "failure_communicator", "threads_of_waiting_ranks"]
