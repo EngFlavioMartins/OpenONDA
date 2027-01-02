@@ -27,6 +27,9 @@ listed at the top.
 - Coupled tutorial `09_mesosaur_swimmer`: the body has webbed hands and feet and published
   proportions, with cells of L/384 on the whole body, and the case runs at Re 1000 and St 0.85 for
   18 tail beats, for a longer wake. An earlier mesh or run of this case does not fit the new setup.
+- Coupled tutorials `07_swimming_fish` and `09_mesosaur_swimmer` use the smallest FVM box that the
+  motion of the mesh and the vorticity transfer allow: 2.8 instead of 3.4 and 1.0 instead of 1.7
+  million cells. An earlier mesh or run of these cases does not fit the new boxes.
 - A coupled run with a deforming body prepares its vorticity transfer more than twice as fast on one
   core: the nearest wall triangles give the wall distance and the side of the wall, also at edges
   and corners, and points far from the wall take their side next to it. The results agree to

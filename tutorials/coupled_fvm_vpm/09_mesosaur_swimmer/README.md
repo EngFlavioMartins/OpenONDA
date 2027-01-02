@@ -9,8 +9,8 @@ A slender swimming reptile, a Mesosaurus-like body with a long head, webbed hand
 | Body | lofted elliptic sections along width and height profiles, largest width 0.088 L and height 0.104 L; four limbs with webbed paddles, the feet 2.7 times the area of the hands |
 | Kinematics | $h(\xi,t)=L\,a(\xi)\sin[2\pi(\xi L/\lambda-ft)]$ along $y$, $a=0.0367+0.0323\xi+0.031\xi^2$, $\lambda=L$, tail amplitude 0.1 L |
 | Strouhal number | $\mathrm{St}=2fA_\mathrm{tail}/U=0.85$, $f=4.25$ Hz, interpolated between the self-propelled values at $\mathrm{Re}=300$ and 4000 |
-| FVM domain | $[-0.95,1.6]\times[-0.65,0.65]^2$ m, deformation fading to zero between 0.03 m and 0.33 m from the wall |
-| Cell and particle spacing | $L/48$ at the interface, $L/96$ around the body and its near wake, $L/384$ within 0.02 m of the wall; about 1.7 million cells |
+| FVM domain | $[-0.81,0.81]\times[-0.5,0.5]\times[-0.42,0.42]$ m, deformation fading to zero over 0.3 m from the wall |
+| Cell and particle spacing | $L/48$ at the interface, $L/96$ around the body and its near wake, $L/384$ within 0.02 m of the wall; about 1.0 million cells |
 | FVM step; coupling interval | 0.00037 s; 0.0015 s, four FVM steps, 160 intervals per tail beat |
 | Particle domain | $[-1.5,8.5]\times[-2,2]^2$ m, outflow fringe over the last 2.5 m |
 | End time; statistics window | 18 tail beats, 4.2 s, for a wake of 4 L; the last 6 |
@@ -58,4 +58,5 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 - The limbs do not paddle or steer: they move with the body. The laminar boundary layer holds 4 to 9 cells at half the chord of the limbs, 6 to 13 near their rear edge and 14 behind the skull, fewer than the 18 cells the wall-resolved cases use, and 22 to 26 from the chest to the tail; the loads of the limbs are therefore less certain than the wake.
 - The mesher refuses limbs that lie against the flanks, because the gap is narrower than a wall cell. Small changes of the limbs in `geometry/mesosaur_body.py` can also fail; the run then stops while it builds the mesh.
 - The kinematics are those of an eel, not measured on a mesosaur, whose trunk was probably stiffer; the comparison with the reference swimmer is of trends.
+- The box is the smallest that the coupling allows round the swept body, and the FVM vorticity replaces that of the particles up to the tip of the tail. The mean flow behind the tail is nowhere reversed, so the [placement rule](../../../docs/user_guide/coupling.md#placement-rules) for the downstream face gives no length here. The velocity fluctuation is below $0.01U$ on the side faces, far below the limit of $0.2U$, and $0.3U$ on the downstream face, which the wake crosses.
 - The deformation must fade to zero before the coupling faces, and the tail may travel at most about a quarter of the interface spacing per coupling interval.

@@ -10,15 +10,15 @@ A crevalle jack with a trunk, a dorsal, an anal and a forked caudal fin is held 
 | Fins | one plate of thickness 0.008 L in the plane $y=0$; areas 0.008 L² (dorsal), 0.008 L² (anal), 0.023 L² (caudal, with the end of the peduncle) |
 | Kinematics | $h(\xi,t)=L\,a(\xi)\sin[2\pi(\xi L/\lambda-ft)]$ along $y$, $a=0.02-0.0825\xi+0.1625\xi^2$, $\lambda=1.05L$, tail amplitude 0.1 L |
 | Strouhal number | $\mathrm{St}=2fA_\mathrm{tail}/U=0.33$, $f=1.65$ Hz |
-| FVM domain | $[-0.81,1]\times[-0.375,0.375]\times[-0.47,0.5]$ m, deformation fading to zero between 0.03 m and 0.3 m from the wall |
-| Cell and particle spacing | $L/96$ at the interface, $L/192$ round the tail and in the near wake, $L/384$ within 0.03 m of the wall; about 3.4 million cells |
+| FVM domain | $[-0.78,0.78]\times[-0.34,0.34]\times[-0.44,0.45]$ m, deformation fading to zero over 0.27 m from the wall |
+| Cell and particle spacing | $L/96$ at the interface, $L/192$ round the tail and in the near wake, $L/384$ within 0.03 m of the wall; about 2.8 million cells |
 | FVM step; coupling interval | 0.0012 s; 0.0024 s, two FVM steps, 250 intervals per tail beat |
 | Particle domain | $[-1.5,15]\times[-1.75,1.75]^2$ m, outflow fringe over the last 2 m |
 | End time; statistics window | 22 tail beats, 13.3 s, for a wake of 12 L, 40 body heights; the last 6 |
 
 ## Physics and numerical model
 
-The wall points follow the travelling wave exactly; the mesh points within 0.03 m of the body move with it, and farther out the deformation fades with a quintic weight over 0.27 m, so the box and its coupling faces stay rigid ([deforming walls](../../../docs/theory/fvm.md#deforming-walls)). The FVM mesh flux is the volume each face sweeps, with the coefficients of the second-order backward scheme, and the wall takes the velocity of the deforming surface. The amplitude grows from zero over the first tail beat to avoid an impulsive start.
+The wall points follow the travelling wave exactly; the mesh points near the body move with it, and farther out the deformation fades with a quintic weight over 0.27 m, so the box and its coupling faces stay rigid ([deforming walls](../../../docs/theory/fvm.md#deforming-walls)). The FVM mesh flux is the volume each face sweeps, with the coefficients of the second-order backward scheme, and the wall takes the velocity of the deforming surface. The amplitude grows from zero over the first tail beat to avoid an impulsive start.
 
 The particles see the deformed body as a solid that moves with the wave. The outer boundary data of the FVM carry the flow the moving wall induces in the box: the source and vortex sheets of the wall velocity over the wall triangles ([coupling with deforming walls](../../../docs/theory/coupling.md#deforming-walls)). The flow is laminar at this Reynolds number: neither solver uses a turbulence model, and the particles use grid-based diffusion with the solenoidal projection of the diffusion lattice. A particle at the rim of a fin can lack a full wall stencil; `WALL_FALLBACK_LIMIT` bounds the strength of such particles.
 
@@ -55,7 +55,8 @@ A run writes `samples/forces_history.csv`, the pressure and viscous forces on th
 
 - The laminar boundary layer holds 11 cells at $0.1L$ behind the snout and 6 to 8 on the caudal fin, against 18 in the wall-resolved cases; the friction on the head and the loads on the fins are those of that resolution.
 - Beside the fastest part of the tail the mesh points move up to 0.77 of a cell per FVM step. `openonda check-motion` therefore warns; its limit is 1.
-- The deformation must fade to zero before the coupling faces: the blending distance and the box leave at least the transfer inset and the blending depth of the coupling between the body and the box faces.
+- The deformation must fade to zero before the coupling faces, which sets all six faces of the box; the smallest cells then keep 0.31 of their volume. The box also leaves the transfer inset and the blending depth of the coupling between the swept body and its faces.
+- The mean flow behind the tail is nowhere reversed, so the [placement rule](../../../docs/user_guide/coupling.md#placement-rules) for the downstream face gives no length here. The velocity fluctuation is $0.02U$ on the side faces, far below the limit of $0.2U$, and $0.2U$ on the downstream face, which the wake crosses.
 - The tail may travel at most about a quarter of the interface spacing per coupling interval; a faster or larger undulation needs more coupling intervals per tail beat.
 - The body is tethered: the solver does not integrate the swimming speed of a free fish.
 - The fins have a thickness of 0.008 L, while the reference uses membranes without thickness. The pectoral and pelvic fins are left out, as in the reference.

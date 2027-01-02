@@ -51,9 +51,11 @@ WAKE_CELL_SIZE = 1.0 / 192.0  # m, round the tail and in the near wake
 WALL_CELL_SIZE = 1.0 / 384.0  # m
 WALL_LAYER = 0.03  # m, distance from the body that is filled with cells of that size
 SURFACE_SPACING = 1.0 / 512.0  # m, of the grid on which the body surface is contoured
-BOX_BOUNDS = (-0.8125, 1.0, -0.375, 0.375, -0.46875, 0.5)  # m, the FVM box around the body
-WAKE_BOUNDS = (0.3125, 0.9375, -0.15625, 0.15625, -0.1875, 0.1875)  # m, the swept tail and its wake
-RIGID_DISTANCE = 0.03  # m, cells this close to the body move with the wall
+# The smallest box of whole interface cells in which the deformation fades out before the faces
+BOX_BOUNDS = (-0.78125, 0.78125, -0.34375, 0.34375, -0.4375, 43.0 / 96.0)  # m
+# Swept tail and near wake, to the end of the region where the FVM vorticity replaces the particles
+WAKE_BOUNDS = (0.3125, 0.625, -0.15625, 0.15625, -0.1875, 0.1875)  # m
+RIGID_DISTANCE = 0.0  # m, cells this close to the body move with the wall
 BLEND_DISTANCE = 0.27  # m, the deformation fades to zero over this distance beyond
 
 # Numerics

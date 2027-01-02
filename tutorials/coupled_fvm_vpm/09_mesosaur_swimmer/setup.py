@@ -46,10 +46,13 @@ CELL_SIZE = 1.0 / 48.0  # m, at the coupling interface; also the particle spacin
 WALL_CELL_SIZE = 1.0 / 384.0  # m
 WALL_LAYER = 0.02  # m, distance from the body that is filled with cells of that size
 LIMB_MARGIN = 0.008  # m, kept round the box of each limb at the wall cell size
-BOX_BOUNDS = (-0.95, 1.6, -0.65, 0.65, -0.65, 0.65)  # m, the FVM box around the body
+# The smallest box in which the FVM vorticity replaces the particles round the whole swept body,
+# 14.75 particle spacings inside the faces, and over the height of the wake behind the tail
+BOX_BOUNDS = (-0.8125, 0.8125, -0.5, 0.5, -20.0 / 48.0, 20.0 / 48.0)  # m
 WAKE_CELL_SIZE = 1.0 / 96.0  # m, around the body and its near wake
-WAKE_BOUNDS = (-0.6, 1.4, -0.3, 0.3, -0.25, 0.25)  # m, the swept tail and the near wake
-RIGID_DISTANCE = 0.03  # m, cells this close to the body move with the wall
+# Swept body and near wake, to the surface where the vorticity passes to the particles
+WAKE_BOUNDS = (-26.0 / 48.0, 31.0 / 48.0, -11.0 / 48.0, 11.0 / 48.0, -8.0 / 48.0, 8.0 / 48.0)  # m
+RIGID_DISTANCE = 0.0  # m, cells this close to the body move with the wall
 BLEND_DISTANCE = 0.3  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
