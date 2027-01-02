@@ -30,6 +30,9 @@ listed at the top.
 - Coupled tutorials `07_swimming_fish` and `09_mesosaur_swimmer` use the smallest FVM box that the
   motion of the mesh and the vorticity transfer allow: 2.8 instead of 3.4 and 1.0 instead of 1.7
   million cells. An earlier mesh or run of these cases does not fit the new boxes.
+- Coupled tutorial `08_flapping_bat` solves the pressure once per corrector and takes five FVM steps
+  of 0.0016 s per coupling interval; with two pressure solves the run diverged during the wing beat.
+  Its motion check samples the start-up beat and one full beat instead of 40 instants of the run.
 - A coupled run with a deforming body prepares its vorticity transfer more than twice as fast on one
   core: the nearest wall triangles give the wall distance and the side of the wall, also at edges
   and corners, and points far from the wall take their side next to it. The results agree to

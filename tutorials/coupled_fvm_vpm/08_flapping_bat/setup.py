@@ -47,7 +47,8 @@ NEAR_CELL_SIZE = CHORD / 32.0  # m, around the wings and the near wake
 WALL_CELL_SIZE = CHORD / 128.0  # m
 WALL_LAYER = 0.065  # m, distance from the body that is filled with cells of that size
 SURFACE_SPACING = CHORD / 160.0  # m, of the grid on which the body surface is contoured
-BOX_BOUNDS = (-2.8125, 3.1875, -4.1875, 4.1875, -2.4375, 2.75)  # m, the FVM box around the flyer
+# The smallest box of whole interface cells in which the deformation fades out before the faces
+BOX_BOUNDS = (-2.8125, 3.1875, -4.1875, 4.1875, -2.4375, 2.75)  # m
 NEAR_BOUNDS = (
     -0.875,
     1.875,
@@ -56,14 +57,14 @@ NEAR_BOUNDS = (
     -0.625,
     1.125,
 )  # m, the swept wings and their near wake
-RIGID_DISTANCE = 0.05  # m, cells this close to the body move with the wall
-BLEND_DISTANCE = 2.1  # m, the deformation fades to zero over this distance beyond
+RIGID_DISTANCE = 0.0  # m, cells this close to the body move with the wall
+BLEND_DISTANCE = 2.15  # m, the deformation fades to zero over this distance beyond
 
 # Numerics
 CONVECTION_SCHEME = "linear_upwind"  # momentum convection scheme
-WALL_COURANT_NUMBER = 0.8  # of the fastest wall point on the wall cell
+WALL_COURANT_NUMBER = 0.4745  # of the fastest wall point on the wall cell
 # Of the interface spacing that a wall point may move per interval: less than half the membrane
-TRAVEL_FRACTION = 0.2
+TRAVEL_FRACTION = 0.198
 FVM_OUTER_CORRECTORS = 3  # converge the steps of the deforming mesh
 FVM_CORES = 24
 
@@ -178,7 +179,8 @@ def flow_case(options: argparse.Namespace) -> fvm.FVMCase:
             ),
             pimple=fvm.PimpleConfig(
                 n_outer_correctors=FVM_OUTER_CORRECTORS,
-                n_nonorthogonal_correctors=1,
+                # One pressure solve per corrector: with two the run diverges during the wing beat
+                n_nonorthogonal_correctors=0,
                 velocity_relaxation=0.7,
                 pressure_relaxation=0.3,
             ),
@@ -346,7 +348,13 @@ def main() -> None:
     flow, particles, coupling = build_case(options)
     if not options.skip_motion_check:
         travel_limit = TRAVEL_FRACTION * CELL_SIZE / time_steps()[0]
-        fvm.check_mesh_motion(flow, travel_limit=travel_limit).raise_if_failed()
+        # The start-up beat and one full beat: functions of time have no cycle of their own
+        fvm.check_mesh_motion(
+            flow,
+            period=(RAMP_PERIODS + 1.0) * PERIOD,
+            samples_per_period=48,
+            travel_limit=travel_limit,
+        ).raise_if_failed()
     with coupler.CoupledSolver(flow, particles, coupling) as solver:
         solver.run(start_from="latest")
 
